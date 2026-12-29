@@ -48,6 +48,7 @@ import tempfile
 import gc
 import time
 import contextvars
+import copy
 import functools
 from transformers.models.llama.modeling_llama import logger
 
@@ -129,7 +130,19 @@ except:
         from huggingface_hub.utils._token import get_token
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
-from peft.tuners.tuners_utils import BaseTuner
+from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+from peft.utils.other import AuxiliaryTrainingWrapper
+
+
+def _unload_changes_base(tuner):
+    for config in tuner.peft_config.values():
+        if getattr(config, "modules_to_save", None) or getattr(config, "bias", "none") != "none":
+            return True
+        init = getattr(config, "init_lora_weights", None)
+        # Residual initializers such as PiSSA subtract from the base even without a merge.
+        if isinstance(init, str) and init.lower() not in ("gaussian", "eva", "orthogonal"):
+            return True
+    return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
 def _mark_peft_unloads():
@@ -143,10 +156,14 @@ def _mark_peft_unloads():
             self,
             *args,
             _original = original,
+            _merges = name == "merge_and_unload",
             **kwargs,
         ):
+            merged = _merges or _unload_changes_base(self)
             model = _original(self, *args, **kwargs)
             model._unsloth_peft_unloaded = True
+            if merged:
+                model._unsloth_peft_merged = True
             return model
 
         marking._unsloth_marks_unload = True
@@ -937,6 +954,66 @@ def _gguf_dense_load_saveable(model):
             model._weight_conversions = []
 
 
+def base_changed_since_load(model):
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
+    base = model.get_base_model() if isinstance(model, PeftModel) else model
+    return getattr(base, "_unsloth_peft_merged", False) or getattr(
+        base, "_unsloth_full_finetuning", False
+    )
+
+
+def _unmerged_copy(layer):
+    # Unmerging in place would round the live weights a second time.
+    layer = copy.deepcopy(layer)
+    while isinstance(layer, BaseTunerLayer):
+        if layer.merged:
+            layer.unmerge()
+        layer = layer.base_layer
+    return layer
+
+
+@contextmanager
+def _without_adapters(model):
+    from .models.quantized_base_export import _method, _quantization_config
+
+    base, swapped, merged = model.get_base_model(), [], {}
+    quant = _quantization_config(base)
+    stream = quant is None or _method(quant) == "bitsandbytes"
+    try:
+        for prefix, parent in base.named_modules():
+            for name, child in parent._modules.items():
+                plain = child
+                while isinstance(plain, (AuxiliaryTrainingWrapper, BaseTunerLayer)):
+                    if isinstance(plain, AuxiliaryTrainingWrapper):
+                        plain = plain.original_module
+                        continue
+                    if plain.merged:
+                        if not stream:
+                            plain = _unmerged_copy(plain).cpu()
+                            break
+                        merged.setdefault(f"{prefix}.{name}" if prefix else name, plain)
+                    plain = plain.base_layer
+                if plain is not child:
+                    parent._modules[name] = plain
+                    swapped.append((parent, name, child))
+        yield base, merged
+    finally:
+        for parent, name, child in swapped:
+            parent._modules[name] = child
+
+
+def write_changed_base(
+    model,
+    directory,
+    dtype = None,
+):
+    from .models.quantized_base_export import write_streamed_merge_base
+    with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as (base, merged):
+        if write_streamed_merge_base(base, directory, dtype, merged):
+            return
+        unsloth_generic_save(base, None, directory, save_method = "merged_16bit", dtype = dtype)
+
+
 def _merge_needs_cache_purge(model, *directories):
     """The directories may sit on different disks; unmeasurable space means purge."""
     try:
@@ -1589,13 +1666,16 @@ def _gpt_oss_mxfp4_method(
         return None
     if _has_expert_lora(model):
         why = "it keeps the experts of the base model, and this LoRA changes them"
+    elif base_changed_since_load(model):
+        why = "it reads the original base model, and this one changed since it was loaded"
     else:
         name = getattr(model.config, "_name_or_path", None)
         try:
             from unsloth_zoo.saving_utils import determine_base_model_source
             from ._no_network import cache_with_the_base_of
 
-            name = _merge_base_model_name(name, load_in_4bit = False)
+            subfolder = _subfolder_merge_base(model, token)
+            name = (subfolder or _merge_base_model_name)(name, load_in_4bit = False)
             # The merge finds the packed base beside a "-BF16" one by itself.
             with cache_with_the_base_of(model):
                 *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
@@ -4746,20 +4826,20 @@ def _base_config_dicts(model):
         for peft_config in (getattr(model, "peft_config", None) or {}).values()
     ]
     names.append(loaded)
+    subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     for name in dict.fromkeys(n for n in names if isinstance(n, str) and n):
         # The loaded config's _commit_hash pins the snapshot it came from; another repo has no pin.
         revision = getattr(config, "_commit_hash", None) if name == loaded else None
+        filename = f"{subfolder}/config.json" if subfolder and name == loaded else "config.json"
         try:
             if os.path.isdir(name):
-                path = os.path.join(name, "config.json")
+                path = os.path.join(name, filename)
             else:
                 from huggingface_hub import hf_hub_download
                 try:
-                    path = hf_hub_download(
-                        name, "config.json", revision = revision, local_files_only = True
-                    )
+                    path = hf_hub_download(name, filename, revision = revision, local_files_only = True)
                 except Exception:
-                    path = hf_hub_download(name, "config.json", revision = revision)
+                    path = hf_hub_download(name, filename, revision = revision)
             with open(path, encoding = "utf-8") as f:
                 yield json.load(f)
         except Exception:
@@ -6008,13 +6088,21 @@ def unsloth_save_pretrained_gguf(
     is_processor = is_vlm and isinstance(tokenizer, ProcessorMixin)
 
     is_gpt_oss = _is_gpt_oss(self)
-    if is_gpt_oss and _has_expert_lora(self):
-        # MXFP4 route keeps downloaded packed experts, silently dropping expert LoRA.
+    if is_gpt_oss and (
+        _has_expert_lora(self) or (isinstance(self, PeftModel) and base_changed_since_load(self))
+    ):
         logger.warning_once(
-            "Unsloth: GPT-OSS with LoRA on the MoE experts is exported from a 16-bit merge, "
-            "since the MXFP4 GGUF route would drop the expert adapter."
+            "Unsloth: exporting GPT-OSS from a 16-bit merge because MXFP4 would discard "
+            "changes to the base weights or the expert adapter."
         )
         is_gpt_oss = False
+        if isinstance(quantization_method, (str, list, tuple)):
+            quantization_method = list(
+                dict.fromkeys(
+                    "bf16" if q == "mxfp4" else q
+                    for q in _normalize_quantization_methods(quantization_method)
+                )
+            )
 
     # With merge_is_disposable=False the caller keeps the 16-bit merge, which streaming never writes.
     if not is_gpt_oss and not is_vlm and merge_is_disposable:
@@ -7007,7 +7095,14 @@ def _inkling2_writer_saves(model):
         return False
     from unsloth.models.gguf_packed import is_gguf_packed_model
 
-    return not is_gguf_packed_model(model)
+    if is_gguf_packed_model(model):
+        return False
+    if base_changed_since_load(model):
+        raise RuntimeError(
+            "Unsloth: this Inkling 2 export reads the original checkpoint, but the base changed since it was loaded. "
+            "Nothing was written. Call `model.merge_and_unload()`, then `save_pretrained_merged` on what it returns."
+        )
+    return True
 
 
 def _defer_to_main_process(is_main_process, model = None):
@@ -8333,7 +8428,10 @@ def _unsloth_save_lora_gguf(
             loaded_via_remote_code = _loaded_via_remote_code(model)
             # --base-model-id uses a strict AutoConfig that rejects some older configs (#13948); --base does not.
             local_base = None
-            if os.path.isdir(base_model_id):
+            if getattr(model, "_unsloth_hub_subfolder", None):
+                # The converter would read the repo root's config, not the checkpoint's.
+                local_base = base_config_dir = _live_base_config_dir(model)
+            elif os.path.isdir(base_model_id):
                 # The converter indexes every tensor in --base, so a bitsandbytes folder passes only its config.
                 if checkpoint_folder_quant_method(base_model_id) == "bitsandbytes":
                     local_base = base_config_dir = _local_base_config_dir(base_model_id)
@@ -8592,6 +8690,120 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
+def _subfolder_merge_base(
+    model,
+    token = None,
+    in_place = False,
+):
+    subfolder = getattr(model, "_unsloth_hub_subfolder", None)
+    if not subfolder:
+        return None
+    from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
+
+    if not in_place and (
+        is_gguf_packed_model(model) or is_gguf_dense_load(model) or base_changed_since_load(model)
+    ):
+        return None
+    name = model.config._name_or_path
+    parts = str(subfolder).replace("\\", "/").split("/")
+    outside = RuntimeError(
+        f"Unsloth: the model was loaded from `{subfolder}`, which leaves {name}, so the LoRA cannot be merged into "
+        "it. Nothing was written. Load the model from that folder itself, without `subfolder`."
+    )
+    if ".." in parts or not parts[0] or os.path.splitdrive(subfolder)[0]:
+        raise outside
+    path = "/".join(part for part in parts if part not in ("", "."))
+
+    source, root = name, getattr(model, "_unsloth_modelscope_snapshot", None) or name
+    if not in_place and _merge_base_model_name(name, load_in_4bit = False) != name:
+        source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
+    from unsloth_zoo.saving_utils import _local_snapshot_is_complete
+
+    folder, download_error = os.path.join(root, path), None
+    if not os.path.isdir(root):
+        from huggingface_hub import snapshot_download
+
+        def snapshot(**kwargs):
+            return snapshot_download(
+                source,
+                # Transformers 4.57's Qwen2-VL reads _commit_hash from text_config, which has none.
+                revision = (
+                    vars(model.config).get("_commit_hash")
+                    or getattr(model.config, "_commit_hash", None)
+                    if source == name
+                    else None
+                ),
+                cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+                **kwargs,
+            )
+
+        try:
+            root = snapshot(local_files_only = True)
+        except Exception:
+            root = None
+        if not in_place and (
+            root is None or not _local_snapshot_is_complete(os.path.join(root, path))
+        ):
+            try:
+                root = snapshot(
+                    token = token,
+                    allow_patterns = [
+                        f"{path}/*{end}" if path else f"*{end}"
+                        for end in (".json", ".safetensors", ".model", ".txt")
+                    ],
+                )
+            except Exception as error:
+                download_error = error
+        folder = os.path.join(root, path) if root else None
+    if folder and not Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root)):
+        raise outside
+    if folder is None or not _local_snapshot_is_complete(folder):
+        if in_place:
+            return None
+        raise RuntimeError(
+            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but `{subfolder}` in {source} does not "
+            "have all its safetensors files, so the LoRA cannot be merged into it (.bin files are not read). "
+            "Nothing was written. Save the LoRA adapter with `model.save_pretrained(...)`."
+            + (f" The download failed: {download_error}" if download_error else "")
+        ) from download_error
+
+    def resolver(*args, **kwargs):
+        return folder
+
+    resolver.code_root = root if source == name else None
+    return resolver
+
+
+@contextmanager
+def _zoo_merges_a_subfolder(resolver):
+    if not hasattr(resolver, "code_root"):
+        yield
+        return
+    from unsloth_zoo import saving_utils
+
+    def copy_code(_, save_directory, token, model):
+        name, commit = model.config._name_or_path, saving_utils._trusted_code_commit(model)
+        copy = saving_utils._copy_remote_code_files
+        if commit and not os.path.isdir(name):
+            try:
+                return copy(name, save_directory, token = token, revision = commit)
+            except Exception:
+                pass
+        return copy(resolver.code_root, save_directory)
+
+    replaced = {"_resolve_fp8_16bit_sibling": lambda *args, **kwargs: None}
+    if resolver.code_root:
+        replaced["_copy_export_remote_code"] = copy_code
+    originals = {name: getattr(saving_utils, name, None) for name in replaced}
+    try:
+        for name, function in replaced.items():
+            setattr(saving_utils, name, function)
+        yield
+    finally:
+        for name, function in originals.items():
+            setattr(saving_utils, name, function)
+
+
 def _prewarm_base_model_hub_cache(
     model,
     save_method = "merged_16bit",
@@ -8670,7 +8882,8 @@ def _prewarm_base_model_hub_cache(
         # Mirrors the zoo's shard listing, so the cached set covers what the merge looks up.
         shard_names = []
         total_size_in_bytes = 0
-        for x in HfFileSystem(token = token).ls(model_name, detail = True):
+        commit = getattr(model.config, "_commit_hash", None) if model_name == name_or_path else None
+        for x in HfFileSystem(token = token).ls(model_name, detail = True, revision = commit):
             if x["name"].endswith(".safetensors"):
                 shard_names.append((os.path.split(x["name"])[-1], int(x.get("size") or 0)))
         if any(name != "consolidated.safetensors" for name, _ in shard_names):
@@ -8686,6 +8899,7 @@ def _prewarm_base_model_hub_cache(
                     cache_dir = hub_cache_dir,
                     local_files_only = True,
                     token = token,
+                    revision = commit,
                 )
             return
         except Exception:
@@ -8701,6 +8915,7 @@ def _prewarm_base_model_hub_cache(
                     filename = "model.safetensors.index.json",
                     cache_dir = hub_cache_dir,
                     token = token,
+                    revision = commit,
                 )
                 with open(_idx, encoding = "utf-8") as _f:
                     _indexed = {
@@ -8764,6 +8979,7 @@ def _prewarm_base_model_hub_cache(
             + ["model.safetensors.index.json", "tokenizer.model"],
             cache_dir = hub_cache_dir,
             token = token,
+            revision = commit,
         )
     except Exception as e:
         print(
@@ -9648,7 +9864,6 @@ def unsloth_generic_save(
             )
         from unsloth.models.gguf_packed import gguf_dense_base_for_merge
 
-        # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
         if not in_place:
             from unsloth._no_network import cache_with_the_base_of
@@ -9673,6 +9888,8 @@ def unsloth_generic_save(
                 )
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
+            if _gguf_resolver is None and _converted_base is None:
+                _converted_base = _subfolder_merge_base(model, token, in_place)
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
@@ -9703,7 +9920,11 @@ def unsloth_generic_save(
                 and os.environ.get("UNSLOTH_GGUF_REUSE_MERGE_BASE", "1") != "0"
             )
             merge_directory = _gguf_resolver() if reuse_gguf else save_directory
-            with relative, _unmerge_flags_on_error(streamed):
+            with (
+                relative,
+                _unmerge_flags_on_error(streamed),
+                _zoo_merges_a_subfolder(_converted_base),
+            ):
                 merge_and_overwrite_lora(
                     _gguf_resolver or _converted_base or _merge_base_resolver(in_place),
                     model = model,
@@ -9882,22 +10103,37 @@ def _refuse_offloaded_gguf_experts(model):
         )
 
 
+def say_lora_is_not_uploaded(save_directory):
+    print(
+        f"Unsloth: the LoRA is saved in {save_directory}, but NOT uploaded: PEFT ignores push_to_hub in "
+        f"save_pretrained. Upload the saved files with: hf upload YOUR_NAME/REPO_NAME {save_directory}"
+    )
+
+
 def _tp_collective_save(method):
     """Tensor parallel: all ranks must call save (rank 0 writes, others wait); own `state_dict` passes through."""
 
     def decorate(fn):
-        @functools.wraps(fn)
-        def wrapper(self, *args, **kwargs):
+        def save(self, *args, **kwargs):
             if not isinstance(self, PeftModel):
                 whole_layers_for_export(self)  # on every rank, before the shards are gathered
             if isinstance(self, torch.nn.Module) and _is_unsloth_pipeline_parallel(self):
                 from .models import tp_replica
+
                 arguments = _fsdp2_save_arguments(fn, self, args, kwargs)
+                if method == "save_pretrained" and isinstance(self, PeftModel):
+                    from .models.pp_env import pp_copy_saved_adapter
+                    if pp_copy_saved_adapter(self, arguments.get("save_directory")):
+                        return None
                 if not tp_replica._ACTIVE and arguments.get("state_dict") is None:
-                    from .models.pp_env import pp_collective, pp_save_adapter
+                    from .models.pp_env import pp_collective, pp_push_adapter, pp_save_adapter
 
                     if method == "save_pretrained" and isinstance(self, PeftModel):
                         return pp_save_adapter(self, args, kwargs)
+                    if method == "push_to_hub" and isinstance(self, PeftModel):
+                        safe = arguments.get("safe_serialization")
+                        options = {} if safe is None else {"safe_serialization": safe}
+                        return pp_push_adapter(self, lambda: fn(self, *args, **kwargs), options)
                     if method == "save_pretrained" and not isinstance(self, PeftModel):
                         from .models.pp_env import pp_saves_whole
                         if pp_saves_whole(self):
@@ -9920,6 +10156,20 @@ def _tp_collective_save(method):
                 from .models.tp_replica import tp_world_push
                 return tp_world_push(method, lambda: fn(self, *args, **kwargs))
             return fn(self, *args, **kwargs)
+
+        @functools.wraps(fn)
+        def wrapper(self, *args, **kwargs):
+            result = save(self, *args, **kwargs)
+            if (
+                method == "save_pretrained"
+                and kwargs.get("push_to_hub")
+                and isinstance(self, PeftModel)
+            ):
+                if _fsdp2_rank() == 0:
+                    say_lora_is_not_uploaded(
+                        kwargs.get("save_directory", args[0] if args else None)
+                    )
+            return result
 
         return wrapper
 

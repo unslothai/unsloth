@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { folderFilePath } from "@/lib/dropped-folders";
 import { authFetch } from "@/features/auth";
 import { apiUrl } from "@/lib/api-base";
 import { formatApiErrorBody } from "@/lib/format-fastapi-error";
@@ -69,8 +70,11 @@ async function ragUpload(
   caption?: boolean,
 ): Promise<DocumentUploadResult> {
   const form = new FormData();
-  if (source instanceof File) form.append("file", source);
-  else form.append("nativePathLease", source.nativePathLease);
+  if (source instanceof File) {
+    form.append("file", source);
+    const path = folderFilePath(source);
+    if (path) form.append("relativePath", path);
+  } else form.append("nativePathLease", source.nativePathLease);
   if (ocr !== undefined) form.append("ocr", String(ocr));
   if (caption !== undefined) form.append("caption", String(caption));
   // No Content-Type: the browser sets the multipart boundary.

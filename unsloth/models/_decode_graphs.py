@@ -1253,6 +1253,7 @@ class _ModelGraphs:
         self.host_embedding = None
         # Padded batches: why their graph is off, and (generate() call, buffer, length) of the GPU padding.
         self.padded_off = None
+        self.no_memory = {}
         self.padding = None
         self.answer = None
         self.waited = {}
@@ -1262,6 +1263,22 @@ class _ModelGraphs:
         self.fingerprint = None
         # A pool whose graphs are all freed is released by the allocator: never reuse its handle.
         self.pool = None
+
+
+def _wait_for_memory(state, padded):
+    calls = min(2 * state.no_memory.get(padded, (0, 0, 0))[2], 64) or 1
+    state.no_memory[padded] = [GENERATION_EPOCH, calls, calls]
+
+
+def _waits_for_memory(state, padded):
+    wait = state.no_memory.get(padded)
+    if wait is None:
+        return False
+    if wait[0] != GENERATION_EPOCH:
+        # The epoch counts layers too: only its change between two decodes means another call.
+        wait[0] = GENERATION_EPOCH
+        wait[1] -= 1
+    return wait[1] > 0
 
 
 def _state(model):
@@ -1296,6 +1313,7 @@ def invalidate(model):
     for state in _states(model):
         state.clear()
         state.disabled = None
+        state.no_memory.clear()
     for module in model.modules():
         generic = module.__dict__.get("_unsloth_generic_decode_graphs")
         if generic is not None:
@@ -1317,6 +1335,7 @@ def release(model, modules = None):
             state.statics.clear()
             # Decided against the buffers / pool just dropped: the next decode re-checks.
             state.disabled = None
+            state.no_memory.clear()
         generic = d.get("_unsloth_generic_decode_graphs")
         if generic is not None:
             generic.invalidate()
@@ -1683,7 +1702,7 @@ def _fill_keep(state, s, mask, bsz, kv_len, cap, device):
 
 def _padded_step(state, model, paged, attention_mask, kv_len):
     rows, _, bsz, n_kv_heads, head_dim = paged.shape
-    if not PADDED_GRAPH or state.padded_off is not None:
+    if not PADDED_GRAPH or state.padded_off is not None or _waits_for_memory(state, True):
         return False
     # full_mask() has looked at this call's mask: new tokens only add ones. transformers passes none without padding.
     full = attention_mask is None or getattr(attention_mask, "_unsloth_full", None)
@@ -1864,7 +1883,7 @@ def decode_step(
         state.eager_steps += 1
         state.generation_epoch = -1
         return None
-    if state.ineligible_epoch == GENERATION_EPOCH:
+    if state.ineligible_epoch == GENERATION_EPOCH or _waits_for_memory(state, False):
         state.eager_steps += 1
         return None
     if (
@@ -1961,20 +1980,30 @@ def decode_step(
             # The warmup may have built LoRA casts or RoPE rows the graph reads.
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
+            from ..utils.attention_dispatch import _is_out_of_memory
+
             reason = f"capture failed: {type(error).__name__}: {error}"
-            if padded:
+            if _is_out_of_memory(error):
+                _wait_for_memory(state, bool(padded))
+                state.eager_steps += 1
+            elif padded:
                 # The next step captures the graph that masks from Python.
                 state.padded_off = reason
                 state.eager_steps += 1
             else:
                 state.disabled = reason
             state.clear()
-            _reset_rng_capture_flag(device)
             if os.environ.get("UNSLOTH_DECODE_CUDA_GRAPHS_STRICT", "0") == "1":
+                _reset_rng_capture_flag(device)
                 raise
+            step = None
+        if step is None:
+            # It allocates: the error's traceback, gone only now, held the failed graph's memory.
+            _reset_rng_capture_flag(device)
             return None
         state.graphs[key] = step
         state.captures += 1
+        state.no_memory.pop(bool(padded), None)
     st = step.statics
     st.kv_len = kv_len
     st.mask = (

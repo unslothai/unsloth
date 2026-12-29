@@ -250,6 +250,7 @@ async def video_download_plan(
             text_encoder_quant = request.text_encoder_quant,
             # Some quant refusals are task-keyed: hosted H3 pre-quants are fl2va, so quantized ref2va is rejected.
             h3_task = request.h3_task,
+            planning = True,
         )
         # Precision preflight before staging; skipped while training holds the GPU, as the probe initialises CUDA.
         gpu_ordinal = None
@@ -582,6 +583,11 @@ async def load_video_model_gated(
                 resolve_diffusion_device_target()
             ).device
         )
+
+        if device == "cpu" and video_sd_cpp.runs_natively(fam, kind):
+            from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+            if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
+                device = "gpu"
 
         from core.inference.same_media_load import load_key, same_load
 
@@ -3526,6 +3532,33 @@ def _own_queued_videos() -> list[VideoJob]:
     ]
 
 
+def _queued_h3_prompts() -> list[str]:
+    """Prompts of the waiting text-only clips for the loaded MiniMax-H3, next first; called on the render's thread."""
+    from core.inference.video import get_video_backend
+
+    status, state = get_video_backend().generation_snapshot()
+    if getattr(getattr(state, "family", None), "name", None) != "minimax-h3":
+        return []
+    resident = _resident_identity(status, state)
+    prompts = []
+    for entry in _ordered_queue():
+        request = entry.page or entry.body
+        pictures = entry.reference or any(
+            getattr(request, name, None)
+            for name in (
+                "first_frame",
+                "last_frame",
+                "reference_images",
+                "reference_videos",
+                "reference_audios",
+                "continuation_video",
+            )
+        )
+        if not pictures and resident in (entry.pinned_model, entry.batch_target):
+            prompts.append(entry.shown_prompt)
+    return prompts
+
+
 def queued_video_count() -> int:
     return len(_VIDEO_QUEUE)
 
@@ -3542,7 +3575,7 @@ def _payload_bytes(value) -> int:
 
 def _enqueue_video(entry: _QueuedVideo) -> None:
     """No await inside, so two requests on the loop cannot pass a cap together."""
-    from core.inference import video_queue
+    from core.inference import video_minimax_h3_shared_encode, video_queue
 
     account_id = entry.account.account_id
     mine = [queued for queued in _VIDEO_QUEUE if queued.account.account_id == account_id]
@@ -3575,6 +3608,7 @@ def _enqueue_video(entry: _QueuedVideo) -> None:
         _VIDEO_QUEUE.append(entry)
     else:
         _VIDEO_QUEUE.insert(later, entry)
+    video_minimax_h3_shared_encode.read_queue(_queued_h3_prompts)
     video_queue.wake_event().set()
     _ensure_video_drainer()
 

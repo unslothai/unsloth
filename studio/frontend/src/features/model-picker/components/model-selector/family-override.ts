@@ -3,6 +3,8 @@
 
 import { useState } from "react";
 
+import { type LoadedMedia, loadedMediaId } from "../../../../lib/loaded-media-name.ts";
+
 export type FamilyOverrideArtifactKind = "diffusers_pipeline" | "diffusers_modular_pipeline";
 
 const LABELS: Readonly<Record<string, string>> = {
@@ -90,7 +92,7 @@ export function familyOverrideArtifactKind(
 }
 
 export function useFamilyOverride(
-  status: { loaded: boolean; repo_id: string | null; display_repo_id?: string | null; modular_families?: string[] } | null,
+  status: (LoadedMedia & { modular_families?: string[] }) | null,
   supportedFamilies?: readonly string[],
 ) {
   const [familyOverride, setFamilyOverride] = useState("auto");
@@ -105,6 +107,6 @@ export function useFamilyOverride(
       options: familyOverrideOptions(supportedFamilies),
     },
     opaqueKind: familyOverrideArtifactKind(familyOverride, status?.modular_families),
-    selectorModelId: status?.loaded && status.repo_id ? (status.display_repo_id ?? status.repo_id) : undefined,
+    selectorModelId: loadedMediaId(status),
   };
 }

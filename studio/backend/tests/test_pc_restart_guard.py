@@ -446,3 +446,46 @@ def test_the_server_turns_the_guard_on_before_anything_loads_by_itself():
 
     startup = inspect.getsource(main.lifespan)
     assert startup.index("pc_restart_guard.start()") < startup.index("ScheduledTaskScheduler(app)")
+
+
+@pytest.mark.parametrize("online", [True, False])
+def test_an_audio_file_named_by_path_is_still_held_back(pc, monkeypatch, tmp_path, online):
+    from core.inference import audio_cpp_models as acm
+
+    folder = "MossFormer2-GGUF"
+    model = f"{acm.AUDIO_CPP_REPO}/{folder}"
+    split, enhance = (f"{folder}/mossformer2-{n}.gguf" for n in ("ss-16k-f16", "sr-48k-f16"))
+    snapshot = (
+        tmp_path / f"models--{acm.AUDIO_CPP_REPO.replace('/', '--')}" / "snapshots" / ("a" * 40)
+    )
+    (snapshot / folder).mkdir(parents = True)
+    (snapshot / split).write_bytes(b"")
+    monkeypatch.setattr(acm, "_hub_cache", lambda: tmp_path)
+    monkeypatch.setattr(acm, "runtime_spec", lambda _family: None)
+    monkeypatch.setattr(acm, "_probe_header", lambda *_a: None)
+    monkeypatch.setattr(acm, "_listing_cache", {})
+
+    def listing(*_a):
+        if not online:
+            raise OSError("offline")
+        return [acm.RepoFile(split), acm.RepoFile(enhance)]
+
+    monkeypatch.setattr(acm, "_hub_listing", listing)
+    monkeypatch.delenv("HF_HUB_OFFLINE", raising = False)
+    acm.forget()
+    run(object(), context = 0, model = model, variant = "ss-16k/F16")
+    pc.restart()
+    with pytest.raises(HTTPException) as refused:
+        load(0, by_user = False, model = model, variant = split, path = "/v1/audio/run")
+    assert refused.value.status_code == 409
+    if online:
+        load(0, by_user = False, model = model, variant = enhance, path = "/v1/audio/run")
+    load(0, model = model, variant = split)
+    owner = object()
+    run(owner, context = 0, model = model, variant = split)
+    guard.note_unload(owner)
+    load(0, by_user = False, model = model, variant = split, path = "/v1/audio/run")
+    run(owner, context = 0, model = model, variant = enhance)
+    pc.restart()
+    load(0, by_user = False, model = model, variant = split, path = "/v1/audio/run")
+    acm.forget()

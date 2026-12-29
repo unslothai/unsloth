@@ -34,6 +34,20 @@ const load = (path: string, stubs: Record<string, unknown> = {}) =>
     ),
   );
 
+test("voice avatars keep the first complete character in both art styles", async () => {
+  for (const plain of [true, false]) {
+    const { Voice } = load("simple/look.tsx", {
+      "@/features/library/settings-store": { useLibrarySettingsStore: () => plain },
+      "../records/colours": await import("../src/features/audio/records/colours.ts"),
+    });
+    for (const initial of ["👩‍🚀", "👋🏽", "🇳🇿", "e\u0301", "a"]) {
+      const avatar = open(Voice, () => ({ name: `  ${initial} Voice`, size: 44 }));
+      await avatar.settle();
+      assert.equal(avatar.find("span")[0].props.children, initial.toUpperCase());
+    }
+  }
+});
+
 async function dialog(part: (props: Props) => unknown, props: Props) {
   let closed = 0;
   const close = () => {

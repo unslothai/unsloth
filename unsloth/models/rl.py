@@ -3460,6 +3460,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    args.bf16 = True\n"
             "if not force_float32 and (float16 and use_bf16): raise TypeError('Unsloth: Model is in float16 precision but you want to use bfloat16 precision. Set fp16 to `True` and bf16 to `False`')\n"
             "if not force_float32 and (bfloat16 and use_fp16): raise TypeError('Unsloth: Model is in bfloat16 precision but you want to use float16 precision. Set fp16 to `False` and bf16 to `True`')\n"
+            "keep_float32 = os.environ.get('UNSLOTH_FLOAT32_TRAINING', '0') == '1' and float32 and user_float32 and mixed_precision_dtype == 'float32' and not force_float32\n"
+            "if keep_float32 and (use_bf16 or use_fp16):\n"
+            # A config used by an earlier trainer holds what that trainer picked, not what the user set.
+            "    _unsloth_picked = getattr(args, '_unsloth_picked_precision', None)\n"
+            "    if _unsloth_picked is not None and _unsloth_picked[0] == (args.fp16, args.bf16):\n"
+            "        args.fp16, args.bf16, args.fp16_full_eval, args.bf16_full_eval = _unsloth_picked[1]\n"
+            "        use_bf16 = use_fp16 = False\n"
+            "    else:\n"
+            "        print('Unsloth: UNSLOTH_FLOAT32_TRAINING has no effect, because the config has ' + ('bf16' if use_bf16 else 'fp16') + ' = True (TRL sets bf16 = True itself when its config is imported before Unsloth). To train in float32, set bf16 = False and fp16 = False.')\n"
             "if force_float32:\n"
             "    # Forced float32 training\n"
             "    args.fp16 = False\n"
@@ -3467,9 +3476,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'no'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'no'\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
-            "elif (not use_bf16 and not use_fp16) and mixed_precision_dtype == 'float32' and float32 and user_float32 and not _bf16_supported():\n"
+            "elif (not use_bf16 and not use_fp16) and mixed_precision_dtype == 'float32' and float32 and user_float32 and (keep_float32 or not _bf16_supported()):\n"
             # float16 autocast can overflow to inf then NaN; without user_float32, fp16 over fp32 weights is normal (#4082).
-            "    print('Unsloth: Model is in float32 and this device has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
+            "    if keep_float32: print('Unsloth: UNSLOTH_FLOAT32_TRAINING is 1, so training stays in float32.')\n"
+            "    else: print('Unsloth: Model is in float32 and this device has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
             "    args.fp16 = False\n"
             "    args.bf16 = False\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'no'\n"
@@ -3487,10 +3497,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
             "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
+            "    args._unsloth_picked_precision = ((use_fp16_amp, use_bf16_amp), _unsloth_precision_requested)\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
             "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
+            "    if use_bf16_amp and float32 and user_float32:\n"
+            "        print('Unsloth: You loaded the model in float32: its weights stay in float32, but most of the math runs in bf16. To train fully in float32 (slower, more memory), set os.environ[\\'UNSLOTH_FLOAT32_TRAINING\\'] = \\'1\\' before you create the trainer.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"
@@ -3504,6 +3517,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # bfloat16 model in a float16 autocast. See unslothai/unsloth#4891.\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16 else 'fp16'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16 else 'fp16'\n"
+            "if float32 and user_float32:\n"
+            # Accelerate keeps the last trainer's precision; only creating a config clears it.
+            "    from accelerate.state import AcceleratorState as _unsloth_state\n"
+            "    amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
+            "    _unsloth_shared = _unsloth_state._shared_state\n"
+            "    if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
+            "        _unsloth_state._reset_state()\n"
             "\n"
         )
         extra_args += mixed_precision
@@ -4055,7 +4075,8 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             # Vision rows skip TRL's preparation (it cuts text rows), so the collator cuts them.
             data_collator_check += (
                 "    from unsloth.trainer import _collator_within\n"
-                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length)\n"
+                "    data_collator = _collator_within(data_collator, _unsloth_vision_max_length, "
+                "getattr(args, 'completion_only_loss', None))\n"
             )
         extra_args += data_collator_check
 
@@ -4271,7 +4292,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         "max_seq_length": None,
         "num_generations": 8,
         "vllm_mode": "colocate",
-        "generation_kwargs": {},
+        "generation_kwargs": None,
         "bf16": False,
         "fp16": False,
         "report_to": "none",
@@ -4332,6 +4353,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     arguments, route_checkpointing = _route_default_gradient_checkpointing(arguments, call_args)
     extra_args += route_checkpointing
+
+    # A {} default in the signature would be one dict for every config.
+    if "generation_kwargs = generation_kwargs" in call_args:
+        extra_args += "if generation_kwargs is None: generation_kwargs = {}\n"
 
     if "learning_rate" in call_args:
         learning_rate_check = (
@@ -5146,6 +5171,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    if trainer_file == "grpo_trainer":
+        # Before context parallelism, which wraps the scoring methods it finds on the class.
+        wrap_rl_scoring_overlength(
+            getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
+        )
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
@@ -5261,6 +5293,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file)
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES, so these trainers need the fallback.
@@ -5301,10 +5334,15 @@ def _allow_list_train_dataset(function, source, trainer_file):
 
 # TRL >= 1.0 DPOTrainer / >= 1.10 KTOTrainer copy the default adapter into a "ref" adapter.
 _DPO_REF_ADAPTER_BLOCK = re.compile(
-    r"^(?P<indent>[ \t]*)model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
-    r"(?:default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
-    r"(?P<body>.*?ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
-    flags = re.DOTALL | re.MULTILINE,
+    r"^(?P<indent>[ \t]*)"
+    r"(?:ref_config[ \t]*=[ \t]*default_config[ \t]*\n"
+    r"(?:(?P=indent)(?!model\.add_adapter\b)[^\n]*\n)*"
+    r"(?P=indent))?"
+    r"model\.add_adapter\(\s*[\"']ref[\"']\s*,\s*"
+    r"(?:ref_config|default_config|model\.peft_config\[\s*[\"']default[\"']\s*\])\s*\)[ \t]*\n"
+    r"(?P<body>(?:(?:(?P=indent)[^\n]*|[ \t]*)\n)*?"
+    r"(?P=indent)[ \t]*ref_param\.data\.copy_\(param\.data\)[ \t]*)$",
+    flags = re.MULTILINE,
 )
 
 
@@ -5401,7 +5439,23 @@ def _guard_ref_adapter_for_tp(init, trainer = "DPOTrainer"):
             f"{indent}if not self._unsloth_base_reference:\n{body}"
         )
 
-    return _DPO_REF_ADAPTER_BLOCK.sub(_guard, init, count = 1)
+    # TRL 1.21 counts an unchanged modules_to_save as trained; Unsloth's check does not.
+    init = init.replace(
+        "not is_adapter_zero_initialized(model)",
+        'not self.__dict__.setdefault("_unsloth_base_reference", '
+        f"_unsloth_tp_skip_ref_adapter(model, {trainer!r}))",
+    )
+    guarded, found = _DPO_REF_ADAPTER_BLOCK.subn(_guard, init, count = 1)
+    if (
+        not found
+        and re.search(r"\.add_adapter\(\s*[\"']ref[\"']", init)
+        or "is_adapter_zero_initialized(" in guarded
+    ):
+        logger.warning(
+            f"Unsloth: this TRL version builds the reference of {trainer} in a new way. A run resumed from a "
+            "checkpoint may score against another reference model. Use the TRL version that Unsloth installs."
+        )
+    return guarded
 
 
 def _patch_base_reference_resume(cls):
@@ -7111,6 +7165,18 @@ def _tree_attention_eligible(model, device):
         return False
 
 
+def _async_grpo_tree_paths(tree):
+    """Whole-path boundaries in the row and in tree_kv_index: per segment, or per chain on TRL >= 1.21."""
+    if "tree_cu_chains_k" in tree:
+        return tree["tree_cu_chains_q"].long(), tree["tree_cu_chains_k"].long()
+    if "tree_cu_seqlens_k" in tree:
+        return tree["tree_cu_seqlens_q"].long(), tree["tree_cu_seqlens_k"].long()
+    raise RuntimeError(
+        "Unsloth: this TRL's AsyncGRPOTrainer packs prefix-trie rows in a layout Unsloth does not know "
+        f"({sorted(key for key in tree if key.startswith('tree_'))}). Install trl<=1.21.0."
+    )
+
+
 def _async_grpo_tree_segment_parents(tree):
     # TRL 1.16 sends no tree_segment_parents: the parent holds the path's last token before the segment's own.
     parents = tree.get("tree_segment_parents")
@@ -7164,8 +7230,12 @@ def _async_grpo_tree_seg_info(model, f_kwargs):
         path = []
         for length, parent in zip(lengths, parents.tolist()):
             path.append(length + (path[parent] if parent >= 0 else 0))
-        cu_k = f_kwargs["tree_cu_seqlens_k"].cpu().long()
-        if (cu_k[1:] - cu_k[:-1]).tolist() != path or seg.T != position_ids.shape[1]:
+        cu_q, cu_k = _async_grpo_tree_paths(f_kwargs)
+        # A chain's path is that of its last segment.
+        ends = (torch.searchsorted(offsets, cu_q[1:].cpu()) - 1).tolist()
+        if (cu_k[1:] - cu_k[:-1]).tolist() != [
+            path[end] for end in ends
+        ] or seg.T != position_ids.shape[1]:
             return None
     except Exception:
         return None
@@ -7191,9 +7261,9 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
     # Unroll each root-to-leaf path into its own packed sequence; read each trie position back from one copy.
     tree = {key: f_kwargs.pop(key) for key in list(f_kwargs) if key.startswith("tree_")}
     position_ids = f_kwargs.get("position_ids")
+    cu_q, cu_k = _async_grpo_tree_paths(tree)
     parents = _async_grpo_tree_segment_parents(tree)
-    cu_seqlens_k = tree["tree_cu_seqlens_k"].long()
-    path_lengths = cu_seqlens_k[1:] - cu_seqlens_k[:-1]
+    path_lengths = cu_k[1:] - cu_k[:-1]
     if bool((parents < 0).all()):
         f_kwargs["packed_seq_lengths"] = path_lengths.to(torch.int32)
         return head_forward(*f_args, **f_kwargs)
@@ -7201,11 +7271,14 @@ def _forward_tree_unrolled(head_forward, f_args, f_kwargs):
     device = position_ids.device
     leaf = torch.ones(parents.numel(), dtype = torch.bool, device = parents.device)
     leaf[parents[parents >= 0].long()] = False
+    # The segment each path ends in: its own, or a chain's last one.
+    ends = torch.searchsorted(tree["tree_cu_seqlens_q"].long(), cu_q[1:]) - 1
+    leaf = leaf[ends.to(leaf.device)]
     kv_index = tree["tree_kv_index"].to(device)
-    segment_of = torch.repeat_interleave(
-        torch.arange(parents.numel(), device = device), path_lengths.to(device)
+    path_of = torch.repeat_interleave(
+        torch.arange(path_lengths.numel(), device = device), path_lengths.to(device)
     )
-    index = kv_index[leaf.to(device)[segment_of]]
+    index = kv_index[leaf.to(device)[path_of]]
     _ASYNC_GRPO_TREE_COUNTS["unrolled"] += 1
     _ASYNC_GRPO_TREE_COUNTS["unrolled_tokens"] += index.numel()
     _ASYNC_GRPO_TREE_COUNTS["unique_tokens"] += length
@@ -8420,8 +8493,8 @@ def _patch_async_distill_head_matmul(module):
 
 
 # TRL >= 1.19 multi-teacher: a rank with no teacher-scored token has bf16 stats, so all_reduce mixes dtypes.
-_ASYNC_DISTILL_EMPTY_TEACHER_STATS = (
-    "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers)"
+_ASYNC_DISTILL_EMPTY_TEACHER_STATS = re.compile(
+    r"local_per_teacher_stats = (hidden_valid|hidden_states)\.new_zeros\(3 \* num_teachers\)"
 )
 # `(sum) * 0.0` is NaN once an fp16 sum overflows; an empty slice's sum is 0 and stays connected.
 _ASYNC_DISTILL_EMPTY_TEACHER_LOSS = (
@@ -8438,14 +8511,13 @@ def _patch_async_distill_teacher_stats(trainer_class):
     if not callable(compute_loss) or getattr(compute_loss, "_unsloth_teacher_stats_fp32", False):
         return
     source = textwrap.dedent(inspect.getsource(compute_loss))
-    if source.count(_ASYNC_DISTILL_EMPTY_TEACHER_STATS) != 1 or "super()" in source:
+    if len(_ASYNC_DISTILL_EMPTY_TEACHER_STATS.findall(source)) != 1 or "super()" in source:
         logger.info(
             "Unsloth: TRL's AsyncDistillation _compute_loss changed; kept its per-teacher stats."
         )
         return
-    source = source.replace(
-        _ASYNC_DISTILL_EMPTY_TEACHER_STATS,
-        "local_per_teacher_stats = hidden_valid.new_zeros(3 * num_teachers, dtype = torch.float32)",
+    source = _ASYNC_DISTILL_EMPTY_TEACHER_STATS.sub(
+        r"local_per_teacher_stats = \1.new_zeros(3 * num_teachers, dtype = torch.float32)", source
     )
     for old, new in _ASYNC_DISTILL_EMPTY_TEACHER_LOSS:
         if source.count(old) == 1:
@@ -8555,6 +8627,9 @@ def patch_trl_async_grpo():
         async_module.save_lora_adapter = _async_grpo_tensor_save(save_lora_adapter)
 
     trainer_class = async_module.AsyncGRPOTrainer
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_grpo_trainer")
     original_sync = getattr(trainer_class, "_sync_weight_lora", None)
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
@@ -8890,6 +8965,9 @@ def patch_trl_async_distillation():
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_distillation_trainer")
     try:
         _patch_async_distill_teacher_stats(trainer_class)
     except Exception as e:

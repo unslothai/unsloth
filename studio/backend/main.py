@@ -1120,6 +1120,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("reconcile_orphaned_ingestion_jobs failed at startup: %s", exc)
 
+    def _free_deleted_models() -> None:
+        from utils.deferred_delete import sweep_leftovers
+        for account in _reconcile_accounts:
+            try:
+                _run_as(account, sweep_leftovers)
+            except Exception as exc:
+                _lifespan_log.warning("could not free deleted models at startup: %s", exc)
+
+    threading.Thread(target = _free_deleted_models, name = "deleted-models", daemon = True).start()
+
     try:
         from hub.services.models.local_inventory import register_launch_scan_folders
         _run_as(_owner_account, register_launch_scan_folders)
@@ -2340,6 +2350,8 @@ app.add_middleware(
     expose_headers = [
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
+        "X-Unsloth-Chat-Source",
+        "X-Unsloth-Chat-After",
         "X-Unsloth-Refusal",
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
@@ -2487,6 +2499,11 @@ async def _await_hardware_detection(budget: float) -> bool:
             return False
         await asyncio.sleep(0.02)
     return True
+
+
+def _light_install() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent() and _hw_module._installed_without_torch()
 
 
 def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], bool]]:
@@ -2781,6 +2798,9 @@ async def health_check(request: Request, detect_hardware: bool = False):
             authed["device_type"] = device_type
             authed["apple_silicon"] = is_apple_silicon()
             authed["file_manager"] = file_manager_kind()
+            # Off a Mac this is all detection could say, so the first click on Train already gets the upgrade.
+            if sys.platform != "darwin" and _light_install():
+                authed["chat_only_reason"] = "no_torch"
     return authed
 
 

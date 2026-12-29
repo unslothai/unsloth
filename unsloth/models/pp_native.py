@@ -2795,6 +2795,30 @@ def _restore_grads(kept):
         p.grad = grad if p.grad is None else p.grad + grad
 
 
+_GATHER_BYTES = 32 * 2**20
+
+
+class _LoraNotSaved(RuntimeError):
+    """Raised by every stage of a pp group at once, with no collective left open."""
+
+
+def _gloo_opens():
+    """Voted on before new_group: one stage without gloo would leave the others waiting in it."""
+    import torch.distributed as dist
+
+    if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() == "0":
+        return False
+    try:
+        for name in os.environ.get("GLOO_SOCKET_IFNAME", "").split(","):
+            if name:
+                dist.ProcessGroupGloo.create_device(interface = name)
+            else:
+                dist.ProcessGroupGloo.create_default_device()
+        return True
+    except Exception:
+        return False
+
+
 class PipelineParallel:
     """This rank's pipeline stage of a model split by apply_pipeline_parallel."""
 
@@ -3729,12 +3753,101 @@ class PipelineParallel:
             raise ValueError("Unsloth: PipelineParallel.save_adapter needs a PEFT model.")
         return list(adapters)
 
+    def _ram_group(self):
+        import torch.distributed as dist
+
+        from ..nccl_env import GLOO_BESIDE_NCCL, gloo_group_timeout
+
+        if "gloo" in str(dist.get_backend(self.group)):
+            return self.group
+        if "_unsloth_ram_group" not in self.__dict__:
+            group = None
+            if self._every_stage(_gloo_opens()):
+                try:
+                    group = dist.new_group(
+                        list(self._global_ranks),
+                        backend = "gloo",
+                        timeout = gloo_group_timeout(self.group),
+                        use_local_synchronization = True,
+                        group_desc = GLOO_BESIDE_NCCL,
+                    )
+                except Exception:
+                    pass
+                if not self._every_stage(group is not None):
+                    group = None
+            self.__dict__["_unsloth_ram_group"] = group
+        return self.__dict__["_unsloth_ram_group"]
+
+    def _every_stage(self, ok):
+        import torch.distributed as dist
+
+        from .tp_native import _flag_device
+
+        flag = torch.tensor([int(ok)], dtype = torch.int32, device = _flag_device(self.group))
+        dist.all_reduce(flag, op = dist.ReduceOp.MIN, group = self.group)
+        return bool(flag.item())
+
+    def _gather_adapters(
+        self,
+        local,
+        first,
+        failed = None,
+    ):
+        import torch.distributed as dist
+
+        parts, size, most = [[]], 0, 0
+        for adapter, state in (local or {}).items():
+            for key, value in state.items():
+                n = value.numel() * value.element_size()
+                if parts[-1] and size + n > _GATHER_BYTES:
+                    parts.append([])
+                    size = 0
+                parts[-1].append((adapter, key, value))
+                size += n
+                most = max(most, size)
+        plans = [None] * self.num_stages
+        dist.all_gather_object(plans, (len(parts), most, failed), group = self.group)
+        failed = [f"stage {k}: {why}" for k, (_, _, why) in enumerate(plans) if why is not None]
+        if failed:
+            raise _LoraNotSaved(
+                f"Unsloth: the LoRA was not saved ({'; '.join(failed)}). The trained model is unchanged: "
+                "save it again once this is solved."
+            )
+        group = self._ram_group()
+        if group is None:
+            group, room = self.group, True
+            held = self.num_stages + 1 if first else 2
+            need = held * (max(most for _, most, _ in plans) + (1 << 20))
+            try:
+                torch.empty(need, dtype = torch.uint8, device = self.device)
+            except torch.OutOfMemoryError:
+                room = False
+            if not self._every_stage(room):
+                raise _LoraNotSaved(
+                    f"Unsloth: the LoRA was not saved: a card has less than {need / 2**20:.0f} MiB free to collect "
+                    "it. The trained model is unchanged: free some memory (del trainer; gc.collect(); "
+                    "torch.cuda.empty_cache()) and save it again."
+                )
+        gathered = [{adapter: {} for adapter in local} for _ in plans] if first else None
+        for turn in range(max(count for count, _, _ in plans)):
+            got = [None] * self.num_stages if first else None
+            dist.gather_object(
+                parts[turn] if turn < len(parts) else [],
+                got,
+                dst = self._global_ranks[0],
+                group = group,
+            )
+            for stage, part in enumerate(got or ()):
+                for adapter, key, value in part:
+                    gathered[stage].setdefault(adapter, {})[key] = value
+        return gathered
+
     def adapter_state_dict(self, **kwargs):
         """Every stage's PEFT adapter state, merged on pp rank 0 (collective); None on the other ranks."""
         import torch.distributed as dist
         from peft import get_peft_model_state_dict
 
-        local = {}
+        local, failed = {}, None
         raw = gather = None
         back = {}
         experts = contextlib.nullcontext()
@@ -3747,7 +3860,7 @@ class PipelineParallel:
                 from .ep_expert_lists import remote_experts_for_save
                 from .ep_native import ep_full_adapter_state_dict
 
-                full.update(ep_full_adapter_state_dict(self.model, adapter = True))
+                full.update(ep_full_adapter_state_dict(self.model, adapter = True, to_cpu = True))
                 # PEFT >= 0.22 selects by module: it would drop the experts of the other ranks.
                 experts = remote_experts_for_save(self.model)
             # PEFT >= 0.22 gathers DTensors and drops the tp layout; map each selection back.
@@ -3759,27 +3872,44 @@ class PipelineParallel:
                 v = back.get(id(v), v)
                 return _full(v, v, layouts.get(id(v)))
 
-        with torch.no_grad(), experts:
-            for adapter in self._adapters(kwargs):
-                selected = get_peft_model_state_dict(
-                    self.model,
-                    state_dict = raw,
-                    adapter_name = adapter,
-                    save_embedding_layers = kwargs.get("save_embedding_layers", "auto"),
-                )
-                local[adapter] = {
-                    k: (gather(v) if gather is not None else v).detach().to("cpu", copy = True)
-                    for k, v in selected.items()
-                    if not k.startswith(self._foreign_prefixes)
-                }
+        def select():
+            with torch.no_grad(), experts:
+                for adapter in self._adapters(kwargs):
+                    selected = get_peft_model_state_dict(
+                        self.model,
+                        state_dict = raw,
+                        adapter_name = adapter,
+                        save_embedding_layers = kwargs.get("save_embedding_layers", "auto"),
+                    )
+                    local[adapter] = {
+                        k: v if gather is not None else v.detach().to("cpu", copy = True)
+                        for k, v in selected.items()
+                        if not k.startswith(self._foreign_prefixes)
+                    }
+
+        if gather is not None:
+            from .tp_native import _agree_write
+
+            # The gathers below also run over tp / dp: a failing rank must stop those peers too.
+            _agree_write(select, None if self.composed else self.group)
+            with torch.no_grad():
+                for state in local.values():
+                    for k in state:
+                        state[k] = gather(state[k]).detach().to("cpu", copy = True)
+        else:
+            try:
+                select()
+            except Exception as error:
+                if self.num_stages == 1:
+                    raise
+                failed = f"{type(error).__name__}: {error}"
         if self.num_stages == 1:
             if self.composed and dist.get_rank() != 0:
                 return None
             self._merge_tower_adapter(local)
             return local
         first = self.stage_index == 0
-        gathered = [None] * self.num_stages if first else None
-        dist.gather_object(local, gathered, dst = self._global_ranks[0], group = self.group)
+        gathered = self._gather_adapters(local, first, failed)
         if not first or (self.composed and dist.get_rank() != 0):
             return None  # one pp group (the one holding global rank 0) writes
         merged = {adapter: {} for adapter in local}
@@ -3907,10 +4037,16 @@ class PipelineParallel:
             dist.all_gather_object(parts, (tables, fast), group = self.group)
             tables = provenance.merge_provenance([part[0] for part in parts])
             fast = set().union(*(part[1] for part in parts))
-        merged = self.adapter_state_dict(**kwargs)
+        merged = failed = None
+        try:
+            merged = self.adapter_state_dict(**kwargs)
+        except _LoraNotSaved as error:
+            failed = error
 
         def write():
             nonlocal merged
+            if failed is not None:
+                raise failed
             if merged is not None and cast_lora:
                 dtype = self.model.get_input_embeddings().weight.dtype
                 merged = {
@@ -4341,6 +4477,8 @@ def apply_pipeline_parallel(
         from .pp_env import offload_kept
         pp_stage._kept = kept
         offload_kept(pp_stage)
+    for level in _model_chain(model):
+        level.__dict__.pop("_unsloth_checkpointing_holders", None)
     import gc
 
     gc.collect()  # The dropped layers sit in reference cycles: free their weights now.

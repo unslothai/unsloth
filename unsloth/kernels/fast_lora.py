@@ -6,6 +6,7 @@ import os
 import sys
 import threading
 import torch
+from transformers.activations import ACT2FN
 from unsloth_zoo.utils import Version
 from .utils import (
     _LORA_DTENSOR,
@@ -105,6 +106,8 @@ def _active_lora_adapter(proj):
     if adapter is None:
         adapter = getattr(proj, "active_adapter", "default")
     if not isinstance(adapter, str):
+        if not adapter:  # PEFT can leave an empty list here after delete_adapter.
+            return None
         adapter = adapter[0]
     return adapter if adapter in proj.lora_A else None
 
@@ -136,14 +139,29 @@ def _lora_dropout_p(
     return p if p < 1 else None
 
 
+_silu = torch.nn.functional.silu
+_SILU_TYPES = frozenset((type(ACT2FN["silu"]), torch.nn.SiLU))
+# Gemma 1 configs name the exact GELU, but the model was trained with the tanh one that Unsloth computes.
+_GELU_TYPES = frozenset(
+    (
+        torch.nn.GELU,
+        *(type(ACT2FN[f"gelu{kind}"]) for kind in ("", "_new", "_fast", "_pytorch_tanh")),
+    )
+)
+
+
 def has_silu_activation(mlp):
     """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
-    from transformers.activations import ACT2FN
+    # Decode runs this per layer and token, where nn.Module.__getattr__ costs more than the rest of the check.
+    activation = mlp.__dict__.get("_modules", {}).get("act_fn")
+    if activation is None:
+        activation = getattr(mlp, "act_fn", None)
+    return type(activation) in _SILU_TYPES and activation.__dict__.get("act", _silu) is _silu
 
-    activation = getattr(mlp, "act_fn", None)
-    return type(activation) in (type(ACT2FN["silu"]), torch.nn.SiLU) and (
-        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
-    )
+
+def has_gelu_activation(mlp):
+    """The fused GEGLU kernel computes the tanh GELU directly instead of calling mlp.act_fn."""
+    return type(getattr(mlp, "act_fn", None)) in _GELU_TYPES
 
 
 def lora_bias_blocks_fused(proj):
@@ -758,7 +776,7 @@ def disarm_mlp_output_unread():
 
 # Traced blocks cannot read the thread-local token, so the replay passes _unsloth_skip_down as a constant.
 def block_skip_down_eligible(layer, layer_forward):
-    """LoRA dropout / bias always run the down projection; the caller must check the replay is of this layer."""
+    """Caller checks the replay root. Only SwiGLU can skip with fused adapter dropout."""
     if not (_SKIP_DOWN_ENABLED and TRACE_LORA_FUNCTIONS):
         return False
     if not getattr(layer_forward, "_unsloth_mlp_output_unread", False):
@@ -769,12 +787,12 @@ def block_skip_down_eligible(layer, layer_forward):
     if _has_active_dora_adapter(getattr(mlp, "down_proj", None)):
         return False
     return all(
-        _no_lora_dropout_or_bias(getattr(mlp, name, None))
+        _replay_projection_ok(getattr(mlp, name, None), mlp)
         for name in ("gate_proj", "up_proj", "down_proj")
     )
 
 
-def _no_lora_dropout_or_bias(proj):
+def _replay_projection_ok(proj, mlp):
     if proj is None:
         return False
     if _is_plain_lora(proj):
@@ -788,7 +806,14 @@ def _no_lora_dropout_or_bias(proj):
         and adapter in dropout
         and type(dropout[adapter]) is not torch.nn.Identity
     ):
-        return False
+        if not (
+            FUSED_LORA_DROPOUT
+            and mlp.forward.__func__ is apply_lora_mlp_swiglu
+            and type(dropout[adapter]) is torch.nn.Dropout
+            and not dropout[adapter].inplace
+            and 0 <= dropout[adapter].p < 1
+        ):
+            return False
     lora_B = getattr(proj, "lora_B", None)
     return not (lora_B is not None and adapter in lora_B and lora_B[adapter].bias is not None)
 
@@ -1090,6 +1115,13 @@ class LoRA_MLP(torch.autograd.Function):
         dtype = X.dtype
 
         plain = dropout_p is None and gateBias is None and upBias is None and downBias is None
+        if replay_skip_down or _is_compiling():
+            skip_down = replay_skip_down
+        else:
+            skip_down = getattr(_SKIP_DOWN_TLS, "active", False)
+            if skip_down:
+                _SKIP_DOWN_TLS.active = False
+                MLP_DOWN_SKIP_STATS["skipped"] += 1
         if plain:
             fused = _mlp_fused_ok(
                 gateW, gateW_quant, upW, upW_quant, downW, downW_quant, dtype, dora_fp16, fp8 = True
@@ -1131,13 +1163,6 @@ class LoRA_MLP(torch.autograd.Function):
                     e = _dora_scale(e, gateM, gateN)
                 if upM is not None:
                     g = _dora_scale(g, upM, upN)
-            if replay_skip_down or _is_compiling():
-                skip_down = replay_skip_down
-            else:
-                skip_down = getattr(_SKIP_DOWN_TLS, "active", False)
-                if skip_down:
-                    _SKIP_DOWN_TLS.active = False
-                    MLP_DOWN_SKIP_STATS["skipped"] += 1
             if skip_down:
                 # Backward needs X, e, g; out of place: fill_ miscompiles the grad (#14712).
                 i = (
@@ -1184,9 +1209,16 @@ class LoRA_MLP(torch.autograd.Function):
             del base_X, Xd
             h = _forward_function(e, g)
             hd, down_mask = _dropout_forward(h, down_p)
-            if rounding is not None:
-                h = apply_rounding(rounding[1], h)
-            i = _matmul_lora_ext(h, hd, downW, downW_quant, downA, downB, downS, downBias)
+            if skip_down:
+                # Keep all three draws on the replay forward: an empty output here would let AOT move
+                # them past the checkpoint's RNG restore. Only the residual add reads this view.
+                i = hd[..., :1].expand_as(X)
+                if _SKIPPED_FILL is not None:
+                    i = i + _SKIPPED_FILL
+            else:
+                if rounding is not None:
+                    h = apply_rounding(rounding[1], h)
+                i = _matmul_lora_ext(h, hd, downW, downW_quant, downA, downB, downS, downBias)
             del hd
             masks = (gate_mask, up_mask, down_mask)
 
@@ -1628,7 +1660,7 @@ def apply_lora_mlp_swiglu(
     if cast is not None:
         X = X_cast
         gateW, upW, downW = gateW.to(cast), upW.to(cast), downW.to(cast)
-    skip = _take_skip_down(self) and dropout_p is None and all(b is None for b in biases)
+    skip = _take_skip_down(self) and all(b is None for b in biases)
     if skip:
         _SKIP_DOWN_TLS.active = True
     try:

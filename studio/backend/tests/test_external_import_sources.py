@@ -774,7 +774,7 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
         _add_source_documents(
             other,
             [
-                ("lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
+                ("Home/lease.txt", "Notice is 75 days.", {"project_id": "p1"}),
                 ("cat.txt", "The cat is called Whisker.", {"thread_id": "t2"}),
             ],
         )
