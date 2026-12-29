@@ -84,10 +84,17 @@ def build(
     args,
     limit,
     dtype = torch.float32,
+    checkpointing = None,
+    attention = None,
     **kwargs,
 ):
+    base = model(limit, dtype)
+    if checkpointing is not None:
+        base._unsloth_gradient_checkpointing = checkpointing
+    if attention is not None:
+        base.config._attn_implementation = attention
     return classes(kind)[1](
-        model = model(limit, dtype),
+        model = base,
         args = args,
         processing_class = tokenizer(),
         train_dataset = Dataset.from_list(ROWS[kind]),
@@ -121,6 +128,30 @@ for kind in ("SFT", "DPO", "KTO"):
     args.max_length = 100
     edited = build(kind, args, 512).args
     out[kind]["edited"] = edited.max_length or edited.max_seq_length
+
+    def checkpointing(args, limit, mode):
+        return build(kind, args, limit, checkpointing = mode).args.gradient_checkpointing
+
+    out[kind]["checkpointing"] = []
+    # Transformers 5.23 renamed the setting and keeps the old name.
+    for name in ("gradient_checkpointing", "activation_checkpointing"):
+        args = config(kind)
+        if hasattr(args, name):
+            off = [checkpointing(args, limit, False) for limit in (64, 64, 512)]
+            setattr(args, name, True)
+            out[kind]["checkpointing"].append([*off, checkpointing(args, 1024, False)])
+
+    def rounding(args, limit, attention):
+        return build(kind, args, limit, attention = attention).data_collator.pad_to_multiple_of
+
+    # TRL 1.16 and newer leave "auto" for the trainer to decide on H100 / B200 cards.
+    field = classes(kind)[0].__dataclass_fields__.get("pad_to_multiple_of")
+    if field is not None and field.default == "auto":
+        args = config(kind)
+        args.pad_to_multiple_of = "auto"
+        out[kind]["rounding"] = [
+            rounding(args, 64, name) for name in ("sdpa", "sdpa", "eager", "sdpa")
+        ]
 
 args = config("DPO", bf16 = False, fp16 = False)
 first = build("DPO", args, 64, torch.bfloat16)

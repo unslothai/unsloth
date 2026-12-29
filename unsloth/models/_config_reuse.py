@@ -22,6 +22,8 @@ _FROM_MODEL = frozenset(
         "mixed_precision",
         "gradient_checkpointing",
         "activation_checkpointing",
+        "_unsloth_gradient_checkpointing_explicit",
+        "pad_to_multiple_of",
         "use_vllm",
         "vllm_mode",
         "vllm_enable_sleep_mode",
@@ -63,6 +65,7 @@ def _what_the_model_decides(model):
         model if isinstance(model, str) else None,
         str(dtype),
         getattr(model, "vllm_engine", None) is not None,
+        getattr(config, "_attn_implementation", None),
         *(getattr(model, name, None) for name in names),
     )
 
@@ -71,6 +74,8 @@ def set_by_caller(config, name, value):
     object.__setattr__(config, name, value)
     if id(config) in _FILLED:
         _FILLED[id(config)][1].pop(name, None)
+        if name in ("gradient_checkpointing", "activation_checkpointing"):
+            _FILLED[id(config)][1].pop("_unsloth_gradient_checkpointing_explicit", None)
 
 
 def _callers_values(args, record):
