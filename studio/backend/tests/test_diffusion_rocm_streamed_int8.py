@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Krea-2 on 12 and 16 GB RX 9000 cards: int8 streams from page-locked RAM where 16 bits cannot."""
+"""Krea-2 on 16 GB RX 9000 cards: int8 streams from page-locked RAM where 16 bits cannot."""
 
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ RX7800XT = ("gfx1101", 16_368)
 
 @pytest.mark.parametrize("loras", [None, LORA])
 @pytest.mark.parametrize("asked", [None, "int8"])
-@pytest.mark.parametrize("card", [RX9060XT, RX9070, RX9070GRE])
+@pytest.mark.parametrize("card", [RX9060XT, RX9070])
 def test_krea_streams_int8_with_int8_products(load, card, asked, loras):  # noqa: F811
     status, build, attached = load(KREA, card, loras, transformer_quant = asked)
     assert status["transformer_quant"] == "int8"
@@ -42,10 +42,30 @@ def test_krea_streams_int8_with_int8_products(load, card, asked, loras):  # noqa
     assert (status["resolved"]["transformer_quant"]["source"] == "auto") is (asked is None)
 
 
-@pytest.mark.parametrize("card", [RX9060XT_8GB, RX7800XT])
-def test_cards_without_a_measured_kernel_or_room_keep_16_bits(load, card):  # noqa: F811
+@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE, RX7800XT])
+def test_cards_of_8_and_12_gb_or_another_chip_keep_16_bits(load, card):  # noqa: F811
     status, build, _ = load(KREA, card)
     assert (status["transformer_quant"], build) == (None, [])
+
+
+@pytest.mark.parametrize("total_mib, streams", [(8_176, False), (12_272, False), (16_304, True)])
+def test_int8_streams_from_15_gib_of_card_memory(monkeypatch, total_mib, streams):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion_rocm_discrete as rd
+
+    monkeypatch.setattr(rd, "_card_discrete", lambda _target: True)
+    monkeypatch.setattr(rd, "rocm_discrete_int8_family", lambda *_a: True)
+    memory = dm.DeviceMemory("rocm", "cuda", "discrete_vram", total_mib - 70, total_mib)
+    target = SimpleNamespace(device = "cuda", backend = "rocm", vendor = "amd", ordinal = 0)
+    plan = SimpleNamespace(device_memory = memory, offload_policy = "group")
+    assert rd.rocm_discrete_streams_int8("krea-2", target, plan) is streams
+
+
+@pytest.mark.parametrize("card", [RX9060XT_8GB, RX9070GRE])
+def test_a_picked_int8_on_8_and_12_gb_is_built_as_before(load, card):  # noqa: F811
+    status, build, _ = load(KREA, card, transformer_quant = "int8")
+    assert (status["transformer_quant"], build, status["speed_mode"]) == ("int8", [False], "off")
 
 
 @pytest.mark.parametrize(

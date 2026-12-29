@@ -19,6 +19,8 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
 # Int8 also where its blocks stream too: 25 GB in 16 bits cannot be page-locked in a PC with 32 GB of RAM.
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
+# Measured on a 16 GB card; 8 and 12 GB cards keep 16 bits until they are measured.
+ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 15 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
 ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
 # qwen-image-2.1's 1024^2 peak fits the table's untiled-decode column.
@@ -58,6 +60,7 @@ def rocm_discrete_streams_int8(family: Any, target: Any, int8_plan: Any) -> bool
         _family_name(family) in ROCM_DISCRETE_STREAMED_INT8_FAMILIES
         and _rocm_target(target)
         and _plan_discrete(int8_plan)
+        and (int8_plan.device_memory.total_mib or 0) >= ROCM_DISCRETE_STREAMED_INT8_MIN_MIB
         and getattr(int8_plan, "offload_policy", None) in ("group", "streaming")
         and rocm_discrete_int8_family(family, target)
         and _card_discrete(target)
