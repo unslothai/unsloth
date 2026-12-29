@@ -296,7 +296,6 @@ _ONE_TOOL_CALLS = [
 
 @pytest.mark.parametrize("name", ["gemma4_template", "qwen25_template", "llama31_template"])
 def test_rows_of_a_single_tool_render_as_they_were_written(fixed, name):
-    # No other tool's names here: only the declared types say which nulls the dataset added.
     rows = [{"messages": _calling("search", call), "tools": _ONE_TOOL} for call in _ONE_TOOL_CALLS]
     render = functools.partial(_tokenizer(_template(name)).apply_chat_template, tokenize = False)
     for row, written in zip(pytest.importorskip("datasets").Dataset.from_list(rows), rows):
@@ -305,6 +304,17 @@ def test_rows_of_a_single_tool_render_as_they_were_written(fixed, name):
             written["messages"], tools = _ONE_TOOL
         )
         assert row == before
+
+
+def test_missing_limit_does_not_erase_explicit_nulls(fixed):
+    tools = [_tool("update", [], limit = {"type": "integer"}, note = _NULLABLE, place = _PLACE)]
+    written = {"note": None, "place": {"city": "Paris"}}
+    other = {"note": "ok", "limit": 3, "place": {"radius": 2.5}}
+    rows = [{"messages": _calling("update", args)} for args in (written, other)]
+    row = pytest.importorskip("datasets").Dataset.from_list(rows)[0]
+    render = _tokenizer(MISREADS["encodes twice"]).apply_chat_template
+    text = render(row["messages"], tools = tools, tokenize = False)
+    assert json.loads(text.removeprefix("<update ").removesuffix(">")) == written
 
 
 _ROWS = _tool("rows", ["table"], table = _TEXT, limit = _NULLABLE)
