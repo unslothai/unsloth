@@ -495,7 +495,8 @@ def _unsloth_install_pretrain_detector(model):
 
 def _unsloth_dataset_column_names(dataset):
     columns = getattr(dataset, "column_names", None)
-    if columns is not None:
+    # A transform can add or remove labels: collators see its rows, not the stored columns.
+    if columns is not None and getattr(dataset, "_format_type", None) != "custom":
         return columns
     try:
         row = dataset[0] if isinstance(dataset, (list, tuple)) else next(iter(dataset))
