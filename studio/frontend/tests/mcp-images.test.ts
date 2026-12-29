@@ -752,78 +752,68 @@ test("pictures over the size limit are dropped in steps, so most messages keep t
   assert.equal(Math.min(...sent.slice(40).map((ids) => ids.length)), 20);
 });
 
-test("a dropped picture never comes back, whatever the sizes", () => {
+/** One picture whose data starts with its name. */
+const sized = (name: string | number, size: number) => ({ data: `${name}|`.padEnd(size, "A"), mimeType: "image/png" });
+
+/** The names sent for turns of parallel calls. */
+const sentNames = (turns: ReturnType<typeof sized>[][][], uncapped: boolean) =>
+  planMcpImageBound(turns.flat().map((images) => [images]), { exchanges: turns, uncapped })
+    .flat(2)
+    .map((image) => image.data.split("|")[0]);
+
+test("the pictures for the model are an unbroken run up to the newest, and its start only moves forward", () => {
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const sizes = Array.from({ length: 80 }, () => 20_000 + Math.floor(random() * 1_500_000));
-  for (const uncapped of [true, false]) {
-    sentAsChatGrows(sizes, uncapped).reduce((before, ids, i) => {
-      assert.equal(ids.at(-1), i, "the newest picture is sent");
-      assert.ok(ids[0] >= before[0], `picture ${ids[0]} came back`);
-      assert.equal(ids.length, i - ids[0] + 1, "no gaps");
-      assert.ok(ids.reduce((n, id) => n + sizes[id], 0) <= MAX_TOTAL_MCP_IMAGE_CHARS);
-      return ids;
+  for (let chat = 0; chat < 20; chat++) {
+    // Up to 2 parallel calls with 1 to 9 pictures: the first 4 of a call are for the model, the others are spares.
+    const turns = Array.from({ length: 25 }, (_, t) =>
+      Array.from({ length: random() < 0.3 ? 2 : 1 }, (_, c) =>
+        Array.from({ length: 1 + Math.floor(random() * (random() < 0.3 ? 9 : 3)) }, (_, i) =>
+          sized(`${t}.${c}.${i}`, 20_000 + Math.floor(random() * 1_400_000)),
+        ),
+      ),
+    );
+    const uncapped = chat % 2 === 0;
+    let first = 0;
+    turns.forEach((_, t) => {
+      const soFar = turns.slice(0, t + 1);
+      const sent = new Set(sentNames(soFar, uncapped));
+      const live = soFar.flat().flatMap((images) => images.slice(0, 4));
+      const shown = live.map((image) => sent.has(image.data.split("|")[0]));
+      const start = shown.indexOf(true);
+      assert.ok(start >= first, `a dropped picture came back in turn ${t} of chat ${chat}`);
+      assert.ok(shown.slice(start).every(Boolean), `a gap in turn ${t} of chat ${chat}`);
+      if (!uncapped) assert.ok(live.length - start <= MAX_TOTAL_MCP_IMAGES);
+      const chars = soFar.flat(2).filter((image) => sent.has(image.data.split("|")[0])).reduce((n, i) => n + i.data.length, 0);
+      assert.ok(chars <= MAX_TOTAL_MCP_IMAGE_CHARS);
+      first = start;
     });
+    assert.ok(first > 0);
   }
-});
-
-test("a dropped picture never comes back from a result with spare pictures", () => {
-  let seed = 7;
-  const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
-  const chat = Array.from({ length: 60 }, (_, i) =>
-    Array.from({ length: i % 3 === 0 ? 5 + Math.floor(random() * 5) : 1 }, (_, k) => ({
-      data: `${i}.${k}|`.padEnd(50_000 + Math.floor(random() * 900_000), "A"),
-      mimeType: "image/png",
-    })),
-  );
-  for (const uncapped of [true, false]) {
-    const dropped = new Set<string>();
-    let before: string[] = [];
-    chat.forEach((_, i) => {
-      const plan = planMcpImageBound(chat.slice(0, i + 1).map((images) => [images]), { uncapped }).flat(2);
-      const ids = plan.map((image) => image.data.split("|")[0]);
-      assert.deepEqual(ids.filter((id) => dropped.has(id)), [], `after result ${i}`);
-      assert.ok(plan.reduce((n, image) => n + image.data.length, 0) <= MAX_TOTAL_MCP_IMAGE_CHARS);
-      for (const id of before) if (!ids.includes(id)) dropped.add(id);
-      before = ids;
-    });
-    assert.ok(dropped.size > 0);
-  }
-});
-
-test("parallel calls are cut to size once, not one call at a time", () => {
-  const picture = (tag: string, size: number) => ({ data: `${tag}|`.padEnd(size, "A"), mimeType: "image/png" });
-  const call = (tag: string, live: number, spare: number) =>
-    Array.from({ length: 8 }, (_, i) => picture(`${tag}${i}`, i < 4 ? live : spare));
-  const shown = (exchanges: ReturnType<typeof picture>[][][], uncapped = true) =>
-    planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges, uncapped }).map((batch) => batch[0].length);
-
-  // The second call's spares replace the first call's large ones, so everything else fits.
-  const older = Array.from({ length: 4 }, (_, i) => [[picture(`old${i}`, 500_000)]]);
-  assert.deepEqual(shown([...older, [call("a", 100_000, 2_500_000), call("b", 100_000, 100_000)]]), [1, 1, 1, 1, 4, 8]);
-
-  // Older spares go before older pictures.
-  assert.deepEqual(shown([...older, [call("a", 100_000, 2_200_000)], [[picture("new", 1_000_000)]]]), [1, 1, 1, 1, 4, 1]);
-
-  // Eight pictures fit, and a ninth that is only a spare must not push one out.
-  const three = ["a", "b", "c"].map((tag) => [0, 1, 2].map((i) => picture(`${tag}${i}`, 1_400_000)));
-  assert.deepEqual(shown([three]), [2, 3, 3]);
-  assert.deepEqual(shown([...older, three]), [0, 0, 0, 0, 2, 3, 3]);
-  assert.deepEqual(shown([three], false), [2, 3, 3]);
-  // The count limit keeps 7 of these 11, and the last call's spares.
-  assert.deepEqual(shown([...older.slice(1), [call("a", 100_000, 100_000)], [call("b", 100_000, 2_500_000)]], false), [0, 0, 0, 3, 8]);
 });
 
 test("a picture past the count limit takes no space from the ones that stay", () => {
-  const picture = (tag: number, size: number) => ({ data: `${tag}|`.padEnd(size, "A"), mimeType: "image/png" });
-  const older = [1, 2, 3].map((tag) => [[picture(tag, 1_000_000)]]);
+  const older = [1, 2, 3].map((name) => [[sized(name, 1_000_000)]]);
   const parallel = [
-    [picture(4, 9_500_000), picture(5, 1_200_000), picture(6, 1_200_000), picture(7, 1_200_000)],
-    [picture(8, 1_200_000), picture(9, 1_200_000)],
+    [sized(4, 9_500_000), ...[5, 6, 7].map((name) => sized(name, 1_200_000))],
+    [8, 9].map((name) => sized(name, 1_200_000)),
   ];
-  const exchanges = [...older, parallel];
-  const sent = planMcpImageBound(exchanges.flat().map((images) => [images]), { exchanges }).flat(2);
-  assert.deepEqual(sent.map((image) => Number(image.data.split("|")[0])), [5, 6, 7, 8, 9]);
+  assert.deepEqual(sentNames([...older, parallel], false), ["5", "6", "7", "8", "9"]);
+});
+
+test("a parallel turn over the size limit sends what fits, and the next turn trims it", () => {
+  const older = [[sized(1, 100_000), sized(2, 100_000)]];
+  const parallel = [
+    [...[3, 4, 5, 6].map((name) => sized(name, 1_400_000)), ...[7, 8, 9, 10].map((name) => sized(name, 100_000))],
+    [sized(11, 11_000_000)],
+  ];
+  const newest = [[12, 13, 14, 15].map((name) => sized(name, 100_000))];
+  assert.deepEqual(sentNames([older, parallel], false).slice(-5), ["7", "8", "9", "10", "11"]);
+  // Without spares, the space of the 4 large ones does not bring older pictures back.
+  assert.deepEqual(sentNames([older, [parallel[0].slice(0, 4), parallel[1]]], false), ["11"]);
+  for (const uncapped of [true, false]) {
+    assert.deepEqual(sentNames([older, parallel, newest], uncapped), ["12", "13", "14", "15"]);
+  }
 });
 
 test("large pictures keep at least the newest few that fit", () => {
