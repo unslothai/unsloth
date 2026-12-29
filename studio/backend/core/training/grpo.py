@@ -483,7 +483,6 @@ def _join_digit_groups(text: str) -> str:
         return text
     if "^" in text or "_" in text or r"\sqrt" in text or "frac" in text:
         text = _TEX_ARGUMENT_SPACE.sub(r"\1 ", text)
-    # Preserve existing mixed numbers; 2\,100/2\,000 groups both sides of the slash.
     mixed = set()
     if "/" in text:
         for fraction in _FRACTION.finditer(text):
