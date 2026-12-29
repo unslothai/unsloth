@@ -17,6 +17,7 @@ from typing import Any, Optional
 from .diffusion_te_embed_host import merge_tied_token_tables
 from .rocm_bf16 import is_rocm_torch
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 
 SMALL_HOST_ENV = "UNSLOTH_DIFFUSION_SMALL_HOST"
 HOST_RAM_CHECK_ENV = "UNSLOTH_DIFFUSION_HOST_RAM_CHECK"
@@ -1066,6 +1067,7 @@ def cast_resident_(
     keep = _keep_fp32_patterns(module)
     with torch.no_grad():
         for mname, sub in module.named_modules():
+            raise_if_load_stopped()
             want = torch.float32 if keep and any(k in mname for k in keep) else compute_dtype
             for pname, p in list(sub.named_parameters(recurse = False)):
                 dt = want if p.dtype in sources else p.dtype
