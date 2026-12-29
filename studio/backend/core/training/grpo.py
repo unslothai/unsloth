@@ -489,7 +489,7 @@ def _join_digit_groups(text: str) -> str:
         for fraction in _FRACTION.finditer(text):
             if not fraction["whole"] or not fraction[2]:
                 continue
-            if _SPACED_INTEGER.match(text, fraction.start(3)):
+            if fraction[3][0] in "+-" or _SPACED_INTEGER.match(text, fraction.start(3)):
                 continue
             try:
                 if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
