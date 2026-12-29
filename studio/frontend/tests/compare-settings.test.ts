@@ -1174,6 +1174,53 @@ test("once one side is set, the other keeps what it ran with when New chat's Thi
   }
 });
 
+test("the side left alone keeps the thinking its own model ran with, not that of the model loaded last", async () => {
+  const page = await start();
+  useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
+  const CLOUD = { model1: "external::cloud::high", model2: "external::cloud::low" } as const;
+  const EFFORT = { model1: "high", model2: "low" } as const;
+  const load = (side: "model1" | "model2") => {
+    const caps = {
+      supportsReasoning: true, reasoningAlwaysOn: false, reasoningStyle: "reasoning_effort",
+      supportsReasoningOff: true, reasoningEffortLevels: ["low", "medium", "high"],
+    } as const;
+    page.newChat().setCheckpoint(CLOUD[side], null, { pickedInChat: true });
+    page.chat.useChatRuntimeStore.setState({ ...caps, reasoningEnabled: side === "model1", reasoningEffort: EFFORT[side] });
+    useCompareReasoningStore.getState().setCaps(side, { ...caps, forId: CLOUD[side] });
+  };
+  const askBoth = (pairId: string) =>
+    (["model1", "model2"] as const).forEach((side) => {
+      load(side);
+      askSides(page, pairId, [side]);
+    });
+  const editRight = (pairId: string) =>
+    page.compare.setCompareThinking(pairId, "model2", { enabled: true, effort: "medium" });
+
+  for (const pairId of ["ran", "moved"]) openSides(page, pairId);
+  askBoth("ran");
+  editRight("ran");
+  await settle();
+  assert.deepEqual([savedThinking("ran"), savedThinking("ran", "reasoningEffort")], [[true, true], ["high", "medium"]]);
+
+  for (const side of SIDES) threadRows.rows.set(`unrun-${side}`, {});
+  page.compare.adoptCompareSettings("unrun", (["model1", "model2"] as const).map((pane) => (
+    { id: `unrun-${pane}`, modelId: CLOUD[pane], pane, settings: {} }
+  )));
+  editRight("unrun");
+  await settle();
+  assert.deepEqual(savedThinking("unrun", "reasoningEffort"), [undefined, "medium"], "not known until it runs");
+  askBoth("unrun");
+  await settle();
+  assert.deepEqual(savedThinking("unrun", "reasoningEffort"), ["high", "medium"]);
+
+  askBoth("moved");
+  page.newChat().setReasoningEnabled(true);
+  page.newChat().setReasoningEnabled(false);
+  editRight("moved");
+  await settle();
+  assert.deepEqual(savedThinking("moved"), [undefined, true], "New chat's Thinking was changed after it ran");
+});
+
 test("asking in a Compare nobody changed saves nothing, and an old one opens on New chat's Thinking", async () => {
   const page = withDefault(await start(), false);
   for (const side of SIDES) threadRows.rows.set(`old-${side}`, {});

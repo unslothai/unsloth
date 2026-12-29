@@ -32,6 +32,7 @@ import {
   chatOwnedSamplingKeys as heldSamplingKeys,
   inheritedSystemPrompt as newChatInheritedSystemPrompt,
   mergeThreadScopedSettingsIntoRow,
+  reasoningDefaultVersion,
   sendThreadScopedSettingsBeacon,
   settleThreadScopedSettingsForCopy as settleChatSettingsForCopy,
   threadScopedDefault,
@@ -254,6 +255,7 @@ export function withCompareSettings<T extends ChatRuntime>(
       model: run.params.checkpoint,
       recommended: pick(recommendation(run), RECOMMENDED_SAMPLING_KEYS),
       ranSinceSave: true,
+      thought: { ...pick(run, ["reasoningEnabled", "reasoningEffort"]), version: reasoningDefaultVersion() },
     });
   }
   if (own) noteRun(run, pairId, own);
@@ -301,6 +303,7 @@ interface Row {
   recommended?: Values;
   sent?: string;
   ranSinceSave?: boolean;
+  thought?: Pick<ChatRuntime, "reasoningEnabled" | "reasoningEffort"> & { version: string };
 }
 
 interface Outgoing {
@@ -524,11 +527,13 @@ export function setCompareThinking(pairId: string, pane: ComparePaneKey, choice:
   edits += 1;
   setChoice(pairId, pane, choice);
   keep(pairId, true);
-  for (const { pane: side, model } of rows.get(pairId)?.values() ?? []) {
+  const live = useChatRuntimeStore.getState();
+  for (const { pane: side, model, thought } of rows.get(pairId)?.values() ?? []) {
     const caps = side && capsByPane[side];
-    if (side && model && caps?.forId === model) {
-      keepThinking({ ...useChatRuntimeStore.getState(), ...caps }, pairId, side);
-    }
+    if (!side || !model || caps?.forId !== model) continue;
+    // The page holds the thinking of the model loaded last: any other side keeps its own run's, or waits for its next.
+    if (model === live.params.checkpoint) keepThinking({ ...live, ...caps }, pairId, side);
+    else if (thought?.version === reasoningDefaultVersion()) keepThinking({ ...live, ...caps, ...thought }, pairId, side);
   }
 }
 
