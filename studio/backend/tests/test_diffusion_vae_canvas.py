@@ -665,6 +665,26 @@ def test_park_drops_graphs_before_swapping_storage():
     assert "_unsloth_canvas_races" not in vae.__dict__
 
 
+def test_park_does_not_count_graph_memory_as_freed(monkeypatch):
+    from core.inference import diffusion_vae_park as park_mod
+
+    allocated = [10 << 20]
+
+    class _Graphs:
+        def drop(self):
+            allocated[0] -= 8 << 20
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    monkeypatch.setattr(torch.cuda, "memory_allocated", lambda _d = None: allocated[0])
+    vae = torch.nn.Linear(1024, 1024)
+    race = C._Race((1, 2))
+    race.graphs = _Graphs()
+    vae._unsloth_canvas_races = {"key": race}
+    park_mod._Park(vae, "cuda", None).park()
+    assert allocated == [2 << 20]
+    assert park_mod._state(vae)["freed"] == 0
+
+
 def test_parked_edits_do_not_record_tile_graphs_again(monkeypatch):
     """Recording costs more than one eager decode, so a VAE that parks for every edit goes eager after the first."""
     from core.inference.diffusion_vae_park import _Park
