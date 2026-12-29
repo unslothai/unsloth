@@ -162,7 +162,7 @@ test("a message sent while the pick is still being checked waits for its load", 
 });
 
 test("a load that works answers, also when the page has gone back to a connected model for another chat", async () => {
-  for (const goesTo of [null, null, CLOUD]) {
+  for (const goesTo of [null, CLOUD]) {
     store.getState().setCheckpoint(CLOUD);
     store.setState({ ...pick("loading"), activeThreadId: "chat-a", modelLoading: true });
     later(() => {
@@ -170,6 +170,7 @@ test("a load that works answers, also when the page has gone back to a connected
       store.setState({ ...pick("loaded"), modelLoading: false });
       if (!goesTo) return;
       store.setState({ activeThreadId: null });
+      store.getState().setCheckpoint(OLD);
       store.getState().setCheckpoint(goesTo);
     });
     assert.equal(await send(), NEW);
@@ -280,6 +281,7 @@ test("a connected model picked in an unsent New chat gets the side question besi
     const sent = send({ options: { side: {} }, resolvedThreadId: "side", chat: null });
     if (laterChat) await assert.rejects(sent, /Not sent/);
     else assert.equal(await sent, CLOUD);
+    assert.equal(checkpoint(), CLOUD, "a previous side run must not clear the new draft's picker");
   }
 });
 

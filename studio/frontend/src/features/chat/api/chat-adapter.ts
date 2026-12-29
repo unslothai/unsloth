@@ -3039,23 +3039,19 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
   });
 }
 
-let lastLocalRuntime: ChatRuntimeState | null = null;
-let watchesLocalRuntime = false;
-
-// The page can select another chat's model right after a load, before the waiting message goes on.
-function watchLocalRuntime(): void {
-  if (watchesLocalRuntime) return;
-  watchesLocalRuntime = true;
-  useChatRuntimeStore.subscribe((state) => {
-    const { checkpoint } = state.params;
-    if (checkpoint && !isExternalModelId(checkpoint)) lastLocalRuntime = state;
+function watchLocalRuntime() {
+  let loaded: ChatRuntimeState | null = null;
+  const unsubscribe = useChatRuntimeStore.subscribe((state) => {
+    const { localPick, params } = state;
+    if (localPick?.state === "loaded" && params.checkpoint === localPick.id) loaded = state;
   });
+  return { unsubscribe, forPick: (pick: LocalPick) => loaded?.localPick === pick ? loaded : null };
 }
 
 function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
-  const { activeThreadId, clearCheckpoint, params } = useChatRuntimeStore.getState();
+  const { activeThreadId, activeThreadEpoch, clearCheckpoint, params } = useChatRuntimeStore.getState();
   // Otherwise Retry would send it to the connected model.
-  if (isExternalModelId(params.checkpoint) && chatIds.includes(activeThreadId)) {
+  if (isExternalModelId(params.checkpoint) && chatIds.includes(activeThreadId ?? unsentChatId(activeThreadEpoch))) {
     clearCheckpoint({ persist: false, preserveChatRuns: true });
   }
   const reason = pick?.state === "failed" ? `${modelDisplayName(pick.id)} did not load` : "no local model is loaded";
@@ -5644,7 +5640,6 @@ export function createOpenAIStreamAdapter(
           store.clearPendingImageEditReference();
         }
       };
-      watchLocalRuntime();
       const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
       const sharesPicker = Boolean(options.side) || (startsChat && shownThreadId === null);
       const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId, unsentChatId(activeThreadEpoch)] : [])];
@@ -5661,6 +5656,7 @@ export function createOpenAIStreamAdapter(
       // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
+      const observed = waits ? watchLocalRuntime() : null;
       if (waits) {
         toast.info("Waiting for model to finish loading…");
         try {
@@ -5668,6 +5664,8 @@ export function createOpenAIStreamAdapter(
         } catch (error) {
           clearSelectedImageEditReference();
           throw error;
+        } finally {
+          observed?.unsubscribe();
         }
       }
 
@@ -5805,7 +5803,7 @@ export function createOpenAIStreamAdapter(
             models: mergeQueuedModelCapabilities(runtimeAtSend.models, found.checkpoint, found.modelCapabilities),
           }
         : pick?.state === "loaded"
-          ? lastLocalRuntime
+          ? observed?.forPick(pick)
           : null;
       if (loaded && isUnpicked(runtime)) {
         runtime = withChatFullAccess(
