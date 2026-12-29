@@ -11,6 +11,8 @@ registerBundlerResolver();
 const {
   BROWSER_EXECUTED_TOOLS,
   isDurableRunCandidate,
+  noteRequestNotStored,
+  requestWasNotStored,
   turnRequiresLegacyStream,
 } = await import("../src/features/chat/api/durable-gate.ts");
 
@@ -132,4 +134,24 @@ test("a connection turn whose key the server holds is a durable-run candidate", 
 
 test("the gate reads the turn's own media, never the thread's history", () => {
   assert.equal(isDurableRunCandidate({ ...durableTurn, turnCarriesMedia: false }), true);
+});
+
+test("a long chat the server would not store is not offered again until it is shorter", () => {
+  const sent = (length: number, size = 200_000) => ({
+    messages: Array.from({ length }, () => ({
+      role: "assistant",
+      tool_calls: [{ function: { arguments: "x".repeat(size) } }],
+    })),
+  });
+  assert.equal(requestWasNotStored("t1", sent(10)), false);
+  noteRequestNotStored("t1", sent(10));
+  assert.equal(requestWasNotStored("t1", sent(10)), true);
+  assert.equal(requestWasNotStored("t1", sent(12)), true);
+  assert.equal(requestWasNotStored("t2", sent(12)), false);
+  noteRequestNotStored("t4", sent(10));
+  assert.equal(requestWasNotStored("t4", sent(50, 100)), false);
+  assert.equal(requestWasNotStored("t1", sent(9)), false);
+  assert.equal(requestWasNotStored("t1", sent(12)), false);
+  noteRequestNotStored("t3", sent(10, 10));
+  assert.equal(requestWasNotStored("t3", sent(10, 10)), false);
 });

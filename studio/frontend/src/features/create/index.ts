@@ -65,7 +65,7 @@ export { DictateButton } from "./dictate-button";
 export { CreateNews } from "./create-news";
 export { usePromptHistory } from "./prompt-history";
 export { showComposer, useCreateView, useLeaveFavorites, useOnlyFavorites } from "./create-store";
-export { PictureGrid, PictureStrip } from "./picture-thumbs";
+export { PictureGrid, PictureStrip, thumbClass } from "./picture-thumbs";
 export {
   type FormSettings,
   ModelSettingsBar,

@@ -106,6 +106,8 @@ from storage.studio_db import (
     list_chat_legacy_imports,
     list_chat_settings,
     list_chat_messages,
+    list_chat_messages_page,
+    list_chat_messages_changed,
     list_chat_messages_for_threads,
     count_chat_messages_for_threads,
     list_chat_threads,
@@ -2413,20 +2415,57 @@ def _json_response(parts: list[bytes]) -> Response:
     return Response(content = b"".join(parts), media_type = "application/json")
 
 
+def _messages_response(parts: list[bytes], source: str, revision: int) -> Response:
+    response = _json_response(parts)
+    response.headers[CHAT_REVISION_HEADER] = str(revision)
+    response.headers[CHAT_SOURCE_HEADER] = source
+    return response
+
+
 @router.get("/threads/{thread_id}/messages", response_model = ChatMessageListResponse)
-def get_thread_messages(thread_id: str, current_subject: str = Depends(get_current_subject)):
+def get_thread_messages(
+    thread_id: str,
+    page_bytes: Optional[int] = Query(default = None, alias = "pageBytes", ge = 1),
+    after: Optional[str] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
-    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
-    parts.append(b"}")
-    response = _json_response(parts)
-    response.headers[CHAT_REVISION_HEADER] = str(revision)
-    response.headers[CHAT_SOURCE_HEADER] = source
-    return response
+    if page_bytes is None:
+        _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+        parts.append(b"}")
+        return _messages_response(parts, source, revision)
+    page = list_chat_messages_page(thread_id, after, page_bytes)
+    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
+    return _messages_response(parts, source, page.revision)
+
+
+class ChatMessagesChangedRequest(BaseModel):
+    known: dict[str, str]
+    pageBytes: int = Field(ge = 1)
+
+
+@router.post("/threads/{thread_id}/messages:changed")
+def get_thread_messages_changed(
+    thread_id: str,
+    payload: ChatMessagesChangedRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """For a client that holds most of a long chat: only what it does not have, and the order of all."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    source = chat_revision_source()
+    page = list_chat_messages_changed(thread_id, payload.known, payload.pageBytes)
+    parts = [b'{"messages":']
+    _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
+    rest = {"digests": page.digests, "ids": page.ids, "more": page.more}
+    parts.append(b"," + json.dumps(rest).encode()[1:])
+    return _messages_response(parts, source, page.revision)
 
 
 # Must match extractText in use-chat-search-index.ts.

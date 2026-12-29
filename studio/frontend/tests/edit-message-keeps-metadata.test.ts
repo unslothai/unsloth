@@ -18,6 +18,7 @@ import {
   revisionTotal,
   threadBranchRecords,
 } from "../src/features/chat/utils/saved-context-usage.ts";
+import { copyJson } from "../src/features/chat/utils/json-values.ts";
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
@@ -84,10 +85,10 @@ const hydration = ["cloneContent", "cloneAttachments", "toThreadMessage"].map((n
   assert.ok(declaration, `${name} was not found`);
   return declaration.getText(provider);
 }).join("\n");
-const hydrateUser = new Function(ts.transpileModule(
+const hydrateUser = new Function("copyJson", ts.transpileModule(
   `${hydration}\nreturn toThreadMessage;`,
   { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
-).outputText)() as (record: MessageRecord) => ThreadMessage;
+).outputText)(copyJson) as (record: MessageRecord) => ThreadMessage;
 
 function harness(persist?: () => Promise<void>, savedRevision?: number) {
   const saved: Record<string, unknown>[] = [];
