@@ -107,7 +107,7 @@ test("the last answer stands in while a word is typed on, but is no answer to it
   assert.ok(nearlyAnswersSearch(answer, "lisbon tram"));
   assert.ok(nearlyAnswersSearch(answer, "lisbon"));
   assert.ok(!nearlyAnswersSearch(answer, "porto"));
-  assert.equal(serverTerms(Array.from({ length: 90 }, (_, i) => `w${i} w${i}`).join(" ")).length, 64);
+  assert.equal(serverTerms(Array.from({ length: 90 }, (_, i) => `w${i} w${i}`).join(" ")).length, 90);
 });
 
 test("Recents are the newest rows of every kind together", () => {

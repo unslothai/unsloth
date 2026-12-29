@@ -35,11 +35,8 @@ export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
 }
 
-// routes/chat_history.py takes no more.
-const MAX_SERVER_TERMS = 64;
-
 export function serverTerms(search: string): string[] {
-  return [...new Set(queryTokens(search))].slice(0, MAX_SERVER_TERMS);
+  return [...new Set(queryTokens(search))];
 }
 
 export interface UnloadedChatMatches {

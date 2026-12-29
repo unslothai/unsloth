@@ -7146,7 +7146,6 @@ def _may_hold_a_term(column: str) -> str:
     )
 
 
-# LIKE, not instr: it skips photos four times faster.
 _SEARCH_MESSAGES_SQL = f"""
     SELECT m.thread_id, m.role, m.content_json,
            CASE WHEN m.attachments_json LIKE ?2 ESCAPE '!' THEN m.attachments_json END
@@ -7172,6 +7171,7 @@ def find_terms_in_chats(
     searchable_text: Callable[[list, Any], str],
     attachment_marker: str,
     stopped: Callable[[], bool],
+    thread_ids: list[str] | None = None,
 ) -> list[tuple[list[str], list[str]]]:
     """Per term: the unarchived chats with it in a user message, and those with it only elsewhere."""
     user: dict[str, set[str]] = {}
@@ -7180,7 +7180,12 @@ def find_terms_in_chats(
     try:
         conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
         patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
-        for row in conn.execute(_SEARCH_MESSAGES_SQL, (patterns, _like_pattern(attachment_marker))):
+        sql = _SEARCH_MESSAGES_SQL
+        params = [patterns, _like_pattern(attachment_marker)]
+        if thread_ids is not None:
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?3))"
+            params.append(json.dumps(thread_ids))
+        for row in conn.execute(sql, params):
             if stopped():
                 break
             thread_id = row["thread_id"]

@@ -92,6 +92,25 @@ def test_every_chat_is_searched_and_each_word_answered_on_its_own(client):
     assert quokka == ([], [])
 
 
+def test_only_unloaded_chats_are_read_when_requested(client, monkeypatch):
+    for name in ("old", "recent", "hidden"):
+        _save(name, _text(f"needle {name}"), archived = name == "hidden")
+    read = []
+    real = chat_history._searchable_text
+
+    def record(*args):
+        read.append(real(*args))
+        return read[-1]
+
+    monkeypatch.setattr(chat_history, "_searchable_text", record)
+    for ids in ([], ["old", "old", "hidden", "missing"]):
+        response = client.post(
+            "/api/chat/messages:search", json = {"terms": ["needle"], "threadIds": ids}
+        )
+        assert response.json()["matches"][0]["userThreadIds"] == (["old"] if ids else [])
+    assert read == ["needle old"]
+
+
 @pytest.mark.parametrize(
     ("text", "term"),
     [

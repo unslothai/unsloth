@@ -959,8 +959,8 @@ class ChatMessagesBatchResponse(BaseModel):
 
 
 class ChatMessagesSearchRequest(BaseModel):
-    # Folded by foldSearchText in search-match.ts, which leaves no whitespace in a term.
     terms: list[Annotated[str, Field(min_length = 1)]] = Field(min_length = 1, max_length = 64)
+    threadIds: Optional[list[str]] = None
 
 
 class ChatTermMatches(BaseModel):
@@ -2702,7 +2702,12 @@ async def search_messages(
     stop = threading.Event()
     search = asyncio.create_task(
         run_in_threadpool(
-            find_terms_in_chats, payload.terms, _searchable_text, _PASTED_TEXT_PREFIX, stop.is_set
+            find_terms_in_chats,
+            payload.terms,
+            _searchable_text,
+            _PASTED_TEXT_PREFIX,
+            stop.is_set,
+            payload.threadIds,
         )
     )
     try:

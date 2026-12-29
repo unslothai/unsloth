@@ -210,10 +210,11 @@ export function ChatSearchDialog() {
   const deferredQuery = useDeferredValue(query);
   // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
-  const unloaded = useUnloadedChatMatches(
-    query,
-    isOpen && items.some((item) => item.unloadedThreadIds),
+  const unloadedIds = useMemo(
+    () => isOpen ? items.flatMap((item) => item.unloadedThreadIds ?? []) : [],
+    [isOpen, items],
   );
+  const unloaded = useUnloadedChatMatches(query, unloadedIds);
   const [menuKey, setMenuKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const actionsFor = useChatRowActionsStore((s) => s.actionsFor);

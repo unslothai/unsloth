@@ -60,6 +60,7 @@ class Server {
   readThreads: string[] = [];
   bytes = 0;
   searchFailures = 0;
+  searches: number[] = [];
 
   saveThread(thread: Thread) {
     this.history++;
@@ -116,13 +117,15 @@ class Server {
       );
     }
     if (url === "/api/chat/messages:search") {
-      const { terms } = JSON.parse(String(init?.body)) as { terms: string[] };
+      const { terms, threadIds } = JSON.parse(String(init?.body)) as { terms: string[]; threadIds?: string[] };
+      this.searches.push(terms.length);
       if (this.searchFailures > 0) {
         this.searchFailures -= 1;
         throw new TypeError("Failed to fetch");
       }
       const holding = (term: string, role: string) =>
         [...this.messages]
+          .filter(([id]) => !threadIds || threadIds.includes(id))
           .filter(([, list]) => list.some((m) => m.role === role && JSON.stringify(m.content).toLowerCase().includes(term)))
           .map(([id]) => id);
       return Response.json({
@@ -241,6 +244,21 @@ test("words in chats past the newest 200 are found without downloading those cha
   const byTerm = matches.map((m) => ({ user: new Set(m.userThreadIds), other: new Set(m.otherThreadIds) }));
   const tiers = selectVisibleChats(items, "chat QUOKKA", { terms, byTerm });
   assert.deepEqual(tiers.map((tier) => tier.map((i) => i.id)), [["t250", "t3"], ["t4"]]);
+});
+
+test("a pasted query requires every word, even across request boundaries", async () => {
+  newServer(2);
+  const words = Array.from({ length: 64 }, (_, i) => `word${i}`).join(" ");
+  server.setMessages("t0", [message("t0", 1, words)]);
+  server.setMessages("t1", [message("t1", 1, words)]);
+  const query = words + " absent";
+  const terms = serverTerms(query);
+  const matches = await searchChatMessages(terms, new AbortController().signal, ["t0"]);
+  assert.deepEqual(server.searches, [64, 1]);
+  assert.deepEqual(matches[0].userThreadIds, ["t0"]);
+  const byTerm = matches.map((m) => ({ user: new Set(m.userThreadIds), other: new Set(m.otherThreadIds) }));
+  const chat = { userSearchText: "", searchText: "", unloadedThreadIds: ["t0"] };
+  assert.deepEqual(selectVisibleChats([chat], query, { terms, byTerm }), [[], []]);
 });
 
 test("a search that gets no answer is asked again until it does, or is given up", async (t) => {
