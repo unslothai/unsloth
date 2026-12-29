@@ -5145,7 +5145,7 @@ export const es419 = {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
         makeDescription: "Guarda en un solo archivo los chats, los archivos subidos, la búsqueda en documentos, tu biblioteca y los ajustes.",
-        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las contraseñas ni los inicios de sesión.",
+        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las skills enlazadas, los paquetes instalados, las contraseñas ni los inicios de sesión.",
         makeAction: "Crear copia",
         running: "Creando copia… {percent} %",
         checking: "Comprobando… {percent} %",
@@ -5167,7 +5167,7 @@ export const es419 = {
         automatic: "Automática",
         restore: "Restaurar",
         restoreTitle: "¿Restaurar esta copia?",
-        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están.",
+        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están. Los límites más estrictos de esta computadora, como las aprobaciones y el acceso a sitios web, se mantienen.",
         pending: "Reinicia Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauración",
         restored: "Se restauró {name}. Tus datos anteriores están en {folder}. Los archivos de las carpetas personalizadas siguen allí.",
@@ -5217,6 +5217,11 @@ export const es419 = {
         label: "Nunca ejecutar herramientas en esta computadora",
         description:
           "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
+      },
+      holdMcpTools: {
+        label: "Mantener fija la lista de herramientas MCP",
+        description:
+          "Agrega las nuevas herramientas MCP encontradas después de tu mensaje, para que el servidor no vuelva a leer todo el chat. Desactívalo si el modelo pasa por alto herramientas o usa la equivocada.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",

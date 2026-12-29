@@ -787,6 +787,10 @@ export function useRagDocuments(
       if (removingProjectId) {
         noteProjectWork(removingProjectId, 1);
       }
+      const removingThreadId = scope?.type === "thread" ? scope.threadId : null;
+      if (removingThreadId) {
+        noteKnowledgeBaseUpload(removingThreadId, 1);
+      }
       try {
         await deleteDocument(
           documentId,
@@ -804,6 +808,9 @@ export function useRagDocuments(
       } finally {
         if (removingProjectId) {
           noteProjectWork(removingProjectId, -1);
+        }
+        if (removingThreadId) {
+          noteKnowledgeBaseUpload(removingThreadId, -1);
         }
       }
     },

@@ -1593,10 +1593,12 @@ def _gpt_oss_mxfp4_method(
         name = getattr(model.config, "_name_or_path", None)
         try:
             from unsloth_zoo.saving_utils import determine_base_model_source
+            from ._no_network import cache_with_the_base_of
 
             name = _merge_base_model_name(name, load_in_4bit = False)
             # The merge finds the packed base beside a "-BF16" one by itself.
-            *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
+            with cache_with_the_base_of(model):
+                *_, quantized, kind = determine_base_model_source(name.removesuffix("-BF16"), token)
             if quantized and kind == "mxfp4":
                 return "mxfp4"
             why = f"the base model {name} is not in it"
@@ -9649,8 +9651,11 @@ def unsloth_generic_save(
         # A packed GGUF base has no 16-bit checkpoint to read: merge onto its dequantized copy.
         _merge_stack = ExitStack()
         if not in_place:
+            from unsloth._no_network import cache_with_the_base_of
             from unsloth.models.qat_expert_stacks import release_export_caches
+
             _merge_stack.callback(release_export_caches)
+            _merge_stack.enter_context(cache_with_the_base_of(model))
         try:
             if not in_place and _merge_reads_live_4bit_base(model, save_method):
                 from unsloth.models.float8_training import int8_nf4_masters_resident

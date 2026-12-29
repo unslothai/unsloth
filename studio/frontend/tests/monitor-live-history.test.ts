@@ -14,6 +14,7 @@ import {
   appendSample,
   isPollingGap,
   modelNow,
+  monitorModels,
   thinSamples,
   contextFill,
   formatRate,
@@ -24,6 +25,7 @@ import {
   requestStatus,
   requestTotals,
   throughputAt,
+  totalQueue,
 } from "../src/features/monitor/live-history.ts";
 import { monitorSummary } from "../src/features/monitor/monitor-summary.ts";
 import { setTemperatureUnit } from "../src/lib/temperature-unit.ts";
@@ -533,10 +535,30 @@ test("the popup names the model at work and its last rate", () => {
     tok_per_sec: 42,
   });
   const idle = response([done], { active_model: "org/Qwen3-GGUF:Q4_K_M" });
-  assert.deepEqual(modelNow(idle), { name: "Qwen3-GGUF", phase: { kind: "ready" }, lastRate: 42 });
+  assert.deepEqual(modelNow(idle), {
+    name: "Qwen3-GGUF",
+    phase: { kind: "ready" },
+    lastRate: 42,
+    others: [],
+  });
   const other = entry({ id: "b", model: "/models/Kept.gguf", status: "running", running_phase: "token_generation", live_tok_per_sec: 9 });
   const busy = modelNow(response([done, other], { active_model: "org/Qwen3-GGUF:Q4_K_M" }));
   assert.equal(busy?.name, "Kept.gguf");
   assert.equal(busy?.phase.kind, "generating");
   assert.equal(modelNow(response([], { active_model: null })), null);
+});
+
+test("models beside the primary are listed, and stay loaded without it", () => {
+  const queue = { capacity: 4, active: 1, queued: 0, free: 3 };
+  const kept = { model: "org/B-GGUF:F16", queue };
+  const both = response([], { queue, additional_models: [kept] });
+  assert.deepEqual(
+    monitorModels(both).map(({ model }) => model),
+    ["local-model", "org/B-GGUF:F16"],
+  );
+  assert.equal(totalQueue(monitorModels(both))?.capacity, 8);
+  assert.deepEqual(modelNow(both)?.others, ["org/B-GGUF:F16"]);
+  const alone = response([], { active_model: null, additional_models: [kept] });
+  assert.equal(modelNow(alone)?.name, "B-GGUF");
+  assert.equal(modelPhase(alone).kind, "ready");
 });

@@ -5135,7 +5135,7 @@ export const pl = {
         sectionTitle: "Kopia zapasowa i przywracanie",
         make: "Utwórz kopię teraz",
         makeDescription: "Zapisuje czaty, przesłane pliki, wyszukiwanie w dokumentach, Bibliotekę i ustawienia w jednym pliku.",
-        makeHint: "Modele, wyniki trenowania, foldery projektów, hasła i logowania nie są uwzględniane.",
+        makeHint: "Modele, wyniki trenowania, foldery projektów, umiejętności będące linkami, zainstalowane pakiety, hasła i logowania nie są uwzględniane.",
         makeAction: "Utwórz kopię",
         running: "Tworzenie kopii… {percent}%",
         checking: "Sprawdzanie… {percent}%",
@@ -5157,7 +5157,7 @@ export const pl = {
         automatic: "Automatyczna",
         restore: "Przywróć",
         restoreTitle: "Przywrócić tę kopię?",
-        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu.",
+        restoreDescription: "Zastąpi Twoje czaty, pliki i ustawienia przy następnym uruchomieniu Unsloth. Pliki zostaną przywrócone do domyślnych folderów. Pliki w niestandardowych folderach pozostaną na swoim miejscu. Surowsze ograniczenia na tym komputerze, na przykład dotyczące zgód i stron internetowych, pozostaną.",
         pending: "Uruchom ponownie Unsloth, aby przywrócić {name}.",
         cancelRestore: "Anuluj przywracanie",
         restored: "Przywrócono {name}. Twoje wcześniejsze dane są w {folder}. Pliki z niestandardowych folderów nadal się w nich znajdują.",
@@ -5206,6 +5206,11 @@ export const pl = {
         label: "Nigdy nie uruchamiaj narzędzi na tym komputerze",
         description:
           "Jeśli zdalny Unsloth nie może uruchomić narzędzia, wiadomość nie zostanie wysłana.",
+      },
+      holdMcpTools: {
+        label: "Nie zmieniaj listy narzędzi MCP",
+        description:
+          "Dodaje nowo dopasowane narzędzia MCP po Twojej wiadomości, dzięki czemu serwer nie czyta ponownie całego czatu. Wyłącz, jeśli model pomija narzędzia lub wywołuje niewłaściwe.",
       },
       firstTokenWait: {
         useSettings: "Limit z ustawień",

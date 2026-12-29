@@ -4736,7 +4736,7 @@ export const zhCN = {
         sectionTitle: "备份与恢复",
         make: "立即备份",
         makeDescription: "将聊天、上传的文件、文档搜索、资料库和设置保存到一个文件中。",
-        makeHint: "不包括模型、训练输出、项目文件夹、密码和登录信息。",
+        makeHint: "不包括模型、训练输出、项目文件夹、链接的技能、已安装的软件包、密码和登录信息。",
         makeAction: "备份",
         running: "正在备份… {percent}%",
         checking: "正在检查… {percent}%",
@@ -4758,7 +4758,7 @@ export const zhCN = {
         automatic: "自动",
         restore: "恢复",
         restoreTitle: "恢复此备份？",
-        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。",
+        restoreDescription: "下次启动 Unsloth 时，它将替换您的聊天、文件和设置。文件将恢复到默认文件夹。自定义存储文件夹中的原有文件会保留在原处。这台电脑上更严格的限制（例如批准和网站访问）会保留。",
         pending: "重启 Unsloth 以恢复 {name}。",
         cancelRestore: "取消恢复",
         restored: "已恢复 {name}。您之前的数据位于 {folder}。自定义存储文件夹中的原有文件仍在原处。",
@@ -4892,6 +4892,11 @@ export const zhCN = {
         label: "绝不在此电脑上运行工具",
         description:
           "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具列表不变",
+        description:
+          "将新匹配到的 MCP 工具添加到你的消息之后，这样服务器就不必重新读取整个对话。如果模型漏用工具或调用了错误的工具，请关闭此选项。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",

@@ -9206,6 +9206,13 @@ html[data-glass] :is([data-wallpaper-workspace], [data-chat-content-root])[data-
   -webkit-mask-repeat: no-repeat;
   mask-repeat: no-repeat;
 }
+/* Centres the turn rail in the part of the panel above the mask's fade. */
+.character-novel-dialogue .aui-turn-navigator-anchor {
+  top: calc(50% - (var(--thread-header-offset, 1rem) + var(--novel-dock)) / 2);
+}
+.character-novel-dialogue .aui-turn-navigator-gutter {
+  height: var(--novel-dock);
+}
 .character-novel-dialogue .thread-bottom-fade {
   display: none;
 }

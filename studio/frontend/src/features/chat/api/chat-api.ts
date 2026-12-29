@@ -14,6 +14,8 @@ import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -860,6 +862,21 @@ export async function listCachedGguf(
   const response = await authFetch("/api/hub/cached-gguf", { signal });
   const data = await parseJsonOrThrow<{ cached: CachedGgufRepo[] }>(response);
   return data.cached;
+}
+
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
 }
 
 export interface CachedModelRepo {
@@ -1842,6 +1859,31 @@ export async function batchListChatSearchMessages(
     confirmChatMessages(id, list ?? []);
   }
   return { messages, revisions };
+}
+
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+  threadIds?: string[],
+): Promise<TermMatches[]> {
+  const matches: TermMatches[] = [];
+  const batchSize = 64;
+  for (let i = 0; i < terms.length; i += batchSize) {
+    signal.throwIfAborted();
+    const response = await authFetch("/api/chat/messages:search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terms: terms.slice(i, i + batchSize), threadIds }),
+      signal,
+    });
+    matches.push(...(await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches);
+  }
+  return matches;
 }
 
 export async function batchCountChatMessages(

@@ -4994,7 +4994,7 @@ export const sv = {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
         makeDescription: "Sparar chattar, uppladdade filer, dokumentsökning, ditt bibliotek och inställningar i en fil.",
-        makeHint: "Modeller, träningsutdata, projektmappar, lösenord och inloggningar ingår inte.",
+        makeHint: "Modeller, träningsutdata, projektmappar, länkade färdigheter, installerade paket, lösenord och inloggningar ingår inte.",
         makeAction: "Säkerhetskopiera",
         running: "Säkerhetskopierar… {percent}%",
         checking: "Kontrollerar… {percent}%",
@@ -5016,7 +5016,7 @@ export const sv = {
         automatic: "Automatisk",
         restore: "Återställ",
         restoreTitle: "Återställa den här säkerhetskopian?",
-        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är.",
+        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är. Strängare gränser på den här datorn, till exempel för godkännanden och webbplatser, ligger kvar.",
         pending: "Starta om Unsloth för att återställa {name}.",
         cancelRestore: "Avbryt återställning",
         restored: "{name} har återställts. Dina tidigare data finns i {folder}. Filer i egna lagringsmappar ligger kvar där.",
@@ -5152,6 +5152,11 @@ export const sv = {
         label: "Kör aldrig verktyg på den här datorn",
         description:
           "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
+      },
+      holdMcpTools: {
+        label: "Behåll MCP-verktygslistan oförändrad",
+        description:
+          "Lägger till nya matchande MCP-verktyg efter ditt meddelande, så att servern inte läser om hela chatten. Stäng av om modellen missar verktyg eller anropar fel verktyg.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",

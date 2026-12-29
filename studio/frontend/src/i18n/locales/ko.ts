@@ -4780,7 +4780,7 @@ export const ko = {
         sectionTitle: "백업 및 복원",
         make: "지금 백업",
         makeDescription: "채팅, 업로드한 파일, 문서 검색, 라이브러리, 설정을 파일 하나에 저장합니다.",
-        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 비밀번호, 로그인 정보는 포함되지 않습니다.",
+        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 링크된 스킬, 설치된 패키지, 비밀번호, 로그인 정보는 포함되지 않습니다.",
         makeAction: "백업",
         running: "백업 중… {percent}%",
         checking: "확인 중… {percent}%",
@@ -4802,7 +4802,7 @@ export const ko = {
         automatic: "자동",
         restore: "복원",
         restoreTitle: "이 백업을 복원할까요?",
-        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다.",
+        restoreDescription: "다음에 Unsloth를 시작할 때 채팅, 파일, 설정이 이 백업으로 교체됩니다. 파일은 기본 폴더에 복원됩니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 남습니다. 승인이나 웹사이트 접속처럼 이 컴퓨터에서 더 엄격하게 설정한 제한은 그대로 유지됩니다.",
         pending: "{name}을(를) 복원하려면 Unsloth를 다시 시작하세요.",
         cancelRestore: "복원 취소",
         restored: "{name}을(를) 복원했습니다. 이전 데이터는 {folder}에 있습니다. 사용자 지정 폴더의 파일은 원래 위치에 그대로 있습니다.",
@@ -4937,6 +4937,11 @@ export const ko = {
         label: "이 컴퓨터에서 도구를 실행하지 않기",
         description:
           "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
+      },
+      holdMcpTools: {
+        label: "MCP 도구 목록 고정",
+        description:
+          "새로 찾은 MCP 도구를 메시지 뒤에 추가하여 서버가 전체 채팅을 다시 읽지 않게 합니다. 모델이 도구를 놓치거나 잘못된 도구를 호출하면 끄세요.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",
