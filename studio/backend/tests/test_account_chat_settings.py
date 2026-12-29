@@ -669,6 +669,13 @@ def test_pinned_models_edit_seeds_lists_and_accounts_separately(client):
     assert bob["embedding"] is None
 
 
+def test_an_edit_to_a_list_the_server_lost_restores_the_browsers_list(client):
+    assert _edit_pins(client, ["new", "b"], ("remove", "a"), ("add", "new")) == ["new", "b"]
+    # An emptied list is not a lost one.
+    assert _edit_pins(client, [], ("remove", "b"), ("remove", "new")) == []
+    assert _edit_pins(client, ["c", "b"], ("add", "c")) == ["c"]
+
+
 def test_a_full_list_takes_no_more_pins_but_other_edits_still_apply(client):
     full = [f"org/{n}" for n in range(settings.MAX_PINNED_MODELS)]
     client.put("/settings/pinned-models", json = {"pinned": full})

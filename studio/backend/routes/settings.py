@@ -2646,7 +2646,7 @@ class PinnedModelEdit(BaseModel):
 
 
 class PinnedModelsPatch(BaseModel):
-    """One browser's edits to a list, oldest first. order is its list after them and only places pins."""
+    """One browser's edits to a list, oldest first. order is its list after them: it places pins, and seeds a list the server lacks."""
 
     model_config = ConfigDict(extra = "forbid", populate_by_name = True)
 
@@ -2756,8 +2756,12 @@ def edit_pinned_models(
         new = [edit for edit in payload.edits if edit.id not in applied]
         if not new:
             return {}
+        pins = _pin_ids(stored.get(key))
+        if pins is None:
+            # Never stored or lost, so start from the browser's list or its other pins would vanish.
+            pins = payload.order
         return {
-            key: _apply_pin_edits(_pin_ids(stored.get(key)) or [], payload.order, new),
+            key: _apply_pin_edits(pins, payload.order, new),
             APPLIED_PIN_EDITS_SETTING_KEY: [*applied, *(edit.id for edit in new)][
                 -MAX_APPLIED_PIN_EDITS:
             ],
