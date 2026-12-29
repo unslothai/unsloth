@@ -13,7 +13,6 @@ from PIL import Image, ImageChops, ImageCms, ImageDraw, PngImagePlugin
 
 from core.inference.image_orientation import exif_upright
 from core.inference.mcp_images import SENTINEL
-from core.inference.photo_details import without_details
 from models.inference import ChatMessage
 from routes import inference as routes
 
@@ -56,7 +55,7 @@ def _raw(url: str) -> bytes:
 
 
 def _cleaned(raw: bytes) -> bytes:
-    return _raw(without_details(_url(raw)))
+    return _raw(routes.without_details(_url(raw)))
 
 
 def _turned_photo(image, **extra) -> bytes:
@@ -127,6 +126,14 @@ def test_a_photo_a_tool_opened_leaves_without_its_place(provider, tool):
 def test_text_that_only_mentions_tool_pictures_stays_as_it_is(text):
     message = {"role": "tool", "content": text}
     assert routes.drop_photo_details([message]) == [{"role": "tool", "content": text}]
+
+
+@pytest.mark.parametrize("role", ["system", "user", "assistant"])
+def test_quoted_tool_answer_is_not_an_attachment(role):
+    text = _tool_answer(_file())
+    message = {"role": role, "content": text}
+    routes.drop_photo_details(message)
+    assert message["content"] == text
 
 
 def test_a_model_on_this_computer_gets_the_photo_as_it_is():
@@ -223,10 +230,10 @@ def test_a_follow_up_does_not_turn_the_photo_again(monkeypatch):
         photo_details, "_turned", lambda *photo: drawn.append(photo) or turned(*photo)
     )
     url = _url(_file(_scene(size = (128, 80)), turn = 6))
-    first = without_details(url)
-    assert without_details(url) == first and len(drawn) == 1
+    first = routes.without_details(url)
+    assert routes.without_details(url) == first and len(drawn) == 1
     monkeypatch.setattr(photo_details, "_TURNED_MAX_BYTES", 10)
-    assert without_details(_url(_file(turn = 6))) and not photo_details._TURNED
+    assert routes.without_details(_url(_file(turn = 6))) and not photo_details._TURNED
 
 
 @pytest.mark.parametrize(
@@ -272,7 +279,7 @@ def test_a_damaged_photo_goes_out_as_damaged_as_it_was():
     ],
 )
 def test_what_holds_no_photo_goes_out_as_it_was(url):
-    assert without_details(url) == url
+    assert routes.without_details(url) == url
 
 
 @pytest.mark.parametrize("fmt", ["JPEG", "PNG", "WEBP"])
@@ -280,7 +287,7 @@ def test_a_photo_without_details_goes_out_as_it_was(fmt):
     out = io.BytesIO()
     _scene().save(out, format = fmt, icc_profile = ICC)
     url = _url(out.getvalue())
-    assert without_details(url) == url
+    assert routes.without_details(url) == url
 
 
 @pytest.mark.parametrize(
@@ -298,7 +305,7 @@ def test_a_photo_without_details_goes_out_as_it_was(fmt):
 )
 def test_every_spelling_of_a_photo_is_cleaned(spell):
     photo = _file(_scene(size = (97, 61)), comment = b"SECRET")
-    after = without_details(spell(_url(photo)))
+    after = routes.without_details(spell(_url(photo)))
     assert _raw("," + after.rpartition(",")[2]) == _cleaned(photo)
 
 
@@ -335,7 +342,7 @@ def _clip(wide = False) -> bytes:
 @pytest.mark.parametrize("wide", [False, True])
 def test_a_clip_loses_its_place_and_no_frame_moves(wide):
     before = _clip(wide)
-    after = _raw(without_details(_url(before, "video/mp4")))
+    after = _raw(routes.without_details(_url(before, "video/mp4")))
     assert before.count(b"SECRET") == 5 and b"SECRET" not in after
     assert b"\xe2\x11\x22\x33" not in after
     assert len(after) == len(before) and after.index(b"FRAMES") == before.index(b"FRAMES")

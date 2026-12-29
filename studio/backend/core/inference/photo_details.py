@@ -57,6 +57,7 @@ def _turn_only(exif: bytes) -> bytes:
 
 def _jpeg(raw: bytes) -> bytes:
     out, at = [raw[:2]], 2
+    rotate = False
     while found := _JPEG_MARKER.search(raw, at):
         marker, at = raw[found.end() - 1], found.end()
         if marker == 0xD9:
@@ -70,8 +71,9 @@ def _jpeg(raw: bytes) -> bytes:
         if marker == 0xDA:
             scan_end = _JPEG_SCAN_END.search(raw, end)
             end = scan_end.start() if scan_end else len(raw)
-        if marker == 0xE1:
+        if marker == 0xE1 and raw.startswith(_EXIF, at + 2):
             if turn := _turn_only(raw[at + 2 : end]):
+                rotate = True
                 turn = _EXIF + turn
                 out.append(b"\xff\xe1" + (len(turn) + 2).to_bytes(2, "big") + turn)
         elif not (0xE0 <= marker <= 0xEF or marker == 0xFE) or (
@@ -81,7 +83,13 @@ def _jpeg(raw: bytes) -> bytes:
         at = end
     else:
         out.append(raw[at:])
-    return b"".join(out)
+    clean = b"".join(out)
+    if rotate:
+        try:
+            return _upright(clean)
+        except Exception:  # noqa: BLE001 - keep the orientation if decoding fails
+            pass
+    return clean
 
 
 def _png(raw: bytes) -> bytes:
@@ -127,14 +135,12 @@ _TURNED_LOCK = threading.Lock()
 def _upright(raw: bytes) -> bytes:
     from PIL import Image
 
+    key = hashlib.sha256(raw).digest()
+    with _TURNED_LOCK:
+        if key in _TURNED:
+            _TURNED.move_to_end(key)
+            return _TURNED[key]
     with Image.open(io.BytesIO(raw)) as image:
-        if not image.info.get("exif"):
-            return raw
-        key = hashlib.sha256(raw).digest()
-        with _TURNED_LOCK:
-            if key in _TURNED:
-                _TURNED.move_to_end(key)
-                return _TURNED[key]
         turned = _turned(image, len(raw)) or raw
     with _TURNED_LOCK:
         _TURNED[key] = turned
@@ -210,11 +216,7 @@ def _decoded(data: str) -> bytes:
 
 def _clean(raw: bytes) -> bytes:
     if raw.startswith(b"\xff\xd8"):
-        clean = _jpeg(raw)
-        try:
-            return _upright(clean)
-        except Exception:  # noqa: BLE001 - goes out unturned, and still says how it is turned
-            return clean
+        return _jpeg(raw)
     if raw.startswith(b"\x89PNG\r\n\x1a\n"):
         return _png(raw)
     if raw[:4] == b"RIFF" and raw[8:12] == b"WEBP":
@@ -253,9 +255,15 @@ def _tool_text(text: str) -> str:
 
 # Changes a request in place, wherever its pictures are.
 def drop_photo_details(value: Any, picture: bool = False) -> Any:
-    if isinstance(value, str):
-        return without_details(value) if picture else _tool_text(value)
-    if isinstance(value, (dict, list)):
-        for key in value if isinstance(value, dict) else range(len(value)):
-            value[key] = drop_photo_details(value[key], picture or key in _PICTURE_FIELDS)
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "content" and value.get("role") == "tool" and isinstance(item, str):
+                value[key] = _tool_text(item)
+            else:
+                value[key] = drop_photo_details(item, picture or key in _PICTURE_FIELDS)
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            value[index] = drop_photo_details(item, picture)
+    elif picture and isinstance(value, str):
+        return without_details(value)
     return value
