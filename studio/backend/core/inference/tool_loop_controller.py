@@ -1227,6 +1227,7 @@ def _without_removed_sources(text: str, sources: list) -> str:
 
     # The citation example should name a surviving passage too.
     from core.rag.citation_numbers import CITE_REMINDER, cite_reminder
+
     reminder = cite_reminder(sources)
     if reminder and kept.endswith(reminder):
         return kept.removesuffix(reminder).rstrip() + CITE_REMINDER.format(example = first[1])

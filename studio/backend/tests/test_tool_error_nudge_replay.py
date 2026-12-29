@@ -252,6 +252,7 @@ def test_replayed_knowledge_search_omits_only_removed_sources(monkeypatch, tmp_p
     monkeypatch.setattr(rag_db, "get_metadata_connection", lambda: sqlite3.connect(path))
     blocks = [f'<chunk id="{i}" source="file">\npassage {i}\n</chunk>' for i in (1, 2)]
     from core.rag.citation_numbers import CITE_REMINDER
+
     body = "\n\n".join(blocks) + CITE_REMINDER.format(example = 1)
     sources = [{"citationId": i, "documentId": str(i)} for i in (1, 2)]
     raw = body + "\n__RAG_SOURCES__:" + json.dumps(sources)
