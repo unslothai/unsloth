@@ -17861,13 +17861,15 @@ def set_processor_padding_side(tokenizer, side):
         inner.padding_side = side
 
 
-def padding_sides(model):
+def padding_sides(model, processors_only = False):
     """The tokenizers that for_inference and for_training switch: (tokenizer, side, side for training) of each."""
     found, m = {}, model
     while m is not None and id(m) not in found:
         found[id(m)] = m.__dict__.get("_saved_temp_tokenizer")
         m = getattr(m, "model", None)
-    tokenizers = [x for t in found.values() for x in (t, getattr(t, "tokenizer", None))]
+    tokenizers = [getattr(t, "tokenizer", None) for t in found.values()]
+    if not processors_only:
+        tokenizers.extend(found.values())
     return [
         (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
         for t in {id(t): t for t in tokenizers if hasattr(t, "padding_side")}.values()
@@ -17887,13 +17889,11 @@ def keep_processor_padding_side(generate):
 
     @functools.wraps(generate)
     def keeping(self, *args, **kwargs):
-        sides = padding_sides(self)
-        # The text tokenizers of processors only.
-        inner = {id(getattr(t, "tokenizer", None)) for t, _, _ in sides}
+        sides = padding_sides(self, processors_only = True)
         try:
             return generate(self, *args, **kwargs)
         finally:
-            put_back_padding_sides([kept for kept in sides if id(kept[0]) in inner])
+            put_back_padding_sides(sides)
 
     return keeping
 

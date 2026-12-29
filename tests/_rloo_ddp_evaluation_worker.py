@@ -73,18 +73,21 @@ trainer = trl.RLOOTrainer(
     ),
 )
 evaluate = trainer.evaluate
+modes = []
 
 
 def marked(*args, **kwargs):
     phase["now"] = "evaluate"
+    before = trainer.model_wrapped.training
     try:
         return evaluate(*args, **kwargs)
     finally:
         phase["now"] = "train"
+        modes.append([before, trainer.model_wrapped.training, trainer.model.training])
 
 
 trainer.evaluate = marked
 trainer.train()
 wrapped = isinstance(trainer.model_wrapped, torch.nn.parallel.DistributedDataParallel)
-(out / f"rank{rank}.json").write_text(json.dumps(dict(dropped, wrapped = wrapped)))
+(out / f"rank{rank}.json").write_text(json.dumps(dict(dropped, wrapped = wrapped, modes = modes)))
 torch.distributed.destroy_process_group()

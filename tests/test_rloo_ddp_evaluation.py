@@ -41,3 +41,21 @@ def test_an_evaluation_on_two_ranks_has_no_dropout(tmp_path):
         found = json.loads((tmp_path / f"rank{r}.json").read_text(encoding = "utf-8"))
         assert found["wrapped"] and found["train"], found
         assert found["evaluate"] == 0, found
+        assert found["modes"] == [[True, True, False]] * 2, found
+
+
+def test_the_model_inside_of_wrappers():
+    for package in ("torch", "unsloth_zoo", "trl"):
+        pytest.importorskip(package)
+    from unsloth.models.rl import _TRAINING_WRAPPERS, _without_training_wrappers
+
+    class Wrapped:
+        module = "of the model itself"
+
+    model = Wrapped()
+    assert _without_training_wrappers(model) is model
+    for name, attribute in _TRAINING_WRAPPERS.items():
+        wrapper = type(name, (), {attribute: model})()
+        assert _without_training_wrappers(wrapper) is model
+        compiled = type("OptimizedModule", (), {"_orig_mod": wrapper})()
+        assert _without_training_wrappers(compiled) is model

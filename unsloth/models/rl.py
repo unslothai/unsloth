@@ -363,6 +363,21 @@ def _patch_loss_only_eval_flush(trainer_class) -> None:
     trainer_class.evaluation_loop = evaluation_loop
 
 
+_TRAINING_WRAPPERS = {
+    "DataParallel": "module",
+    "DeepSpeedEngine": "module",
+    "DistributedDataParallel": "module",
+    "FullyShardedDataParallel": "module",
+    "OptimizedModule": "_orig_mod",
+}
+
+
+def _without_training_wrappers(model):
+    while type(model).__name__ in _TRAINING_WRAPPERS:
+        model = getattr(model, _TRAINING_WRAPPERS[type(model).__name__])
+    return model
+
+
 def PatchRL(FastLanguageModel):
     try:
         from trl.models.utils import unwrap_model_for_generation
@@ -408,10 +423,10 @@ def PatchRL(FastLanguageModel):
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
         from unsloth.models._utils import padding_sides, put_back_padding_sides
 
-        # The evaluation of a Trainer switches the bare model to eval, its DDP wrapper stays in training.
-        wrapped = isinstance(model, torch.nn.parallel.DistributedDataParallel)
-        bare = model.module if wrapped else model
+        # The evaluation of a Trainer switches the bare model to eval, its wrapper stays in training.
+        bare = _without_training_wrappers(model)
         was_training = getattr(bare, "training", None)
+        wrapper_was_training = getattr(model, "training", None)
         sides = padding_sides(bare) if was_training is False else []
         # Snapshot before TRL's unwrap turns checkpointing off; keep the mode, not a bool, to restore it.
         use_gradient_checkpointing = next(
@@ -478,7 +493,7 @@ def PatchRL(FastLanguageModel):
                 )
                 # TRL's RLOO keys its rollout buffer on model.training, so restore eval after for_training().
                 if was_training is False:
-                    model.eval()
+                    (bare if wrapper_was_training else model).eval()
                     put_back_padding_sides(sides)
 
     from transformers import Trainer
