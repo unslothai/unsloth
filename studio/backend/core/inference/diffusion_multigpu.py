@@ -2387,12 +2387,14 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
-# No smaller or AMD pair has run MOSS-Image whole.
+# The same, but only on two equal NVIDIA cards of 12 GB: no other pair has run them whole.
 _WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
 _EQUAL_CARDS_MIB = 256
+# Below every 16 GB card (a T4 reports 14.6).
+_EQUAL_CARDS_BELOW_GIB = 14
 
 
-def _two_equal_cards(selection: Any) -> bool:
+def _two_equal_12gb_cards(selection: Any) -> bool:
     if len(selection.secondaries) != 1 or _rocm_torch():
         return False
     from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
@@ -2402,7 +2404,10 @@ def _two_equal_cards(selection: Any) -> bool:
         # one source for both: nvidia-smi and PyTorch totals differ by hundreds of MiB
         first, second = (_torch().cuda.get_device_properties(o) for o in cards)
         sizes = (int(first.total_memory), int(second.total_memory))
-        if min(sizes) < H3_12GB_TIER_GPU_GIB * 1024**3:
+        if (
+            min(sizes) < H3_12GB_TIER_GPU_GIB * 1024**3
+            or max(sizes) >= _EQUAL_CARDS_BELOW_GIB * 1024**3
+        ):
             return False
         apart = (max(sizes) - min(sizes)) >> 20
         return str(first.name) == str(second.name) and apart <= _EQUAL_CARDS_MIB
@@ -2419,7 +2424,7 @@ def _whole_denoiser_plan(
         return None
     name = type(getattr(pipe, "transformer", None)).__name__
     if name not in _WHOLE_FIRST_DENOISERS and not (
-        name in _WHOLE_FIRST_ON_EQUAL_CARDS and _two_equal_cards(selection)
+        name in _WHOLE_FIRST_ON_EQUAL_CARDS and _two_equal_12gb_cards(selection)
     ):
         return None
     if not bool(getattr(plan, "stream_transformer", True)):

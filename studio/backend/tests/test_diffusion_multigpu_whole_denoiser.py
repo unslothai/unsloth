@@ -264,11 +264,24 @@ def test_moss_image_stays_whole(monkeypatch, model, sizes, peak, cards, lora_mib
         [_card(0, 12288), _card(1, 12288), _card(2, 12288)],
         _pair(10240, name = "NVIDIA GeForce RTX 3080", cap = (8, 6)),
         _pair(8192, name = "NVIDIA GeForce RTX 3070", cap = (8, 6)),
+        _pair(15360, name = "Tesla T4", cap = (7, 5)),
+        _pair(16376, used0 = 5000, name = "NVIDIA GeForce RTX 4080", cap = (8, 9)),
+        _pair(24576, name = "NVIDIA GeForce RTX 3090", cap = (8, 6)),
     ],
-    ids = ["other-model", "other-size", "small-card-first", "three-cards", "2x10GB", "2x8GB"],
+    ids = [
+        "other-model",
+        "other-size",
+        "small-card-first",
+        "three-cards",
+        "2x10GB",
+        "2x8GB",
+        "2xT4",
+        "2x16GB-chat-on-card-0",
+        "2x24GB",
+    ],
 )
 @NEW_MODELS
-def test_cards_that_are_not_two_equal_ones_from_12gb_on_keep_their_plan(
+def test_cards_that_are_not_two_equal_ones_of_12gb_keep_their_plan(
     monkeypatch, model, sizes, peak, cards, policy, guided
 ):
     def place():
@@ -295,29 +308,31 @@ def test_cards_that_are_not_two_equal_ones_from_12gb_on_keep_their_plan(
         (("A", "A"), (12288, 12282), True),
         (("A", "A"), (11909, 11909), True),  # RTX 3060 12 GB, as PyTorch reads it
         (("A", "A"), (11264, 11264), False),
+        (("A", "A"), (14909, 14909), False),
+        (("A", "A"), (24125, 24125), False),
         (("A", "A"), (16380, 8188), False),
         (("A", "B"), (12288, 12288), False),
         ((None, None), (12288, 12288), False),
     ],
 )
-def test_only_two_cards_of_one_model_and_size_are_equal(monkeypatch, names, totals, equal):
+def test_only_two_12gb_cards_of_one_model_are_equal(monkeypatch, names, totals, equal):
     def properties(ordinal):
         if names[ordinal] is None:
             raise RuntimeError("no such card")
         return types.SimpleNamespace(name = names[ordinal], total_memory = totals[ordinal] << 20)
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
-    assert mg._two_equal_cards(mg.MultiGpuSelection(0, (1,))) is equal
+    assert mg._two_equal_12gb_cards(mg.MultiGpuSelection(0, (1,))) is equal
 
 
 def test_two_equal_amd_cards_keep_their_plan(monkeypatch):
-    card = types.SimpleNamespace(name = "AMD Radeon RX 9070 XT", total_memory = 16368 << 20)
+    card = types.SimpleNamespace(name = "AMD Radeon RX 7700 XT", total_memory = 12272 << 20)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda ordinal: card)
     pair = mg.MultiGpuSelection(0, (1,))
     monkeypatch.setattr(mg, "_rocm_torch", lambda: False)
-    assert mg._two_equal_cards(pair)
+    assert mg._two_equal_12gb_cards(pair)
     monkeypatch.setattr(mg, "_rocm_torch", lambda: True)
-    assert not mg._two_equal_cards(pair)
+    assert not mg._two_equal_12gb_cards(pair)
 
 
 def _note_guided(monkeypatch):
@@ -337,6 +352,19 @@ def test_moss_image_gets_a_copy_for_its_second_guidance_pass(monkeypatch, policy
     )
     assert decision.chosen == "cfg_replica" and "cuda:1" in decision.summary
     assert two.layer_split is None and two.offload_policy == dm.OFFLOAD_GROUP
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize(
+    "used, chosen", [(1000, "cfg_replica"), (1600, "cfg_replica"), (3000, "layer_split")]
+)
+def test_moss_image_follows_the_free_memory_of_the_first_card(monkeypatch, used, chosen, policy):
+    _note_guided(monkeypatch)
+    cards = _pair(12288, used0 = used)
+    _, two, decision = _place(
+        monkeypatch, cards, MOSS, policy, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == chosen and (two.layer_split is not None) == (chosen == "layer_split")
 
 
 def test_a_second_card_that_a_chat_model_fills_gives_moss_image_the_one_card_plan(monkeypatch):
