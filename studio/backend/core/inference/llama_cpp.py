@@ -13988,6 +13988,7 @@ def _qsa_compact_indexer(binary: Optional[str], env: Optional[Mapping[str, str]]
 _QSA_VIEW_ENV = "LLAMA_QSA_VIEW"
 _QSA_VIEW_CHECK_ENV = "LLAMA_QSA_VIEW_CHECK"
 _AMD_GPU_NAME_RE = re.compile(r"\b(?:amd|radeon)\b", re.IGNORECASE)
+_INTEL_GPU_NAME_RE = re.compile(r"\bintel\b", re.IGNORECASE)
 
 
 def _vulkan_launch_is_all_amd(
@@ -45751,6 +45752,20 @@ class LlamaCppBackend:
         names = [str(r.get("name") or "") for r in rows if wanted is None or r["index"] in wanted]
         return bool(names) and all(_AMD_GPU_NAME_RE.search(n) for n in names)
 
+    @staticmethod
+    def _vulkan_uses_intel_card(binary: Optional[str], gpu_indices = None) -> bool:
+        """A discrete Intel card among the targets: --load-mode none gave wrong weights on an Arc A770, mapped was right (#24771)."""
+        try:
+            rows = LlamaCppBackend._run_vulkan_probe(binary)
+        except Exception:
+            return False
+        wanted = set(gpu_indices) if gpu_indices else None
+        return any(
+            not r.get("is_igpu") and _INTEL_GPU_NAME_RE.search(str(r.get("name") or ""))
+            for r in rows
+            if wanted is None or r["index"] in wanted
+        )
+
     def _vulkan_card_is_radeon(self, binary: Optional[str]) -> bool:
         return self._mtp_draft_gpu_backend(
             binary
@@ -62928,6 +62943,18 @@ class LlamaCppBackend:
                 if _fit_load_mode and not load_mode and extra_args_select_load_mode(_mem_extras):
                     logger.info(
                         "Load mode: the extra arguments already select a loader mode; "
+                        "leaving the fit's --load-mode %s off this launch.",
+                        _fit_load_mode,
+                    )
+                    _fit_load_mode = None
+                if (
+                    _fit_load_mode
+                    and not load_mode
+                    and is_vulkan_backend
+                    and self._vulkan_uses_intel_card(binary, gpu_indices)
+                ):
+                    logger.info(
+                        "Load mode: an Intel card on Vulkan gets the weights from the mapped file; "
                         "leaving the fit's --load-mode %s off this launch.",
                         _fit_load_mode,
                     )
