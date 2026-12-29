@@ -3271,6 +3271,44 @@ def _refresh_image_gguf_vulkan() -> None:
         thread.join(1.0)
 
 
+_native_media_gpu: Optional[bool] = None
+_native_media_gpu_probed_at: Optional[float] = None
+
+
+def _probe_native_media_gpu() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+        return native_engine_on_gpu_beside_cpu_torch()
+    except Exception:  # noqa: BLE001 -- a capability probe must never fail a status request
+        return False
+
+
+def _refresh_native_media_gpu() -> bool:
+    """Without PyTorch: do pictures and video run on the card in ``inference_gpu``? Probed like the Vulkan answer above."""
+    global _native_media_gpu, _native_media_gpu_probed_at
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        _native_media_gpu, _native_media_gpu_probed_at = None, None
+        return False
+    now = time.monotonic()
+    if (
+        _native_media_gpu_probed_at is None
+        or now - _native_media_gpu_probed_at >= _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        _native_media_gpu_probed_at = now
+
+        def probe() -> None:
+            global _native_media_gpu
+            _native_media_gpu = _probe_native_media_gpu()
+
+        thread = threading.Thread(target = probe, name = "native-media-gpu-probe", daemon = True)
+        thread.start()
+        if _native_media_gpu is None:
+            thread.join(1.0)
+    return _native_media_gpu is True
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3671,6 +3709,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,
         **export_capability(),

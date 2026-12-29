@@ -816,6 +816,12 @@ _PHYSICAL_INDEX_DEVICE_PREFIXES: tuple[str, ...] = ("CUDA", "ROCM")
 def sd_cpp_device_name_for_ordinal(binary: Optional[str], ordinal: Optional[int]) -> Optional[str]:
     if not binary or ordinal is None:
         return None
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The ordinal is a row of nvidia-smi and CUDA may count the fastest card first: only the name tells.
+        name, position = physical_card_name(ordinal)
+        return sd_cpp_device_named(binary, name, position = position)
     text = sd_cpp_device_listing(binary)
     if text is not None:
         for line in text.splitlines():
@@ -1217,6 +1223,13 @@ def physical_card_name(ordinal: Optional[int]) -> "tuple[Optional[str], Optional
     """Position counts physical cards: Vulkan reads no HIP mask."""
     if ordinal is None:
         return None, None
+    from core.inference.diffusion_device import torchless_cuda_cards
+
+    if (cards := torchless_cuda_cards()) is not None:
+        names = [str(card.get("name") or "").strip() for card in cards]
+        if not 0 <= ordinal < len(names) or not names[ordinal]:
+            return None, None
+        return names[ordinal], names[:ordinal].count(names[ordinal])
     try:
         import torch
         if not torch.cuda.is_available() or ordinal >= torch.cuda.device_count():

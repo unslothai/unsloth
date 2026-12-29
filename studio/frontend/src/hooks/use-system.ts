@@ -81,6 +81,8 @@ export interface SystemInfoResponse {
   python_version: string;
   device_backend: "cuda" | "rocm" | "cpu" | "mlx" | "xpu";
   image_gguf_vulkan?: boolean;
+  /** No PyTorch: pictures and video run on the cards in inference_gpu. */
+  native_media_gpu?: boolean;
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;

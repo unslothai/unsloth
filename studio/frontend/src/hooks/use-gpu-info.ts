@@ -222,6 +222,13 @@ function mediaCardsOf(
   });
 }
 
+/** `gpu` lists what PyTorch sees: nothing without it, though the native engines run on the card. */
+function mediaInventory(data: SystemInfoResponse | null) {
+  return data?.native_media_gpu && !data.gpu?.available
+    ? data.inference_gpu
+    : data?.gpu;
+}
+
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
@@ -256,7 +263,7 @@ function toGpuInfo(
     systemRamTotalGb: data?.memory?.total_gb ?? 0,
   };
   const gpuData =
-    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : data?.gpu;
+    source === "inference_gpu" ? (data?.inference_gpu ?? data?.gpu) : mediaInventory(data);
   const devices = gpuData?.devices ?? [];
   if (!gpuData?.available || !devices.length) {
     return { ...DEFAULT_GPU, ...base, budgetKnown: data !== null };
@@ -371,9 +378,15 @@ function toGpuDevices(
       }));
   }
   const pinnableBackend = data?.gpu?.gguf_gpu_ids_supported !== false;
+  const inventory = forDiffusion ? mediaInventory(data) : data?.gpu;
+  const nativeOnly = inventory !== data?.gpu;
   const diffusionBackend =
-    data?.device_backend === "cuda" || data?.device_backend === "rocm";
-  return (data?.gpu?.devices ?? [])
+    data?.device_backend === "cuda" ||
+    data?.device_backend === "rocm" ||
+    (nativeOnly &&
+      inventory?.backend === "cuda" &&
+      inventory.gguf_gpu_ids_supported === true);
+  return (inventory?.devices ?? [])
     .filter((d) => typeof d.index === "number")
     .map((d) => ({
       index: d.index as number,
@@ -402,6 +415,7 @@ function toGpuDevices(
       diffusionPinnable:
         diffusionBackend &&
         (d.index_kind === "physical" || d.index_kind === "cuda_device"),
+      ...(nativeOnly ? { nativeOnly } : {}),
     }));
 }
 
@@ -507,7 +521,7 @@ export function useInferenceGpuInfo(enabled = true): GpuInfo {
 }
 
 export function isEngineGpuDevice(device: SystemGpuDevice): boolean {
-  return device.diffusionPinnable;
+  return device.diffusionPinnable && !device.nativeOnly;
 }
 
 export function defaultEngineGpuIds(): number[] {
