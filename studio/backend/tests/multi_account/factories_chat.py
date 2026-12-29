@@ -196,7 +196,22 @@ _FORK_COUNT_REASON = (
     "Fork counts aggregate per account: another account counts its own empty database, not alice's."
 )
 
+
+@seeder("owner-resident")
+def _owner_resident(account):
+    # Residents live in memory, so no account row backs the id: an absent one must still be refused by role.
+    return {"resident_id": "matrix-absent"}
+
+
 FACTORIES = {
+    "routes.inference:POST:/owner-residents/{resident_id}/eject": Factory(
+        "owner-resident",
+        owner = (409,),
+        right = (403,),
+        wrong = (403,),
+        self_expected = (409,),
+        reason = "owner-only route: a managed account gets 403 before any resident is looked up",
+    ),
     "routes.chat_generation_runs:GET:/{run_id}": Factory("chat-generation-run", fragment = RUN_ID),
     "routes.chat_generation_runs:POST:/{run_id}/cancel": Factory(
         "chat-generation-run", fragment = '"status":"cancelled"'

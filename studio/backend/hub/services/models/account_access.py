@@ -313,6 +313,13 @@ _resident_sharers: dict[str, set[str]] = {}
 _sharers_lock = threading.Lock()
 
 
+def resident_accounts(modality: str) -> tuple[str | None, frozenset[str]]:
+    """The account that loaded the current resident and accounts that joined it."""
+    loader = _resident_loader(modality)
+    with _sharers_lock:
+        return loader, frozenset(_resident_sharers.get(modality, ()))
+
+
 def publish_resident(modality: str, *references: str) -> None:
     if not policy.installation_has_managed_accounts():
         return

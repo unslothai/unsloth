@@ -64,6 +64,7 @@ export {
   listRecommendedFolders,
   loadModel,
   unloadModel,
+  ejectOwnerChatResident,
   notifyChatHistoryUpdated,
   notifyChatProjectsUpdated,
   subscribeChatHistoryUpdated,

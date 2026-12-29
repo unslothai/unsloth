@@ -529,12 +529,13 @@ def test_both_clients_reject_a_truncated_padded_body():
         / "padded-response.ts"
     ).read_text(encoding = "utf-8")
     assert "export function assertCompletedPaddedBody(" in web
-    # Scoped to /load and /unload: parseJsonOrThrow serves ~30 endpoints.
+    # Scoped to /load, /unload and the owner eject: parseJsonOrThrow serves ~30 endpoints.
     chat_api = (
         _repo_root / "studio" / "frontend" / "src" / "features" / "chat" / "api" / "chat-api.ts"
     ).read_text(encoding = "utf-8")
     assert re.findall(r'parseJsonOrThrow<[^>]*>\(\s*response,\s*"([^"]+)"', chat_api) == [
         "Model load",
+        "Model unload",
         "Model unload",
     ]
 
