@@ -53,7 +53,8 @@ def _download_steps() -> list[tuple[str, dict]]:
         jobs = doc.get("jobs") or {"action": doc.get("runs") or {}}
         for job_id, job in jobs.items():
             for step in job.get("steps") or []:
-                if not _downloads(str(step.get("run") or "")):
+                checkout = str(step.get("uses") or "").startswith("actions/checkout@")
+                if not checkout and not _downloads(str(step.get("run") or "")):
                     continue
                 env = {
                     **(doc.get("env") or {}),
@@ -61,7 +62,7 @@ def _download_steps() -> list[tuple[str, dict]]:
                     **(step.get("env") or {}),
                 }
                 name = path.name if "jobs" in doc else f"{path.parent.name}/{path.name}"
-                found.append((f"{name}: {job_id}: {step.get('name', '<unnamed>')}", env))
+                found.append((f"{name}: {job_id}: {step.get('name') or step.get('uses')}", env))
     return found
 
 
@@ -77,6 +78,7 @@ def test_a_stalled_git_download_gives_up(env: dict) -> None:
 def test_the_guard_sees_the_downloads() -> None:
     names = [name for name, _ in _download_steps()]
     assert len(names) >= 8, names
+    assert any("actions/checkout@" in name for name in names), names
     assert any(name.startswith("core-cpu-setup/") for name in names), names
     assert any(name.startswith("install-unsloth-local/") for name in names), names
     assert any(name.startswith("interrupted-install-ci.yml") for name in names), names
