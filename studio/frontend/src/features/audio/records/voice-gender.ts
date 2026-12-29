@@ -49,3 +49,7 @@ export const voiceFits = (
 ): boolean =>
   name.toLowerCase().includes(words.trim().toLowerCase()) ||
   plain(`${line} ${tags.join(" ")}`).includes(plain(words));
+
+/** The language a voice list is narrowed to: one that is no longer in the list narrows nothing. */
+export const spokenIn = (languages: readonly string[], wanted: string) =>
+  languages.length > 1 && languages.includes(wanted) ? wanted : "";

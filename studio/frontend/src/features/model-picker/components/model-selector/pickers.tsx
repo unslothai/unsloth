@@ -6979,13 +6979,11 @@ export function HubModelPicker({
   const searchingMore = moreModels?.searching === true && section === "recommended";
   const communitySearching =
     searchingMore || (communitySearchActive && communityQuerySearch.isLoading);
-  const communitySearchError = communitySearchActive
-    ? communityQuerySearch.error
-    : null;
-  const moreSearchError = searchError ?? communitySearchError ?? moreModels?.error;
+  const communitySearchError =
+    (communitySearchActive ? communityQuerySearch.error : null) ?? moreModels?.error ?? null;
   const searchEmpty = recommendedEmptyState({
     isLoading: isLoading || communitySearching,
-    error: moreSearchError ?? null,
+    error: searchError ?? communitySearchError,
     hubPhase,
   });
   const downloadedEmpty =
@@ -8874,10 +8872,10 @@ export function HubModelPicker({
                     !communitySearching ? (
                       filteredRecommendedIds.length > 0 ? null : searchEmpty === "failed" ? (
                         <HubFailureHint
-                          message={moreSearchError ?? null}
+                          message={searchError ?? communitySearchError}
                           onRetry={() => {
                             if (searchError) retrySearch();
-                            else if (communitySearchError) communityQuerySearch.retry();
+                            else communityQuerySearch.retry();
                             moreModels?.onRetry?.();
                           }}
                         />

@@ -53,6 +53,7 @@ import {
 import {
   GENDERS,
   genderOf,
+  spokenIn,
   voiceFits,
   withGender,
   withLead,
@@ -61,7 +62,7 @@ import { useAudioVoicesStore } from "../stores/audio-voices-store";
 import { useSimpleMode } from "../stores/simple-mode";
 import { useVoicesPage } from "../stores/voices-page";
 import { Getting } from "./box";
-import { spokenIn, useSimpleFilter } from "./filter";
+import { useSimpleFilter } from "./filter";
 import { ANY_WAY, CARD, DIALOG, LoadFailed, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, STRONG, SmallButton, Voice } from "./look";
 import { SourceBox } from "./source-box";
 

@@ -2140,7 +2140,8 @@ export function ModelsPage() {
         inventoryError,
         inventoryWarning,
         query,
-        searchError: searchError ?? audioCppModels.error,
+        // With models to show, a failed audio search must not take over the list's own button.
+        searchError: searchError ?? (listRows.length === 0 ? audioCppModels.error : null),
         searchFailure,
         online,
         isDataset: isDatasetMode,
@@ -2215,11 +2216,11 @@ export function ModelsPage() {
     [scrollRef, sentinelRef, isLoadingMore],
   );
 
-  const retryAudioCpp = audioCppModels.retry;
+  const { error: audioCppError, retry: retryAudioCpp } = audioCppModels;
   const retrySearches = useCallback(() => {
-    handleRetrySearch();
-    retryAudioCpp();
-  }, [handleRetrySearch, retryAudioCpp]);
+    if (searchError || !audioCppError) handleRetrySearch();
+    if (audioCppError) retryAudioCpp();
+  }, [searchError, audioCppError, handleRetrySearch, retryAudioCpp]);
   const catalogHandlers = useMemo<ModelsCatalogHandlers>(
     () => ({
       onSelect: handleSelect,

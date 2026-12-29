@@ -31,6 +31,7 @@ import { useLibraryStore } from "@/features/library/store";
 import { useSettingsDialogStore } from "@/features/settings";
 import { StarPointedIcon } from "@/lib/hugeicons-derived";
 import { NO_SELECTION } from "@/lib/strip-selection";
+import { spokenIn } from "../records/voice-gender";
 import { members } from "./clip-list";
 import {
   type Example,
@@ -63,9 +64,6 @@ export const useSimpleFilter = create<
     anyClips: boolean;
   }
 >(() => ({ ...NOTHING, voiceNames: ["All"], languages: [], anyClips: false }));
-
-export const spokenIn = (languages: readonly string[], wanted: string) =>
-  languages.length > 1 && languages.includes(wanted) ? wanted : "";
 
 export const resetSimpleFilter = () => {
   useSimpleFilter.setState(NOTHING);
