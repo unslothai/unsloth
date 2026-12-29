@@ -6,7 +6,6 @@ import json
 import socket
 import subprocess
 import sys
-import threading
 import time
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -77,7 +76,8 @@ def _consent_server(*options):
             time.sleep(0.2)
     else:
         proc.kill()
-        pytest.skip("OAuth fixture server did not start")
+        proc.wait(timeout = 10)
+        pytest.fail("OAuth fixture server did not start")
     yield base
     proc.kill()
     proc.wait(timeout = 10)
@@ -138,18 +138,26 @@ def _whoami(url: str, kwargs: dict) -> str:
     return mcp_client.call_tool_sync(url, None, "whoami", {}, timeout = 60, use_oauth = True, **kwargs)
 
 
-def _approve(
+def _consent_redirect(
     authorization_url: str,
     base: str,
     allow: bool = True,
-) -> dict:
+) -> str:
     with httpx.Client(follow_redirects = False, timeout = 10) as client:
         consent = client.get(authorization_url).headers["location"]
         request_id = parse_qs(urlsplit(consent).query)["request"][0]
         answer = client.get(
             f"{base}/consent/answer", params = {"request": request_id, "allow": "1" if allow else "0"}
         )
-    redirect = answer.headers["location"]
+    return answer.headers["location"]
+
+
+def _approve(
+    authorization_url: str,
+    base: str,
+    allow: bool = True,
+) -> dict:
+    redirect = _consent_redirect(authorization_url, base, allow)
     assert redirect.startswith(CALLBACK)
     return {k: v[0] for k, v in parse_qs(urlsplit(redirect).query).items()}
 
@@ -432,37 +440,28 @@ def test_a_server_without_registration_signs_in_with_studios_address(studio, add
 
 
 def test_a_local_callback_sign_in_uses_its_own_address(studio, address_server, monkeypatch):
-    opened = []
+    async def run():
+        opened = asyncio.Queue()
+        monkeypatch.setattr("webbrowser.open", opened.put_nowait)
+        connect = partial(
+            mcp_client.list_tools_async, f"{address_server}/mcp", use_oauth = True, timeout = 30
+        )
+        task = asyncio.create_task(connect())
+        link = await asyncio.wait_for(opened.get(), 20)
+        query = parse_qs(urlsplit(link).query)
+        assert query["client_id"][0] + "callback" == query["redirect_uri"][0]
+        location = await asyncio.to_thread(_consent_redirect, link, address_server)
+        async with httpx.AsyncClient(transport = httpx.AsyncHTTPTransport(retries = 5)) as client:
+            (await client.get(location)).raise_for_status()
+        assert len(await task) == 3
+        assert len(await connect()) == 3 and opened.empty()
 
-    def approve(link):
-        opened.append(parse_qs(urlsplit(link).query))
-
-        def answer():
-            consent = httpx.get(link).headers["location"]
-            request_id = parse_qs(urlsplit(consent).query)["request"][0]
-            query = {"request": request_id, "allow": "1"}
-            location = httpx.get(f"{address_server}/consent/answer", params = query).headers[
-                "location"
-            ]
-            for _ in range(100):
-                try:
-                    return httpx.get(location)
-                except httpx.ConnectError:
-                    time.sleep(0.1)
-
-        threading.Thread(target = answer, daemon = True).start()
-
-    monkeypatch.setattr("webbrowser.open", approve)
-    url = f"{address_server}/mcp"
-    tools = asyncio.run(mcp_client.list_tools_async(url, use_oauth = True, timeout = 30))
-    assert len(tools) == 3
-    assert opened[0]["client_id"][0] + "callback" == opened[0]["redirect_uri"][0]
-    asyncio.run(mcp_client.list_tools_async(url, use_oauth = True, timeout = 30))
-    assert len(opened) == 1
+    asyncio.run(run())
 
 
 def test_a_server_that_refuses_studios_address_asks_for_an_oauth_app(studio, strict_server):
     flow = asyncio.run(_run_flow(_create(f"{strict_server}/mcp")))
+    assert flow.attempts == 1
     assert flow.status == "failed" and flow.public()["needs_client"] is True
     assert "Create an OAuth app" in flow.error
 
@@ -489,6 +488,7 @@ def test_studios_address_is_only_for_servers_that_take_no_registrations(
         lambda *_: HTTP.Request("POST", f"{address_server}/register"),
     )
     flow = asyncio.run(_run_flow(_create(f"{address_server}/mcp")))
+    assert flow.attempts == 0
     assert flow.status == "failed" and flow.public()["needs_client"] is True
 
 
