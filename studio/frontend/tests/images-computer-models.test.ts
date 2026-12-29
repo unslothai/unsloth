@@ -36,8 +36,8 @@ test("a model to load keeps its computer and its exact id, and is no picked mode
 test("the menu says what a load there can unload, before the pick", () => {
   assert.equal(mayUnloadNote([]), null);
   assert.equal(
-    mayUnloadNote([{ kind: "image", model: "FLUX.2" }, { kind: "video", model: "" }, { kind: "chat", model: "Qwen3-8B" }]),
-    "Loading a model there can unload the image model FLUX.2, its video model and the chat model Qwen3-8B.",
+    mayUnloadNote([{ kind: "image", model: "FLUX.2" }, { kind: "video", model: "" }, { kind: "audio", model: "Orpheus" }, { kind: "chat", model: "Qwen3-8B" }]),
+    "Loading a model there can unload the image model FLUX.2, its video model, the audio model Orpheus and the chat model Qwen3-8B.",
   );
 });
 
@@ -57,6 +57,6 @@ test("only the pick a load was started for waits for it", () => {
 test("while its model loads, the page neither draws nor switches the pick by itself", () => {
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   assert.match(page, /const computerProblem = loadsPick\s*\?/);
-  assert.match(page, /busy === null && !loadsPick \? replacedOnComputer/);
-  assert.match(page, /externalModelId !== null &&\s*!loadsPick &&/);
+  assert.match(page, /busy === null && loadKnown && !loadsPick \? replacedOnComputer/);
+  assert.match(page, /externalModelId !== null &&\s*loadKnown &&\s*!loadsPick &&/);
 });

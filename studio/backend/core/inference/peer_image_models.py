@@ -62,6 +62,7 @@ def find_listed(id: str) -> Optional[MediaModelPick]:
 def may_unload() -> list[dict[str, str]]:
     """What an image load may take out of memory here, by this computer's own rules."""
     from core.inference import gpu_arbiter
+    from core.inference.model_ids import public_model_id
     from utils.multi_model_settings import get_multi_model_mode
 
     policy = get_multi_model_mode()
@@ -74,7 +75,10 @@ def may_unload() -> list[dict[str, str]]:
             or gpu_arbiter.would_evict(gpu_arbiter.DIFFUSION, policy = policy)
         ):
             slots += gpu_arbiter.resident_slots(owner)
-    return gpu_arbiter.public_slots(slots)
+    return [
+        {"kind": slot["kind"], "model": (public_model_id(slot["model"]) or "")[:300]}
+        for slot in gpu_arbiter.public_slots(slots)
+    ][:16]
 
 
 def _going(engine: Any) -> Optional[str]:
@@ -85,13 +89,25 @@ def _going(engine: Any) -> Optional[str]:
     return "drawing" if (engine.generate_progress() or {}).get("active") else None
 
 
+def _chat_loading() -> bool:
+    from core.inference import model_slots
+    from core.inference.llama_cpp import chat_load_active
+    from core.inference.orchestrator import peek_inference_backend
+
+    # chat_load_active sees GGUF loads only.
+    return bool(
+        chat_load_active()
+        or model_slots.any_loading()
+        or getattr(peek_inference_backend(), "loading_models", None)
+    )
+
+
 def in_use(load_token: str, queue: Any = None) -> Optional[str]:
     """Why a load asked for by another computer must wait: it never stops work that is going on here.
     Takes no arbiter lock, as the arbiter calls it while holding its own."""
     from core.inference.chat_swap_kv import other_load_preparing
     from core.inference.gpu_arbiter import DIFFUSION, VIDEO
     from core.inference.image_queue import QUEUED, RUNNING
-    from core.inference.llama_cpp import chat_load_active
     from core.inference.media_keepwarm import engine_if_imported
     from state import active_generations
 
@@ -100,7 +116,7 @@ def in_use(load_token: str, queue: Any = None) -> Optional[str]:
         return MAKING_IMAGE
     if video == "drawing":
         return MAKING_VIDEO
-    if "loading" in (image, video) or chat_load_active() or other_load_preparing(load_token):
+    if "loading" in (image, video) or _chat_loading() or other_load_preparing(load_token):
         return LOADING
     if active_generations.count(include_external = False):
         return ANSWERING

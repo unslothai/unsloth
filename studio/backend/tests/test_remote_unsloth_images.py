@@ -855,12 +855,13 @@ def test_cancel_stops_only_this_load(loadable):
     assert loadable.unloaded == [{"expected_load_id": loadable.slot["load_id"]}]
 
 
-def test_a_cancel_nobody_heard_is_sent_again(loadable, monkeypatch):
+@pytest.mark.parametrize("unheard", [_refuse, lambda request: httpx.Response(502)])
+def test_a_cancel_nobody_heard_is_sent_again(loadable, monkeypatch, unheard):
     loadable.load()
     _wait(lambda: loadable.started)
     real_sleep = asyncio.sleep
     monkeypatch.setattr(remote_unsloth_images.asyncio, "sleep", lambda s: real_sleep(0.02))
-    loadable.block = loadable.off = _refuse
+    loadable.block = loadable.off = unheard
     loadable.client.delete(PEER_LOAD, params = {"provider_id": "p1"})
     assert loadable.ended()["phase"] == "cancelled"
     loadable.block, loadable.off = None, loadable.peer
@@ -946,7 +947,9 @@ def test_a_connection_shared_by_the_owner_loads_nothing(loadable):
     assert loadable.load().status_code == 404
 
 
-@pytest.mark.parametrize("going", ["drawing", "queued", "loading", "their load", "chat", "video"])
+@pytest.mark.parametrize(
+    "going", ["drawing", "queued", "loading", "their load", "chat", "chat load", "video"]
+)
 def test_a_load_from_another_computer_never_stops_work_here(loadable, monkeypatch, going):
     from core.inference import chat_swap_kv, llama_cpp, peer_image_models
     from core.inference.gpu_arbiter import VIDEO
@@ -967,6 +970,10 @@ def test_a_load_from_another_computer_never_stops_work_here(loadable, monkeypatc
         theirs = chat_swap_kv.preparing_load("video", "theirs")
         theirs.__enter__()
         undo.append(lambda: theirs.__exit__(None, None, None))
+    elif going == "chat load":
+        from core.inference import orchestrator
+        loader = SimpleNamespace(loading_models = {"org/safetensors-chat"})
+        monkeypatch.setattr(orchestrator, "peek_inference_backend", lambda: loader)
     elif going == "video":
         film = SimpleNamespace(loading_repo_ids = tuple, generate_progress = lambda: {"active": True})
         monkeypatch.setitem(media_keepwarm._ENGINES, VIDEO, lambda: film)
@@ -984,14 +991,14 @@ def test_a_load_from_another_computer_never_stops_work_here(loadable, monkeypatc
     assert loadable.started == []
 
 
-@pytest.mark.parametrize("mode,named", [("off", ["Z-Image-Turbo", "Qwen3-8B"]), ("always", [])])
+@pytest.mark.parametrize("mode,named", [("off", ["Z-Image-Turbo", "orpheus"]), ("always", [])])
 def test_the_list_says_what_a_load_there_can_unload(loadable, monkeypatch, mode, named):
     from core.inference import gpu_arbiter
     from utils import multi_model_settings
 
     slots = {
         gpu_arbiter.DIFFUSION: [{"kind": "image", "model": "Z-Image-Turbo", "account": None}],
-        gpu_arbiter.CHAT: [{"kind": "chat", "model": "Qwen3-8B", "account": None}],
+        gpu_arbiter.CHAT: [{"kind": "audio", "model": "/home/ann/orpheus", "account": None}],
     }
     monkeypatch.setattr(gpu_arbiter, "resident_slots", lambda owner: list(slots.get(owner, [])))
     monkeypatch.setattr(gpu_arbiter, "holds", lambda owner: owner == gpu_arbiter.CHAT)

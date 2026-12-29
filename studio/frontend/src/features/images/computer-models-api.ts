@@ -46,6 +46,8 @@ export function useComputerModels(): { computers: ComputerModels[] | null; look:
 
 export interface ComputerLoadControl {
   load: ComputerLoad | null;
+  /** False after a reload, until it is known whether the pick is still being loaded. */
+  known: boolean;
   /** The last one, when it ended without a model; until the next pick. */
   failed: ComputerLoad | null;
   start: (providerId: string, model: { id: string; label: string }) => void;
@@ -57,6 +59,7 @@ export function useComputerLoad(
   picked: string | null,
   onEnd: (load: ComputerLoad, connections: ImageConnections) => void,
 ): ComputerLoadControl {
+  const [known, setKnown] = useState(() => !parseExternalModelId(picked)?.providerId);
   const [load, setLoad] = useState<ComputerLoad | null>(null);
   // Until this Unsloth has taken the order there is nothing to follow or to cancel.
   const [asking, setAsking] = useState(false);
@@ -122,7 +125,8 @@ export function useComputerLoad(
       .then((going) => {
         if (going?.phase === "loading") setLoad((now) => now ?? going);
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setKnown(true));
   }, []);
 
   useEffect(() => {
@@ -149,5 +153,5 @@ export function useComputerLoad(
     };
   }, [load, asking, finish]);
 
-  return { load, failed, start, cancel, dismiss: useCallback(() => setFailed(null), []) };
+  return { load, known, failed, start, cancel, dismiss: useCallback(() => setFailed(null), []) };
 }

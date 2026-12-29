@@ -7186,7 +7186,8 @@ class PeerImageModel(BaseModel):
 
 
 class ReplacedModel(BaseModel):
-    kind: Literal["image", "chat", "video"]
+    # Not a Literal: an unknown kind of a newer Unsloth must not hide its whole list.
+    kind: str = Field(..., max_length = 20)
     model: str = Field("", max_length = 300)
 
 

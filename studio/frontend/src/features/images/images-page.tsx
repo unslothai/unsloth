@@ -2436,20 +2436,22 @@ export function ImagesPage({
     else toast.success(`${ready.label} is ready on ${ready.provider_name}`);
   });
   const loadsPick = isLoadPick(computerLoads.load, externalModelId);
+  const loadKnown = computerLoads.known;
   const lostId = lost?.provider_id;
   useEffect(() => {
     if (active && lostId) lookForDownloaded();
   }, [active, lostId, lookForDownloaded]);
   useEffect(() => {
-    const next = busy === null && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
+    const next = busy === null && loadKnown && !loadsPick ? replacedOnComputer(connectedImageModels, externalModelId) : null;
     if (!next) return;
     pickExternal(connectedModelId(next));
     toast.info(`${next.provider_name} now has ${next.label} loaded`, {
       description: "Steps, guidance and size were set to that model's defaults.",
     });
-  }, [busy, connectedImageModels, externalModelId, loadsPick, pickExternal]);
+  }, [busy, connectedImageModels, externalModelId, loadKnown, loadsPick, pickExternal]);
   const pickGone =
     externalModelId !== null &&
+    loadKnown &&
     !loadsPick &&
     !external &&
     !lost &&
@@ -5873,7 +5875,7 @@ export function ImagesPage({
     ? `${computerLoads.load?.label} is still loading on the other computer.`
     : lost
     ? `${lost.provider_name} cannot make images right now. Pick another model under Run on, or wait for it.`
-    : checkingPick
+    : checkingPick || (externalModelId !== null && !external && !loadKnown)
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;

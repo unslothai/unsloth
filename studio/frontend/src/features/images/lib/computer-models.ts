@@ -4,7 +4,7 @@
 import { buildExternalModelId, parseExternalModelId } from "../../chat/external-providers.ts";
 
 export interface ReplacedModel {
-  kind: "image" | "chat" | "video";
+  kind: string;
   model: string;
 }
 

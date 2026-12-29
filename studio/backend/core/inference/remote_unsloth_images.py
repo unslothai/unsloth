@@ -837,7 +837,8 @@ class RemoteImageLoad:
     async def _heard_stop(self) -> bool:
         try:
             body = {"expected_load_id": self._token}
-            await self._call("POST", "/unload", json_body = body)
+            if (await self._call("POST", "/unload", json_body = body)).status_code >= 500:
+                return False
         except httpx.HTTPError:
             return False
         except RemoteImageError:
