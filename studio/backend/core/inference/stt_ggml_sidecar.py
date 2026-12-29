@@ -68,6 +68,7 @@ from core.inference.stt_sidecar import (
     normalize_whisper_language,
 )
 from utils import gpu_stop
+from utils.native_parts import is_installed
 from utils.prebuilt.child_env import isolate_home, scrub_env, wsl_system_rocm_lib_dirs
 from utils.prebuilt.runtime_libs import dedupe_existing_dirs, oneapi_lib_dirs
 from utils.prebuilt.whisper_layout import lookup_marker
@@ -296,9 +297,7 @@ def unavailable_reason() -> Optional[str]:
         return "incomplete"
     if runtime_inference_failure() is not None:
         return "failed"
-    try:
-        import av  # noqa: F401
-    except Exception:
+    if not is_installed("av"):
         # No PyAV means every transcription 501s on decode.
         return "incomplete"
     return None
