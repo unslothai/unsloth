@@ -39,6 +39,7 @@ import {
   attachmentAudioSrc,
   attachmentTextLanguage,
   countAttachmentTextLines,
+  isMcpToolOnly,
   parseAttachmentText,
   readAttachmentText,
   replacePhoto,
@@ -126,6 +127,7 @@ const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: strin
   const t = useT();
   const aui = useAui();
   const id = useAuiState(({ attachment }) => attachment.id);
+  const toolOnly = useAuiState(({ attachment }) => isMcpToolOnly(attachment));
   const { file } = source;
   const image = attachmentImage(source, src);
   return (
@@ -135,7 +137,7 @@ const ComposerImage: FC<PropsWithChildren<{ source: AttachmentSource; src: strin
         key: `composer:${id}`,
         unsent: true,
         libraryId: file ? () => saveComposerImage(file) : undefined,
-        replace: (edit) => replacePhoto(() => aui.composer(), id, image.load, edit),
+        replace: (edit) => replacePhoto(() => aui.composer(), id, image.load, edit, toolOnly),
         remove: {
           label: t("imageViewer.removeFromMessage"),
           run: () => void aui.composer().attachment({ id }).remove(),

@@ -31,6 +31,7 @@ export async function replacePhoto(
   id: string,
   load: () => Promise<Blob>,
   { picture, cutout, original }: PictureEdit,
+  originalToolOnly?: boolean,
 ): Promise<boolean> {
   const waiting = () => composer().getState().attachments.find((attachment) => attachment.id === id);
   let attachment = waiting();
@@ -39,7 +40,7 @@ export async function replacePhoto(
   if (kept) attachment = composer().getState().attachments.find(({ file }) => file === kept);
   if (!attachment && !kept) return false;
   id = attachment?.id ?? id;
-  const mcpToolOnly = attachment?.mcpToolOnly;
+  const mcpToolOnly = attachment ? Boolean(attachment.mcpToolOnly) : originalToolOnly;
   const photo = kept ?? (blob instanceof File ? blob : new File([blob], attachment?.name ?? "", { type: blob.type }));
   if (attachment && !attachment.file) sentPhotos.add(photo);
   const { name } = photo;
@@ -52,13 +53,14 @@ export async function replacePhoto(
     const { type } = made;
     let edited = new File([made], name.replace(/\.[^.]*$/, "") + (type === "image/jpeg" ? ".jpg" : type.replace("image/", ".")), { type });
     if (made.size > limit || (asJpeg && type !== "image/jpeg")) edited = await normalizeChatImage(edited, "image/jpeg");
+    if (edited.size > limit) throw new Error("The converted image is over the 10 MB limit for MCP tools.");
     if (!original) editedPhotos.add(edited);
     if (sentPhotos.has(photo)) sentPhotos.add(edited);
     return edited;
   });
   const edit: PhotoEdit = {
     id,
-    toolOnly: attachment && Boolean(mcpToolOnly),
+    toolOnly: mcpToolOnly,
     file,
     otherwise: earlier ? resultOf(earlier).catch(() => earlier.otherwise) : Promise.resolve(photo),
   };

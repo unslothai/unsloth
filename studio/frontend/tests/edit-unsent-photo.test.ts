@@ -16,7 +16,7 @@ import { loadWithStubs, stubJsxRuntime } from "./helpers/module-stubs.ts";
 import ts from "./helpers/typescript.mjs";
 
 type Composer = {
-  getState: () => { attachments: readonly { id: string; name: string; status: { type: string }; file?: File; content?: { image: string }[] }[] };
+  getState: () => { attachments: readonly { id: string; name: string; status: { type: string }; file?: File; mcpToolOnly?: boolean; content?: { image: string }[] }[] };
   subscribe: (changed: () => void) => void;
   addAttachment: (file: File) => Promise<void>;
   getAttachmentByIndex: (index: number) => { remove: () => Promise<void> };
@@ -140,9 +140,10 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     let now = composer.getState();
     composer.subscribe(() => setTimeout(() => (now = composer.getState())));
     const shown = { getState: () => now, addAttachment: composer.addAttachment.bind(composer) };
-    const pictures = now.attachments.map(({ id, file, content }) => {
+    const pictures = now.attachments.map((attachment) => {
+      const { id, file, content } = attachment;
       const load = async () => file ?? new Blob([content![0]!.image.replace("image/png:", "")], { type: "image/png" });
-      const replace: ViewerImage["replace"] = (edit) => photos.replacePhoto(() => shown, id, load, edit);
+      const replace: ViewerImage["replace"] = (edit) => photos.replacePhoto(() => shown, id, load, edit, deps.isMcpToolOnly(attachment));
       return { key: `composer:${id}`, title: "", fileName: "", unsent: true, load, replace };
     });
     state().show(pictures);
@@ -381,6 +382,21 @@ test("a photo for MCP tools can be edited, and a crop that can't be saved is sti
   assert.deepEqual([await holds(), errors], [["crop and mark"], ["imageEdit.saveFailed"]]);
   await send();
   assert.deepEqual(sent(), ["image/png:crop and mark"]);
+});
+
+test("an off-screen tool photo stays small enough to restore", async (t) => {
+  const { box, open, canvas, edit, holds } = page(t, { mcpToolOnlyEnabled: async () => true });
+  const photo = png("original");
+  await box.addAttachment(photo);
+  await drafts.keepDraftFiles("chat-draft:tool", [photo]);
+  open();
+  await box.getAttachmentByIndex(0).remove();
+  await settled();
+  canvas.encode = async () => new Blob([new Uint8Array(11 * 1024 * 1024)], { type: "image/png" });
+  await edit(0, "cutout", "cutout");
+  const [stored] = await drafts.draftFiles("chat-draft:tool");
+  await box.addAttachment(stored!);
+  assert.deepEqual(await holds(), ["converted"]);
 });
 
 test("a crop keeps what its photo was attached for, so a changed MCP setting refuses it like the uncropped one", async (t) => {
