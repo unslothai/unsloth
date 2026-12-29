@@ -206,6 +206,11 @@ class TestEvaluate:
             "&> /dev/null rm -rf x",
             ">>log rm -rf x",
             "2> err sudo -u root rm -rf x",
+            "r$''m -rf x",
+            "$'rm' -rf x",
+            "r$'m' -rf x",
+            "$'r\\x6d' -rf x",
+            'r$""m -rf x',
         ],
     )
     def test_an_anchored_pattern_matches_every_command_in_the_line(self, rules, owner, command):

@@ -301,8 +301,43 @@ _RUNS_A_COMMAND = frozenset(
 )  # fmt: skip
 
 
+# bash's $'...' decodes C escapes, so r$'\x6d' runs `rm`; $"..." is a plain "..." outside a locale.
+_ANSI_C_QUOTE = re.compile(r"\$'((?:[^'\\]|\\.)*)'", re.S)
+_ANSI_C_ESCAPE = re.compile(
+    r"\\(x[0-9A-Fa-f]{1,2}|u[0-9A-Fa-f]{1,4}|U[0-9A-Fa-f]{1,8}|[0-7]{1,3}|c.|.)", re.S
+)
+_ANSI_C_SIMPLE = {
+    "a": "\a",
+    "b": "\b",
+    "e": "\x1b",
+    "E": "\x1b",
+    "f": "\f",
+    "n": "\n",
+    "r": "\r",
+    "t": "\t",
+    "v": "\v",
+}
+
+
+def _ansi_c_char(match: re.Match) -> str:
+    code = match.group(1)
+    if code[0] in "xuU":
+        return chr(min(int(code[1:], 16), 0x10FFFF))
+    if code[0] in "01234567":
+        return chr(int(code, 8) & 0xFF)
+    if code[0] == "c":
+        return chr(ord(code[1]) & 0x1F)
+    return _ANSI_C_SIMPLE.get(code, code)
+
+
+def _decode_ansi_c(text: str) -> str:
+    text = _ANSI_C_QUOTE.sub(lambda m: _ANSI_C_ESCAPE.sub(_ansi_c_char, m.group(1)), text)
+    return text.replace('$"', '"')
+
+
 def _plain_shell(text: str) -> str:
     # What the shell runs once it has dropped quotes, escapes and extra spacing.
+    text = _decode_ansi_c(text)
     text = re.sub(r"\\\n", " ", text)
     text = re.sub(r"\\(.)", r"\1", text, flags = re.S)
     text = text.replace("'", "").replace('"', "")
