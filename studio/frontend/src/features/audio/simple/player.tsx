@@ -27,7 +27,7 @@ import {
 import { useLibraryStore } from "@/features/library/store";
 import { cn } from "@/lib/utils";
 import { formatSeconds } from "../components/waveform-peaks";
-import { useBlobSound, useItemSound } from "../records/record-sound";
+import { useBlobSound, useItemOutline } from "../records/record-sound";
 import { useClock, useGoneAfterEnd } from "../records/clock";
 import { recordTitle } from "../records/use-record";
 import { ClipArt } from "./clip-list";
@@ -42,7 +42,7 @@ export function Player({ onOpen }: { onOpen: (item: LibraryItem) => void }) {
 }
 
 export function useTrackSound(track: Track, item: LibraryItem | null) {
-  const own = useItemSound(item);
+  const own = useItemOutline(item);
   const [url, setUrl] = useState<string | null>(null);
   const bundled = item === null && /^(example|voice|preview):/.test(track.id);
   // biome-ignore lint/correctness/useExhaustiveDependencies: once a track
