@@ -1104,10 +1104,7 @@ def llama_server_effort(
     model: str = "",
     published: Sequence[str] = (),
 ) -> str:
-    """llama-server's effort is clamped to the served template's levels, as in a Studio load, else low | medium | high.
-
-    A wider level is clamped to the ``published`` ones instead when the template names none.
-    """
+    """Clamped to the served template's levels, else a wider level to the ``published`` ones, else low | medium | high."""
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
     from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
@@ -8574,7 +8571,6 @@ class ExternalProviderClient:
         return await self.published_efforts(model)
 
     async def published_efforts(self, model: str) -> list[str]:
-        """The effort levels the server lists for ``model`` in /models, without none."""
         # One answer per client, even a failed read: the dated system prompt states the effort the body sends.
         if model not in self._listed_efforts:
             self._listed_efforts[model] = await self._read_published_efforts(model)
