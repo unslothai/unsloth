@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import threading
 
+from collections import OrderedDict
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 
@@ -81,6 +82,8 @@ class OAICompatTransport:
         self._thought_closers_for = thought_closers_for
         # Anthropic can leave a hosted call pending; its continuation accepts only tool results.
         self.tool_result_only_continuation = client.provider_type == "anthropic"
+        if self.tool_result_only_continuation and not request_kwargs.get("thread_id"):
+            self._request_kwargs["refused_thinking"] = OrderedDict()
         self._initial_message_count: int | None = None
         self.sent_messages: list[dict[str, Any]] | None = None
         self._last_tools: list[dict[str, Any]] | None = None

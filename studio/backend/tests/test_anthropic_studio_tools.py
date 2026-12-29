@@ -801,6 +801,61 @@ def test_a_saved_step_goes_back_as_claude_wrote_it_under_the_same_tools(monkeypa
     assert bodies[1]["tools"] == bodies[0]["tools"] and bodies[1]["tool_choice"] == {"type": "none"}
 
 
+def test_threadless_refusals_last_one_tool_loop(monkeypatch):
+    sent = []
+
+    def handler(request):
+        messages = json.loads(request.content)["messages"]
+        sent.append(
+            [
+                part["signature"]
+                for message in messages
+                if message["role"] == "assistant"
+                for part in message["content"]
+                if part["type"] == "thinking"
+            ]
+        )
+        if "old" in sent[-1] and messages[0]["content"] == "Go":
+            return httpx.Response(
+                400, json = {"error": {"message": "bound to a different conversation"}}
+            )
+        return _response(_finish("end_turn"))
+
+    client = _client(monkeypatch, handler)
+
+    def step(signature):
+        thought = {"type": "thinking", "thinking": "hm", "signature": signature}
+        use = {"type": "tool_use", "id": signature}
+        function = {"name": "python", "arguments": '{"query":"one"}'}
+        return [
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [{"id": signature, "type": "function", "function": function}],
+                "extra_content": {"anthropic": {"content": [thought, use]}},
+            },
+            {"role": "tool", "tool_call_id": signature, "content": "ok"},
+        ]
+
+    async def run():
+        history = [{"role": "user", "content": "Go"}, *step("old")]
+        original = [{"role": "user", "content": "Original"}, *step("old")]
+        for rounds in ([history, history + step("new")], [original]):
+            transport = OAICompatTransport(client, model = "claude-sonnet-4-6")
+            for messages in rounds:
+                async for _ in transport.stream(
+                    messages = messages,
+                    tools = TOOLS,
+                    tool_choice = "auto",
+                    cancel_event = threading.Event(),
+                ):
+                    pass
+        await client.close()
+
+    asyncio.run(run())
+    assert sent == [["old"], [], ["new"], ["old"]]
+
+
 def test_an_earlier_tool_picture_stays_in_its_result(monkeypatch):
     from core.inference.mcp_images import IMAGE_TURN_TEXT
 

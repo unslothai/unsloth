@@ -820,9 +820,9 @@ _REFUSED_THINKING_MAX = 4096
 
 
 class _ThinkingReplay:
-    def __init__(self, key: str, model: str, thread_id: Optional[str]):
-        self.scope = hash((key, model, thread_id))
-        self.refused = _refused_thinking if thread_id else OrderedDict()
+    def __init__(self, scope: int, refused: Optional[OrderedDict[int, None]]):
+        self.scope = scope
+        self.refused = refused if refused is not None else OrderedDict()
         self.sent: list[dict[str, Any]] = []
 
     def key(self, block: dict[str, Any]) -> Optional[int]:
@@ -2389,6 +2389,7 @@ class ExternalProviderClient:
         prompt_progress: bool = False,
         grammar_tools: Optional[list[dict[str, Any]]] = None,
         compact: bool = False,
+        refused_thinking: Optional[OrderedDict[int, None]] = None,
     ) -> AsyncGenerator[str, None]:
         """tool_choice none disables all tools, so they cannot bill or leak."""
         self.set_header_context(thread_id, model)
@@ -2459,7 +2460,10 @@ class ExternalProviderClient:
                     yield line
                 return
 
-            replay = _ThinkingReplay(self.api_key, model, thread_id)
+            replay = _ThinkingReplay(
+                hash((self.api_key, model, thread_id)),
+                _refused_thinking if thread_id else refused_thinking,
+            )
 
             def _ask_claude() -> AsyncGenerator[str, None]:
                 replay.sent.clear()
