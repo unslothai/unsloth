@@ -312,7 +312,12 @@ def _stable_audio_music(names: Iterable[str]) -> MusicSpec:
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def music_with_spec_bounds(
@@ -2557,16 +2562,6 @@ def runtime_knows_family(family: str) -> Optional[bool]:
     except (OSError, ValueError):
         return None
     return None
-
-
-def _is_number(value: Any) -> bool:
-    """A file's own spec may hold NaN, 1e999 or an integer no float can hold."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return False
-    try:
-        return math.isfinite(value)
-    except OverflowError:
-        return False
 
 
 def _clean_option(raw: Any) -> Optional[dict]:
