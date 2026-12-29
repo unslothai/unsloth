@@ -598,8 +598,6 @@ def _assert_changes(pipe, want):
 def test_diffusers_names_with_alpha_reach_every_layer_at_their_strength(
     tmp_path, family, spelling, alpha
 ):
-    if alpha == 0.0 and family in ("flux.1", "chroma") and spelling[0] == "lora.down":
-        pytest.skip("diffusers reads alpha 0 as strength 0 here")
     pipe = _OWN_NAMES[family]()
     state, want = _own_names_file(pipe, spelling, alpha, family)
     assert len(want) > 3
@@ -768,6 +766,8 @@ _OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
         ("qwen-image", [*_OWN, "text_encoder.b.alpha"], True),
         ("flux.1", [*_OWN, "transformer.a.alpha"], False),
         ("chroma", [*_OWN, "transformer.a.alpha"], False),
+        ("flux.1", [*_OWN, "transformer.b.lora_A.weight", "transformer.b.alpha"], True),
+        ("chroma", ["transformer.proj_out.lora_A.weight", "transformer.proj_out.alpha"], True),
         ("qwen-image", _OWN, False),
         ("qwen-image", [*_OWN, "transformer.b.alpha"], False),
         ("qwen-image", [*_OWN, "transformer.b.lora_A.weight", "transformer.b.alpha"], True),
@@ -860,6 +860,180 @@ def test_a_kohya_file_with_alpha_loads_by_path(tmp_path, monkeypatch):
     lf.load_adapter(got, path, "x", "flux.1")
     assert seen == [path]
     _assert_same(_adapters(got), _adapters(want))
+
+
+_ALPHAS = {
+    "none": lambda i, name: None,
+    "some": lambda i, name: 2.0 if i % 3 else None,
+    "one": lambda i, name: 2.0 if i == 1 else None,
+    "outer": lambda i, name: 2.0 if "_blocks." in name else 8.0,
+}
+
+
+@pytest.mark.parametrize("saved", [None, 6.0])
+@pytest.mark.parametrize("alphas", sorted(_ALPHAS))
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
+@pytest.mark.parametrize("family", sorted(_OWN_NAMES))
+def test_a_layer_without_alpha_keeps_its_own_strength(tmp_path, family, spelling, alphas, saved):
+    pipe = _OWN_NAMES[family]()
+    root = "unet" if family == "sdxl" else "transformer"
+    state, want = {}, {}
+    for i, (module, layer) in enumerate(pipe.transformer.named_modules()):
+        if not isinstance(layer, torch.nn.Linear):
+            continue
+        a, b = _pair(layer.in_features, layer.out_features, i)
+        stem = f"{root}.{module}"
+        state[f"{stem}.{spelling[0]}.weight"], state[f"{stem}.{spelling[1]}.weight"] = a, b
+        alpha = _ALPHAS[alphas](len(want), module)
+        if alpha is not None:
+            state[f"{stem}.alpha"] = torch.tensor(alpha)
+        want[module] = (alpha or saved or RANK) / RANK * (b @ a)
+    settings = {
+        f"{root}.r": RANK,
+        f"{root}.lora_alpha": saved,
+        f"{root}.target_modules": sorted(want),
+    }
+    path = tmp_path / "lora.safetensors"
+    metadata = {"lora_adapter_metadata": json.dumps(settings)} if saved else None
+    save_file(state, str(path), metadata = metadata)
+    lf.load_adapter(pipe, str(path), "x", family)
+    _assert_changes(pipe, want)
+
+
+def flux1_guided():
+    return _pipe(
+        "FluxLoraLoaderMixin",
+        _model(
+            "FluxTransformer2DModel",
+            patch_size = 1,
+            in_channels = 4,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 8,
+            num_attention_heads = 2,
+            joint_attention_dim = 16,
+            pooled_projection_dim = 8,
+            axes_dims_rope = (2, 2, 4),
+            guidance_embeds = True,
+        ),
+    )
+
+
+_FLUX1_BLOCKS = {
+    f"double_blocks.0.{side}_{old}": [f"transformer_blocks.0.{new}" for new in names]
+    for side, old, names in (
+        ("img", "attn.qkv", ("attn.to_q", "attn.to_k", "attn.to_v")),
+        ("img", "attn.proj", ("attn.to_out.0",)),
+        ("img", "mlp.0", ("ff.net.0.proj",)),
+        ("img", "mod.lin", ("norm1.linear",)),
+        ("txt", "attn.qkv", ("attn.add_q_proj", "attn.add_k_proj", "attn.add_v_proj")),
+        ("txt", "mlp.2", ("ff_context.net.2",)),
+    )
+} | {"single_blocks.0.linear2": ["single_transformer_blocks.0.proj_out"]}
+_FLUX1_OUTER = {
+    "img_in": ["x_embedder"],
+    "txt_in": ["context_embedder"],
+    "time_in.in_layer": ["time_text_embed.timestep_embedder.linear_1"],
+    "time_in.out_layer": ["time_text_embed.timestep_embedder.linear_2"],
+    "vector_in.in_layer": ["time_text_embed.text_embedder.linear_1"],
+    "guidance_in.in_layer": ["time_text_embed.guidance_embedder.linear_1"],
+    "final_layer.linear": ["proj_out"],
+    "final_layer.adaLN_modulation.1": ["norm_out.linear"],
+}
+
+
+def _flux1_native_file(pipe, names, lead, spelling, alphas):
+    state, want = {}, {}
+    for i, (native, modules) in enumerate(names.items()):
+        layers = [pipe.transformer.get_submodule(m) for m in modules]
+        a, b = _pair(layers[0].in_features, sum(m.out_features for m in layers), i)
+        stem = lead + (native.replace(".", "_") if lead == "lora_unet_" else native)
+        state[f"{stem}.{spelling[0]}.weight"], state[f"{stem}.{spelling[1]}.weight"] = a, b
+        alpha = _ALPHAS[alphas](i, native)
+        if alpha is not None:
+            state[f"{stem}.alpha"] = torch.tensor(alpha)
+        up = torch.cat(b.chunk(2)[::-1]) if "adaLN" in native else b
+        for module, part in zip(modules, up.chunk(len(modules))):
+            want[module] = (alpha or RANK) / RANK * (part @ a)
+    return state, want
+
+
+@pytest.mark.parametrize("alphas", sorted(_ALPHAS))
+@pytest.mark.parametrize("outer", [False, True])
+@pytest.mark.parametrize(
+    "lead, spelling",
+    [
+        ("lora_unet_", ("lora_down", "lora_up")),
+        *(
+            (lead, spelling)
+            for lead in ("diffusion_model.", "base_model.model.", "")
+            for spelling in (("lora_A", "lora_B"), ("lora_down", "lora_up"))
+        ),
+    ],
+)
+@pytest.mark.parametrize("family", ["flux.1", "flux.1-kontext", "chroma"])
+def test_original_flux1_names_reach_every_layer(tmp_path, family, lead, spelling, outer, alphas):
+    pipe = flux1_guided()
+    names = _FLUX1_BLOCKS | (_FLUX1_OUTER if outer else {})
+    state, want = _flux1_native_file(pipe, names, lead, spelling, alphas)
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("alphas", ["some", "outer"])
+@pytest.mark.parametrize("lead", ["lora_unet_", "diffusion_model.", "base_model.model.", ""])
+@pytest.mark.parametrize("family", ["flux.1", "chroma"])
+def test_original_flux1_names_with_alphas_and_saved_settings_load(tmp_path, family, lead, alphas):
+    pipe = flux1_guided()
+    state, want = _flux1_native_file(pipe, _FLUX1_BLOCKS, lead, ("lora_down", "lora_up"), alphas)
+    saved = {"r": RANK, "lora_alpha": RANK, "target_modules": sorted(want)}
+    saved = json.dumps({f"transformer.{k}": v for k, v in saved.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(state, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    lf.load_adapter(pipe, path, "x", family)
+    _assert_changes(pipe, want)
+
+
+def test_original_flux1_names_beside_a_loaded_lora(tmp_path):
+    pipe = flux1_guided()
+    for name in ("x", "y"):
+        state, want = _flux1_native_file(
+            pipe, _FLUX1_BLOCKS | _FLUX1_OUTER, "diffusion_model.", ("lora_A", "lora_B"), "some"
+        )
+        lf.load_adapter(pipe, _save(tmp_path, state, f"{name}.safetensors"), name, "flux.1")
+        got = {n: s * (b @ a) for n, (a, b, s) in _adapters(pipe, name).items()}
+        assert sorted(got) == sorted(want)
+
+
+def test_a_flux1_file_diffusers_reads_whole_loads_by_path(tmp_path, monkeypatch):
+    seen = []
+    real = lf._load_lora_weights
+    monkeypatch.setattr(lf, "_load_lora_weights", lambda p, s, n: (seen.append(s), real(p, s, n)))
+    for lead in ("lora_unet_", "diffusion_model."):
+        pipe = flux1_guided()
+        state, want = _flux1_native_file(
+            pipe, _FLUX1_BLOCKS, lead, ("lora_down", "lora_up"), "outer"
+        )
+        path = _save(tmp_path, state)
+        lf.load_adapter(pipe, path, "x", "flux.1")
+        _assert_changes(pipe, want)
+        assert seen.pop() == path
+
+
+def test_outer_flux1_layers_of_another_variant_are_left_out(tmp_path, monkeypatch):
+    said = []
+    monkeypatch.setattr(lf.logger, "warning", lambda text, *args: said.append(text % args))
+    pipe = flux1_guided()
+    state, want = _flux1_native_file(
+        pipe, _FLUX1_BLOCKS | _FLUX1_OUTER, "diffusion_model.", ("lora_A", "lora_B"), "some"
+    )
+    state["diffusion_model.img_in.lora_A.weight"] = torch.randn(RANK, 24)
+    pipe = flux1()
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "flux.1")
+    del want["x_embedder"], want["time_text_embed.guidance_embedder.linear_1"]
+    _assert_changes(pipe, want)
+    assert pipe.transformer.config.in_channels == 4
+    assert any("guidance_embedder" in line and "x_embedder" in line for line in said)
 
 
 # BFL checkpoint module names of the tiny FLUX.3 model, one per diffusers Linear.
@@ -1243,3 +1417,31 @@ def test_flux3_model_prefixed_bfl_file_attaches(tmp_path):
     got = flux3()
     lf.load_adapter(got, path, "x", FLUX3)
     _assert_same(_adapters(got), _adapters(want))
+
+
+@pytest.mark.parametrize("alpha", [8, 0])
+@pytest.mark.parametrize("family", ["flux.1", "chroma", "flux.2-klein"])
+def test_saved_settings_in_the_names_of_the_file_set_the_strength(tmp_path, family, alpha):
+    pipe = flux2() if family == "flux.2-klein" else flux1()
+    layer = pipe.transformer.transformer_blocks[0].attn.to_q
+    a, b = _pair(layer.in_features, 3 * layer.out_features, 95)
+    name = "double_blocks.0.img_attn.qkv"
+    file = {
+        f"diffusion_model.{name}.lora_A.weight": a,
+        f"diffusion_model.{name}.lora_B.weight": b,
+    }
+    config = {
+        "r": RANK,
+        "lora_alpha": RANK,
+        "target_modules": [name],
+        "alpha_pattern": {name: alpha},
+    }
+    saved = json.dumps({f"transformer.{k}": v for k, v in config.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(file, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    lf.load_adapter(pipe, path, "x", family)
+    want = {
+        f"transformer_blocks.0.attn.to_{c}": alpha / RANK * rows @ a
+        for c, rows in zip("qkv", b.chunk(3))
+    }
+    _assert_changes(pipe, want)

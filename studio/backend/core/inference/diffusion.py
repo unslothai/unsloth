@@ -51,7 +51,7 @@ from hub.utils.hf_tokens import normalize_token
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
-from utils.hardware import clear_gpu_cache
+from utils.hardware import clear_gpu_cache, lost_card
 
 from .diffusion_content import (
     assert_local_pick_is_dit,
@@ -8878,6 +8878,7 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             entry_token = _load_token
             self._raise_if_load_cancelled(entry_token)
+        lost_card.refuse_lost_card()
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:
@@ -13055,6 +13056,7 @@ class DiffusionBackend:
             if _load_token is None:
                 _load_token = self._load_token
             self._raise_if_load_cancelled(_load_token)
+        lost_card.refuse_lost_card()
         hub_token = _hub_token if _hub_token is not None else normalize_token(hf_token)
         hf_token = hf_token.strip() if isinstance(hf_token, str) else hf_token
         hf_token = hf_token or None
@@ -20489,6 +20491,7 @@ class DiffusionBackend:
         """Shared by the apply path and load-time bake, so the no-op / weight-only comparisons see identical tuples."""
         from core.inference import diffusion_lora
         from .diffusion_prequant import _LOCAL_FILES_ONLY
+        from .peft_names import adapter_names
 
         resolved = diffusion_lora.resolve_specs(
             specs,
@@ -20505,17 +20508,8 @@ class DiffusionBackend:
                 f"({', '.join(bad)}); use a .safetensors adapter, or the native engine."
             )
         # diffusers requires distinct adapter names; sanitized stems can collide.
-        uniq: list[tuple[str, str, float]] = []
-        seen: set[str] = set()
-        for r in resolved:
-            name = r.alias
-            n = 1
-            while name in seen:
-                n += 1
-                name = f"{r.alias}_{n}"
-            seen.add(name)
-            uniq.append((name, r.path, r.weight))
-        return tuple(uniq)
+        names = adapter_names(r.alias for r in resolved)
+        return tuple((name, r.path, r.weight) for name, r in zip(names, resolved))
 
     def _apply_loras_with_tp_view(
         self, state: Any, loras: Optional[list[tuple[str, float]]], cancel: threading.Event
@@ -23321,6 +23315,7 @@ class DiffusionBackend:
                     pending = list(chunks)
                     solo_oom_retried = False
                     retry_eager = False
+                    stream_mib = rocm_card_room.NEW_KERNELS_MIB
                     while pending:
                         chunk = pending.pop(0)
                         # The one-image OOM retry runs eager: recapturing would take back the pools the reset freed.
@@ -23523,6 +23518,8 @@ class DiffusionBackend:
                             if gen.phase in ("encode", "denoise"):
                                 _flip_to_decode()
                         except Exception as exc:  # noqa: BLE001 - reraised unless a splittable OOM
+                            if lost_card.card_lost():
+                                raise
                             # Pictures' keys and values before the frames: the compiler may still refer to a layer.
                             # No end_render: give_up_room reads it.
                             with suppress(Exception):
@@ -23610,6 +23607,34 @@ class DiffusionBackend:
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
+                                )
+                                continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and not batch_idle_race.racing()
+                                and rocm_card_room.stream_more(state, stream_mib, logger)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                if cancel.is_set():
+                                    raise RuntimeError(DIFFUSION_CANCELLED_MSG) from None
+                                stream_mib *= 2
+                                whole_tier = None  # pinned again, it would loop
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.rocm_room: out of memory; once more with fewer layers on the card"
                                 )
                                 continue
                             if (
@@ -24912,6 +24937,18 @@ class DiffusionBackend:
     def _unload_locked(self) -> None:
         # The one-card copies leave their cards before anything is freed or replanned.
         self._stop_card_replicas()
+        if lost_card.card_lost():
+            prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
+            if prebuild is not None:
+                prebuild.cancel_all("image")
+            lost_card.keep(
+                self._state, dict(self._aux_pipes), dict(self._cn_pipes), dict(self._cn_models)
+            )
+            self._aux_pipes.clear()
+            self._cn_pipes.clear()
+            self._cn_models.clear()
+            self._state = None
+            return
         release_load_budget_fraction("image")
         int8_gemm_mod = sys.modules.get(f"{__package__}.diffusion_int8_gemm")
         if int8_gemm_mod is not None:

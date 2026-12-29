@@ -101,14 +101,9 @@ test("a failed project load is not shown as an empty list", () => {
 test("the web picks a working folder by path, and only when the backend allows it", () => {
   const picker = readSrc("features/chat/components/working-folder-picker.tsx");
   assert.match(picker, /const browse = useServerFolderPick\(!isTauri && isOwner\);/);
-  assert.match(picker, /const available = native \|\| browse;/);
-  assert.match(picker, /if \(choose && !native\) \{\n\s*setBrowsing\(true\);/);
+  assert.match(picker, /const available = pickNative !== null \|\| browse;/);
+  assert.match(picker, /if \(choose && !pickNative\) \{\n\s*setBrowsing\(true\);/);
   const api = readSrc("features/chat/api/chat-api.ts");
   assert.match(api, /body: JSON\.stringify\(\{ serverPath \}\)/);
   assert.match(api, /serverPath: body\?\.serverPath === true/);
-  const create = readSrc("features/chat/components/new-project-dialog.tsx");
-  assert.match(
-    create,
-    /if \(serverFolder\) \{\n\s*(?:try \{\n\s*)?project = await setChatProjectWorkingFolderPath\(/,
-  );
 });

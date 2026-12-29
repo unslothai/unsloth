@@ -3,10 +3,11 @@
 
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import Field, PrivateAttr, model_validator
 from typing import Dict, List, Literal, Optional
 
 from core.inference.audio_workflows import inventory_audio_workflows
+from utils.lazy_model import BaseModel
 
 
 ModelFormat = Literal["gguf", "safetensors", "adapter", "checkpoint", "unknown"]

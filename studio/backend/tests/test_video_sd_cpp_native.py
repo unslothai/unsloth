@@ -196,10 +196,13 @@ def test_the_file_set_of_each_family(pick, companions):
 
 
 @pytest.mark.parametrize("low", [LOW, LOW.replace("LowNoise/", "HighNoise/")])
-def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, low):
+def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, monkeypatch, low):
     for name in (WAN_MOE[1], low):
         (tmp_path / name).parent.mkdir(exist_ok = True)
         (tmp_path / name).write_bytes(b"x")
+    monkeypatch.setattr(
+        "utils.models.model_config._registered_custom_model_root", lambda _path: tmp_path
+    )
     files = native.native_files(_fam(WAN_MOE), str(tmp_path / WAN_MOE[1]), None)
     found = {f.role: f.repo for f in files}
     assert found["diffusion_model"] == str(tmp_path / low)
@@ -1073,3 +1076,55 @@ def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, 
     assert (notice is not None) is slow
     if own_gib == 4:
         assert "36 GB of memory" in notice
+
+
+@pytest.mark.parametrize("name", [WAN_MOE[1], LOW, LTX25[1]])
+def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypatch, tmp_path, name):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from routes import video as routes
+    from storage import studio_db
+    from utils import hf_xet_fallback
+
+    pick = LTX25 if name == LTX25[1] else WAN_MOE
+    root = (tmp_path / "release").resolve()
+    own = {
+        item.role: root / item.filename
+        for item in native.native_files(_fam(pick), *pick)
+        if item.repo == pick[0]
+    }
+    for path in own.values():
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"GGUF")
+    hub, fetch = [], hf_xet_fallback.hf_hub_download_with_xet_fallback
+    monkeypatch.setattr(
+        hf_xet_fallback,
+        "hf_hub_download_with_xet_fallback",
+        lambda repo, filename, *a, **k: hub.append(filename) or fetch(repo, filename, *a, **k),
+    )
+    monkeypatch.setattr(native, "host_device", lambda: "cpu")
+    monkeypatch.setattr(v, "get_video_backend", lambda: engine.backend)
+    row, _ = studio_db.add_scan_folder_with_status(str(root))
+    app = FastAPI()
+    app.include_router(routes.router, prefix = "/api/inference")
+    app.dependency_overrides[routes.get_current_subject] = lambda: "owner"
+    app.dependency_overrides[routes.authenticated_via_api_key] = lambda: False
+    try:
+        with TestClient(app) as client:
+            chosen = root / name
+            answer = client.post(
+                "/api/inference/video/load",
+                json = dict(
+                    model_path = str(chosen.parent), gguf_filename = chosen.name, model_kind = "gguf"
+                ),
+            )
+        assert answer.status_code == 200, answer.text
+        _wait(lambda: engine.backend._loading is None or engine.backend._loading.error)
+    finally:
+        studio_db.remove_scan_folder(row["id"])
+    assert engine.backend.status()["loaded"]
+    runtime = engine.backend._state.pipe
+    for role, path in own.items():
+        owner = runtime if role == "hires_upscaler" else runtime.files
+        assert getattr(owner, role) == str(path)
+    assert not hub if pick is LTX25 else len(hub) == 2

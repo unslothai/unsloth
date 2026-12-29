@@ -375,3 +375,45 @@ def test_a_step_graph_on_the_second_card_records_its_forward():
         assert handle.stats["captures"] == 1 and handle.stats["replays"] == 3, handle.stats
     for out, ref in zip(outs0 + outs1, refs0 + refs1):
         assert torch.equal(out.cpu(), ref.cpu())
+
+
+def test_moss_image_pairs_on_two_cards_and_survives_a_full_second_card():
+    peft = pytest.importorskip("peft")
+    from core.inference.diffusion_moss_image import MOSSImageTransformer
+
+    torch.manual_seed(0)
+    dit = MOSSImageTransformer(
+        dim = 64, ffn_dim = 96, num_heads = 2, num_layers = 4, text_dim = 24, freq_dim = 16, latent_channels = 8
+    )
+    dit = dit.eval().requires_grad_(False)
+    config = peft.LoraConfig(r = 4, lora_alpha = 4, target_modules = ["qkv"], init_lora_weights = False)
+    peft.inject_adapter_in_model(config, dit, adapter_name = "style")
+    dit.cuda(0)
+    layers = [m for m in dit.modules() if isinstance(getattr(m, "scaling", None), dict)]
+    assert layers
+    plain = dit.forward
+    latents = torch.randn(1, 8, 4, 6, device = "cuda:0")
+    cond, neg = (torch.randn(1, n, 24, device = "cuda:0") for n in (9, 5))
+
+    def draw(strength):
+        for layer in layers:
+            layer.set_scale("style", strength)
+        with torch.no_grad():
+            return _render(dit, latents, cond, neg, 4)
+
+    references = {s: draw(s) for s in (0.8, 0.3, 0.0)}
+    assert not torch.equal(references[0.8], references[0.0])
+    router = _arm(dit)
+    for strength, reference in references.items():
+        router.drop_replica()
+        assert torch.equal(draw(strength), reference), strength
+        assert router.replica is not None and router.disabled_reason is None
+    assert router.stats["steps_parallel"] > 0
+
+    def full(*_args, **_kwargs):
+        raise torch.cuda.OutOfMemoryError("CUDA out of memory")
+
+    router.replica.layers[2].forward = full
+    assert torch.equal(draw(0.0), references[0.0])
+    assert router.stats["replica_failures"] == 1 and router.replica is None
+    dit.forward = plain
