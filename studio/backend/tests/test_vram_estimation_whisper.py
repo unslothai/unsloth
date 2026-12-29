@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The estimate must count Whisper's decoder and its own layer names, not one decoder-only stack."""
-
 import json
 
 import pytest
@@ -18,7 +16,6 @@ from utils.hardware.vram_estimation import (
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
-# d_model, encoder layers, decoder layers
 SIZES = {
     "tiny": (384, 4, 4),
     "base": (512, 6, 6),
@@ -73,7 +70,6 @@ def test_lora_weights_match_the_model(whisper, targets):
 def test_total_weights_match_the_model(whisper):
     arch, model, _ = whisper
     real = sum(p.numel() for p in model.parameters())
-    # The two convolutions and the position tables are not counted.
     assert compute_total_params(arch) == pytest.approx(real, rel = 0.05)
 
 

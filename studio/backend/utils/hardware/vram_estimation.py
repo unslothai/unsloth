@@ -115,7 +115,6 @@ class ModelArchConfig:
     block_auto_adjust_ff_dim: bool = False
     block_ffn_dim_multiplier: Optional[float] = None
     block_multiple_of: int = 1
-    # Whisper: the other counts describe its encoder.
     whisper_decoder_layers: int = 0
 
 
@@ -641,7 +640,6 @@ def _lora_linear_dims(arch: ModelArchConfig, layer_idx: int) -> Dict[str, tuple[
 
 
 def _whisper_linears(arch: ModelArchConfig) -> Dict[str, tuple[int, int, int]]:
-    """{name: (how many, in, out)}. A decoder layer has two attentions, and the MLP has no gate."""
     hd, mlp = arch.hidden_size, arch.intermediate_size
     layers = arch.num_hidden_layers + arch.whisper_decoder_layers
     attentions = layers + arch.whisper_decoder_layers
