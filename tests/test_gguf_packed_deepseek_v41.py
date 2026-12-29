@@ -879,6 +879,7 @@ def test_routed_expert_lora_on_packed_stacks_matches_dense(fixture):
 
 
 def test_config_reads_the_optional_keys_like_llama_cpp():
+    pytest.importorskip("transformers.integrations.gguf.gguf_conversion_mapping")
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 
     config, primes, offsets = _config()
@@ -892,6 +893,7 @@ def test_config_reads_the_optional_keys_like_llama_cpp():
 
 
 def test_config_rope_scaling_is_optional_like_llama_cpp():
+    pytest.importorskip("transformers.integrations.gguf.gguf_conversion_mapping")
     from unsloth.models.deepseek_v41.configuration import DeepseekV41TextConfig
     from unsloth.models.gguf_packed_archs import _deepseek41_config
 

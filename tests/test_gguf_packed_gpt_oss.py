@@ -278,6 +278,7 @@ def test_real_gpt_oss_20b_names_all_map():
 )
 def test_sliding_window_pattern_read_like_llama_cpp(pattern, want):
     """An explicit `sliding_window_pattern` (flag array or period) decides the layer types; absent means period 2."""
+    pytest.importorskip("transformers.integrations.gguf.gguf_conversion_mapping")
     from unsloth.models.gguf_packed_archs import _gpt_oss_config
 
     metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}
@@ -289,6 +290,7 @@ def test_sliding_window_pattern_read_like_llama_cpp(pattern, want):
 
 
 def test_a_short_sliding_window_pattern_is_refused():
+    pytest.importorskip("transformers.integrations.gguf.gguf_conversion_mapping")
     from unsloth.models.gguf_packed_archs import _gpt_oss_config
 
     metadata = {f"{_A}.{k}": v for k, v in _REAL_METADATA.items()}
