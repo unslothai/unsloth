@@ -224,7 +224,7 @@ test("the unload request carries the claimed model to the backend", () => {
 test("the engine picked for a Transcribe model is remembered and reused", () => {
   assert.match(
     source,
-    /const engine = sttEngineForRepoId\(id, meta\.isGguf\);\s*sttEngines\.current\.set\(id\.toLowerCase\(\), engine\);/,
+    /const engine = sttEngineOf\(id, meta\.isGguf\);\s*sttEngines\.current\.set\(id\.toLowerCase\(\), engine\);/,
   );
   assert.match(source, /usePersistedChoice\("unsloth:audio:last-stt-engine", ""\)/);
   assert.match(

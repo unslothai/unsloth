@@ -50,6 +50,8 @@ runs:
       env:
         GH_TOKEN: ${{ inputs.gh-token }}
         HF_TOKEN: ${{ inputs.hf-token }}
+        GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+        GIT_HTTP_LOW_SPEED_TIME: '60'
       run: |
         mkdir -p logs
         set -o pipefail
