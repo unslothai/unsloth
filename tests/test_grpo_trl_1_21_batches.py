@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL 1.21 keeps the pictures of a GRPO batch as a list and drops multimodal_fields from its prompt methods."""
-
 import ast
 import functools
 import inspect

@@ -3125,7 +3125,6 @@ def _unsloth_grpo_vision_inputs(source):
 
 
 def _unsloth_grpo_process_images(trainer, source, input_ids):
-    """TRL 1.21 hands the pictures of each row on; make the tensors that earlier versions kept in the batch."""
     images = source.get("images", None)
     if images is None or source.get("pixel_values", None) is not None or not any(images):
         return source
@@ -3862,7 +3861,6 @@ def rl_trainer_row_tools_prompts(function_name, function):
         r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
         function,
     )
-    # TRL 1.21 renders [prompts] as its only group on every Transformers version we support.
     return re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=(prompts|prompt_group),",
         r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=\2,",
@@ -4527,7 +4525,6 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 output["num_tiles"] = num_tiles""",
         """        if images is not None:
             output["num_images"] = num_images""",
-        # TRL 1.21
         """        if images is not None:
             output["images"] = images""",
     )

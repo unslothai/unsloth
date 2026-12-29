@@ -1803,7 +1803,6 @@ def _install_cpu_single_bos_prompts(cls):
     if original is None or getattr(original, "_unsloth_single_bos", False):
         return
     tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
-    # TRL 1.21 no longer passes multimodal_fields on.
     turn = getattr(cls, "_generate_single_turn", None)
     rest = (
         (None, {})
