@@ -1000,7 +1000,6 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
         elif tag == _q("text", "line-break"):
             parts.append("\n")
         elif tag == _q("draw", "text-box"):
-            # An inline frame can hold several paragraphs between two runs of text.
             lines = _odf_blocks(child, budget)
             if lines:
                 parts.append("\n" + "\n".join(lines) + "\n")
