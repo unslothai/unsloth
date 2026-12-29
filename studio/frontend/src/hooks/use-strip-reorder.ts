@@ -20,7 +20,14 @@ function fromTile(event: React.SyntheticEvent<HTMLElement>): boolean {
 /** Tiles need `data-reorder-id` in display order; a null afterId means front. */
 export function useStripReorder(
   onMove: (id: string, afterId: string | null) => void,
-  { axis = "x" }: { axis?: "x" | "y" } = {},
+  {
+    axis = "x",
+    dragData = (id) => id,
+  }: {
+    axis?: "x" | "y";
+    /** What an image drop target reads as the dragged item's id. */
+    dragData?: (id: string) => string;
+  } = {},
 ) {
   const vertical = axis === "y";
   const backKey = vertical ? "ArrowUp" : "ArrowLeft";
@@ -98,7 +105,7 @@ export function useStripReorder(
         dragIdRef.current = id;
         setDraggingId(id);
         event.dataTransfer.effectAllowed = "copyMove";
-        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, id);
+        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(id));
       },
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {

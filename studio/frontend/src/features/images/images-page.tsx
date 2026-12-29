@@ -7676,6 +7676,13 @@ export function ImagesPage({
                 onExample={(example) => workOnExample(example)}
                 onFile={(file) => void readFile(file, workOn)}
                 onPick={pickStripItem}
+                onReorder={() => {
+                  // The stage shows the first picture until one is picked: keep it there, not the moved one.
+                  if (selected && selected.id !== selectedId) {
+                    galleryCache.selectedId = selected.id;
+                    setSelectedId(selected.id);
+                  }
+                }}
               />
             )}
             <WallViewer
