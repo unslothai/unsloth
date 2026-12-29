@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { NativeIntent } from "@/features/native-intents";
+import { folderFilePath } from "../../../lib/dropped-folders.ts";
 
 export interface StagedSource {
   id: string;
@@ -21,12 +22,13 @@ function stagedId(): string {
 }
 
 export function stagedFromFile(file: File): StagedSource {
+  const name = folderFilePath(file) ?? file.name;
   return {
     id: stagedId(),
-    name: file.name,
+    name,
     size: file.size,
     modifiedMs: file.lastModified,
-    dedupKey: `${file.name}|${file.size}|${file.lastModified}`,
+    dedupKey: `${name}|${file.size}|${file.lastModified}`,
     upload: file,
   };
 }
