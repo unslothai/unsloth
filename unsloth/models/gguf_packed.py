@@ -7814,8 +7814,7 @@ def _with_frozen_tables(base, dtype, stream_to, items):
             seen.add(name)
             yield name, value
         del value
-    # GGUF frozen n-gram / engram tables hold no tensor, so state_dict() leaves them out outside a full
-    # save_pretrained: without their decoded rows the saved model reloads a random table.
+    # state_dict() omits these tables outside a full save_pretrained, so without their decoded rows the reload is random.
     for name, module, out_dtype, nbytes in tables:
         if name in seen:
             continue
