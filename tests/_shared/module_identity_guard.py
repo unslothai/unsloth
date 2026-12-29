@@ -81,7 +81,12 @@ def _owners():
 
 
 def _from_unsloth(value) -> bool:
-    value = getattr(value, "fget", None) or getattr(value, "__func__", value)
+    if isinstance(
+        value, property
+    ):  # getattr(value, "fget") on a torch.classes namespace raises RuntimeError
+        value = value.fget
+    elif isinstance(value, (classmethod, staticmethod, types.MethodType)):
+        value = value.__func__
     if isinstance(
         value, types.FunctionType
     ):  # functools.wraps copies __module__, never the globals

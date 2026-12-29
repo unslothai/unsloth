@@ -62,3 +62,9 @@ def test_methods_patched_by_the_second_import_are_put_back():
     with guard.kept_unsloth_modules():
         linear.forward, linear.extra = second["forward"], second["extra"]
     assert dict(vars(linear)) == before
+
+
+def test_a_torch_classes_namespace_first_seen_inside_does_not_break_the_restore(monkeypatch):
+    monkeypatch.delitem(vars(torch.classes), "own_import_probe", raising = False)
+    with guard.kept_unsloth_modules():
+        assert torch.classes.own_import_probe is vars(torch.classes)["own_import_probe"]
