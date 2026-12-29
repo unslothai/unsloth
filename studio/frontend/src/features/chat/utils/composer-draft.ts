@@ -2,12 +2,14 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { addDraftFiles, draftFiles, savedFilesAreOurs, forgetDraftFiles, hasDraftFiles, keepDraftFiles, returnDraftFiles, takeDraftFiles } from "./draft-files.ts";
+import { noteOutsideText, typedSitesIn } from "./typed-sites.ts";
 
 // account-transition.ts clears chat-draft prefix on account switch.
 const DRAFT_KEY = "chat-draft:latest";
 const PASTE_DRAFT_KEY = "chat-draft-pastes:latest";
 const LEGACY_DRAFT_PREFIX = "chat-draft:";
 const LEGACY_PASTE_DRAFT_PREFIX = "chat-draft-pastes:";
+const TYPED_SITES_PREFIX = "chat-draft-typed-sites:";
 export const NEW_CHAT_DRAFT_ID = "__new__";
 export const NEW_COMPARE_DRAFT_ID = "__compare_new__";
 export const QUERY_DRAFT_ID_PREFIX = "query-";
@@ -44,6 +46,13 @@ export function readComposerDraft(key: string): string | null {
   } catch {
     return null;
   }
+}
+
+function readDraftText(key: string): string {
+  const text = readComposerDraft(key) ?? "";
+  const typedSites = readComposerDraft(TYPED_SITES_PREFIX + slotId(key));
+  if (typedSites) noteOutsideText(text, parsePastes(typedSites));
+  return text;
 }
 
 function storeSlot(storage: DraftStorage, key: string, value: string | null): void {
@@ -136,6 +145,8 @@ export function writeComposerDraft(key: string, text: string): void {
   }
   try {
     writeSlot(key, text || null);
+    const typedSites = typedSitesIn(text);
+    writeSlot(TYPED_SITES_PREFIX + slotId(key), typedSites && JSON.stringify(typedSites));
   } catch {
   }
   if (text) storeMemoryOff(key);
@@ -227,6 +238,7 @@ export function adoptLegacyDraft(threadId: string | null, overwrite = false): bo
     try {
       storeSlot(storage, DRAFT_KEY, text);
       storeSlot(storage, PASTE_DRAFT_KEY, pastes);
+      storeSlot(storage, TYPED_SITES_PREFIX + slotId(DRAFT_KEY), storageFor(textKey).getItem(TYPED_SITES_PREFIX + id));
     } catch {
       // A partial copy would block the next adoption attempt.
       storeSlot(storage, DRAFT_KEY, prevText);
@@ -261,11 +273,11 @@ export function adoptCurrentDraft(): boolean {
 
 export function latestDraft(key = DRAFT_KEY): string {
   if (key !== DRAFT_KEY) {
-    if (!perChatDrafts.has(key)) perChatDrafts.set(key, readComposerDraft(key) ?? "");
+    if (!perChatDrafts.has(key)) perChatDrafts.set(key, readDraftText(key));
     return perChatDrafts.get(key)!;
   }
   if (latest !== null) return latest;
-  seeded ??= readComposerDraft(DRAFT_KEY) ?? "";
+  seeded ??= readDraftText(DRAFT_KEY);
   return seeded;
 }
 
@@ -313,7 +325,7 @@ function dropPerChatDraft(threadId: string): void {
   pendingFiles.delete(textKey);
   void keepDraftFiles(textKey, []);
   try {
-    for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId]) storageFor(key).removeItem(key);
+    for (const key of [textKey, pasteKey, MEMORY_OFF_PREFIX + threadId, TYPED_SITES_PREFIX + threadId]) storageFor(key).removeItem(key);
   } catch {}
 }
 

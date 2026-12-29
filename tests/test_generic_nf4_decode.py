@@ -32,6 +32,7 @@ def route(monkeypatch):
     monkeypatch.setattr(D.K, "_gemv_rows_cap", lambda device: 4)
     monkeypatch.setattr(D, "_own_from", lambda device: (3, 0))
     monkeypatch.setattr(D.K, "_gemv_rows", gemv)
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)
     return calls
 
 
@@ -70,11 +71,13 @@ def test_flat_rows_of_an_moe_layer_take_our_kernel(route):
 
 
 def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, monkeypatch):
-    def one_launch(x, weight, quant_state, A, B, scale, bias):
+    def one_launch(x, weight, quant_state, A, B, scale, bias, out, base_only):
+        assert A is B is out is None and base_only
         route.append(("one launch", x.shape[0]))
         return x.new_full((x.shape[0], 1, OUT), 5.0) if x.shape[0] != 7 else None
 
     monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
+    monkeypatch.setattr(D.K, "_shim_remember", lambda *args: None)
     monkeypatch.setattr(
         D.K, "_nf4_lora_takes", lambda rows, index, lora = True: not lora and rows <= 8
     )
@@ -84,6 +87,10 @@ def test_a_layer_without_lora_takes_the_one_launch_kernel_up_to_its_rows(route, 
     assert _call(torch.zeros(7, 1, IN, dtype = torch.bfloat16), *_module()) is None
     assert _call(torch.zeros(9, 1, IN, dtype = torch.bfloat16), *_module()) is None
     assert route == [("one launch", 1), ("one launch", 8), ("one launch", 7)]
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", lambda *args: None)
+    out = _call(torch.zeros(3, 1, IN, dtype = torch.bfloat16), *_module(bias = True))
+    assert route.pop() == ("gemv", 3) and (out == 3).all()
+    monkeypatch.setattr(D.K, "_nf4_lora_linear", one_launch)
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
     with torch.no_grad():
         mlp = _MLP(_Child("nf4"))
@@ -197,7 +204,6 @@ class _MLP(torch.nn.Module):
 @pytest.fixture
 def aside(route, monkeypatch):
     monkeypatch.setattr(D, "_on_cuda", lambda x: True)
-    monkeypatch.setattr(D.K, "_nf4_lora_linear", None)
     return D._compiled_forward_steps_aside
 
 

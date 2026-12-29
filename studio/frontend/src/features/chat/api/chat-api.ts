@@ -14,6 +14,8 @@ import {
   abortError,
   combineAbortSignals,
   disposableTimeoutSignal,
+  pollSignal,
+  withAbort,
 } from "@/features/hub/lib/abort-signals";
 // eslint-disable-next-line no-restricted-imports
 import { hubTokenHeader } from "@/features/hub/lib/hub-token-header";
@@ -30,6 +32,7 @@ import {
   withModelLoadNotice,
 } from "@/lib/model-lifecycle-events";
 import { takeSseFrame } from "@/lib/sse-framing";
+import type { EditedFile, NetChange } from "../lib/chat-edits";
 import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
@@ -93,6 +96,7 @@ export type OwnChatHistoryWrite = {
 };
 
 const CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision";
+const CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source";
 const ownChatHistoryWriteListeners = new Set<
   (write: OwnChatHistoryWrite) => void
 >();
@@ -713,11 +717,12 @@ export async function resolveNetworkRequest(
   sessionId: string,
   requestId: string,
   decision: "allow" | "always" | "deny",
+  clicked = false,
 ): Promise<boolean> {
   const response = await authFetch("/api/inference/network-decision", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision }),
+    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision, clicked }),
   });
   if (response.status === 404) throw new ToolApprovalGoneError();
   return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;
@@ -860,6 +865,21 @@ export async function listCachedGguf(
   const response = await authFetch("/api/hub/cached-gguf", { signal });
   const data = await parseJsonOrThrow<{ cached: CachedGgufRepo[] }>(response);
   return data.cached;
+}
+
+export async function listCachedStrataModels(
+  signal?: AbortSignal,
+): Promise<{ repo_id: string; quant: string }[]> {
+  const request = signal ? pollSignal(signal, 5000) : disposableTimeoutSignal(5000);
+  try {
+    return await withAbort(
+      authFetch("/api/engines/strata/cached-models", { signal: request.signal })
+        .then(parseJsonOrThrow<{ repo_id: string; quant: string }[]>),
+      request.signal,
+    );
+  } finally {
+    request.dispose();
+  }
 }
 
 export interface CachedModelRepo {
@@ -1257,6 +1277,7 @@ export async function getChatThread(
 }
 
 export type ChatHistoryRevision = {
+  source?: string;
   revision: number;
   threads: Record<string, number>;
 };
@@ -1273,7 +1294,8 @@ export async function getChatHistoryRevision(
     { signal },
   );
   if (response.status === 404 || response.status === 405) return null;
-  return parseJsonOrThrow<ChatHistoryRevision>(response);
+  const data = await parseJsonOrThrow<ChatHistoryRevision>(response);
+  return { ...data, source: response.headers?.get(CHAT_SOURCE_HEADER) ?? undefined };
 }
 
 export class ChatThreadDeletedError extends Error {
@@ -1581,6 +1603,7 @@ export async function readProjectFile(
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+      { cause: response.status },
     );
   }
   return response.blob();
@@ -1629,6 +1652,25 @@ export async function getProjectFileDiff(
 ): Promise<ProjectFileDiff> {
   const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
+}
+
+export async function getNetChanges(
+  threadId: string,
+  files: readonly EditedFile[],
+  latestReply: { turn_id: string; ids: string[] },
+): Promise<{ files: NetChange[]; latest: NetChange[] }> {
+  const edits = files.flatMap(({ path, edits }) =>
+    edits.map((edit) => ({ turn_id: edit.turnId, path })),
+  );
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/net-changes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits, latest_reply: latestReply }),
+    },
+  );
+  return parseJsonOrThrow(response);
 }
 
 export type SaveChatProjectOptions = {
@@ -1763,6 +1805,7 @@ export function confirmedChatMessageIds(threadId: string): Set<string> {
 
 export async function listChatMessages(
   threadId: string,
+  options: { onRevision?: (revision: number, source: string) => void } = {},
 ): Promise<MessageRecord[]> {
   const response = await authFetch(
     `/api/chat/threads/${encodeURIComponent(threadId)}/messages`,
@@ -1770,6 +1813,11 @@ export async function listChatMessages(
   if (response.status === 404) return [];
   const data = await parseJsonOrThrow<{ messages: MessageRecord[] }>(response);
   confirmChatMessages(threadId, data.messages);
+  const revision = response.headers?.get(CHAT_REVISION_HEADER);
+  const source = response.headers?.get(CHAT_SOURCE_HEADER);
+  if (source && revision && Number.isSafeInteger(Number(revision))) {
+    options.onRevision?.(Number(revision), source);
+  }
   return data.messages;
 }
 
@@ -1842,6 +1890,31 @@ export async function batchListChatSearchMessages(
     confirmChatMessages(id, list ?? []);
   }
   return { messages, revisions };
+}
+
+interface TermMatches {
+  userThreadIds: string[];
+  otherThreadIds: string[];
+}
+
+export async function searchChatMessages(
+  terms: string[],
+  signal: AbortSignal,
+  threadIds?: string[],
+): Promise<TermMatches[]> {
+  const matches: TermMatches[] = [];
+  const batchSize = 64;
+  for (let i = 0; i < terms.length; i += batchSize) {
+    signal.throwIfAborted();
+    const response = await authFetch("/api/chat/messages:search", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ terms: terms.slice(i, i + batchSize), threadIds }),
+      signal,
+    });
+    matches.push(...(await parseJsonOrThrow<{ matches: TermMatches[] }>(response)).matches);
+  }
+  return matches;
 }
 
 export async function batchCountChatMessages(

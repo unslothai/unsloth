@@ -1738,7 +1738,8 @@ def _ep_save_entrypoints(level):
                 # a gathered state dict keeps every expert
                 with _lists().remote_experts_for_save(level), _whole_expert_counts(level):
                     return prior_save(*args, **kwargs)
-            if kwargs.get("push_to_hub"):
+            push = kwargs.pop("push_to_hub", False)
+            if push and not _is_peft(level):
                 raise NotImplementedError(_EP_PUSH_REFUSAL)
             _refuse_whole_model_quantized_save(level)
             # Only global rank 0 receives the tensors, so no rank holds the whole expert set.
@@ -1754,7 +1755,11 @@ def _ep_save_entrypoints(level):
                 finally:
                     _SAVING.pop()
 
-            return _tpn()._agree_write(write)
+            result = _tpn()._agree_write(write)
+            if push and dist.get_rank() == 0:
+                from ..save import say_lora_is_not_uploaded
+                say_lora_is_not_uploaded(kwargs.get("save_directory", args[0] if args else None))
+            return result
 
         save_pretrained._unsloth_ep_save = True
         level.save_pretrained = save_pretrained
@@ -2016,6 +2021,7 @@ def ep_full_adapter_state_dict(
     model,
     adapter = None,
     dst = None,
+    to_cpu = False,
 ):
     """Collective state dict with experts gathered; with an adapter the frozen base experts stay rank-local."""
     import torch.distributed as dist
@@ -2035,8 +2041,9 @@ def ep_full_adapter_state_dict(
     if receives:
         from .compressed_tensors_int4 import adapter_state_dict
         state = dict(adapter_state_dict(model) if adapter else model.state_dict())
-    shared = _fsdp2_full_values(model, adapter, dst)
-    shared.update(_tp_full_values(model, adapter, dst))
+    shared = _fsdp2_full_values(model, adapter, dst, to_cpu)
+    shared.update(_tp_full_values(model, adapter, dst, to_cpu))
+    to_cpu = to_cpu or dst is not None
     if receives:
         state.update(shared)
         if adapter and tpn.is_tensor_parallel(model):
@@ -2053,11 +2060,11 @@ def ep_full_adapter_state_dict(
             continue
         full = _gather_expert(p, group, dst = dst)
         if receives:
-            state[n] = full if dst is None else full.cpu()
+            state[n] = full.cpu() if to_cpu else full
     if lists:
-        gathered = _lists().gather_list_state(model, group, dst = dst, adapter = adapter)
+        gathered = _lists().gather_list_state(model, group, dst = dst, adapter = adapter, to_cpu = to_cpu)
         if receives:
-            if dst is None:
+            if not to_cpu:
                 device = next(p.device for p in model.parameters())
                 gathered = {k: v.to(device) for k, v in gathered.items()}
             state.update(gathered)
@@ -2080,6 +2087,7 @@ def _fsdp2_full_values(
     model,
     adapter,
     dst = None,
+    to_cpu = False,
 ):
     import torch.distributed as dist
 
@@ -2101,6 +2109,8 @@ def _fsdp2_full_values(
             full = p.detach().full_tensor()
             if dst is not None:
                 full = full.cpu() if dist.get_rank() == dst else None
+            elif to_cpu:
+                full = full.cpu()
             gathered[id(p)] = full
         if gathered[id(p)] is not None:
             out[name] = gathered[id(p)]
@@ -2111,6 +2121,7 @@ def _tp_full_values(
     model,
     adapter,
     dst = None,
+    to_cpu = False,
 ):
     """Collective over each tp group."""
     import torch.distributed as dist
@@ -2128,14 +2139,16 @@ def _tp_full_values(
         if tpn._is_dtensor(p) and (p.requires_grad or include(name, p))
     ]
     layouts = tpn._param_layouts(model)
+    entries = [(p, p, layouts.get(id(p))) for _, p in wanted]
     with torch.no_grad():
-        fulls = tpn._full_many((p, p, layouts.get(id(p))) for _, p in wanted)
-        if dst is not None and dist.get_rank() != dst:
-            return {}
-        return {
-            name: full.detach() if dst is None else full.detach().cpu()
-            for (name, _), full in zip(wanted, fulls)
-        }
+        if dst is None and not to_cpu:
+            fulls = tpn._full_many(entries)
+        else:
+            keep = dst is None or dist.get_rank() == dst
+            fulls = tpn._full_to_cpu(entries, keep)
+            if not keep:
+                return {}
+        return {name: full.detach() for (name, _), full in zip(wanted, fulls)}
 
 
 def _held(p):

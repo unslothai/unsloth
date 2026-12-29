@@ -177,11 +177,17 @@ def _project_slug(name: str) -> str:
 
 
 def _create_default_project_workspace(project: dict) -> str:
-    from utils.project_workspace_settings import get_projects_home_status
+    from utils.project_workspace_settings import (
+        PROJECT_FOLDER_NAMES_SETTING_KEY,
+        get_projects_home_status,
+    )
 
     project_id = str(project["id"])
     suffix = re.sub(r"[^A-Za-z0-9_-]+", "-", project_id)[:8].strip("-_") or "project"
-    folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
+    # A restored project keeps its folder's name, so files copied from the old computer land in it.
+    folder_name = get_app_setting(PROJECT_FOLDER_NAMES_SETTING_KEY, {}).get(project_id, "")
+    if not re.fullmatch(rf"[A-Za-z0-9._-]+-{re.escape(suffix)}", folder_name):
+        folder_name = f"{_project_slug(str(project.get('name') or 'Project'))}-{suffix}"
     # Resolve path and source together; rereading settings after a concurrent reset can miss an offline folder.
     status = get_projects_home_status() if is_owner_context() else None
     root = Path(status["projects_home"]) if status else project_workspaces_root()
@@ -203,6 +209,15 @@ class ProjectWorkspaceUnavailableError(ProjectWorkspaceError):
         return (
             f"The project folder {self.path} is unavailable. Reconnect its drive if it is offline, "
             "or restore this folder if it was moved or deleted, then try again."
+        )
+
+
+class ProjectWorkspaceNotCreatedError(ProjectWorkspaceUnavailableError):
+    def __str__(self) -> str:
+        return (
+            f"Could not create the project folder {self.path}. Check that the folder is available "
+            "and writable. Change 'Default location for new projects' in Settings > System > "
+            "Storage, or set UNSLOTH_STUDIO_PROJECTS_HOME."
         )
 
 
@@ -3136,6 +3151,26 @@ def get_chat_thread(id: str) -> Optional[dict]:
         conn.close()
 
 
+def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_ids: list[str]) -> bool:
+    """Whether a reply to ``turn_id`` besides ``reply_ids`` exists, deleted ones too.
+    A reply can span messages, each a child of the last."""
+    conn = get_connection()
+    try:
+        found = conn.execute(
+            "WITH RECURSIVE replies(id, parent_id) AS ("
+            " SELECT id, parent_id FROM chat_messages WHERE thread_id = ?1 AND role = 'assistant'"
+            " UNION SELECT message_id, parent_id FROM chat_message_tombstones"
+            " WHERE thread_id = ?1 AND role = 'assistant'),"
+            " answer(id) AS (SELECT id FROM replies WHERE parent_id = ?2"
+            " UNION SELECT replies.id FROM answer JOIN replies ON replies.parent_id = answer.id)"
+            " SELECT 1 FROM answer WHERE id NOT IN (SELECT value FROM json_each(?3)) LIMIT 1",
+            (thread_id, turn_id, json.dumps(reply_ids)),
+        ).fetchone()
+        return found is not None
+    finally:
+        conn.close()
+
+
 def get_chat_thread_with_row(id: str) -> tuple[Optional[dict], Optional[dict]]:
     """get_chat_thread plus the raw stored columns, from one read; (None, None) if absent."""
     conn = get_connection()
@@ -4361,11 +4396,13 @@ def ensure_chat_project_workspace(id: str) -> Optional[dict]:
     if available_project_working_folder(project):
         return project
     root_path = project.get("rootPath")
-    root_path = (
+    if root_path:
         _existing_project_workspace(root_path)
-        if root_path
-        else _create_default_project_workspace(project)
-    )
+    else:
+        try:
+            root_path = _create_default_project_workspace(project)
+        except ProjectWorkspaceError as exc:
+            raise ProjectWorkspaceNotCreatedError(exc.path, exc) from exc
     # A concurrent delete can drop the row before mkdir; recheck. Only delete decides file removal.
     project = get_chat_project(id)
     if project is None:
@@ -7138,11 +7175,86 @@ def _read_messages_for_threads(
     )
 
 
+def _may_hold_a_term(column: str) -> str:
+    return (
+        f"(EXISTS (SELECT 1 FROM json_each(?1) WHERE {column} LIKE value ESCAPE '!')"
+        f" OR length({column}) <> length(CAST({column} AS BLOB)))"
+    )
+
+
+_SEARCH_MESSAGES_SQL = f"""
+    SELECT m.thread_id, m.role, m.content_json,
+           CASE WHEN m.attachments_json LIKE ?2 ESCAPE '!' THEN m.attachments_json END
+               AS attachments_json
+    FROM chat_threads AS t JOIN chat_messages AS m ON m.thread_id = t.id
+    WHERE t.archived = 0
+      AND ({_may_hold_a_term("m.content_json")}
+           OR (m.attachments_json LIKE ?2 ESCAPE '!'
+               AND {_may_hold_a_term("m.attachments_json")}))
+"""
+_SEARCH_PATTERN_CHARS = 100
+_SEARCH_STOP_CHECK_STEPS = 10_000
+
+
+def _like_pattern(term: str) -> str:
+    # An MCP call is also found by its label, "server · tool", which its JSON spells mcp__server__tool.
+    needle = json.dumps(term)[1:-1][:_SEARCH_PATTERN_CHARS] if term.isascii() else "mcp__"
+    return "%" + re.sub("[!%_]", r"!\g<0>", needle) + "%"
+
+
+def find_terms_in_chats(
+    terms: list[str],
+    searchable_text: Callable[[list, Any], str],
+    attachment_marker: str,
+    stopped: Callable[[], bool],
+    thread_ids: list[str] | None = None,
+) -> list[tuple[list[str], list[str]]]:
+    """Per term: the unarchived chats with it in a user message, and those with it only elsewhere."""
+    user: dict[str, set[str]] = {}
+    other: dict[str, set[str]] = {}
+    conn = get_connection()
+    try:
+        conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
+        sql = _SEARCH_MESSAGES_SQL
+        params = [patterns, _like_pattern(attachment_marker)]
+        if thread_ids is not None:
+            sql += " AND m.thread_id IN (SELECT value FROM json_each(?3))"
+            params.append(json.dumps(thread_ids))
+        for row in conn.execute(sql, params):
+            if stopped():
+                break
+            thread_id = row["thread_id"]
+            found = user.setdefault(thread_id, set())
+            wanted = [term for term in terms if term not in found]
+            if row["role"] != "user":
+                found = other.setdefault(thread_id, set())
+                wanted = [term for term in wanted if term not in found]
+            if wanted:
+                text = searchable_text(
+                    _json_loads(row["content_json"], []), _json_loads(row["attachments_json"], None)
+                )
+                found.update(term for term in wanted if term in text)
+    finally:
+        conn.close()
+    return [
+        (
+            [thread_id for thread_id, found in user.items() if term in found],
+            [
+                thread_id
+                for thread_id, found in other.items()
+                if term in found and term not in user[thread_id]
+            ],
+        )
+        for term in terms
+    ]
+
+
 # Counters compare only within one database file and one server run; a restored copy counts again.
 _revision_sources: dict[tuple, str] = {}
 
 
-def _revision_source() -> str:
+def chat_revision_source() -> str:
     path = studio_db_path()
     metadata = os.stat(path)
     return _revision_sources.setdefault(
@@ -7161,7 +7273,7 @@ def list_changed_chat_messages_for_threads(
     revisions: dict[str, str] = {}
     conn = get_connection()
     try:
-        source = _revision_source()
+        source = chat_revision_source()
         conn.execute("BEGIN")
         for start in range(0, len(unique_thread_ids), _SQLITE_IN_CHUNK_SIZE):
             chunk = unique_thread_ids[start : start + _SQLITE_IN_CHUNK_SIZE]

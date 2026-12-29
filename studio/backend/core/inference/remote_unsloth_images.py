@@ -15,6 +15,7 @@ import httpx
 
 from core.inference import remote_unsloth
 from core.inference.external_provider import _native_server_path
+from core.inference.photo_details import drop_photo_details
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -479,7 +480,14 @@ class RemoteImageRun:
             self._body["width"], self._body["height"] = _snap_size(self._body, limits)
 
     async def _send(self) -> str:
-        content = await asyncio.to_thread(lambda: json.dumps(self._body).encode("utf-8"))
+        def encode() -> bytes:
+            drop_photo_details(self._body)
+            return json.dumps(self._body).encode("utf-8")
+
+        content = await asyncio.to_thread(encode)
+        if self._stop.is_set():
+            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
+            raise RemoteImageError(409, DIFFUSION_CANCELLED_MSG)
         response = await self._call(
             "POST",
             "/queue",

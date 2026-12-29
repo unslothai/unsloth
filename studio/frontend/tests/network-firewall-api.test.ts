@@ -8,10 +8,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as formatFastApiError from "../src/lib/format-fastapi-error.ts";
 import * as routeAbsent from "../src/features/settings/api/settings-route-absent.ts";
 import type * as NetworkFirewallApi from "../src/features/settings/api/network-firewall.ts";
-import {
-  parseNetworkRequest,
-  userNamedHost,
-} from "../src/features/chat/utils/network-request.ts";
+import { parseNetworkRequest } from "../src/features/chat/utils/network-request.ts";
 
 function client(response: () => Response) {
   const requests: { path: string; init?: RequestInit }[] = [];
@@ -165,25 +162,4 @@ test("a network request event becomes a question, a clear, or nothing", () => {
   assert.equal(parseNetworkRequest({ host: "example.org" }), undefined);
   assert.equal(parseNetworkRequest({ id: "r1" }), undefined);
   assert.equal(parseNetworkRequest("r1"), undefined);
-});
-
-test("a website the user wrote out needs no question, a lookalike still does", () => {
-  for (const text of [
-    "fetch https://www.iana.org/ for me",
-    "get IANA.org.",
-    "open (iana.org)",
-    "iana.org",
-  ]) {
-    assert.equal(userNamedHost("www.iana.org", text), true, text);
-    assert.equal(userNamedHost("iana.org", text), true, text);
-  }
-  for (const text of [
-    "tell me about iana",
-    "fetch https://iana.org.evil.test/",
-    "fetch https://notiana.org/",
-    "fetch https://data.iana.org/",
-    "",
-  ]) {
-    assert.equal(userNamedHost("iana.org", text), false, text);
-  }
 });

@@ -20,9 +20,12 @@ _PREQUANTIZED = re.compile(r"(-unsloth)?-bnb-4bit$", re.IGNORECASE)
 
 _FOUND = []  # threads that load offline without having been asked to
 _ONLINE = []  # threads whose load needs the Hub
+_LOADING = []
 _lock = threading.RLock()
+_cache_is_back = threading.Condition(_lock)
 _force_offline_depth = 0
 _before = None  # what to restore, while offline
+_default_cache = None
 
 # connect() gives these at once with no route. Not EADDRNOTAVAIL: a busy computer, out of ports, gives it too.
 _NO_ROUTE = tuple(
@@ -227,6 +230,89 @@ def force_hf_offline():
             _set_offline()
 
 
+def _another_thread_loads():
+    return any(thread != threading.get_ident() for thread in _LOADING)
+
+
+@contextlib.contextmanager
+def _a_load():
+    """The default cache is process-global: wait while another thread has changed it."""
+    me = threading.get_ident()
+    with _cache_is_back:
+        _cache_is_back.wait_for(lambda: _default_cache is None or _default_cache[0] == me)
+        _LOADING.append(me)
+    try:
+        yield
+    finally:
+        with _lock:
+            _LOADING.remove(me)
+
+
+@contextlib.contextmanager
+def default_cache_is(folder):
+    global _default_cache
+    import huggingface_hub.constants as constants
+    import transformers.utils.hub as hub
+
+    with _lock:
+        mine = _default_cache is None and not _another_thread_loads()
+        if mine:
+            # transformers < 5 keeps the path under a name of its own.
+            before = [
+                (owner, name, vars(owner)[name])
+                for owner in (constants, hub)
+                for name in ("HF_HUB_CACHE", "HUGGINGFACE_HUB_CACHE", "TRANSFORMERS_CACHE")
+                if name in vars(owner)
+            ]
+            _default_cache = threading.get_ident(), before
+            for owner, name, _ in before:
+                setattr(owner, name, os.fspath(folder))
+    try:
+        yield
+    finally:
+        if mine:
+            with _cache_is_back:
+                for owner, name, value in before:
+                    setattr(owner, name, value)
+                _default_cache = None
+                _cache_is_back.notify_all()
+
+
+def is_another_cache(folder):
+    from huggingface_hub import constants
+
+    if _default_cache is not None or _another_thread_loads():
+        return False
+    if not folder or not os.path.isdir(folder):
+        return False
+    if os.path.realpath(folder) == os.path.realpath(constants.HF_HUB_CACHE):
+        return False
+    return any(name.startswith("models--") for name in os.listdir(folder))
+
+
+@contextlib.contextmanager
+def cache_with_the_base_of(model):
+    with _a_load(), _the_base_from_cache_dir(model):
+        yield
+
+
+def _the_base_from_cache_dir(model):
+    from huggingface_hub import constants
+
+    folder = getattr(model, "_unsloth_hub_cache_dir", None)
+    name = getattr(getattr(model, "config", None), "_name_or_path", None)
+    if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
+        from .models.loader_utils import _complete_in_cache
+
+        # An online load with cache_dir leaves the config alone in the default cache.
+        for repo in (_PREQUANTIZED.sub("", name), name):
+            if _complete_in_cache(repo):
+                break
+            if _complete_in_cache(repo, folder):
+                return default_cache_is(folder)
+    return contextlib.nullcontext()
+
+
 @contextlib.contextmanager
 def _this_thread(threads):
     me = threading.get_ident()
@@ -241,7 +327,7 @@ def _this_thread(threads):
             _set_offline()
 
 
-def _lacks_a_file(error):
+def lacks_a_file(error):
     """Transformers reports a file that is not on disk as an OSError, or by using the None it got for the path."""
     seen = set()
     while error is not None and id(error) not in seen:
@@ -261,6 +347,10 @@ def loads_without_network(load = None, *, also = None):
 
     @functools.wraps(load)
     def wrapper(*args, **kwargs):
+        with _a_load():
+            return decide(args, kwargs)
+
+    def decide(args, kwargs):
         me = threading.get_ident()
         if (
             os.environ.get("UNSLOTH_NO_NETWORK_CHECK", "1").strip() == "0"
@@ -274,7 +364,7 @@ def loads_without_network(load = None, *, also = None):
                 with _this_thread(_FOUND):
                     return load(*args, **kwargs)
             except Exception as error:
-                if not _lacks_a_file(error):
+                if not lacks_a_file(error):
                     raise
             # Outside the except, which keeps the failed load's frames and their tensors alive.
             print(
