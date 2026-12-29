@@ -120,7 +120,10 @@ with open(os.path.join(out, f"{tag}_{rank}.json"), "w", encoding = "utf-8") as f
             "adapter": digest,
             "trl": trl.__version__,
             "trainer": type(trainer).__name__,
-            "resumable": hasattr(trainer._get_train_sampler(data), "_unsloth_set_epoch"),
+            "resumable": any(
+                hasattr(trainer._get_train_sampler(data), name)
+                for name in ("_unsloth_set_epoch", "set_epoch")  # TRL 1.21 has its own
+            ),
         },
         f,
     )

@@ -840,6 +840,42 @@ def test_numeric_match_reads_latex_digit_group_commas():
     assert _score({"type": "numeric_match"}, [r"$(x{,}1/2)$"], ["0.5"]) == [1]
 
 
+@pytest.mark.parametrize("mode", ["auto", "last_number"])
+def test_numeric_match_reads_spaced_digit_groups(mode):
+    spec = {"type": "numeric_match", "extract": mode}
+    boxed = r"\boxed{12\,345}"
+    completions = [boxed, boxed, r"-1\,234\,567", "12\u202f345.67", "12\u00a0345", "12\u2009345"]
+    answers = ["12345", "345", "-1234567", "12345.67", "12345", "12345"]
+    assert _score(spec, completions, answers) == [1, 0, 1, 1, 1, 1]
+    fractions = [r"2\,100/200", "-2\u202f100/200", r"1\,000/4", r"1/2\,000"]
+    assert _score(spec, fractions, ["2.5", "-2.5", "250", "0.0005"]) == [1] * 4
+    mixed = [r"1,234\,100/200", r"\approx2\,100/200", r"2\,100,000/200,000"]
+    assert _score(spec, mixed, ["1234.5", "2.5", "2.5"]) == [1] * 3
+    shorthand = [r"\frac12\,345", r"\frac{1}2\,345", r"\frac1{2\,000}"]
+    assert _score(spec, shorthand, ["345", "345", "0.0005"]) == [1] * 3
+    grouped = [r"\boxed{1\,234}_5", r"(1\,234)_5"]
+    assert _score(spec, grouped, ["1234_5", "1234_6"]) == [1, 0]
+    assert _score(spec, [r"2\,100/2\,000", r"12\,345/67\,890"], ["1.05", "12345/67890"]) == [1, 1]
+    signed = [r"2\,100/+200\,000", r"2\,100/-200\,000", r"2\,100/+200"]
+    assert _score(spec, signed, ["0.0105", "-0.0105", "10.5"]) == [1] * 3
+    separate = [r"10^2\,345", r"1_2\,345", r"\sqrt2\,345", r"\sqrt[3]2\,345"]
+    separate += [r"\frac{1\,000}2\,345", r"\sqrt[ 3 ]2\,345", r"\sqrt[n]2\,345"]
+    separate += [r"x_1 = 10^−2\,345", r"\frac{\sqrt{2}}3\,345"]
+    assert _score(spec, separate, ["345"] * len(separate)) == [1] * len(separate)
+
+
+def test_numeric_match_keeps_separate_numbers_apart():
+    completions = ["12 345", r"1\,23\,456", "1\u200923\u2009456", "6 + 6 = 12\n345 + x"]
+    answers = ["345", "456", "456", "345"]
+    assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1]
+
+
+def test_numeric_match_handles_oversized_mixed_numbers():
+    mixed = "9" * 4301 + r"\,100/200"
+    replies = [mixed, mixed + "; final: 7"]
+    assert _score({"type": "numeric_match"}, replies, ["7", "7"]) == [0, 1]
+
+
 def test_numeric_match_requires_three_digits_after_a_latex_group_comma():
     completions = [
         r"(1{,}2)",
