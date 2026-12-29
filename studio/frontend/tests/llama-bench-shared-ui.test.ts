@@ -15,7 +15,7 @@ test("llama-bench draws with the shared tiles, bar chart and log popover", () =>
   assert.doesNotMatch(tab, /function Tile\(/);
   assert.match(tab, /<BarChart/);
   assert.doesNotMatch(tab, /bg-primary transition-\[width\]/);
-  assert.match(tab, /<LogPopover\s+text=\{job\.log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
+  assert.match(tab, /<LogPopover\s+text=\{running\.log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
   assert.doesNotMatch(tab, /bg-black\/80/);
 });
 
@@ -26,4 +26,9 @@ test("Past runs shows from the first saved run, so a lone run can be deleted", (
 
 test("Past runs waits for the run to end, so rows landing above can't push it down", () => {
   assert.match(tab, /\{!busy && <SavedRuns \/>\}/);
+});
+
+test("a run takes the setup's place, and Stop goes once chat's model is loading back", () => {
+  assert.match(tab, /\{busy \? \(\s*<LlamaBenchRunning \/>/);
+  assert.match(tab, /running && !restoring\s*\? \(\) => \{/);
 });
