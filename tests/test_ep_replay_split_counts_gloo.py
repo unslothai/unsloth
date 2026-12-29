@@ -20,7 +20,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from test_ep_expert_rows_gloo import _tiny_moe  # noqa: E402
 from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E402
 
+import peft  # noqa: E402
 import transformers  # noqa: E402
+from packaging.version import Version  # noqa: E402
 
 SEQ, STEPS = 32, 2
 
@@ -285,8 +287,11 @@ def test_ep_checkpoint_replay_reuses_split_counts():
             assert torch.equal(la, lb), (rank, la, lb)
         for ga, gb in zip(a["grads"], b["grads"]):
             assert ga.keys() == gb.keys()
-            assert any(".mlp.gate.lora_" in n for n in ga), sorted(ga)[:4]
-            assert any(".experts." in n and "lora_" in n for n in ga)
+            if Version(peft.__version__) >= Version(
+                "0.20"
+            ):  # older: "all-linear" leaves the router and the experts out
+                assert any(".mlp.gate.lora_" in n for n in ga), sorted(ga)[:4]
+                assert any(".experts." in n and "lora_" in n for n in ga)
             for name in ga:
                 assert torch.equal(ga[name], gb[name]), (rank, name)
 

@@ -61,6 +61,7 @@ def test_methods_patched_by_the_second_import_are_put_back():
     exec(code, second)
     with guard.kept_unsloth_modules():
         linear.forward, linear.extra = second["forward"], second["extra"]
+        linear._unsloth_patched = True
     assert dict(vars(linear)) == before
 
 

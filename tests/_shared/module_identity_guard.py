@@ -114,8 +114,9 @@ def kept_unsloth_modules():
                 setattr(saved[package], child, module)
         for owner, before in others:
             for name, value in list(vars(owner).items()):
+                # A flag like `_unsloth_x_patched = True` left behind would stop the next import from patching.
                 old = before.get(name, _ABSENT)
-                if value is old or not _from_unsloth(value):
+                if value is old or not ("_unsloth" in name.lower() or _from_unsloth(value)):
                     continue
                 if old is _ABSENT:
                     delattr(owner, name)
