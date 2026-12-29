@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, BinaryIO, Callable, Dict, Iterator, Optional, Tuple
 
 from loggers import get_logger
+from utils.gguf_archs import llama_cpp_architectures
 from utils.scan_listing import scan_stat
 
 logger = get_logger(__name__)
@@ -81,20 +82,27 @@ def _cached(parse: Callable[..., Any], path: str, *args) -> Any:
     return result
 
 
-def read_gguf_general_metadata(path: str) -> Optional[Dict[str, str]]:
+def read_gguf_general_metadata(
+    path: str, *, keys: Optional[frozenset[str]] = None
+) -> Optional[Dict[str, str]]:
     """None if missing, unreadable or not GGUF; {} if valid but without the wanted keys."""
-    return _cached(_parse_gguf_header, path)
+    return _cached(_parse_gguf_header, path, keys)
 
 
-def _parse_gguf_header(path: str) -> Optional[Dict[str, str]]:
+def _parse_gguf_header(
+    path: str, keys: Optional[frozenset[str]] = None
+) -> Optional[Dict[str, str]]:
+    wanted = _WANTED_GENERAL_KEYS if keys is None else keys
     out: Dict[str, str] = {}
     try:
         with open(path, "rb") as f:
             _, kv_count = read_gguf_counts(f)
             try:
-                for key, vtype in iter_gguf_kv(f, kv_count):
-                    if vtype == 8 and key in _WANTED_GENERAL_KEYS:
+                for i, (key, vtype) in enumerate(iter_gguf_kv(f, kv_count), 1):
+                    if vtype == 8 and key in wanted:
                         out[key] = read_gguf_string(f).decode("utf-8", "replace")
+                    if keys is not None and (len(out) == len(keys) or i == kv_count):
+                        break
             except ValueError:
                 pass  # a cut-off header still answers with what was read
     except (OSError, ValueError) as e:
@@ -583,6 +591,25 @@ def _parse_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
 
 def _read_gguf_bool(path: str, wanted_key: str) -> Optional[bool]:
     return _cached(_parse_gguf_bool, path, wanted_key)
+
+
+def _parse_tokenized_llama_gguf(path: str) -> bool:
+    try:
+        with open(path, "rb") as f:
+            _, kv_count = read_gguf_counts(f)
+            arch = ""
+            for key, vtype in iter_gguf_kv(f, kv_count):
+                if key == "general.architecture" and vtype == 8:
+                    arch = read_gguf_string(f).decode("utf-8", "replace").strip().lower()
+                elif key.startswith("tokenizer."):
+                    return bool(arch) and arch in llama_cpp_architectures()
+    except (OSError, ValueError) as e:
+        logger.debug(f"Cannot read GGUF tokenizer metadata from {path}: {e}")
+    return False
+
+
+def is_tokenized_llama_gguf(path: str) -> bool:
+    return str(path).lower().endswith(".gguf") and bool(_cached(_parse_tokenized_llama_gguf, path))
 
 
 def _parse_gguf_has_mrope_sections(path: str) -> Optional[bool]:
