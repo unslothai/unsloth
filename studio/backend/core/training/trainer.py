@@ -354,9 +354,7 @@ _FORCED_16BIT_AUDIO_TYPES = frozenset({"csm", "whisper", "bicodec", "dac"})
 
 
 def _reset_english_only_whisper_prefix(processor):
-    """English-only Whisper takes no language or task token; the multilingual ones would shift every transcript."""
-    # Its end-of-text id is GPT-2's 50256, 50257 on multilingual models. Both know <|en|>, and no
-    # generation_config is loaded yet.
+    """English-only Whisper (eos 50256; multilingual 50257) must get no language or task token, or transcripts shift."""
     tokenizer = getattr(processor, "tokenizer", None)
     if getattr(tokenizer, "eos_token_id", None) != 50256:
         return False

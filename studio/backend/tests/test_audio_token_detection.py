@@ -241,7 +241,6 @@ def test_an_online_transient_failure_still_retries_immediately(monkeypatch):
 
 @pytest.mark.parametrize("extra", [{}, {"extra_special_tokens": ["<|en|>", "<|transcribe|>"]}])
 def test_whisper_without_a_token_table_is_detected(tmp_path, extra):
-    """openai/whisper-tiny.en to medium.en, and any Whisper that Transformers 5 saved."""
     config = {"tokenizer_class": "WhisperTokenizer", "processor_class": "WhisperProcessor", **extra}
     (tmp_path / "tokenizer_config.json").write_text(json.dumps(config), encoding = "utf-8")
     assert detect_audio_type_checked(str(tmp_path)) == ("whisper", True)
