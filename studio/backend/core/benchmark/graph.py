@@ -294,8 +294,8 @@ def _legend_labels(models: list[str]) -> dict[str, str]:
 
 def _series(
     runs: list[dict[str, Any]], metric_name: str
-) -> tuple[list[str], dict[str, list[float]], bool]:
-    """Tasks, each legend entry's score per task (NaN without one), and whether they are percent.
+) -> tuple[list[str], list[tuple[str, list[float]]], bool]:
+    """Tasks, each legend entry with its score per task (NaN without one), and whether they are percent.
     A model run again on the same task gets an entry of its own, so no run is dropped."""
     drawn, percent = _axis_scores(runs, metric_name)
     by_entry: dict[tuple[str, int], dict[str, Optional[float]]] = {}
@@ -308,12 +308,13 @@ def _series(
             nth += 1
         by_entry.setdefault((model, nth), {})[task] = score
     legend = _legend_labels(list(dict.fromkeys(model for model, _ in by_entry)))
-    series = {
-        legend[model] + (f" · run {nth}" if nth > 1 else ""): [
-            scores.get(task, np.nan) for task in tasks
-        ]
+    series = [
+        (
+            legend[model] + (f" · run {nth}" if nth > 1 else ""),
+            [scores.get(task, np.nan) for task in tasks],
+        )
         for (model, nth), scores in by_entry.items()
-    }
+    ]
     return list(tasks), series, percent
 
 
@@ -331,7 +332,7 @@ def _grouped_bar_chart_inner(
     bar_width = 0.8 / max(n_series, 1)
     x = np.arange(n_tasks)
 
-    for j, (label, scores) in enumerate(series.items()):
+    for j, (label, scores) in enumerate(series):
         offset = (j - n_series / 2 + 0.5) * bar_width
         ax.bar(
             x + offset,
@@ -377,7 +378,7 @@ def _radar_chart_inner(
     angles += angles[:1]
 
     colors = _resolve_palette(theme, len(series))
-    for i, (label, scores) in enumerate(series.items()):
+    for i, (label, scores) in enumerate(series):
         scores = scores + scores[:1]
         color = colors[i % len(colors)]
         ax.plot(angles, scores, marker = "o", linewidth = 2, label = label, color = color)
