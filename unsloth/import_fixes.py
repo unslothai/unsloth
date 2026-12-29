@@ -10475,9 +10475,10 @@ def _torch_refuses_wide_heads(device):
             return None
         q = torch.empty(1, 1, 16, 512, device = device, dtype = torch.float16)
         params = cuda.SDPAParams(q, q, q, None, 0.0, False, False)
-        if cuda.can_use_flash_attention(params, False) or cuda.can_use_efficient_attention(
-            params, False
-        ):
+        with torch.cuda.device(device):
+            takes = cuda.can_use_flash_attention(params, False)
+            takes = takes or cuda.can_use_efficient_attention(params, False)
+        if takes:
             return False
         return True if both_on() else None
 

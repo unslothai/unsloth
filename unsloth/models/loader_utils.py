@@ -4121,11 +4121,12 @@ def _float8_tensor_linear_forward(self, input):
         # Falcon adds to the result in place, which autograd refuses on a view.
         return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
-        from ..kernels.utils import Float8Tensor, float8_row_linear
+        from ..kernels.utils import Float8Tensor, float8_block_linear
 
         out = None
+        # torchao's block kernel times 48 variants for every size of prompt, up to a minute each.
         if not torch.is_grad_enabled() and isinstance(self.weight, Float8Tensor):
-            out = float8_row_linear(input, self.weight, self.bias)
+            out = float8_block_linear(input, self.weight, self.bias)
         return torch.nn.functional.linear(input, self.weight, self.bias) if out is None else out
     return _float8_tensor_linear(input, self.weight, self.bias)
 
