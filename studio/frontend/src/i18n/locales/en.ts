@@ -4833,7 +4833,7 @@ export const en = {
         sectionTitle: "Backup & restore",
         make: "Back up now",
         makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
-        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeHint: "Models, training outputs, project folders, linked skills, installed packages, passwords and sign-ins are not included.",
         makeAction: "Back up",
         running: "Backing up… {percent}%",
         checking: "Checking… {percent}%",
@@ -4903,6 +4903,11 @@ export const en = {
         label: "Never run tools on this computer",
         description:
           "If the remote Unsloth can't run a tool, your message isn't sent.",
+      },
+      holdMcpTools: {
+        label: "Keep the MCP tool list fixed",
+        description:
+          "Adds newly matched MCP tools after your message, so the server doesn't re-read the whole chat. Turn this off if the model misses tools or calls the wrong one.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",

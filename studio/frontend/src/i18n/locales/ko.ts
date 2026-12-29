@@ -4780,7 +4780,7 @@ export const ko = {
         sectionTitle: "백업 및 복원",
         make: "지금 백업",
         makeDescription: "채팅, 업로드한 파일, 문서 검색, 라이브러리, 설정을 파일 하나에 저장합니다.",
-        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 비밀번호, 로그인 정보는 포함되지 않습니다.",
+        makeHint: "모델, 학습 결과물, 프로젝트 폴더, 링크된 스킬, 설치된 패키지, 비밀번호, 로그인 정보는 포함되지 않습니다.",
         makeAction: "백업",
         running: "백업 중… {percent}%",
         checking: "확인 중… {percent}%",
@@ -4937,6 +4937,11 @@ export const ko = {
         label: "이 컴퓨터에서 도구를 실행하지 않기",
         description:
           "원격 Unsloth가 도구를 실행할 수 없으면 메시지가 전송되지 않습니다.",
+      },
+      holdMcpTools: {
+        label: "MCP 도구 목록 고정",
+        description:
+          "새로 찾은 MCP 도구를 메시지 뒤에 추가하여 서버가 전체 채팅을 다시 읽지 않게 합니다. 모델이 도구를 놓치거나 잘못된 도구를 호출하면 끄세요.",
       },
       firstTokenWait: {
         useSettings: "설정 한도",

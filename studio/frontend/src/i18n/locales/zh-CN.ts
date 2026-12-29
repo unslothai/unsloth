@@ -4736,7 +4736,7 @@ export const zhCN = {
         sectionTitle: "备份与恢复",
         make: "立即备份",
         makeDescription: "将聊天、上传的文件、文档搜索、资料库和设置保存到一个文件中。",
-        makeHint: "不包括模型、训练输出、项目文件夹、密码和登录信息。",
+        makeHint: "不包括模型、训练输出、项目文件夹、链接的技能、已安装的软件包、密码和登录信息。",
         makeAction: "备份",
         running: "正在备份… {percent}%",
         checking: "正在检查… {percent}%",
@@ -4892,6 +4892,11 @@ export const zhCN = {
         label: "绝不在此电脑上运行工具",
         description:
           "如果远程 Unsloth 无法运行某个工具，你的消息不会发送。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具列表不变",
+        description:
+          "将新匹配到的 MCP 工具添加到你的消息之后，这样服务器就不必重新读取整个对话。如果模型漏用工具或调用了错误的工具，请关闭此选项。",
       },
       firstTokenWait: {
         useSettings: "跟随设置",

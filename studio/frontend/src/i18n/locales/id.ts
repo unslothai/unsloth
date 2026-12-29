@@ -5089,7 +5089,7 @@ export const id = {
         sectionTitle: "Cadangan & pemulihan",
         make: "Cadangkan sekarang",
         makeDescription: "Menyimpan chat, file yang diunggah, pencarian dokumen, Pustaka, dan pengaturan dalam satu file.",
-        makeHint: "Model, hasil pelatihan, folder proyek, kata sandi, dan sesi masuk tidak disertakan.",
+        makeHint: "Model, hasil pelatihan, folder proyek, skill berupa tautan, paket terinstal, kata sandi, dan sesi masuk tidak disertakan.",
         makeAction: "Cadangkan",
         running: "Mencadangkan… {percent}%",
         checking: "Memeriksa… {percent}%",
@@ -5159,6 +5159,11 @@ export const id = {
         label: "Jangan pernah jalankan alat di komputer ini",
         description:
           "Jika Unsloth jarak jauh tidak dapat menjalankan alat, pesan Anda tidak dikirim.",
+      },
+      holdMcpTools: {
+        label: "Pertahankan daftar alat MCP",
+        description:
+          "Menambahkan alat MCP yang baru cocok setelah pesan Anda, sehingga server tidak membaca ulang seluruh obrolan. Matikan jika model melewatkan alat atau memanggil alat yang salah.",
       },
       firstTokenWait: {
         useSettings: "Batas Pengaturan",

@@ -5133,7 +5133,7 @@ export const nl = {
         sectionTitle: "Back-up en herstel",
         make: "Nu back-up maken",
         makeDescription: "Slaat chats, geüploade bestanden, documentzoekopdrachten, je bibliotheek en instellingen op in één bestand.",
-        makeHint: "Modellen, trainingsuitvoer, projectmappen, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
+        makeHint: "Modellen, trainingsuitvoer, projectmappen, gelinkte skills, geïnstalleerde pakketten, wachtwoorden en aanmeldingen zijn niet inbegrepen.",
         makeAction: "Back-up maken",
         running: "Back-up maken… {percent}%",
         checking: "Controleren… {percent}%",
@@ -5203,6 +5203,11 @@ export const nl = {
         label: "Tools nooit op deze computer uitvoeren",
         description:
           "Als de externe Unsloth een tool niet kan uitvoeren, wordt je bericht niet verzonden.",
+      },
+      holdMcpTools: {
+        label: "MCP-toollijst ongewijzigd laten",
+        description:
+          "Voegt nieuw gevonden MCP-tools toe na je bericht, zodat de server niet de hele chat opnieuw leest. Zet dit uit als het model tools mist of de verkeerde aanroept.",
       },
       firstTokenWait: {
         useSettings: "Limiet uit instellingen",

@@ -240,8 +240,15 @@ def create(
                         copy_database(source, path, missing)
                     try:
                         handle_in = open(path, "rb")
-                    except FileNotFoundError as exc:
-                        raise BackupError(_CHANGED) from exc
+                    except OSError as exc:
+                        if contents.is_skill(source.name):
+                            logger.warning(
+                                "backup.skill_skipped", name = repr(source.name), error = str(exc)
+                            )
+                            continue
+                        if isinstance(exc, FileNotFoundError):
+                            raise BackupError(_CHANGED) from exc
+                        raise
                     with handle_in, archive.open(_zip_info(source), "w", force_zip64 = True) as out:
                         size, digest = transfer.copy(handle_in, out)
                     missing.discard(source.name)
@@ -257,10 +264,9 @@ def create(
                         path.unlink()
                 if missing:
                     raise BackupError("The file history changed during backup. Try again.")
-                before = (s for s in sources if not s.database)
-                after = (
-                    s for s in contents.sources(root, account_ids, include_media) if not s.database
-                )
+                before = (s for s in sources if not s.database and not contents.is_skill(s.name))
+                current = contents.sources(root, account_ids, include_media, include_skills = False)
+                after = (s for s in current if not s.database)
                 if any(a != b for a, b in zip_longest(before, after)):
                     raise BackupError(_CHANGED)
                 manifest = {

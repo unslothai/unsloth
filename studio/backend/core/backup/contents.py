@@ -40,6 +40,14 @@ _CLUTTER = {".DS_Store", "Thumbs.db", "desktop.ini"}
 _WINDOWS_RESERVED = re.compile(
     r'[<>:"|?*\x00-\x1f]|[. ]$|^(con|prn|aux|nul|com\d|lpt\d)(\.|$)', re.IGNORECASE
 )
+_PACKAGES = {"node_modules", "__pycache__"}
+_SIGN_IN_FILE = re.compile(
+    r"(auth|client_secret.*|cookies?|(application_default_)?credentials?|secrets?|token)\.json"
+    r"|(service[-_]account.*|serviceaccount([-_]?key)?)\.json"
+    r"|(cookies?|credentials?|secrets?|token)(\.(txt|toml|ya?ml))?"
+    r"|id_(rsa|dsa|ecdsa|ed25519)(_sk)?|_?netrc|.*\.(env|p12|pfx|ppk|jks|keystore)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen = True)
@@ -50,6 +58,10 @@ class Source:
     mtime_ns: int
     database: bool = False
     executable: bool = False
+
+
+def is_skill(name: str) -> bool:
+    return split_account(name)[1].startswith("skills/")
 
 
 def executable_skill(inner: str, mode: int) -> bool:
@@ -135,16 +147,64 @@ def owner_folders(include_media: bool) -> dict[str, Path]:
     return {name: run_as(OWNER, _now, kind) or studio_root() / name for name, kind in kinds.items()}
 
 
+def shared_skills(root: Path) -> Optional[Path]:
+    from core.inference.skills import owner_skills_root
+    try:
+        folder = owner_skills_root()
+        return None if folder.resolve() == (root / "skills").resolve() else folder
+    except (OSError, RuntimeError):
+        return None
+
+
+def left_out(entry: os.DirEntry) -> bool:
+    name = entry.name
+    if entry.is_symlink() or name.startswith(".") or name in _PACKAGES:
+        return True
+    if _WINDOWS_RESERVED.search(name):
+        return True
+    if not entry.is_file():
+        venv, skill = (os.path.join(entry.path, file) for file in ("pyvenv.cfg", "SKILL.md"))
+        return os.path.exists(venv) and not os.path.exists(skill)
+    suffix = os.path.splitext(name)[1].lower()
+    if suffix == ".zip":
+        from core.backup.archive import is_generated_name
+        return is_generated_name(name)
+    if suffix not in (".pem", ".key"):
+        return _SIGN_IN_FILE.fullmatch(name) is not None
+    # A .pem can hold certificates only, and a Keynote file is a ZIP named .key.
+    try:
+        with open(entry.path, "rb") as handle:
+            if suffix == ".key":
+                return handle.read(2) != b"PK"
+            return any(b"PRIVATE KEY" in line for line in handle)
+    except OSError:
+        return True
+
+
 def _is_clutter(name: str) -> bool:
     if name in _CLUTTER or name.startswith("._"):
         return True
     return name.startswith(".") and name.endswith((".lock", ".tmp", ".part"))
 
 
-def _walk(folder: Path, name: str) -> Iterator[Source]:
+def _walk(
+    folder: Path,
+    name: str,
+    *,
+    skill: bool = False,
+) -> Iterator[Source]:
     try:
         entries = sorted(os.scandir(folder), key = lambda entry: entry.name)
+        if skill:
+            # Keep SKILL.md on case-insensitive destinations.
+            entries.sort(key = lambda entry: entry.name == "SKILL.md")
+            entries = {e.name.casefold(): e for e in entries if not left_out(e)}.values()
     except (FileNotFoundError, NotADirectoryError):
+        return
+    except OSError as exc:
+        if not skill:
+            raise
+        logger.warning("backup.skill_skipped", name = repr(name), error = str(exc))
         return
     for entry in entries:
         child = f"{name}/{entry.name}"
@@ -152,9 +212,14 @@ def _walk(folder: Path, name: str) -> Iterator[Source]:
             info = entry.stat(follow_symlinks = False)
         except FileNotFoundError:
             continue
+        except OSError as exc:
+            if not skill:
+                raise
+            logger.warning("backup.skill_skipped", name = repr(child), error = str(exc))
+            continue
         if stat.S_ISDIR(info.st_mode):
-            if not child.endswith("file_history/objects/tmp") and not _is_junction(entry):
-                yield from _walk(Path(entry.path), child)
+            if not child.endswith("file_history/objects/tmp") and not is_junction(entry):
+                yield from _walk(Path(entry.path), child, skill = skill)
         elif stat.S_ISREG(info.st_mode) and not _is_clutter(entry.name):
             inner = split_account(child)[1]
             if inner in _SIDECARS:
@@ -172,16 +237,26 @@ def _walk(folder: Path, name: str) -> Iterator[Source]:
             )
 
 
-def _is_junction(entry: os.DirEntry) -> bool:
+def is_junction(entry: os.DirEntry) -> bool:
     check = getattr(entry, "is_junction", None)
     return bool(check and check())
 
 
-def sources(root: Path, account_ids: list[str], include_media: bool) -> Iterator[Source]:
+def sources(
+    root: Path,
+    account_ids: list[str],
+    include_media: bool,
+    *,
+    include_skills: bool = True,
+) -> Iterator[Source]:
     from utils.paths.path_utils import is_path_within
 
     moved = owner_folders(include_media)
+    if include_skills and (skills := shared_skills(root)) is not None:
+        moved["skills"] = skills
     names = item_names(include_media)
+    if not include_skills:
+        names = tuple(name for name in names if name != "skills")
     for account_id in (None, *account_ids):
         prefix = account_prefix(account_id)
         workspace = root / prefix
@@ -192,7 +267,7 @@ def sources(root: Path, account_ids: list[str], include_media: bool) -> Iterator
             elif not is_path_within(path, workspace):
                 continue
             if name not in FILES:
-                yield from _walk(path, prefix + name)
+                yield from _walk(path, prefix + name, skill = name == "skills")
                 continue
             try:
                 info = os.stat(path)

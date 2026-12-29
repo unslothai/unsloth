@@ -4883,7 +4883,7 @@ export const zhTW = {
         sectionTitle: "備份與還原",
         make: "立即備份",
         makeDescription: "將聊天、上傳的檔案、文件搜尋、檔案庫和設定儲存到一個檔案中。",
-        makeHint: "不包含模型、訓練輸出、專案資料夾、密碼和登入資訊。",
+        makeHint: "不包含模型、訓練輸出、專案資料夾、連結的技能、已安裝的套件、密碼和登入資訊。",
         makeAction: "備份",
         running: "備份中… {percent}%",
         checking: "檢查中… {percent}%",
@@ -4951,6 +4951,11 @@ export const zhTW = {
         label: "絕不在這部電腦上執行工具",
         description:
           "如果遠端 Unsloth 無法執行某個工具，你的訊息不會送出。",
+      },
+      holdMcpTools: {
+        label: "保持 MCP 工具清單不變",
+        description:
+          "將新符合的 MCP 工具加在你的訊息之後，伺服器就不必重新讀取整個對話。如果模型漏用工具或呼叫了錯誤的工具，請關閉此選項。",
       },
       firstTokenWait: {
         useSettings: "依照設定",

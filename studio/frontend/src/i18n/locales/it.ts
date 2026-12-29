@@ -4613,7 +4613,7 @@ export const it = {
         sectionTitle: "Backup e ripristino",
         make: "Esegui il backup ora",
         makeDescription: "Salva chat, file caricati, ricerca nei documenti, la tua Libreria e le impostazioni in un unico file.",
-        makeHint: "Modelli, risultati di addestramento, cartelle dei progetti, password e accessi non sono inclusi.",
+        makeHint: "Modelli, risultati di addestramento, cartelle dei progetti, competenze collegate, pacchetti installati, password e accessi non sono inclusi.",
         makeAction: "Esegui backup",
         running: "Backup in corso… {percent}%",
         checking: "Verifica in corso… {percent}%",
@@ -4772,6 +4772,11 @@ export const it = {
         label: "Non eseguire mai strumenti su questo computer",
         description:
           "Se l’Unsloth remoto non può eseguire uno strumento, il messaggio non viene inviato.",
+      },
+      holdMcpTools: {
+        label: "Mantieni fisso l'elenco degli strumenti MCP",
+        description:
+          "Aggiunge i nuovi strumenti MCP trovati dopo il tuo messaggio, così il server non rilegge tutta la chat. Disattivalo se il modello ignora degli strumenti o chiama quello sbagliato.",
       },
       firstTokenWait: {
         useSettings: "Limite delle impostazioni",

@@ -4994,7 +4994,7 @@ export const sv = {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
         makeDescription: "Sparar chattar, uppladdade filer, dokumentsökning, ditt bibliotek och inställningar i en fil.",
-        makeHint: "Modeller, träningsutdata, projektmappar, lösenord och inloggningar ingår inte.",
+        makeHint: "Modeller, träningsutdata, projektmappar, länkade färdigheter, installerade paket, lösenord och inloggningar ingår inte.",
         makeAction: "Säkerhetskopiera",
         running: "Säkerhetskopierar… {percent}%",
         checking: "Kontrollerar… {percent}%",
@@ -5152,6 +5152,11 @@ export const sv = {
         label: "Kör aldrig verktyg på den här datorn",
         description:
           "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
+      },
+      holdMcpTools: {
+        label: "Behåll MCP-verktygslistan oförändrad",
+        description:
+          "Lägger till nya matchande MCP-verktyg efter ditt meddelande, så att servern inte läser om hela chatten. Stäng av om modellen missar verktyg eller anropar fel verktyg.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",

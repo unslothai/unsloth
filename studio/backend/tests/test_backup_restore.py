@@ -16,6 +16,7 @@ import pytest
 
 from auth import storage
 from core.backup import BackupBusy, BackupError, archive, contents, restore
+from core.inference import skills
 from storage import credential_secrets, providers_db, rag_db, studio_db
 from utils.account_context import OWNER, AccountContext, bind_account, reset_account, run_as
 from utils.paths import relocations
@@ -174,18 +175,412 @@ def test_round_trip_for_the_owner_and_a_managed_account(root):
     assert _restart() is None, "applied once"
 
 
+def _skills_folder():
+    return skills._skill_roots()[0][1]
+
+
 @pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
 def test_restore_keeps_only_skill_scripts_executable(root):
     _setting("saved")
     home = root / "accounts" / _account("alice").account_id
-    scripts = (home / "skills/mine/scripts/run", root / "skills/mine/run.sh")
-    data = (root / "skills/mine/SKILL.md", root / "library/upload")
+    shared = _skills_folder()
+    scripts = (home / "skills/mine/scripts/run", shared / "mine/run.sh")
+    data = (shared / "mine/SKILL.md", root / "library/upload")
     for path in (*scripts, *data):
         _write(path, b"file").chmod(0o755)
-    restore.stage(_back_up(root))
+    made = _back_up(root)
+    shutil.rmtree(shared)
+    restore.stage(made)
     assert _restart()["ok"]
     assert all(stat.S_IMODE(path.stat().st_mode) == 0o700 for path in scripts)
     assert all(not path.stat().st_mode & 0o111 for path in data)
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "POSIX file permissions")
+@pytest.mark.parametrize("layout", ["ordinary", "other drive", "docker", "managed"])
+def test_only_the_owner_can_open_a_restored_skill(root, monkeypatch, layout):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    skill = folder / "mine"
+    _write(skill / "SKILL.md", b"text")
+    _write(skill / "references/deep/notes.md", b"text")
+    made = _back_up(root)
+    shutil.rmtree(skill)
+    if layout == "other drive":
+        real = os.rename
+
+        def rename(source, target):
+            if folder in Path(target).parents and folder not in Path(source).parents:
+                raise OSError(18, "Invalid cross-device link")
+            real(source, target)
+
+        monkeypatch.setattr(restore.os, "rename", rename)
+    usual = os.umask(0o022)
+    try:
+        restore.stage(made)
+        assert _restart()["ok"]
+    finally:
+        os.umask(usual)
+    folders = (skill, skill / "references", skill / "references/deep")
+    assert [oct(stat.S_IMODE(path.stat().st_mode)) for path in folders] == ["0o700"] * 3
+
+
+def _personal():
+    return {s["name"]: s["enabled"] for s in skills.list_skills() if s["source"] == "agents"}
+
+
+def _files(folder):
+    return {
+        path.relative_to(folder).as_posix(): (path.read_bytes(), path.stat().st_mtime_ns)
+        for path in folder.rglob("*")
+        if path.is_file()
+    }
+
+
+def _saved_skills(made):
+    names = zipfile.ZipFile(made).namelist()
+    return sorted(n.partition("skills/")[2] for n in names if "skills/" in n)
+
+
+def test_skill_backups_do_not_include_previous_backups(root):
+    from utils import backup_settings
+
+    skills.create_skill("mine", "A skill.", "Do this.")
+    skill = _skills_folder() / "mine"
+    _write(skill / "assets.zip", b"example")
+    folder = skill / "backups"
+    folder.mkdir()
+    backup_settings.save({"folder": str(folder)})
+    for _ in range(3):
+        made = _back_up(root, backup_settings.folder_in_use())
+        assert _saved_skills(made) == ["mine/SKILL.md", "mine/assets.zip"]
+
+
+def _other_computer(
+    tmp_path,
+    monkeypatch,
+    *,
+    docker = False,
+):
+    home = (tmp_path / "other").resolve()
+    _use_home(home, monkeypatch)
+    storage.create_initial_user("unsloth", "other-password", secrets.token_urlsafe(64))
+    (tmp_path / "other-user").mkdir()
+    monkeypatch.setattr(skills, "_owner_home", lambda: tmp_path / "other-user")
+    monkeypatch.delenv("UNSLOTH_STUDIO_SKILLS_HOME", raising = False)
+    if docker:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(home / "skills"))
+    return home
+
+
+@pytest.mark.parametrize("to_docker", [False, True])
+@pytest.mark.parametrize("from_docker", [False, True])
+def test_skills_come_back_on_another_computer(root, tmp_path, monkeypatch, from_docker, to_docker):
+    _setting("mine")
+    if from_docker:
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root / "skills"))
+    for name in ("mine", "unused"):
+        skills.create_skill(name, "What it is for.", "Do this.")
+    skills.set_skill_enabled("unused", False)
+    made = _back_up(root)
+    home = _other_computer(tmp_path, monkeypatch, docker = to_docker)
+    if not to_docker:
+        for name in ("theirs", "off-here"):
+            skills.create_skill(name, "Another one.", "Keep.")
+        skills.set_skill_enabled("off-here", False)
+    before = _files(_skills_folder())
+    for _ in range(2):
+        restore.stage(made)
+        result = _restart()
+        assert result["ok"] and not result.get("warning")
+        theirs = {} if to_docker else {"theirs": True, "off-here": False}
+        assert _personal() == {"mine": True, "unused": False, **theirs}
+        assert before.items() <= _files(_skills_folder()).items()
+        assert (home / "skills").exists() == to_docker
+
+
+def test_a_restore_changes_no_skill_that_is_there(root):
+    _setting("x")
+    skills.create_skill("edited", "Old.", "Old text.")
+    skills.create_skill("local", "Old.", "Old text.")
+    skills.set_skill_enabled("local", False)
+    skills.create_skill("deleted", "Old.", "Old text.")
+    made = _back_up(root)
+    skills.update_skill("edited", "New.", "New text.")
+    skills.set_skill_enabled("edited", False)
+    skills.set_skill_enabled("local", True)
+    skills.delete_skill("deleted")
+    shared = _skills_folder()
+    (shared / "empty").mkdir()
+    before = _files(shared)
+    settings = _personal()
+    restore.stage(made)
+    assert _restart()["ok"]
+    after = _files(shared)
+    assert before.items() <= after.items()
+    assert set(after) - set(before) == {"deleted/SKILL.md"}
+    assert _personal() == {**settings, "deleted": True}
+
+
+def _layout(root, monkeypatch, layout):
+    if layout == "managed":
+        return root / "accounts" / _account("alice").account_id / "skills"
+    if layout == "docker":
+        monkeypatch.setenv("UNSLOTH_STUDIO_SKILLS_HOME", str(root / "skills"))
+    return _skills_folder()
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "docker", "managed"])
+def test_no_sign_in_of_a_skill_is_in_a_backup(root, tmp_path, monkeypatch, layout):
+    _setting("x")
+    skill = _layout(root, monkeypatch, layout) / "mail"
+    kept = ("SKILL.md", "ca.pem", "deck.key", "references/tokens.json", "references/secrets.md")
+    for name in kept:
+        _write(skill / name, b"PK text")
+    certificates = b"-----BEGIN CERTIFICATE-----\n" * 9000
+    _write(skill / "ca.pem", certificates)
+    secret = b"-----BEGIN PRIVATE KEY-----"
+    _write(skill / "bundle.pem", certificates + secret)
+    for name in (
+        ".env",
+        ".git/config",
+        "scripts/.env.local",
+        "scripts/prod.env",
+        "scripts/.config/token",
+        "scripts/server.key",
+        "Server.PEM",
+        "api.key",
+        "id_ed25519",
+        "id_ed25519_sk",
+        "id_ecdsa_sk",
+        "credentials.json",
+        "application_default_credentials.json",
+        "serviceAccount.json",
+        "serviceAccountKey.json",
+        "client_secret_1.apps.googleusercontent.com.json",
+        "token.json",
+        "secrets.yaml",
+        "cookies.txt",
+        "bundle.p12",
+        "node_modules/x/index.js",
+        "scripts/__pycache__/a.pyc",
+        "env/pyvenv.cfg",
+        "env/lib/x.py",
+    ):
+        _write(skill / name, b"made-up" if name == "api.key" else secret)
+    if os.name != "nt":
+        outside = _write(tmp_path / "outside" / "SKILL.md", secret).parent
+        (skill.parent / "linked").symlink_to(outside)
+        (skill / "shared").symlink_to(outside)
+        (skill / "shared.md").symlink_to(outside / "SKILL.md")
+    made = _back_up(root)
+    assert _saved_skills(made) == sorted(f"mail/{name}" for name in kept)
+    assert not any(
+        secret in zipfile.ZipFile(made).read(n) for n in zipfile.ZipFile(made).namelist()
+    )
+
+
+@pytest.mark.parametrize("layout", ["docker", "managed"])
+def test_what_a_backup_leaves_out_of_a_skill_stays_when_it_is_restored(
+    root, tmp_path, monkeypatch, layout
+):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    _write(folder / "mine/SKILL.md", b"old")
+    _write(folder / "mine/scripts/run.py", b"old")
+    _write(folder / "mine/config/deep/credentials.json", b"old")
+    made = _back_up(root)
+    stays = (
+        "mine/.env",
+        "mine/scripts/.git/config",
+        "mine/node_modules/x/index.js",
+        "mine/config/deep/credentials.json",
+    )
+    _write(folder / "mine/added/notes.md", b"new")
+    for name in (*stays, "mine/SKILL.md", "later/SKILL.md", "later/.env"):
+        _write(folder / name, b"new")
+    if os.name != "nt":
+        (folder / "linked").symlink_to(_write(tmp_path / "linked/SKILL.md", b"x").parent)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"]
+    assert (folder / "mine/SKILL.md").read_bytes() == b"old"
+    assert all((folder / name).read_bytes() == b"new" for name in stays)
+    if os.name != "nt":
+        assert (folder / "linked").is_symlink()
+    assert not (folder / "later").exists()
+    assert not (folder / "mine/added").exists()
+    kept = Path(result["previous_data"]) / folder.relative_to(root)
+    assert (kept / "mine/SKILL.md").read_bytes() == b"new" and (kept / "later/.env").exists()
+
+
+@pytest.mark.parametrize("problem", ["crash", "full"])
+@pytest.mark.parametrize("layout", ["docker", "managed"])
+def test_what_stays_in_a_skill_is_never_half_there(root, monkeypatch, layout, problem):
+    _setting("x")
+    skill = _layout(root, monkeypatch, layout) / "mine"
+    _write(skill / "SKILL.md", b"text")
+    made = _back_up(root)
+    packages = {f"node_modules/{n}/index.js": b"whole" for n in range(3)}
+    for name, data in {".env": b"KEY", **packages}.items():
+        _write(skill / name, data)
+
+    def copy(_source, target, **_):
+        _write(Path(target) / "0/index.js", b"half")
+        raise _Crash() if problem == "crash" else OSError(28, "No space left on device")
+
+    restore.stage(made)
+    with monkeypatch.context() as patched:
+        patched.setattr(restore.shutil, "copytree", copy)
+        if problem == "crash":
+            with pytest.raises(_Crash):
+                _restart()
+        else:
+            assert _restart()["ok"]
+    if problem == "crash":
+        assert _restart()["ok"]
+    assert (skill / ".env").read_bytes() == b"KEY"
+    kept = {p.relative_to(skill).as_posix(): p.read_bytes() for p in skill.rglob("*.js")}
+    assert kept == (packages if problem == "crash" else {})
+
+
+@pytest.mark.parametrize("layout", ["ordinary", "docker", "managed"])
+def test_a_backup_without_skills_takes_none_away(root, monkeypatch, layout):
+    _setting("x")
+    folder = _layout(root, monkeypatch, layout)
+    made = _back_up(root)
+    _write(folder / "mine/SKILL.md", b"---\nname: mine\ndescription: x\n---\nDo.")
+    switches = _write(folder.parent / "skill-overrides.json", b'{"mine": false}')
+    if layout == "ordinary":
+        switches = _write(root / "skill-overrides.json", b'{"mine": false}')
+    before = _files(folder)
+    restore.stage(made)
+    assert _restart()["ok"]
+    assert _files(folder) == before
+    assert json.loads(switches.read_text()) == {"mine": False}
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows has no such names")
+def test_a_skill_with_names_other_systems_refuse_does_not_spoil_the_backup(root):
+    _setting("x")
+    shared = _skills_folder()
+    if (_write(shared / "Notes/SKILL.md", b"upper").parent.parent / "notes").exists():
+        pytest.skip(reason = "Case-insensitive filesystems cannot store both Notes and notes")
+    names = ("notes/SKILL.md", "notes/skill.md", "notes/aux.js", "notes/a:b", "notes/end.")
+    for name in names:
+        _write(shared / name, b"lower")
+    made = _back_up(root)
+    assert _saved_skills(made) == ["notes/SKILL.md"]
+    assert zipfile.ZipFile(made).read("skills/notes/SKILL.md") == b"lower"
+
+
+@pytest.mark.parametrize("action", ["edit", "add", "remove"])
+def test_a_skill_that_changes_does_not_stop_the_backup(root, action):
+    _setting("x")
+    shared = _skills_folder()
+    _write(shared / "a/SKILL.md", b"first")
+    _write(shared / "z/SKILL.md", b"last")
+
+    def change(progress):
+        if action == "remove":
+            shutil.rmtree(shared / "z", ignore_errors = True)
+        else:
+            _write(
+                shared / ("z/SKILL.md" if action == "edit" else "new/SKILL.md"),
+                b"longer than before",
+            )
+
+    made = _back_up(root, progress = change)
+    assert _saved_skills(made) == ["a/SKILL.md", "z/SKILL.md"][: 1 if action == "remove" else 2]
+    assert _setting("later")
+    restore.stage(made)
+    assert _restart()["ok"] and _setting() == "x"
+
+
+@pytest.mark.skipif(os.name == "nt" or os.geteuid() == 0, reason = "needs a file it may not read")
+@pytest.mark.parametrize("mode", [0, 0o444])
+def test_a_skill_that_cannot_be_read_does_not_stop_the_backup(root, mode):
+    _setting("x")
+    shared = _skills_folder()
+    for name in ("mine/SKILL.md", "mine/private.md", "closed/SKILL.md"):
+        _write(shared / name, b"x")
+    (shared / "mine/private.md").chmod(0)
+    (shared / "closed").chmod(mode)
+    try:
+        assert _saved_skills(_back_up(root)) == ["mine/SKILL.md"]
+    finally:
+        (shared / "closed").chmod(0o700)
+
+
+@pytest.mark.parametrize("problem", ["file", "link", "full"])
+def test_a_skill_that_cannot_be_added_is_named_and_the_rest_is_restored(
+    root, tmp_path, monkeypatch, problem
+):
+    _setting("before")
+    skills.create_skill("mine", "a", "b")
+    made = _back_up(root)
+    _setting("after")
+    home = _other_computer(tmp_path, monkeypatch)
+    shared = _skills_folder()
+    if problem == "file":
+        shared.parent.write_text("in the way")
+    elif problem == "link":
+        if os.name == "nt":
+            pytest.skip(reason = "Windows symlinks require developer mode or elevated privileges")
+        _write(tmp_path / "dotfiles/theirs/SKILL.md", b"x")
+        shared.parent.mkdir()
+        shared.symlink_to(tmp_path / "dotfiles")
+    else:
+        real = os.rename
+
+        def rename(source, target):
+            if shared in Path(target).parents:
+                raise OSError(18, "Invalid cross-device link")
+            real(source, target)
+
+        def copy(source, target, **_):
+            _write(Path(target) / "SKILL.md", b"half")
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(restore.os, "rename", rename)
+        monkeypatch.setattr(restore.shutil, "copytree", copy)
+    restore.stage(made)
+    result = _restart()
+    assert result["ok"] and _setting() == "before" and restore.last_restore() == result
+    assert str(shared) in result["warning"] and result["warning"].endswith(": mine.")
+    assert not list(tmp_path.rglob(".mine.*"))
+    if problem == "link":
+        assert [p.name for p in (tmp_path / "dotfiles").iterdir()] == ["theirs"]
+    assert not (home / "skills").exists()
+
+
+def test_skills_are_copied_to_another_drive_and_a_crash_leaves_no_half_skill(
+    root, tmp_path, monkeypatch
+):
+    _setting("x")
+    for name in ("one", "two"):
+        _write(_skills_folder() / name / "SKILL.md", name.encode())
+    made = _back_up(root)
+    _other_computer(tmp_path, monkeypatch)
+    shared, real = _skills_folder(), os.rename
+    calls = []
+
+    def rename(source, target):
+        if shared in Path(target).parents:
+            if shared not in Path(source).parents:
+                raise OSError(18, "Invalid cross-device link")
+            calls.append(target)
+            if len(calls) == 2:
+                raise _Crash()
+        real(source, target)
+
+    monkeypatch.setattr(restore.os, "rename", rename)
+    restore.stage(made)
+    with pytest.raises(_Crash):
+        _restart()
+    assert (shared / "one/SKILL.md").exists() and not (shared / "two").exists()
+    assert _restart()["ok"]
+    assert sorted(p.name for p in shared.iterdir()) == ["one", "two"]
 
 
 def test_nothing_that_signs_in_is_in_a_backup(root):
