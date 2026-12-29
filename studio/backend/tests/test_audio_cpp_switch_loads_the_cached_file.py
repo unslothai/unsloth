@@ -192,7 +192,6 @@ def splitter_loaded_offline(hub, monkeypatch):  # noqa: F811
 
 def test_the_worker_loads_the_file_the_server_picked(splitter_loaded_offline):
     from core.inference import worker
-
     name, sent, _note = splitter_loaded_offline
     assert worker._build_model_config(sent).audio_cpp.variant.primary == name
 
