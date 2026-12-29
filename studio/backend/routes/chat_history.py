@@ -11,6 +11,7 @@ import threading
 import unicodedata
 from functools import partial
 from typing import Annotated, Any, Iterator, Literal, Optional, Union
+from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, File, HTTPException, Query, Request, Response, UploadFile
 from fastapi.concurrency import run_in_threadpool
@@ -52,6 +53,7 @@ from utils.account_context import current_account_id, is_owner_context, via_api_
 from utils.paths.project_folder_identity import project_working_folder_stable_identity
 from utils.utils import safe_curated_detail, log_and_http_error
 from storage.studio_db import (
+    StoredJson,
     ChatForkActiveGenerationError,
     MAX_PINNED_CHAT_IDS,
     MAX_PINNED_CHAT_ID_LENGTH,
@@ -1002,6 +1004,7 @@ CONFLICT_KIND_HEADER = "X-Unsloth-Conflict-Kind"
 # Format: thread before,after,history before,after; read inside the write's transaction.
 CHAT_REVISION_HEADER = "X-Unsloth-Chat-Revision"
 CHAT_SOURCE_HEADER = "X-Unsloth-Chat-Source"
+CHAT_AFTER_HEADER = "X-Unsloth-Chat-After"
 
 
 def _set_revision_header(response: Optional[Response], probe: dict) -> None:
@@ -2144,8 +2147,6 @@ def read_project_file(
     folder: Optional[int] = Query(None, ge = 0, le = 999_999),
     current_subject: str = Depends(get_current_subject),
 ):
-    from urllib.parse import quote
-
     from core import project_files
     from core.inference.tools import _INTERNAL_SANDBOX_FILES
 
@@ -2408,7 +2409,16 @@ def _append_messages_json(parts: list[bytes], messages: list[ChatMessage]) -> No
     for i, message in enumerate(messages):
         if i:
             parts.append(b",")
-        parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+        content = message.content
+        if not isinstance(content, StoredJson):
+            parts.append(_MESSAGE_JSON.dump_json(message, by_alias = True))
+            continue
+        # Only strings and nulls precede it, with quotes escaped: the first match is the field.
+        around = _MESSAGE_JSON.dump_json(
+            message.model_copy(update = {"content": None}), by_alias = True
+        )
+        before, after = around.split(b',"content":null,', 1)
+        parts += [before, b',"content":', content.encode(), b",", after]
     parts.append(b"]")
 
 
@@ -2433,18 +2443,46 @@ def get_thread_messages(
 ):
     if get_chat_thread(thread_id) is None:
         raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    if page_bytes is not None:
+        # Old tabs ask with `after` here; ignoring it would make them ask forever.
+        return _messages_page(thread_id, after, page_bytes)
     # Read first so a concurrent write can only cause an extra read.
     source = chat_revision_source()
     revision = get_chat_history_revisions([thread_id])[1][thread_id]
     parts = [b'{"messages":']
-    if page_bytes is None:
-        _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
-        parts.append(b"}")
-        return _messages_response(parts, source, revision)
+    _append_messages_json(parts, [ChatMessage(**m) for m in list_chat_messages(thread_id)])
+    parts.append(b"}")
+    return _messages_response(parts, source, revision)
+
+
+def _messages_page(thread_id: str, after: Optional[str], page_bytes: int) -> Response:
+    source = chat_revision_source()
     page = list_chat_messages_page(thread_id, after, page_bytes)
+    parts = [b'{"messages":']
     _append_messages_json(parts, [ChatMessage(**m) for m in page.messages])
     parts.append(b"," + json.dumps({"digests": page.digests, "more": page.more}).encode()[1:])
-    return _messages_response(parts, source, page.revision)
+    response = _messages_response(parts, source, page.revision)
+    if page.more:
+        response.headers[CHAT_AFTER_HEADER] = quote(page.messages[-1]["id"], safe = "")
+    return response
+
+
+class ChatMessagesAfterRequest(BaseModel):
+    after: str
+    pageBytes: int = Field(ge = 1)
+
+
+# Not a query of the GET: on Desktop every new address costs a preflight.
+@router.post("/threads/{thread_id}/messages:after")
+def get_thread_messages_after(
+    thread_id: str,
+    payload: ChatMessagesAfterRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    """The pages after the first one, as GET answers with pageBytes."""
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    return _messages_page(thread_id, payload.after, payload.pageBytes)
 
 
 class ChatMessagesChangedRequest(BaseModel):
