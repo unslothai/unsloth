@@ -5697,7 +5697,6 @@ export function createOpenAIStreamAdapter(
         !options.side &&
         (options.modelType === undefined || options.modelType === "base");
       const browserTools = browserAgentToolsForTurn(resolvedThreadId);
-      if (resolvedThreadId && browserTools.length > 0) noteBrowserToolsOffered(resolvedThreadId);
       const computerTools = computerUseToolsForTurn();
       const stepwiseTools = browserTools.length > 0 || computerTools.length > 0;
       const toolConfirmationIdsByBackendId = new Map<string, string>();
@@ -8286,10 +8285,12 @@ export function createOpenAIStreamAdapter(
                 runtime.loadedContextLength ??
                 (params.maxSeqLength || null));
             await ThreadAutosaveHandle.awaitFirstSave(resolvedThreadId);
+            const browserTurn = turnRequiresLegacyStream(requestPayload);
+            if (resolvedThreadId && browserTurn) noteBrowserToolsOffered(resolvedThreadId);
             if (generationDecision === "pending") {
               // Keyed on `enabled_tools`, never `requestPayload.tools`: see durable-gate.ts.
               if (
-                turnRequiresLegacyStream(requestPayload) ||
+                browserTurn ||
                 requestIsNotStored(resolvedThreadId!, requestPayload)
               ) {
                 generationDecision = "legacy";
@@ -8444,7 +8445,7 @@ export function createOpenAIStreamAdapter(
                       servedContextLength,
                       kvCacheHint,
                       runtime.keepRunningWhenTabClosed === true &&
-                        !turnRequiresLegacyStream(requestPayload)
+                        !browserTurn
                         ? { resumable: resumableLegacyStream(cancelId) }
                         : undefined,
                     ),

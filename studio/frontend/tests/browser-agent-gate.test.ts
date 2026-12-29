@@ -212,6 +212,10 @@ test("a chat that was offered the browser tools keeps them off the chat page", a
   assert.deepEqual(browserAgentToolsForTurn("queued"), onChatPage);
   assert.deepEqual(browserAgentToolsForTurn("never-offered"), []);
   assert.deepEqual(browserAgentToolsForTurn(), []);
+  useBrowserAgentStore.setState({ historyAccess: "never", scriptAccess: "never" });
+  assert.deepEqual(browserAgentToolsForTurn("queued"), onChatPage.filter(
+    (tool) => tool !== "browser_history" && tool !== "browser_evaluate",
+  ));
 
   const scope = globalThis as { window?: unknown; document?: unknown };
   const { window: realWindow, document: realDocument } = scope;
@@ -226,7 +230,7 @@ test("a chat that was offered the browser tools keeps them off the chat page", a
     if (realDocument === undefined) delete scope.document;
   }
 
-  useBrowserAgentStore.setState({ enabled: false });
+  useBrowserAgentStore.setState({ enabled: false, historyAccess: "ask", scriptAccess: "ask" });
   assert.deepEqual(browserAgentToolsForTurn("queued"), []);
 });
 

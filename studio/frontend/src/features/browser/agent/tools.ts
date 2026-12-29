@@ -38,8 +38,8 @@ export function noteBrowserToolsOffered(threadId: string): void {
 
 export function browserAgentToolsForTurn(threadId?: string | null): string[] {
   const { enabled, historyAccess, scriptAccess } = useBrowserAgentStore.getState();
-  const kept = !!threadId && offeredChats.has(threadId) && !isMobileViewport();
-  if (!enabled || !(kept || browserPanelAvailable())) return [];
+  if (!enabled) return [];
+  if (!browserPanelAvailable() && (!threadId || !offeredChats.has(threadId) || isMobileViewport())) return [];
   return [
     ...BROWSER_AGENT_TOOLS,
     ...(isTauri ? [BROWSER_SCREENSHOT_TOOL] : []),
