@@ -493,10 +493,11 @@ def _bnb_config_for_saves(model_config):
         return {**loaded, "quant_method": "bitsandbytes"}
     storage = str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[-1]
     if fsdp2_requested():
-        storage = "uint8"
+        storage = "uint8"  # the FSDP2 export writes the float-held bytes as uint8
     return {
         "bnb_4bit_compute_dtype": dtype_from_config(model_config),
         "bnb_4bit_quant_storage": storage,
+        # Missing fields mean the BitsAndBytesConfig defaults.
         "bnb_4bit_quant_type": loaded.get("bnb_4bit_quant_type", "fp4"),
         "bnb_4bit_use_double_quant": loaded.get("bnb_4bit_use_double_quant", False),
         "llm_int8_enable_fp32_cpu_offload": False,
