@@ -335,7 +335,6 @@ else:
             pass
         for owner in owners:
             owner.VLLMClient = Client
-            # A vLLM before the trainer-side engine of 0.33, whose update_named_params this client has.
             owner.is_vllm_available = lambda min_version = None: min_version is None
         torch.cuda.current_device = lambda: 0
 

@@ -49,7 +49,6 @@ def _trl_trainer_modules():
     return out
 
 
-# TRL 1.21's AsyncGRPOTrainer._streaming_iter, so its checkpoint-name walk is tested on any TRL.
 # fmt: off
 class _TRL121:
     def _streaming_iter(self):
@@ -118,7 +117,6 @@ def _moe_model():
 
 
 def _computed_model():
-    """Its checkpoint form is computed, not only moved: rounding to bf16 first gives other values."""
     from transformers.core_model_loading import ConversionOps, WeightConverter
 
     class Compute(ConversionOps):
@@ -441,7 +439,6 @@ def test_sharded_async_sync_gathers_less_and_sends_the_same():
             assert not trl0["preserved_sent"] and not uns0["preserved_sent"]
             assert uns0["full_tensor_calls"] + uns0["gather_calls"] == trl0["full_tensor_calls"] - 1
         if case == "TRL121_moe":
-            # TRL 1.21 splits the stacked experts into their checkpoint entries: 2 layers x 4 experts x 3.
             assert uns0["experts"] == 24, uns0
         if case == "TRL121_computed":
             assert uns0["bytes"] > 0.9 * trl0["bytes"], (uns0, trl0)

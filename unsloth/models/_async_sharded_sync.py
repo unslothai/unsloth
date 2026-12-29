@@ -46,7 +46,6 @@ def _digest_source(source):
     return hashlib.sha256(" ".join(kept).encode()).hexdigest()[:16]
 
 
-# Digests of the TRL code this module replaces: the walks of 1.19 and 1.20.
 _KNOWN_WALKS = frozenset(("b21d64571d7850c0", "7bc40c4c546f078e"))
 # TRL 1.21's walks (AsyncGRPO, AsyncDistillation) also send checkpoint names and layout.
 _REVERTING_WALKS = frozenset(("f56e1d2abece869e", "98ba1ad7d173f491"))
@@ -110,7 +109,7 @@ def _reverts_only_layout(base):
     try:
         from transformers.core_model_loading import revert_weight_conversion  # noqa: F401
     except ImportError:
-        return True  # transformers < 5 converts nothing
+        return True
     try:
         conversions = getattr(base, "_weight_conversions", None)
         if conversions is None:
@@ -277,7 +276,6 @@ def _stream(
     plan = iter(plan)
     for (name, param), count in zip(params, counts):
         entries = list(itertools.islice(plan, count))
-        # One parameter can be several manifest entries: gather it once.
         dtype = entries[0][0] if len({entry[0] for entry in entries}) == 1 else None
         if not layout_only:
             dtype = None
