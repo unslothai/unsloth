@@ -368,6 +368,24 @@ def _is_out_of_memory(error):
     return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
+_NO_MEMORY = {}
+
+
+def _optimizer_steps():
+    return getattr(sys.modules.get("unsloth.kernels.utils"), "_OPTIMIZER_STEPS", 0)
+
+
+def _wait_for_memory(*key):
+    _NO_MEMORY[key] = (_optimizer_steps(), min(2 * _NO_MEMORY.get(key, (0, 0))[1], 64) or 1)
+    return False
+
+
+def _waits_for_memory(*key):
+    """Whole optimizer steps: a checkpoint recompute must take the path its forward took."""
+    step, wait = _NO_MEMORY.get(key, (0, 0))
+    return wait > 0 and _optimizer_steps() - step < wait
+
+
 def _cudnn_free_retry(*args, **kwargs):
     """Retry without cuDNN, which the caller's order could pick again; a cuDNN-only caller keeps it."""
     backends = [
@@ -1970,6 +1988,8 @@ def _packed_varlen_ok_eager(
     """impl is active_flash_impl(): the FA4 / FA3 behind torch's flash op, None for the bundled kernel."""
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_VARLEN_OK:
+        if _waits_for_memory("varlen", key):
+            return False
         from .flash_impl import flash_impl_allows
         from .hf_packed_attention import _flash_meta_matches, _flash_varlen, _no_saved_tensor_hooks
 
@@ -1992,7 +2012,9 @@ def _packed_varlen_ok_eager(
                     ).float().sum().backward()
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
-            except Exception:
+            except Exception as error:
+                if _is_out_of_memory(error):
+                    return _wait_for_memory("varlen", key)
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
     return _PACKED_VARLEN_OK[key]
@@ -2250,6 +2272,8 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
         return False
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads)
     if key not in _PACKED_EFFICIENT_OK:
+        if _waits_for_memory("efficient", key):
+            return False
         ok = False
         if _EFFICIENT_OPS is not None and torch.version.hip is None and head_dim % 8 == 0:
             from torch._subclasses.fake_tensor import FakeTensorMode
@@ -2304,10 +2328,9 @@ def _packed_efficient_ok_eager(device_index, dtype, head_dim, n_heads, n_kv_head
                             tuple(r.shape) == tuple(f.shape) and r.stride() == f.stride()
                             for r, f in zip(real, fake)
                         )
-                except torch.OutOfMemoryError:
-                    # Memory pressure is not a verdict on the kernel: decline now, probe again later.
-                    return False
-                except Exception:
+                except Exception as error:
+                    if _is_out_of_memory(error):
+                        return _wait_for_memory("efficient", key)
                     ok = False
         _PACKED_EFFICIENT_OK[key] = bool(ok)
     return _PACKED_EFFICIENT_OK[key]
@@ -2418,6 +2441,8 @@ def _packed_static_ok_eager(
 ):
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _PACKED_STATIC_OK:
+        if _waits_for_memory("static", key):
+            return False
         from .hf_packed_attention import _flash_varlen, _no_saved_tensor_hooks
 
         ok = False
@@ -2455,7 +2480,9 @@ def _packed_static_ok_eager(
                     out = _flash_varlen(*leaves, cu, longest, head_dim**-0.5, window)
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
-            except Exception:
+            except Exception as error:
+                if _is_out_of_memory(error):
+                    return _wait_for_memory("static", key)
                 ok = False
         _PACKED_STATIC_OK[key] = ok
     return _PACKED_STATIC_OK[key]
