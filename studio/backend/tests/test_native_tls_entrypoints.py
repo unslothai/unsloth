@@ -138,3 +138,15 @@ def test_the_package_installer_checks_certificates_like_the_system(flag, module)
         check = True,
     )
     assert run.stdout.split() == [module, "False"]
+
+
+def test_an_unreadable_certificate_store_does_not_stop_the_package_installer():
+    code = """
+import ssl, sys
+def unreadable(*_): raise ssl.SSLError("[ASN1: NOT_ENOUGH_DATA] not enough data")
+ssl.SSLContext.load_default_certs = unreadable
+sys.path.insert(0, "studio")
+import install_python_stack
+"""
+    run = subprocess.run([sys.executable, "-c", code], cwd = _BACKEND.parents[1])
+    assert run.returncode == 0

@@ -111,10 +111,12 @@ def _offline():
 
 
 def _open(
-    request,
+    url,
     seconds,
     context = None,
 ):
+    # Built for each try: urllib rewrites a request that went through a proxy.
+    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
     try:
         return urllib.request.urlopen(request, timeout = seconds, context = context)
     except urllib.error.URLError as error:
@@ -123,7 +125,7 @@ def _open(
         context = _windows_check()
         if context is None:
             raise
-    return _open(request, seconds, context)
+    return _open(url, seconds, context)
 
 
 def _windows_check():
@@ -145,9 +147,8 @@ def _fetch(
     seconds = 20.0,
 ):
     until = time.monotonic() + max(seconds, size / 200_000)
-    request = urllib.request.Request(url, headers = {"User-Agent": "unsloth"})
     out = io.BytesIO()
-    with _open(request, seconds) as answer:
+    with _open(url, seconds) as answer:
         while True:
             block = answer.read(1 << 18)
             if not block:
