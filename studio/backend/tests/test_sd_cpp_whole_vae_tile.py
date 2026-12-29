@@ -354,6 +354,22 @@ def test_the_cpu_price_needs_direct_conv(
     assert backend_mod._cpu_vae_tile_size(None, "new", "flux.3-klein") == want
 
 
+@pytest.mark.parametrize("family", ["flux.2-klein", "z-image", "qwen-image-2.1"])
+@pytest.mark.parametrize("env, want", [(None, 2048), ("0", 1024)])
+def test_without_direct_conv_the_cpu_decodes_no_larger_tile(
+    pixel_tiles, monkeypatch, family, env, want
+):
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setattr(backend_mod, "_offload_host_spare_mib", lambda files: 24000)
+    monkeypatch.setattr(backend_mod, "binary_accelerator", lambda binary: "vulkan")
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda binary: True)
+    if env:
+        monkeypatch.setenv("UNSLOTH_SD_CPP_CONV_DIRECT", env)
+    else:
+        monkeypatch.delenv("UNSLOTH_SD_CPP_CONV_DIRECT", raising = False)
+    assert backend_mod._cpu_vae_tile_size(None, "new", family) == want
+
+
 @pytest.mark.parametrize("family", ["qwen-image-2.1"])
 def test_tight_budgets_are_unchanged(family):
     tiles = whole_vae_tiles(family)
@@ -483,6 +499,7 @@ def test_a_load_passes_its_family_to_the_tile_choice(tmp_path, monkeypatch, fami
     monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (total, 60000))
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
     monkeypatch.setattr(args_mod, "sd_cpp_vae_tile_size_in_pixels", lambda b: True)
+    monkeypatch.setattr(args_mod, "sd_cpp_supports_conv_direct_mode", lambda b: True)
     monkeypatch.delenv(CPU_VAE_TILE_ENV, raising = False)
     monkeypatch.setattr(backend_mod, "_installed_accelerator_of", lambda binary: "vulkan")
     monkeypatch.setattr(backend_mod, "_unmeasured_card_free_mib", lambda *a: (None, None))

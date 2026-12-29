@@ -3862,11 +3862,10 @@ def _cpu_vae_tile_size(
     if not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
         return None
     spare = _offload_host_spare_mib(files)
-    # The "cpu" rows hold only for a direct-conv decode; im2col needs over twice the memory.
-    where = "cpu" if sys.platform != "darwin" and _cpu_vae_conv_direct(binary) else "metal"
-    size = sd_cpp_args_mod.cpu_vae_tile_size(
-        spare, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, where, binary)
-    )
+    # The rows hold only for a direct-conv decode; im2col needs over twice the memory (1536 px: 15 GB).
+    direct = sys.platform != "darwin" and _cpu_vae_conv_direct(binary)
+    whole = sd_cpp_args_mod.whole_vae_tiles(family, "cpu", binary) if direct else ()
+    size = sd_cpp_args_mod.cpu_vae_tile_size(spare, whole_tiles = whole)
     logger.info("sd_cpp.vae_tile: CPU VAE tile %s px (spare host RAM %s MiB)", size or 256, spare)
     return size
 
