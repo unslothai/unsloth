@@ -389,3 +389,28 @@ def test_the_listed_levels_are_reported_when_the_template_names_none(template):
 def test_a_real_template_is_reported_over_the_listed_levels():
     [entry], _ = _capabilities([BASALT_ROW], {BASALT_ROW["id"]: QWEN4_TEMPLATE})
     assert entry["reasoning"]["supported_efforts"] == ["low", "high", "xhigh"]
+
+
+@pytest.mark.parametrize("template", [EFFORT_ONLY_TEMPLATE, ALWAYS_THINKS_TEMPLATE])
+def test_listed_levels_do_not_give_an_always_on_template_an_off_switch(template):
+    row = {**BASALT_ROW, "reasoning": {"supported_efforts": ["max", "high", "low", "none"]}}
+    [entry], _ = _capabilities([row], {row["id"]: template})
+    assert entry["reasoning"]["supported_efforts"] == ["low", "high", "max"]
+    assert entry["reasoning"]["mandatory"] is True
+
+
+@pytest.mark.parametrize(
+    "listed,template,default",
+    [
+        ("high", EFFORT_ONLY_TEMPLATE, "high"),
+        ("none", BASALT_TEMPLATE, "none"),
+        ("none", EFFORT_ONLY_TEMPLATE, "medium"),
+        (None, EFFORT_ONLY_TEMPLATE, "medium"),
+        (None, EFFORT_ONLY_TEMPLATE.replace("medium", "minimal"), None),
+    ],
+)
+def test_the_reported_default_is_one_the_model_offers(listed, template, default):
+    reasoning = {"supported_efforts": ["max", "high", "medium"], "default_effort": listed}
+    row = {**BASALT_ROW, "reasoning": reasoning}
+    [entry], _ = _capabilities([row], {row["id"]: template})
+    assert entry["reasoning"]["default_effort"] == default

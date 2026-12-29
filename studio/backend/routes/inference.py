@@ -4245,6 +4245,7 @@ from core.inference.providers import (
 from core.inference.external_provider import (
     CONTINUATION_FLAG_PROVIDERS,
     ExternalProviderClient,
+    efforts_beyond_template,
     llama_cpp_template_controls,
     _client as _external_http_client,
     _is_kimi_k3,
@@ -36484,6 +36485,7 @@ async def _proxy_to_external_provider(
                 _external_nudge, external_studio_tools, payload = payload
             )
     _served_template = None
+    _published_efforts: list[str] = []
     _date_provider_type = None if _external_nudge else provider_type
     _date_asks_server = (
         _date_provider_type in ("llama_cpp", "custom")
@@ -36523,6 +36525,10 @@ async def _proxy_to_external_provider(
         if provider_type == "llama_cpp":
             _served_template = await client.served_chat_template(model)
             payload._served_template = _served_template
+            if _served_template:
+                _published_efforts = await efforts_beyond_template(
+                    client, payload.reasoning_effort, _served_template, model
+                )
         elif await client.serves_ollama():
             _date_provider_type = "ollama"
     chat_messages = _prepend_current_date_to_messages(
@@ -36538,6 +36544,7 @@ async def _proxy_to_external_provider(
             payload.preserve_thinking,
             served_template = _served_template,
             model = model,
+            published = _published_efforts,
         ),
     )
     if _external_nudge:
