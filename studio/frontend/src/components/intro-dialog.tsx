@@ -80,7 +80,11 @@ export interface IntroPage {
   id: string;
   title: string;
   description: string;
-  features: readonly { icon: IconSvgElement | ReactNode; text: string }[];
+  features: readonly {
+    icon: IconSvgElement | ReactNode;
+    name?: string;
+    text: string;
+  }[];
   scene: ReactNode;
 }
 
@@ -105,12 +109,30 @@ const PageText: FC<{ page: IntroPage; shown: boolean }> = ({ page, shown }) => {
         {page.description}
       </Description>
       <ul className="mt-2.5 flex flex-col gap-2.5 text-foreground text-ui-13">
-        {page.features.map(({ icon, text }) => (
-          <li key={text} className="flex items-start gap-3">
-            {isSvg(icon) ? <Icon icon={icon} className={FEATURE_ICON} /> : icon}
-            {text}
-          </li>
-        ))}
+        {page.features.map(({ icon, name, text }) =>
+          name ? (
+            <li key={text} className="flex items-center gap-3.5 not-last:mb-1">
+              <span className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary/10 text-primary">
+                {isSvg(icon) ? <Icon icon={icon} className="size-4.5" /> : icon}
+              </span>
+              <span className="grid min-w-0 gap-0.5">
+                <span className="font-medium text-ui-14">{name}</span>
+                <span className="text-pretty text-muted-foreground">
+                  {text}
+                </span>
+              </span>
+            </li>
+          ) : (
+            <li key={text} className="flex items-start gap-3">
+              {isSvg(icon) ? (
+                <Icon icon={icon} className={FEATURE_ICON} />
+              ) : (
+                icon
+              )}
+              {text}
+            </li>
+          ),
+        )}
       </ul>
     </div>
   );

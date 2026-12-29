@@ -227,6 +227,7 @@ function loadStore(
     "@/lib/gallery-flags": { notifyGalleryChanged: () => {} },
     "@/lib/keep-unchanged": { keepUnchanged },
     "./api": { errorMessage: String, ...api },
+    "./audio-playback": { stopLibraryAudio: () => {}, stopLibraryAudioOf: () => {} },
     "./favorites-store": {
       useLibraryFavoritesStore: {
         getState: () => ({

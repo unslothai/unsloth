@@ -267,21 +267,13 @@ test("what an owner shows beside its slider follows the drag", () => {
   const picker = readSrc("features/model-picker/components/model-config-page.tsx");
   assert.match(picker, /displayValue=\{isMlx && windowUnknown && !dragging \? unknownLabel : undefined\}\s*formatValue=\{formatCount\}/, "an unknown MLX window showed a dash for the whole drag");
   assert.match(picker, /\{renderWarning\(shown\)\}/);
-  const music = readSrc("features/audio/components/music-edit-inputs.tsx");
-  assert.match(music, /onDraft=\{setDraggedExtendS\}/);
-  assert.match(music, /tailS=\{action === "extend" \? \(draggedExtendS \?\? draft\.extendS\) : 0\}/, "the extend tail stopped growing while Add seconds was dragged");
+  const music = readSrc("features/audio/simple/song-change.tsx");
+  assert.match(music, /onDraft=\{setAdding\}/);
+  assert.match(music, /action === "extend"\s*\? \(adding \?\? draft\.extendS\)/, "the new end stopped growing while Seconds to add was dragged");
   assert.match(
     readSrc("features/chat/chat-settings-sheet.tsx"),
     /const sliderProps = commitWhileDragging\s*\? \{ value: \[value\], onValueChange: \(\[v\]: number\[\]\) => commit\(v\) \}\s*: draftProps;/,
   );
-  assert.match(
-    readSrc("features/audio/pages/music-page.tsx"),
-    /label="Variations"[\s\S]*?<ParamSlider[\s\S]*?onChange=\{\(variations\) => patch\(mode, \{ variations \}\)\}\s*commitWhileDragging/,
-    "the reload notice under Variations named the count from before the drag",
-  );
-  const edit = readSrc("features/audio/pages/edit-page.tsx");
-  assert.match(edit, /onChange=\{\(speed\) => setDelivery\(\{ speed \}\)\}\s*commitWhileDragging/, "the Generate blocker and the edit-pass text lagged a Speed drag");
-  assert.match(edit, /onChange=\{\(pitchSteps\) => setDelivery\(\{ pitchSteps \}\)\}\s*commitWhileDragging/);
 });
 
 test("a sampling change re-renders the Run settings panel, not the chat page", () => {

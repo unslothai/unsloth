@@ -7072,7 +7072,10 @@ def _stored_weight_quant_method(config) -> Optional[str]:
     quant = _quant_dict(config)
     if quant is None:
         return None
-    method = str(quant.get("quant_method") or "").lower()
+    # ModelOpt up to 0.33 wrote no quant_method.
+    method = str(
+        quant.get("quant_method") or ("modelopt" if quant.get("quant_algo") else "")
+    ).lower()
     if method == "fp8":
         nf4_off = os.environ.get("UNSLOTH_FP8_TO_NF4", "").strip().lower() in _OFF
         # DeepSeek-V4 puts expert_dtype beside quantization_config, not inside it.

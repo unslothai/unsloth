@@ -21,7 +21,6 @@ import {
 } from "react";
 import { flushSync } from "react-dom";
 
-import { Button } from "@/components/ui/button";
 import { Slider } from "@/components/ui/slider";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { PaintbrushIcon } from "@/lib/paintbrush-icon";
@@ -64,6 +63,43 @@ const TOOLS: ReadonlyArray<{ id: Tool; label: string; icon: IconSvgElement }> = 
   { id: "eraser", label: "Eraser", icon: EraserIcon },
   { id: "rect", label: "Rectangle", icon: RectangularIcon },
 ];
+
+function BarButton({
+  label,
+  title = label,
+  icon,
+  pressed,
+  disabled,
+  onClick,
+}: {
+  label: string;
+  title?: string;
+  icon: IconSvgElement;
+  pressed?: boolean;
+  disabled?: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      aria-pressed={pressed}
+      title={title}
+      disabled={disabled}
+      onClick={onClick}
+      className={cn(
+        "grid size-9 shrink-0 cursor-pointer place-items-center rounded-full text-foreground outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-30",
+        pressed ? "bg-foreground text-background" : "enabled:hover:bg-wash-8",
+      )}
+    >
+      <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4.5" />
+    </button>
+  );
+}
+
+const BarGap = () => (
+  <span aria-hidden={true} className="mx-1.5 h-4.5 w-px shrink-0 bg-border" />
+);
 
 function drawOp(ctx: CanvasRenderingContext2D, op: Op): void {
   const { width, height } = ctx.canvas;
@@ -483,19 +519,19 @@ export function PaintStage({
   };
 
   const scale = box && size ? box.width / size.width : 0;
-  const toolButton = "size-8 rounded-full text-muted-foreground hover:text-foreground aria-pressed:bg-muted aria-pressed:text-foreground";
+  const sizeless = tool === "rect" && !annotate;
   return (
     <div
       data-testid="images-paint-stage"
       className={cn(
-        "flex min-h-0 flex-1 flex-col items-center gap-3 px-6 py-4",
+        "flex min-h-0 flex-1 flex-col items-center gap-3 px-6 py-4 low:gap-1.5 low:py-1",
         hidden && "hidden",
       )}
     >
       <div
         ref={areaRef}
         className={cn(
-          "relative flex min-h-[40dvh] w-full min-w-0 flex-1 @[50rem]:min-h-0",
+          "relative flex min-h-20 w-full min-w-0 flex-1 low:min-h-0",
           zoom > 1 ? "overflow-auto" : "overflow-hidden",
         )}
       >
@@ -547,119 +583,88 @@ export function PaintStage({
       <div
         role="toolbar"
         aria-label="Painting tools"
-        className="flex max-w-full shrink-0 flex-wrap items-center justify-center gap-1 rounded-3xl bg-background/80 px-1.5 py-1 shadow-lg ring-1 ring-border [&_[data-slot=button]]:border-0"
+        className="create-pane flex max-w-full shrink-0 flex-wrap items-center justify-center gap-0.5 rounded-[26px] bg-card p-1.5 shadow-[var(--composer-shadow)]"
       >
         {TOOLS.map(({ id, label, icon }) => (
-          <Button
+          <BarButton
             key={id}
-            type="button"
-            variant="ghost"
-            size="icon"
-            className={toolButton}
-            aria-label={label}
-            title={label}
-            aria-pressed={tool === id}
+            label={label}
+            icon={icon}
+            pressed={tool === id}
             onClick={() => setTool(id)}
-          >
-            <HugeiconsIcon icon={icon} strokeWidth={1.75} className="size-4" />
-          </Button>
+          />
         ))}
-        <Slider
-          aria-label="Brush size"
-          className="mx-2 w-24"
-          value={[brushPct]}
-          min={1}
-          max={25}
-          step={1}
-          onValueChange={([next]) => setBrushPct(next)}
-        />
-        {annotate &&
-          ANNOTATION_COLORS.map((c) => (
-            <button
-              key={c.value}
-              type="button"
-              aria-label={c.name}
-              title={c.name}
-              aria-pressed={color === c.value}
-              onClick={() => setColor(c.value)}
-              className={cn(
-                "mx-0.5 size-5 rounded-full outline-none ring-offset-2 ring-offset-background focus-visible:ring-2 focus-visible:ring-ring",
-                color === c.value && "ring-2 ring-foreground",
-              )}
-              style={{ backgroundColor: c.value }}
-            />
-          ))}
-        <span className="mx-1 h-5 w-px bg-border" aria-hidden />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={toolButton}
-          aria-label="Undo"
-          title="Undo"
-          disabled={steps.undo === 0}
-          onClick={undo}
+        <div
+          className={cn(
+            "ml-2.5 mr-1.5 flex items-center gap-2.5 text-muted-foreground transition-opacity",
+            sizeless && "opacity-40",
+          )}
         >
-          <HugeiconsIcon icon={Undo03Icon} strokeWidth={1.75} className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={toolButton}
-          aria-label="Redo"
-          title="Redo"
-          disabled={steps.redo === 0}
-          onClick={redo}
-        >
-          <HugeiconsIcon icon={Redo03Icon} strokeWidth={1.75} className="size-4" />
-        </Button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={toolButton}
-          aria-label="Clear"
-          title="Clear"
-          disabled={steps.undo === 0}
-          onClick={() => memoryRef.current && setHistory(pushOp(memoryRef.current.history, { kind: "clear" }), true)}
-        >
-          <HugeiconsIcon icon={TrashIcon} strokeWidth={1.75} className="size-4" />
-        </Button>
-        <span className="mx-1 h-5 w-px bg-border" aria-hidden />
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={toolButton}
-          aria-label="Zoom out"
-          title="Zoom out"
-          disabled={zoom <= 1}
-          onClick={() => zoomBy(1 / 1.5)}
-        >
-          <HugeiconsIcon icon={MinusSignIcon} strokeWidth={1.75} className="size-4" />
-        </Button>
-        <button
-          type="button"
-          aria-label="Fit the picture"
-          title="Fit the picture"
-          className="w-11 rounded-full text-center text-xs tabular-nums text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => setZoom(1)}
-        >
-          {Math.round(zoom * 100)}%
-        </button>
-        <Button
-          type="button"
-          variant="ghost"
-          size="icon"
-          className={toolButton}
-          aria-label="Zoom in"
-          title="Zoom in (or pinch, or Ctrl/Cmd and scroll)"
-          disabled={zoom >= MAX_ZOOM}
-          onClick={() => zoomBy(1.5)}
-        >
-          <HugeiconsIcon icon={PlusSignIcon} strokeWidth={1.75} className="size-4" />
-        </Button>
+          <span aria-hidden={true} className="size-1.5 rounded-full bg-current" />
+          <Slider
+            aria-label="Brush size"
+            className="w-24 low:@max-[44rem]:w-12 data-disabled:opacity-100 [--slider-thumb-size:calc(14px*var(--ui-space-scale,1))]"
+            disabled={sizeless}
+            value={[brushPct]}
+            min={1}
+            max={25}
+            step={1}
+            onValueChange={([next]) => setBrushPct(next)}
+          />
+          <span aria-hidden={true} className="size-3.5 rounded-full bg-current" />
+        </div>
+        {annotate && (
+          <div className="ml-1.5 flex items-center gap-2 pr-1">
+            {ANNOTATION_COLORS.map((c) => (
+              <button
+                key={c.value}
+                type="button"
+                aria-label={c.name}
+                title={c.name}
+                aria-pressed={color === c.value}
+                onClick={() => setColor(c.value)}
+                className={cn(
+                  "size-5 cursor-pointer rounded-full outline-none ring-offset-2 ring-offset-card transition-transform hover:scale-110 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none",
+                  color === c.value && "ring-2 ring-foreground",
+                )}
+                style={{ backgroundColor: c.value }}
+              />
+            ))}
+          </div>
+        )}
+        <span className="contents @max-[36rem]:hidden low:@max-[44rem]:hidden">
+          <BarGap />
+        </span>
+        <div className="flex items-center gap-0.5">
+          <BarButton label="Undo" icon={Undo03Icon} disabled={steps.undo === 0} onClick={undo} />
+          <BarButton label="Redo" icon={Redo03Icon} disabled={steps.redo === 0} onClick={redo} />
+          <BarButton
+            label="Clear"
+            icon={TrashIcon}
+            disabled={steps.undo === 0}
+            onClick={() => memoryRef.current && setHistory(pushOp(memoryRef.current.history, { kind: "clear" }), true)}
+          />
+          <span className="contents low:@max-[44rem]:hidden">
+            <BarGap />
+          </span>
+          <BarButton label="Zoom out" icon={MinusSignIcon} disabled={zoom <= 1} onClick={() => zoomBy(1 / 1.5)} />
+          <button
+            type="button"
+            aria-label="Fit the picture"
+            title="Fit the picture"
+            className="h-9 min-w-12 low:@max-[44rem]:hidden cursor-pointer rounded-full text-center text-ui-13 font-medium tabular-nums text-foreground outline-none transition-colors hover:bg-wash-8 focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setZoom(1)}
+          >
+            {Math.round(zoom * 100)}%
+          </button>
+          <BarButton
+            label="Zoom in"
+            title="Zoom in (or pinch, or Ctrl/Cmd and scroll)"
+            icon={PlusSignIcon}
+            disabled={zoom >= MAX_ZOOM}
+            onClick={() => zoomBy(1.5)}
+          />
+        </div>
       </div>
     </div>
   );

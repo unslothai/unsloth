@@ -21,6 +21,7 @@ function library(file: { id?: string; name?: string; text: string; truncated?: b
   const id = file.id ?? "upload:1";
   const name = file.name ?? "Untitled note.md";
   const disk = { text: file.text, updatedAt: 1 };
+  const player = { stops: 0 };
   const item = () => ({
     id, name, fileName: name, contentType: name.endsWith(".md") ? "text/markdown" : "text/plain", source: "uploaded", favorite: false,
     fileUrl: "/file", updatedAt: disk.updatedAt, sizeBytes: disk.text.length,
@@ -45,7 +46,7 @@ function library(file: { id?: string; name?: string; text: string; truncated?: b
       },
     },
     "../audio-items": { audioDetail: () => null, audioWorkflow: () => null },
-    "../audio-playback": { stopLibraryAudio: nothing },
+    "../audio-playback": { stopLibraryAudio: () => void player.stops++ },
     "../file-kind": fileKind,
     "../file-name": fileName,
     "../format": { formatCardTime: () => "", formatSize: () => "" },
@@ -71,6 +72,7 @@ function library(file: { id?: string; name?: string; text: string; truncated?: b
   const editor = () => page.find("textarea")[0]?.props;
   return {
     disk,
+    player,
     editor,
     preview: () => page.find("MarkdownPreview")[0]?.props.markdown,
     viewer: () => page.find("MediaViewer")[0].props,

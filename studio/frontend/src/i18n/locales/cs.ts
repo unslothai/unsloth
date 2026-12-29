@@ -1403,6 +1403,7 @@ export const cs = {
     cancel: "Zrušit",
     close: "Zavřít",
     delete: "Smazat",
+    discard: "Zahodit",
     done: "Hotovo",
     error: "Chyba",
     export: "Exportovat",
@@ -3090,7 +3091,7 @@ export const cs = {
         engineLabel: "Modul TTS",
         engineSystemDescription: "Vestavěné hlasy zařízení",
         engineStudioDescription:
-          "Mluví pomocí modelu načteného v části Zvuk › Převod textu na řeč",
+          "Mluví pomocí modelu načteného v části Zvuk",
         engineSystem: "Systémové hlasy",
         engineStudio: "Model Unsloth",
         engineCustom: "Vlastní koncový bod",
@@ -3104,7 +3105,7 @@ export const cs = {
           "Název hlasu, který koncový bod očekává; výchozí je alloy",
         modelLabel: "Model TTS",
         modelDescription:
-          "Žádný není načten. Načtěte ho v části Zvuk › Převod textu na řeč.",
+          "Žádný není načten. Načtěte ho v části Zvuk.",
         modelLoaded: "Načtený model: {model}",
         keepBothLabel: "Ponechat model chatu načtený",
         keepBothDescription:
@@ -3369,6 +3370,9 @@ export const cs = {
         sectionTitle: "Oznámení",
         showLoadedModels: "Zobrazit kartu načtených modelů",
         showLoadedModelsDescription: "Malá karta v rohu se seznamem modelů v paměti, takže kterýkoli z nich uvolníte jedním kliknutím.",
+        showMiniPlayer: "Zobrazit mini přehrávač zvuku",
+        showMiniPlayerDescription:
+          "Ovládání přehrávaného zvuku v rohu každé stránky. Po vypnutí zvuk hraje dál.",
         updateReminders: "Připomenutí aktualizací",
         updateRemindersDescription:
           "Jak často nabízet novou verzi, když je k dispozici.",
@@ -5103,7 +5107,7 @@ export const cs = {
         sectionTitle: "Záloha a obnovení",
         make: "Zálohovat teď",
         makeDescription: "Uloží chaty, nahrané soubory, vyhledávání v dokumentech, vaši knihovnu a nastavení do jednoho souboru.",
-        makeHint: "Modely, výstupy tréninku, složky projektů, hesla a přihlášení se nezálohují.",
+        makeHint: "Modely, výstupy tréninku, složky projektů, dovednosti vložené jako odkaz, nainstalované balíčky, hesla a přihlášení se nezálohují.",
         makeAction: "Zálohovat",
         running: "Zálohuje se… {percent} %",
         checking: "Kontroluje se… {percent} %",
@@ -5125,7 +5129,7 @@ export const cs = {
         automatic: "Automatická",
         restore: "Obnovit",
         restoreTitle: "Obnovit tuto zálohu?",
-        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě.",
+        restoreDescription: "Při příštím spuštění Unsloth nahradí vaše chaty, soubory a nastavení. Soubory se obnoví do výchozích složek. Původní soubory ve vlastních složkách zůstanou na místě. Přísnější omezení na tomto počítači, například u schvalování a webů, zůstanou.",
         pending: "Pro obnovení zálohy {name} restartujte Unsloth.",
         cancelRestore: "Zrušit obnovení",
         restored: "Záloha {name} byla obnovena. Vaše dřívější data jsou ve složce {folder}. Soubory z vlastních složek zůstaly na původním místě.",
@@ -5174,6 +5178,11 @@ export const cs = {
         label: "Nikdy nespouštět nástroje na tomto počítači",
         description:
           "Pokud vzdálený Unsloth nemůže nástroj spustit, vaše zpráva se neodešle.",
+      },
+      holdMcpTools: {
+        label: "Ponechat seznam nástrojů MCP beze změny",
+        description:
+          "Nově nalezené nástroje MCP přidá až za vaši zprávu, takže server nemusí znovu číst celý chat. Vypněte, pokud model nástroje přehlíží nebo volá nesprávný.",
       },
       firstTokenWait: {
         useSettings: "Limit z nastavení",
@@ -7280,7 +7289,7 @@ export const cs = {
       unloadFailed: "Řečový model se nepodařilo uvolnit",
       openAudio: "Otevřít Zvuk",
       voice: "Hlas",
-      studioHint: "Uložený hlas ze sekce Zvuk › Převod textu na řeč nebo krátká nahrávka požadovaného hlasu. Vyžaduje řečový model s klonováním hlasu.",
+      studioHint: "Uložený hlas ze sekce Zvuk nebo krátká nahrávka požadovaného hlasu. Vyžaduje řečový model s klonováním hlasu.",
       systemHint: "Jeden z hlasů tohoto zařízení.",
       customHint: "Hlas, který připojení nabízí. Vyberte návrh nebo napište název, který server očekává, například nova.",
       connection: "Poskytovatel",
@@ -7297,7 +7306,7 @@ export const cs = {
       sampleUploading: "Ukládání ukázky…",
       sampleSaved: "Hlas {name} uložen",
       sampleFailed: "Ukázku hlasu se nepodařilo uložit",
-      sampleNoTranscript: "Slova v nahrávce se nepodařilo přepsat. Modely, které přepis potřebují, tento hlas nepoužijí, dokud ho nedoplníte v sekci Zvuk › Převod textu na řeč.",
+      sampleNoTranscript: "Slova v nahrávce se nepodařilo přepsat. Modely, které přepis potřebují, tento hlas nepoužijí, dokud ho nedoplníte v sekci Zvuk.",
       speed: "Rychlost",
       speedHint: "Jak rychle tato postava mluví.",
       pitch: "Výška hlasu",
@@ -7738,6 +7747,7 @@ export const cs = {
       source: "Zdroj",
       fileType: "Typ souboru",
       unfiledOnly: "Pouze položky mimo složky",
+      simpleAudioIcons: "Jednoduché ikony zvuku",
       clearFilters: "Vymazat filtry",
       workflow: "Vytvořeno pomocí",
       uploaded: "Nahrané",
@@ -7763,8 +7773,6 @@ export const cs = {
       play: "Přehrát: {name}",
       pause: "Pozastavit: {name}",
       playFailed: "Nepodařilo se přehrát: {name}",
-      fromRun: "Ze stejného běhu",
-      downloadRun: "Stáhnout vše",
     },
     create: {
       note: "Poznámka",
@@ -8733,6 +8741,7 @@ export const cs = {
         "Dokud běží odpověď nebo je aktivní fronta promptů, lze do fronty zařadit jen textové prompty a připravené přílohy.",
       modelLoading: "Načítá se model",
       modelLoadingDescription: "Počkejte na dokončení, nebo načítání nejprve zrušte.",
+      changesKept: "Vaše změny pro {model} zůstaly zachované a vrátí se, až ho načtete.",
       finishDictatingBeforeList: "Před spuštěním seznamu dokončete diktování",
       waitForTranscriptionBeforeList: "Před spuštěním seznamu počkejte na dokončení přepisu",
       removeAttachmentBeforeList: "Před spuštěním seznamu odeberte připravenou přílohu",
@@ -8784,6 +8793,9 @@ export const cs = {
       retrySend: "Zkuste odeslání znovu.",
       waitingForResponse: "Čeká se na dokončení aktuální odpovědi",
       waitingForImages: "Čeká se na přetažené obrázky",
+      waitingForPhoto: "Připravuje se vaše fotka…",
+      editedPhotoNotKept:
+        "Tento prohlížeč nemůže upravenou fotku uchovat. Odešlete zprávu, než stránku znovu načtete, nebo fotku později přiložte znovu.",
       waitingForAudio: "Čeká se na přetažený zvuk",
       waitingForVideo: "Čeká se na přetažené video",
       waitingForSettings: "Načítá se nastavení tohoto chatu",
@@ -9968,6 +9980,7 @@ export const cs = {
     },
     announcement: {
       title: "Seznamte se s novým postranním panelem",
+      createTitle: "Obrázky, zvuk a video v novém pojetí",
       learnMore: "Další informace",
       description: "Procházejte web, otevírejte soubory a sledujte každý krok přímo vedle chatu.",
       editsTitle: "Zkontrolujte, commitněte a pushněte",
@@ -10080,6 +10093,7 @@ export const cs = {
   chatExtras: {
     edits: {
       note: "Z úprav provedených v chatu, ne načteno z disku",
+      scopeNote: "Soubory, které tento chat upravil. Soubory změněné jen příkazy tu nejsou.",
       filesOne: "1 soubor",
       files: "Souborů: {count}",
       added: "Vytvořeno tímto chatem",
@@ -10105,6 +10119,7 @@ export const cs = {
       filter: "Filtrovat soubory",
       noMatch: "Žádný soubor neodpovídá",
       binary: "Binární soubor, není co porovnat",
+      noLines: "Tuto změnu nelze zobrazit řádek po řádku",
       loadFailed: "Tuto změnu se nepodařilo načíst",
       firstFiles: "Zobrazeno prvních {count} souborů",
       onlyRenamed: "Přejmenováno, nic jiného se nezměnilo",
@@ -10368,6 +10383,7 @@ export const cs = {
         saved: "Uloženo pro tento model",
         unsaved: "Neuložené změny",
         willForget: "Uložené nastavení bude zapomenuto",
+        afterLoad: "Uloží se, až bude model načtený",
       },
     },
     browserUse: {

@@ -3,7 +3,6 @@
 
 import { useEffect, useRef } from "react";
 import { translate } from "@/i18n";
-import { loadGalleryUntil } from "@/lib/gallery-deep-link";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
 import { toast } from "@/lib/toast";
 import { useNavigate, useSearch } from "@tanstack/react-router";
@@ -19,7 +18,7 @@ import {
   clipWorkflow,
   isAudioWorkflowId,
 } from "../workflows";
-import type { AudioGalleryClip } from "../api";
+import { type AudioGalleryClip, getAudioClip } from "../api";
 import type { AudioHostState } from "./audio-host-state";
 import { type AudioGallery, galleryCache } from "./use-audio-gallery";
 import type { AudioModelSlot } from "./use-audio-model-slot";
@@ -31,18 +30,15 @@ export function useAudioHandoff({
   busy,
   busyRef,
   handleModelSelect,
-  transitionWorkflow,
-  refreshGallery,
-  loadMore,
-  loadingMoreRef,
+  openAddress,
   selectClip,
   onItemOpened,
-}: { onItemOpened: (clip: AudioGalleryClip) => void } & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
-  Pick<AudioModelSlot, "handleModelSelect" | "transitionWorkflow"> &
-  Pick<
-    AudioGallery,
-    "refreshGallery" | "loadMore" | "loadingMoreRef" | "selectClip"
-  >) {
+}: {
+  onItemOpened: (clip: AudioGalleryClip) => void;
+  openAddress: (workflow: AudioWorkflowId, model?: string, asLeft?: boolean) => boolean;
+} & Pick<AudioHostState, "active" | "busy" | "busyRef"> &
+  Pick<AudioModelSlot, "handleModelSelect"> &
+  Pick<AudioGallery, "selectClip">) {
   const navigateSelf = useNavigate();
   // `strict: false` would read the Hub's ?model= while /audio's guard runs.
   const audioSearch = useSearch({ from: "/audio", shouldThrow: false });
@@ -82,7 +78,8 @@ export function useAudioHandoff({
         return;
       }
       if (action.kind === "intent") {
-        if (!transitionWorkflow(action.workflow)) return;
+        const asLeft = isAudioWorkflowId(routeSearch.workflow);
+        if (!openAddress(action.workflow, undefined, asLeft)) return;
         lastSyncedWorkflow.current = action.workflow;
         void navigateSelf({
           to: "/audio",
@@ -124,7 +121,7 @@ export function useAudioHandoff({
         });
     if (
       isAudioWorkflowId(routedWorkflow) &&
-      !transitionWorkflow(routedWorkflow)
+      !openAddress(routedWorkflow, wanted)
     ) {
       return;
     }
@@ -168,7 +165,7 @@ export function useAudioHandoff({
     routeSearch.item,
     handleModelSelect,
     navigateSelf,
-    transitionWorkflow,
+    openAddress,
   ]);
 
   // A counter, not cleanup: clearing the query must not cancel its own lookup.
@@ -185,38 +182,29 @@ export function useAudioHandoff({
       search: (prev) => ({ ...prev, item: undefined }),
       replace: true,
     });
-    void loadGalleryUntil({
-      has: () => galleryCache.clips.some((clip) => clip.id === routedItem),
-      count: () => galleryCache.clips.length,
-      hasMore: () => galleryCache.hasMore,
-      refresh: () => refreshGallery(undefined, galleryCache.clips.length),
-      loadMore,
-      busy: () => loadingMoreRef.current,
-      cancelled: () => lookup !== routedLookup.current,
-    }).then((found) => {
-      if (lookup !== routedLookup.current) return;
-      if (found) {
-        selectClip(routedItem);
-        const clip = galleryCache.clips.find((c) => c.id === routedItem);
-        if (clip) {
-          onItemOpened(clip);
-          void navigateSelf({
-            to: "/audio",
-            search: (prev) => ({ ...prev, workflow: clipWorkflow(clip) }),
-            replace: true,
+    const live = () => lookup === routedLookup.current;
+    const known = galleryCache.clips.find(({ id }) => id === routedItem);
+    void (known ? Promise.resolve(known) : getAudioClip(routedItem))
+      .catch(() => null)
+      .then((clip) => {
+        if (!live()) return;
+        if (!clip) {
+          toast(translate("library.toast.clipNotFound"), {
+            description: translate("library.toast.notFoundDescription"),
           });
+          return;
         }
-      } else {
-        toast(translate("library.toast.clipNotFound"), {
-          description: translate("library.toast.notFoundDescription"),
+        selectClip(clip.id);
+        onItemOpened(clip);
+        void navigateSelf({
+          to: "/audio",
+          search: (prev) => ({ ...prev, workflow: clipWorkflow(clip) }),
+          replace: true,
         });
-      }
-    });
+      });
   }, [
     routedItem,
     navigateSelf,
-    refreshGallery,
-    loadMore,
     selectClip,
     onItemOpened,
   ]);

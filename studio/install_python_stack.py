@@ -1030,6 +1030,22 @@ def _smart_app_control_on() -> bool:
     return _smart_app_control_state() == 1
 
 
+def _use_signed_copies() -> None:
+    """After each install, before a later step imports a library that Smart App Control can refuse."""
+    if not _smart_app_control_on():
+        return
+    file = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_signed_files.py"
+    try:
+        subprocess.run(
+            [sys.executable, "-I", str(file), sysconfig.get_path("platlib")],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        pass
+
+
 _TERMINAL_COMMANDS = {
     "pip": ("pip", "pip3", f"pip3.{sys.version_info.minor}"),
     "huggingface_hub": ("hf",),
@@ -7088,12 +7104,17 @@ def _remove_stale_ssm_kernels() -> None:
                 removed = _uninstall_distribution(distribution)
             except OSError:
                 removed = False
+        why = (
+            "is blocked by Windows Smart App Control"
+            if code_integrity_block_reason(tail)
+            else "does not load with this torch"
+        )
         if removed:
-            _step("warning", f"{name} does not load with this torch; removed it ({tail})", _warn)
+            _step("warning", f"{name} {why}; removed it ({tail})", _warn)
         else:
             _step(
                 "warning",
-                f"{name} does not load with this torch and could not be removed; "
+                f"{name} {why} and could not be removed; "
                 f"uninstall {distribution} manually ({tail})",
                 _warn,
             )
@@ -8459,6 +8480,7 @@ def pip_install_try(
     if result.returncode == 0:
         if VERBOSE and result.stdout:
             _safe_print(_redact_install_output(result.stdout))
+        _use_signed_copies()
         return True
     if VERBOSE and result.stdout:
         # pip/uv echo credentialed index URLs.
@@ -8758,6 +8780,7 @@ def pip_install(
         )
         if not _mirror_retry(args, _failed_install_output, rerun):
             raise
+    _use_signed_copies()
 
 
 def _pip_install_once(

@@ -1307,6 +1307,7 @@ export const fr = {
     cancel: "Annuler",
     close: "Fermer",
     delete: "Supprimer",
+    discard: "Abandonner",
     done: "Terminé",
     error: "Erreur",
     export: "Exporter",
@@ -2932,7 +2933,7 @@ export const fr = {
         autoDescription: "Lit chaque réponse à voix haute dès qu’elle est terminée",
         engineLabel: "Moteur TTS",
         engineSystemDescription: "Voix intégrées à l'appareil",
-        engineStudioDescription: "Parle avec un modèle chargé dans Audio › Synthèse vocale",
+        engineStudioDescription: "Parle avec un modèle chargé dans Audio",
         engineSystem: "Voix du système",
         engineStudio: "Modèle Unsloth",
         engineCustom: "Endpoint personnalisé",
@@ -2945,7 +2946,7 @@ export const fr = {
         customVoiceDescription:
           "Nom de la voix attendu par l'endpoint ; alloy par défaut",
         modelLabel: "Modèle TTS",
-        modelDescription: "Aucun modèle chargé. Chargez-en un dans Audio › Synthèse vocale.",
+        modelDescription: "Aucun modèle chargé. Chargez-en un dans Audio.",
         modelLoaded: "{model} est chargé",
         keepBothLabel: "Garder le modèle de chat chargé",
         keepBothDescription: "« Garder plusieurs modèles chargés » est sur « Désactivé » : charger un modèle vocal décharge donc le modèle de chat.",
@@ -3188,6 +3189,9 @@ export const fr = {
         sectionTitle: "Notifications",
         showLoadedModels: "Afficher la carte des modèles chargés",
         showLoadedModelsDescription: "Une petite carte dans le coin liste les modèles en mémoire, pour décharger n'importe lequel en un clic.",
+        showMiniPlayer: "Afficher le mini-lecteur audio",
+        showMiniPlayerDescription:
+          "Commandes de la lecture en cours, dans le coin de chaque page. Le son continue si cette option est désactivée.",
         updateReminders: "Rappels de mise à jour",
         updateRemindersDescription: "À quelle fréquence proposer une nouvelle version quand elle est prête.",
         llamaHint: "Modèles de chat et GGUF",
@@ -4867,7 +4871,7 @@ export const fr = {
         sectionTitle: "Sauvegarde et restauration",
         make: "Sauvegarder maintenant",
         makeDescription: "Enregistre les discussions, les fichiers importés, la recherche dans les documents, votre bibliothèque et les réglages dans un seul fichier.",
-        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les mots de passe et les connexions ne sont pas inclus.",
+        makeHint: "Les modèles, les résultats d'entraînement, les dossiers de projets, les compétences qui sont des liens, les paquets installés, les mots de passe et les connexions ne sont pas inclus.",
         makeAction: "Sauvegarder",
         running: "Sauvegarde… {percent} %",
         checking: "Vérification… {percent} %",
@@ -4889,7 +4893,7 @@ export const fr = {
         automatic: "Automatique",
         restore: "Restaurer",
         restoreTitle: "Restaurer cette sauvegarde ?",
-        restoreDescription: "Elle remplacera vos discussions, fichiers et réglages au prochain démarrage d'Unsloth. Les fichiers seront restaurés dans les dossiers par défaut. Les fichiers des dossiers personnalisés resteront à leur emplacement actuel.",
+        restoreDescription: "Elle remplacera vos discussions, fichiers et réglages au prochain démarrage d'Unsloth. Les fichiers seront restaurés dans les dossiers par défaut. Les fichiers des dossiers personnalisés resteront à leur emplacement actuel. Les limites plus strictes de cet ordinateur, par exemple pour les approbations et les sites web, seront conservées.",
         pending: "Redémarrez Unsloth pour restaurer {name}.",
         cancelRestore: "Annuler la restauration",
         restored: "{name} restaurée. Vos données précédentes se trouvent dans {folder}. Les fichiers des dossiers personnalisés s’y trouvent toujours.",
@@ -5026,6 +5030,11 @@ export const fr = {
         label: "Ne jamais exécuter d’outils sur cet ordinateur",
         description:
           "Si l’Unsloth distant ne peut pas exécuter un outil, votre message n’est pas envoyé.",
+      },
+      holdMcpTools: {
+        label: "Garder la liste d’outils MCP inchangée",
+        description:
+          "Ajoute les nouveaux outils MCP trouvés après votre message, pour que le serveur ne relise pas toute la discussion. Désactivez cette option si le modèle oublie des outils ou appelle le mauvais.",
       },
       firstTokenWait: {
         useSettings: "Limite des paramètres",
@@ -7018,7 +7027,7 @@ export const fr = {
       unloadFailed: "Impossible de décharger le modèle vocal",
       openAudio: "Ouvrir Audio",
       voice: "Voix",
-      studioHint: "Une voix enregistrée dans Audio › Synthèse vocale, ou un court extrait de la voix souhaitée. Nécessite un modèle vocal capable de cloner les voix.",
+      studioHint: "Une voix enregistrée dans Audio, ou un court extrait de la voix souhaitée. Nécessite un modèle vocal capable de cloner les voix.",
       systemHint: "L'une des voix de cet appareil.",
       customHint: "Une voix proposée par la connexion. Choisissez une suggestion ou saisissez le nom attendu par son serveur, par exemple nova.",
       connection: "Fournisseur",
@@ -7035,7 +7044,7 @@ export const fr = {
       sampleUploading: "Enregistrement de l'échantillon…",
       sampleSaved: "Voix {name} enregistrée",
       sampleFailed: "Impossible d'enregistrer l'échantillon de voix",
-      sampleNoTranscript: "Ses paroles n'ont pas pu être transcrites. Les modèles qui en ont besoin n'utiliseront pas cette voix tant que vous ne les aurez pas ajoutées dans Audio › Synthèse vocale.",
+      sampleNoTranscript: "Ses paroles n'ont pas pu être transcrites. Les modèles qui en ont besoin n'utiliseront pas cette voix tant que vous ne les aurez pas ajoutées dans Audio.",
       speed: "Vitesse",
       speedHint: "La vitesse à laquelle parle ce personnage.",
       pitch: "Hauteur",
@@ -7444,6 +7453,7 @@ export const fr = {
       source: "Source",
       fileType: "Type de fichier",
       unfiledOnly: "Uniquement les éléments sans dossier",
+      simpleAudioIcons: "Icônes audio simples",
       clearFilters: "Effacer les filtres",
       workflow: "Créé avec",
       uploaded: "Importés",
@@ -7469,8 +7479,6 @@ export const fr = {
       play: "Lire {name}",
       pause: "Mettre {name} en pause",
       playFailed: "Impossible de lire {name}",
-      fromRun: "De la même génération",
-      downloadRun: "Tout télécharger",
     },
     create: {
       note: "Note",
@@ -8409,6 +8417,7 @@ export const fr = {
         "Seuls les messages texte et les pièces jointes prêtes peuvent être mis en file d'attente pendant qu'une réponse est en cours ou que la file d'attente des messages est active.",
       modelLoading: "Un modèle est en cours de chargement",
       modelLoadingDescription: "Attendez la fin du chargement ou annulez-le d'abord.",
+      changesKept: "Vos modifications pour {model} sont conservées et reviendront quand vous le chargerez.",
       finishDictatingBeforeList: "Terminez la dictée avant d'exécuter une liste",
       waitForTranscriptionBeforeList:
         "Attendez la fin de la transcription avant d'exécuter une liste",
@@ -8466,6 +8475,9 @@ export const fr = {
       retrySend: "Veuillez renvoyer le message.",
       waitingForResponse: "En attente de la fin de la réponse en cours",
       waitingForImages: "En attente des images déposées",
+      waitingForPhoto: "Préparation de votre photo…",
+      editedPhotoNotKept:
+        "Ce navigateur ne peut pas conserver votre photo modifiée. Envoyez le message avant de recharger la page, ou joignez à nouveau la photo plus tard.",
       waitingForAudio: "En attente de l'audio déposé",
       waitingForVideo: "En attente de la vidéo déposée",
       waitingForSettings: "Chargement des paramètres de ce chat",
@@ -9662,6 +9674,7 @@ export const fr = {
     },
     announcement: {
       title: "Découvrez le nouveau panneau latéral",
+      createTitle: "Images, audio et vidéo, réinventés",
       learnMore: "En savoir plus",
       description: "Naviguez sur le web, ouvrez des fichiers et suivez chaque étape, juste à côté de votre discussion.",
       editsTitle: "Vérifiez, validez et poussez",
@@ -9774,6 +9787,7 @@ export const fr = {
   chatExtras: {
     edits: {
       note: "D'après les appels de modification de la discussion, pas lu depuis le disque",
+      scopeNote: "Fichiers modifiés par cette discussion. Les fichiers modifiés uniquement par des commandes ne sont pas listés.",
       filesOne: "1 fichier",
       files: "{count} fichiers",
       added: "Créé par cette discussion",
@@ -9799,6 +9813,7 @@ export const fr = {
       filter: "Filtrer les fichiers",
       noMatch: "Aucun fichier ne correspond",
       binary: "Fichier binaire, aucun texte à comparer",
+      noLines: "Cette modification ne peut pas être affichée ligne par ligne",
       loadFailed: "Impossible de charger cette modification",
       firstFiles: "Affichage des {count} premiers fichiers",
       onlyRenamed: "Renommé, rien d'autre n'a changé",
@@ -10062,6 +10077,7 @@ export const fr = {
         saved: "Enregistré pour ce modèle",
         unsaved: "Modifications non enregistrées",
         willForget: "Les paramètres enregistrés seront oubliés",
+        afterLoad: "Sera enregistré une fois le modèle chargé",
       },
     },
     browserUse: {

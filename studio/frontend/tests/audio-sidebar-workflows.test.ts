@@ -16,61 +16,20 @@ function block(source: string, start: string, end: string): string {
   return source.slice(from, to);
 }
 
-test("a flyout's Audio pick reaches the page as a request", () => {
-  const pick = block(SIDEBAR, "const pickAudioWorkflow =", "};");
-  assert.match(
-    pick,
-    /useAudioWorkspaceStore\.getState\(\)\.requestWorkflow\(workflowId\);/,
-  );
-  assert.match(pick, /navigate\(\{ to: "\/audio" \}\);/);
-  assert.match(pick, /closeMobileIfOpen\(\);/);
-  assert.doesNotMatch(SIDEBAR, /commitWorkflow/);
-});
-
-test("More opens Audio's workflows in a submenu that keeps the flyout open on the way in", () => {
+test("Audio is a plain row: its page has the tools beside it, so no menu opens on the way past", () => {
   const more = block(SIDEBAR, "{overflowNavIds.map((id) => {", "<MoreMenuItem");
-  assert.match(more, /if \(id === "images" \|\| id === "audio"\) \{/);
-  assert.match(
-    more,
-    /<AudioMoreSubmenu\s+key=\{id\}\s+\{\.\.\.submenu\}\s+onPick=\{pickAudioWorkflow\}/,
-  );
+  assert.match(more, /if \(id === "images"\) \{/);
+  assert.match(more, /<ImagesMoreSubmenu\s+key=\{id\}\s+\{\.\.\.submenu\}\s+onPick=\{pickImagesWorkflow\}/);
   assert.match(more, /disabled: rowState\.disabled,/);
   assert.match(more, /\.\.\.sidebarSubmenuOffsets,/);
   assert.match(more, /\.\.\.moreHover\.content,/);
+  assert.doesNotMatch(SIDEBAR, /AUDIO_WORKFLOWS|pickAudioWorkflow|commitWorkflow/);
   const resolves =
     SIDEBAR.match(/const rowState = resolveNavRowState\(row\);/g) ?? [];
   assert.equal(resolves.length, 2);
-
-  const submenu = block(
-    SIDEBAR,
-    "function MediaMoreSubmenu<",
-    "function ImagesMoreSubmenu(",
-  );
-  assert.match(submenu, /<DropdownMenuSubTrigger/);
-  assert.match(
-    submenu,
-    /className=\{cn\("gap-2\.5", active && "bg-accent\/60"\)\}/,
-  );
-  assert.match(submenu, /<DropdownMenuSubContent \{\.\.\.contentProps\}/);
-  assert.match(submenu, /tabs\.map/);
-  assert.match(submenu, /onSelect=\{\(\) => onPick\(tab\.id\)\}/);
-  assert.match(submenu, /current === tab\.id && "bg-accent\/60"/);
-  assert.doesNotMatch(submenu, /max-h/);
-
-  const audio = block(
-    SIDEBAR,
-    "function AudioMoreSubmenu(",
-    "export function AppSidebar()",
-  );
-  assert.match(audio, /tabs=\{AUDIO_WORKFLOWS\}/);
-  assert.match(
-    audio,
-    /const current = props\.active \? \(requested \?\? workflow\) : null;/,
-  );
-  assert.match(audio, /enabled=\{audioWorkflowAlwaysEnabled\}/);
 });
 
-test("clicking Audio in More opens the page, and the open page keeps the row out of More", () => {
+test("clicking Images in More opens the page, and the open page keeps the row out of More", () => {
   const submenu = block(
     SIDEBAR,
     "function MediaMoreSubmenu<",
@@ -89,12 +48,12 @@ test("clicking Audio in More opens the page, and the open page keeps the row out
   );
   assert.match(
     SIDEBAR,
-    /audio: \{[\s\S]*?onClick: \(\) => \{\s*navigateFromRow\(\{ to: "\/audio" \}\);\s*closeMobileIfOpen\(\);\s*\}/,
+    /audio: \{[\s\S]*?onClick: \(\) => \{\s*useCreateView\.getState\(\)\.setFavorites\(false\);\s*navigateFromRow\(\{ to: "\/audio" \}\);\s*closeMobileIfOpen\(\);\s*\}/,
   );
 
   assert.match(
     SIDEBAR,
-    /const \{ inline: inlineNavIds, overflow: overflowNavIds \} = placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, pinned: navRowPinned\(item\) \}\)\),\s*\(\["audio", "images", "video"\] as const\)\.find\(\(id\) => navRows\[id\]\.active\) \?\? null,\s*\);/,
+    /const \{ inline: inlineNavIds, overflow: overflowNavIds \} = placeNavRows\(\s*sidebarNav\.map\(\(item\) => \(\{ id: item\.id, pinned: navRowPinned\(item\) \}\)\),\s*(?:\/\/[^\n]*\s*)?\(\["audio", "images", "video"\] as const\)\.find\(onPage\) \?\? null,\s*\);/,
   );
 });
 

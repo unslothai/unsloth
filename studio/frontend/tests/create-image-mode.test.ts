@@ -570,7 +570,7 @@ test("a pick asks first, with the size, then downloads with the Images toast and
   assert.match(dialog, /useDiffusionPickToast\(\)/);
   assert.match(
     dialog,
-    /pickToast\.setPhase\(toastId, "downloading", stage\(entries\), name\)/,
+    /stage\(entries\);\s+pickToast\.setPhase\(toastId, "downloading", name\)/,
   );
   assert.match(dialog, /void loadPick\(done\.pick, done\.plan, done\.encoder, pickToast\.take\(done\.toastId\)\)/);
   // One host in the root layout, outside the per-thread composers.

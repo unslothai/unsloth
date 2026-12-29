@@ -24,6 +24,7 @@ class NetworkGate:
         output_callback,
         cancel_event,
         task = None,
+        agreed_site = None,
     ) -> None:
         from utils.account_context import current_account_id, is_owner_context, via_api_key_context
 
@@ -41,6 +42,7 @@ class NetworkGate:
         self._output = output_callback if attended else None
         self._detached = task.handed_off if task is not None else None
         self._cancel = cancel_event
+        self._agreed = agreed_site
         self._closed = threading.Event()
         self._one_question = threading.Lock()
         self.refusals: list[str] = []
@@ -84,6 +86,8 @@ class NetworkGate:
         finally:
             self.waited += time.monotonic() - asked_at
             self._output({"network_request": {"id": request_id, "done": True}})
+        if kind == "website" and decision != "deny" and slot["clicked"]:
+            network_requests.grant(self.account_id, self.chat, host, "clicked")
         return decision != "deny"
 
     def _refuse(self, host: str, port: int, refusal: str) -> None:
@@ -123,9 +127,13 @@ class NetworkGate:
             return None
         if verdict == "deny":
             refusal = _refusal(host)
-        elif network_requests.granted(self.account_id, self.chat, host):
+        elif (
+            self._agreed(host)
+            if self._agreed
+            else network_requests.granted(self.account_id, self.chat, host)
+        ):
             return None
-        elif not prompt:
+        elif self._agreed or not prompt:
             refusal = _refusal(host)
         else:
             refusal = self._ask(host, port)

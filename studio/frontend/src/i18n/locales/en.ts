@@ -1305,6 +1305,7 @@ export const en = {
     cancel: "Cancel",
     close: "Close",
     delete: "Delete",
+    discard: "Discard",
     done: "Done",
     error: "Error",
     export: "Export",
@@ -2922,7 +2923,7 @@ export const en = {
         autoDescription: "Read each reply aloud as soon as it finishes",
         engineLabel: "TTS engine",
         engineSystemDescription: "Built-in device voices",
-        engineStudioDescription: "Speaks with a model loaded in Audio › Text to Speech",
+        engineStudioDescription: "Speaks with a model loaded in Audio",
         engineSystem: "System voices",
         engineStudio: "Unsloth model",
         engineCustom: "Custom endpoint",
@@ -2934,7 +2935,7 @@ export const en = {
         customModelLabel: "Model",
         customVoiceDescription: "Voice name the endpoint expects; defaults to alloy",
         modelLabel: "TTS model",
-        modelDescription: "None loaded. Load one in Audio › Text to Speech.",
+        modelDescription: "None loaded. Load one in Audio.",
         modelLoaded: "{model} is loaded",
         keepBothLabel: "Keep the chat model loaded",
         keepBothDescription:
@@ -3195,6 +3196,9 @@ export const en = {
         sectionTitle: "Notifications",
         showLoadedModels: "Show loaded models card",
         showLoadedModelsDescription: "A small corner card listing the models in memory, with one-click unload.",
+        showMiniPlayer: "Show mini audio player",
+        showMiniPlayerDescription:
+          "Controls for what is playing, in the corner of every page. Sound keeps playing when this is off.",
         updateReminders: "Update reminders",
         updateRemindersDescription: "How often to offer a new version when one is ready.",
         llamaHint: "Chat and GGUF models",
@@ -4830,7 +4834,7 @@ export const en = {
         sectionTitle: "Backup & restore",
         make: "Back up now",
         makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
-        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeHint: "Models, training outputs, project folders, linked skills, installed packages, passwords and sign-ins are not included.",
         makeAction: "Back up",
         running: "Backing up… {percent}%",
         checking: "Checking… {percent}%",
@@ -4852,7 +4856,7 @@ export const en = {
         automatic: "Automatic",
         restore: "Restore",
         restoreTitle: "Restore this backup?",
-        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are.",
+        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are. Stricter limits set on this computer, such as approvals and website access, stay.",
         pending: "Restart Unsloth to restore {name}.",
         cancelRestore: "Cancel restore",
         restored: "Restored {name}. Earlier data from the default folders is in {folder}. Files in custom storage folders stayed in place.",
@@ -4900,6 +4904,11 @@ export const en = {
         label: "Never run tools on this computer",
         description:
           "If the remote Unsloth can't run a tool, your message isn't sent.",
+      },
+      holdMcpTools: {
+        label: "Keep the MCP tool list fixed",
+        description:
+          "Adds newly matched MCP tools after your message, so the server doesn't re-read the whole chat. Turn this off if the model misses tools or calls the wrong one.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",
@@ -6955,7 +6964,7 @@ export const en = {
       unloadFailed: "Couldn't unload the speech model",
       openAudio: "Open Audio",
       voice: "Voice",
-      studioHint: "A saved voice from Audio › Text to Speech, or a short clip of the voice you want. Needs a voice-cloning speech model.",
+      studioHint: "A saved voice from Audio, or a short clip of the voice you want. Needs a voice-cloning speech model.",
       systemHint: "One of this device's voices.",
       customHint: "A voice the provider offers. Pick a suggestion or type the name its server expects, for example nova.",
       connection: "Provider",
@@ -6972,7 +6981,7 @@ export const en = {
       sampleUploading: "Saving sample…",
       sampleSaved: "Saved the voice {name}",
       sampleFailed: "Couldn't save the voice sample",
-      sampleNoTranscript: "Its words couldn't be transcribed. Models that need them won't use this voice until you add them in Audio › Text to Speech.",
+      sampleNoTranscript: "Its words couldn't be transcribed. Models that need them won't use this voice until you add them in Audio.",
       speed: "Speed",
       speedHint: "How fast this character speaks.",
       pitch: "Pitch",
@@ -7396,6 +7405,7 @@ export const en = {
       source: "Source",
       fileType: "File type",
       unfiledOnly: "Unfiled items only",
+      simpleAudioIcons: "Simple audio icons",
       clearFilters: "Clear filters",
       workflow: "Made with",
       uploaded: "Uploaded",
@@ -7422,8 +7432,6 @@ export const en = {
       play: "Play {name}",
       pause: "Pause {name}",
       playFailed: "Could not play {name}",
-      fromRun: "From the same run",
-      downloadRun: "Download all",
     },
     // Entries of the New menu.
     create: {
@@ -8381,6 +8389,7 @@ export const en = {
         "Only text prompts and ready attachments can be queued while a response is running or the prompt queue is active.",
       modelLoading: "A model is loading",
       modelLoadingDescription: "Wait for it to finish or cancel it first.",
+      changesKept: "Your changes for {model} are kept and come back when you load it.",
       finishDictatingBeforeList: "Finish dictating before running a list",
       waitForTranscriptionBeforeList: "Wait for the transcription to finish before running a list",
       removeAttachmentBeforeList: "Remove the staged attachment before running a list",
@@ -8430,6 +8439,9 @@ export const en = {
       retrySend: "Please retry the send.",
       waitingForResponse: "Waiting for the current response to finish",
       waitingForImages: "Waiting for dropped images",
+      waitingForPhoto: "Getting your photo ready…",
+      editedPhotoNotKept:
+        "This browser can't keep your edited photo. Send the message before you reload the page, or attach the photo again later.",
       waitingForAudio: "Waiting for dropped audio",
       waitingForVideo: "Waiting for dropped video",
       waitingForSettings: "Loading this chat's settings",
@@ -9315,6 +9327,7 @@ export const en = {
   chatExtras: {
     edits: {
       note: "From the chat's edit calls, not read from disk",
+      scopeNote: "Files this chat edited. Files changed only by commands are not listed.",
       filesOne: "1 file",
       files: "{count} files",
       added: "Created by this chat",
@@ -9340,6 +9353,7 @@ export const en = {
       filter: "Filter files",
       noMatch: "No files match",
       binary: "Binary file, no text to compare",
+      noLines: "This change can't be shown line by line",
       loadFailed: "Couldn't load this change",
       firstFiles: "Showing the first {count} files",
       onlyRenamed: "Renamed, nothing else changed",
@@ -9605,6 +9619,7 @@ export const en = {
         saved: "Saved for this model",
         unsaved: "Unsaved changes",
         willForget: "Saved settings will be forgotten",
+        afterLoad: "Will be saved when the model is loaded",
       },
     },
     browserUse: {
@@ -10033,6 +10048,7 @@ export const en = {
     },
     announcement: {
       title: "Meet the new side panel",
+      createTitle: "Images, Audio and Video, reimagined",
       learnMore: "Learn more",
       description: "Browse the web, open files and follow each step, right beside your chat.",
       editsTitle: "Review, commit and push",

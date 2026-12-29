@@ -14,7 +14,26 @@ for _p in (str(_TESTS_DIR.parent), str(_TESTS_DIR)):
 
 import _launch_plan_harness as H  # noqa: E402
 
+STRIX = {
+    "card": "AMD Radeon(TM) 8060S Graphics",
+    "total_mib": 100575,
+    "free_mib": 100418,
+    "ram_mib": 130000,
+    "avail_mib": 115836,
+    "rocm_torch": "gfx1151",
+    "apu_pool_mib": (100418, 100575),
+}
 PROFILES = {
+    "strix": STRIX,
+    "strix_torch": {**STRIX, "large_apu": True},
+    "strix_64": {
+        **STRIX,
+        "total_mib": 48000,
+        "free_mib": 47843,
+        "ram_mib": 64200,
+        "avail_mib": 57000,
+        "apu_pool_mib": (47843, 48000),
+    },
     "auto": H.PROFILES["auto"],
     "two": {**H.PROFILES["auto"], "n_parallel": 2},
     "four": {**H.PROFILES["auto"], "n_parallel": 4},
@@ -29,6 +48,8 @@ ADDED = {
     "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700_two": SKIP,
     "rocm-linux|inkling2_mini_q4kxl_dspark|v32|g4|r64|r9700": SKIP,
     "rocm-linux|inkling2_mini_q4kxl|v32|g4|r64|r9700": SKIP,
+    "rocm-linux|inkling2_mini_q4kxl_dspark|v100|g4|r128|strix": SKIP,
+    "rocm-linux|inkling2_mini_q4kxl_dspark|v100|g4|r128|strix_torch": SKIP,
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|two": {"LLAMA_KV_ROW_PACK": "1"},
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|four": {"LLAMA_KV_ROW_PACK": "1"},
     "rocm-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|r9700": {
@@ -37,6 +58,8 @@ ADDED = {
     },
 }
 OTHERS = [
+    "rocm-linux|inkling2_mini_q4kxl|v100|g4|r128|strix_torch",
+    "rocm-linux|inkling2_mini_q4kxl_dspark|v48|g4|r64|strix_64",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v24|g4|r64|auto",
     "cuda-linux|gemma4_26b_a4b_q4kxl|v32|g4|r64|auto",
     "cuda-win|gemma4_26b_a4b_q4kxl|v24|g4|r64|two",

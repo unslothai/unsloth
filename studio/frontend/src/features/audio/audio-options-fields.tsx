@@ -98,7 +98,7 @@ export function AudioOptionFields({
             hint={spec.description}
             htmlFor={id}
           >
-            <div className="w-[min(calc(168px*var(--ui-space-scale,1)),60%)] shrink-0">
+            <div className="w-[min(calc(168px*var(--ui-space-scale,1)),48%)] shrink-0">
               <Input
                 id={id}
                 className="h-8 !text-ui-13"

@@ -436,8 +436,11 @@ def test_the_heartbeat_renews_the_lease_while_preparation_runs(clock, monkeypatc
     monkeypatch.setattr(sup, "_PREPARE_RENEW_INTERVAL_S", 0.0, raising = False)
     ticks = {"n": 0}
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
-    async def _sleep(_seconds):
+    async def _sleep(seconds, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(seconds, *args, **kwargs)
         ticks["n"] += 1
         clock.advance_ms(60_000)
         await real_sleep(0)
@@ -464,8 +467,11 @@ def test_the_heartbeat_is_bounded_so_a_wedged_load_still_ages_out(clock, monkeyp
     interval = runs_mod._renew_interval_seconds()
     monkeypatch.setattr(sup, "_PREPARE_RENEW_MAX_SECONDS", 3 * interval, raising = False)
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
-    async def _sleep(seconds):
+    async def _sleep(seconds, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(seconds, *args, **kwargs)
         clock.advance_ms(int(seconds * 1000))
         await real_sleep(0)
 
@@ -528,8 +534,11 @@ def test_one_failed_renewal_does_not_disable_the_rest(clock, monkeypatch):
     interval = runs_mod._renew_interval_seconds()
     monkeypatch.setattr(sup, "_PREPARE_RENEW_MAX_SECONDS", 40 * interval, raising = False)
     real_sleep = asyncio.sleep
+    owner = threading.get_ident()
 
-    async def _sleep(seconds):
+    async def _sleep(seconds, *args, **kwargs):
+        if threading.get_ident() != owner:
+            return await real_sleep(seconds, *args, **kwargs)
         clock.advance_ms(int(seconds * 1000))
         await real_sleep(0)
 

@@ -228,6 +228,7 @@ export function ConnectedVideoChips({
       <ComposerChip
         icon={<RatioGlyph ratio={ratioOf(now.ratio)} />}
         label="Size"
+        short="icon"
         popover={<ConnectedVideoFields {...fields} only="size" />}
       >
         {[capitalized(now.ratio), ...size].join(" · ")}
@@ -241,6 +242,7 @@ export function ConnectedVideoChips({
           />
         }
         label="Length"
+        short="text-narrow"
         popover={
           <>
             <ConnectedVideoFields {...fields} only="length" />

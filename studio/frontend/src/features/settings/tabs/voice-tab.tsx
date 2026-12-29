@@ -55,6 +55,7 @@ import {
   useHfTokenStore,
   useHubModelSearch,
 } from "@/features/hub";
+import { soundStarted } from "@/features/library/audio-playback";
 import { useDebouncedValue, useWheelScrollRef } from "@/hooks";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -1187,6 +1188,11 @@ export function VoiceTab() {
   };
 
   useEffect(() => stopPreview, [stopPreview]);
+  const sounding = previewing && !preparingPreview;
+  useEffect(
+    () => (sounding ? soundStarted(stopPreview) : undefined),
+    [sounding, stopPreview],
+  );
 
   if (subpage === "recents") {
     return (

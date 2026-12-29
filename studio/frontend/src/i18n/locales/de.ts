@@ -1307,6 +1307,7 @@ export const de = {
     cancel: "Abbrechen",
     close: "Schließen",
     delete: "Löschen",
+    discard: "Verwerfen",
     done: "Fertig",
     error: "Fehler",
     export: "Exportieren",
@@ -2931,7 +2932,7 @@ export const de = {
         autoDescription: "Jede Antwort vorlesen, sobald sie fertig ist",
         engineLabel: "TTS-Engine",
         engineSystemDescription: "Auf dem Gerät integrierte Stimmen",
-        engineStudioDescription: "Spricht mit einem in Audio › Sprachausgabe geladenen Modell",
+        engineStudioDescription: "Spricht mit einem in Audio geladenen Modell",
         engineSystem: "Systemstimmen",
         engineStudio: "Unsloth-Modell",
         engineCustom: "Eigener Endpunkt",
@@ -2944,7 +2945,7 @@ export const de = {
         customVoiceDescription:
           "Vom Endpunkt erwarteter Stimmenname; Standard ist alloy",
         modelLabel: "TTS-Modell",
-        modelDescription: "Keines geladen. Laden Sie eines unter Audio › Sprachausgabe.",
+        modelDescription: "Keines geladen. Laden Sie eines unter Audio.",
         modelLoaded: "{model} ist geladen",
         keepBothLabel: "Chat-Modell geladen lassen",
         keepBothDescription: "„Mehrere Modelle geladen lassen“ ist auf „Aus“ gestellt, daher wird beim Laden eines Sprachmodells das Chat-Modell entladen.",
@@ -3188,6 +3189,9 @@ export const de = {
         sectionTitle: "Benachrichtigungen",
         showLoadedModels: "Karte mit geladenen Modellen anzeigen",
         showLoadedModelsDescription: "Eine kleine Karte in der Ecke listet die Modelle im Speicher auf, damit du jedes mit einem Klick entladen kannst.",
+        showMiniPlayer: "Mini-Audioplayer anzeigen",
+        showMiniPlayerDescription:
+          "Bedienelemente für die laufende Wiedergabe in der Ecke jeder Seite. Der Ton läuft weiter, wenn dies aus ist.",
         updateReminders: "Update-Erinnerungen",
         updateRemindersDescription: "Wie oft eine neue Version angeboten wird, sobald sie bereit ist.",
         llamaHint: "Chat- und GGUF-Modelle",
@@ -4866,7 +4870,7 @@ export const de = {
         sectionTitle: "Sichern & Wiederherstellen",
         make: "Jetzt sichern",
         makeDescription: "Speichert Chats, hochgeladene Dateien, die Dokumentensuche, deine Bibliothek und die Einstellungen in einer Datei.",
-        makeHint: "Modelle, Trainingsergebnisse, Projektordner, Passwörter und Anmeldungen sind nicht enthalten.",
+        makeHint: "Modelle, Trainingsergebnisse, Projektordner, verknüpfte Fähigkeiten, installierte Pakete, Passwörter und Anmeldungen sind nicht enthalten.",
         makeAction: "Sichern",
         running: "Wird gesichert… {percent} %",
         checking: "Wird geprüft… {percent} %",
@@ -4888,7 +4892,7 @@ export const de = {
         automatic: "Automatisch",
         restore: "Wiederherstellen",
         restoreTitle: "Diese Sicherung wiederherstellen?",
-        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort.",
+        restoreDescription: "Sie ersetzt deine Chats, Dateien und Einstellungen beim nächsten Start von Unsloth. Die Dateien werden in den Standardordnern wiederhergestellt. Vorhandene Dateien in eigenen Ordnern bleiben dort. Strengere Einschränkungen auf diesem Computer, etwa bei Genehmigungen und Websites, bleiben bestehen.",
         pending: "Starte Unsloth neu, um {name} wiederherzustellen.",
         cancelRestore: "Wiederherstellung abbrechen",
         restored: "{name} wurde wiederhergestellt. Deine früheren Daten liegen in {folder}. Dateien aus eigenen Ordnern sind weiterhin dort.",
@@ -5024,6 +5028,11 @@ export const de = {
         label: "Tools nie auf diesem Computer ausführen",
         description:
           "Kann das entfernte Unsloth ein Tool nicht ausführen, wird deine Nachricht nicht gesendet.",
+      },
+      holdMcpTools: {
+        label: "MCP-Toolliste unverändert lassen",
+        description:
+          "Fügt neu gefundene MCP-Tools nach deiner Nachricht hinzu, damit der Server nicht den ganzen Chat neu liest. Schalte dies aus, wenn das Modell Tools übersieht oder das falsche aufruft.",
       },
       firstTokenWait: {
         useSettings: "Limit aus Einstellungen",
@@ -7006,7 +7015,7 @@ export const de = {
       unloadFailed: "Das Sprachmodell konnte nicht entladen werden",
       openAudio: "Audio öffnen",
       voice: "Stimme",
-      studioHint: "Eine gespeicherte Stimme aus Audio › Sprachausgabe oder ein kurzer Clip der gewünschten Stimme. Erfordert ein Sprachmodell mit Stimmklonen.",
+      studioHint: "Eine gespeicherte Stimme aus Audio oder ein kurzer Clip der gewünschten Stimme. Erfordert ein Sprachmodell mit Stimmklonen.",
       systemHint: "Eine der Stimmen dieses Geräts.",
       customHint: "Eine Stimme, die die Verbindung anbietet. Wähle einen Vorschlag oder gib den Namen ein, den ihr Server erwartet, zum Beispiel nova.",
       connection: "Anbieter",
@@ -7023,7 +7032,7 @@ export const de = {
       sampleUploading: "Probe wird gespeichert…",
       sampleSaved: "Stimme {name} gespeichert",
       sampleFailed: "Die Stimmprobe konnte nicht gespeichert werden",
-      sampleNoTranscript: "Der gesprochene Text konnte nicht transkribiert werden. Modelle, die ihn benötigen, verwenden diese Stimme erst, wenn Sie ihn unter Audio › Sprachausgabe hinzufügen.",
+      sampleNoTranscript: "Der gesprochene Text konnte nicht transkribiert werden. Modelle, die ihn benötigen, verwenden diese Stimme erst, wenn Sie ihn unter Audio hinzufügen.",
       speed: "Geschwindigkeit",
       speedHint: "Wie schnell dieser Charakter spricht.",
       pitch: "Tonhöhe",
@@ -7432,6 +7441,7 @@ export const de = {
       source: "Quelle",
       fileType: "Dateityp",
       unfiledOnly: "Nur Elemente ohne Ordner",
+      simpleAudioIcons: "Einfache Audiosymbole",
       clearFilters: "Filter zurücksetzen",
       workflow: "Erstellt mit",
       uploaded: "Hochgeladen",
@@ -7457,8 +7467,6 @@ export const de = {
       play: "{name} abspielen",
       pause: "{name} pausieren",
       playFailed: "{name} konnte nicht abgespielt werden",
-      fromRun: "Aus demselben Durchlauf",
-      downloadRun: "Alle herunterladen",
     },
     create: {
       note: "Notiz",
@@ -8398,6 +8406,7 @@ export const de = {
         "Während eine Antwort läuft oder die Warteschlange aktiv ist, können nur Textnachrichten und fertige Anhänge eingereiht werden.",
       modelLoading: "Ein Modell wird geladen",
       modelLoadingDescription: "Warte, bis es fertig ist, oder brich den Ladevorgang zuerst ab.",
+      changesKept: "Deine Änderungen für {model} bleiben erhalten und sind wieder da, wenn du es lädst.",
       finishDictatingBeforeList: "Beende das Diktat, bevor du eine Liste ausführst",
       waitForTranscriptionBeforeList:
         "Warte auf das Ende der Transkription, bevor du eine Liste ausführst",
@@ -8454,6 +8463,9 @@ export const de = {
       retrySend: "Bitte sende die Nachricht erneut.",
       waitingForResponse: "Warten, bis die aktuelle Antwort fertig ist",
       waitingForImages: "Warten auf abgelegte Bilder",
+      waitingForPhoto: "Dein Foto wird vorbereitet…",
+      editedPhotoNotKept:
+        "Dieser Browser kann dein bearbeitetes Foto nicht aufbewahren. Sende die Nachricht, bevor du die Seite neu lädst, oder füge das Foto später erneut an.",
       waitingForAudio: "Warten auf abgelegtes Audio",
       waitingForVideo: "Warten auf abgelegtes Video",
       waitingForSettings: "Einstellungen dieses Chats werden geladen",
@@ -9653,6 +9665,7 @@ export const de = {
     },
     announcement: {
       title: "Die neue Seitenleiste",
+      createTitle: "Bilder, Audio und Video, neu gedacht",
       learnMore: "Mehr erfahren",
       description: "Im Web surfen, Dateien öffnen und jeden Schritt verfolgen, direkt neben dem Chat.",
       editsTitle: "Prüfen, committen und pushen",
@@ -9765,6 +9778,7 @@ export const de = {
   chatExtras: {
     edits: {
       note: "Aus den Bearbeitungsaufrufen des Chats, nicht von der Festplatte gelesen",
+      scopeNote: "Dateien, die dieser Chat bearbeitet hat. Nur durch Befehle geänderte Dateien sind nicht aufgeführt.",
       filesOne: "1 Datei",
       files: "{count} Dateien",
       added: "Von diesem Chat erstellt",
@@ -9790,6 +9804,7 @@ export const de = {
       filter: "Dateien filtern",
       noMatch: "Keine passenden Dateien",
       binary: "Binärdatei, kein Text zum Vergleichen",
+      noLines: "Diese Änderung lässt sich nicht zeilenweise anzeigen",
       loadFailed: "Diese Änderung konnte nicht geladen werden",
       firstFiles: "Die ersten {count} Dateien werden angezeigt",
       onlyRenamed: "Umbenannt, sonst nichts geändert",
@@ -10053,6 +10068,7 @@ export const de = {
         saved: "Für dieses Modell gespeichert",
         unsaved: "Nicht gespeicherte Änderungen",
         willForget: "Gespeicherte Einstellungen werden vergessen",
+        afterLoad: "Wird gespeichert, sobald das Modell geladen ist",
       },
     },
     browserUse: {

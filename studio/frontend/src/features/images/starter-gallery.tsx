@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { Button } from "@/components/ui/button";
+import { CardGlow } from "@/components/card-glow";
 import { InfoHint } from "@/components/ui/info-hint";
 import { formatBytes } from "@/features/hub/lib/format";
 import type { MediaScope, StarterEntry, StarterIcon } from "@/features/media-catalog/media-catalog";
@@ -35,6 +35,20 @@ const ICONS: Record<StarterIcon, IconSvgElement> = {
   video: Video01Icon,
 };
 
+const PINK = ["#edc4f1", "#e8aae2"] as const;
+const BLUE = ["#9ad5fb", "#86b8f9"] as const;
+const GREEN = ["#a8e4c9", "#8fdcbc"] as const;
+const GLOW: Record<StarterIcon, readonly [string, string]> = {
+  photo: GREEN,
+  quality: BLUE,
+  combine: PINK,
+  fast: PINK,
+  edit: PINK,
+  text: BLUE,
+  sound: GREEN,
+  video: PINK,
+};
+
 function sizeLabel(option: StarterOption, planned: number | null | undefined): string {
   if (option.downloaded || planned === 0) return "Downloaded";
   if (planned === undefined) return "Checking size…";
@@ -56,29 +70,37 @@ function Card({
   const titleId = useId();
   const factsId = useId();
   const hints = [entry.note, option.usesSystemMemory && "Uses system memory too."].filter(Boolean);
+  const here = option.downloaded || planned === 0;
   return (
     <li
       aria-labelledby={titleId}
       data-testid={`starter-${entry.id}`}
-      className="group/starter relative flex min-w-0 flex-col justify-between gap-3 rounded-3xl bg-white p-3.5 text-left shadow-[var(--composer-shadow)] transition-transform duration-200 hover:-translate-y-0.5 motion-reduce:transform-none dark:bg-card"
+      className="group/starter relative flex min-h-48 min-w-0 flex-col overflow-hidden rounded-[26px] bg-card p-5 text-left shadow-[var(--composer-shadow)] transition-transform duration-200 hover:-translate-y-0.5 motion-reduce:transform-none"
     >
-      <div className="flex min-w-0 items-center gap-3">
-        <span className="flex size-10 shrink-0 items-center justify-center rounded-full bg-wash-5 text-foreground">
-          <HugeiconsIcon icon={ICONS[entry.icon] ?? SparklesIcon} className="size-5" strokeWidth={1.5} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3 id={titleId} className="text-sm font-medium leading-snug">
-            {entry.title}
-          </h3>
-          <p className="text-pretty text-ui-13 leading-snug text-muted-foreground">{entry.description}</p>
-        </div>
+      <CardGlow
+        colours={GLOW[entry.icon] ?? GLOW.quality}
+        className="opacity-75 transition-opacity duration-300 group-hover/starter:opacity-100 dark:opacity-35 dark:group-hover/starter:opacity-55"
+      />
+      <HugeiconsIcon
+        icon={ICONS[entry.icon] ?? SparklesIcon}
+        className="absolute right-5 top-5 size-7"
+        strokeWidth={1.6}
+      />
+      <div className="relative mt-auto pt-10">
+        <h3
+          id={titleId}
+          className="text-balance font-heading text-ui-18 font-medium leading-tight tracking-[-0.01em]"
+        >
+          {entry.title}
+        </h3>
+        <p className="mt-1 text-pretty text-ui-14 leading-snug text-muted-foreground">{entry.description}</p>
       </div>
-      <div className="flex items-center justify-between gap-2 pl-1">
+      <div className="relative mt-4 flex items-center justify-between gap-3">
         <div id={factsId} className="min-w-0 flex-1 text-ui-12 leading-snug text-muted-foreground">
-          <span className="block truncate" title={option.id}>
+          <span className="block truncate font-medium text-foreground/80" title={option.id}>
             {option.modelName}
           </span>
-          <span className="flex items-center gap-1">
+          <span className="flex items-center gap-1 tabular-nums">
             {sizeLabel(option, planned)}
             {hints.length > 0 && (
               <span className="relative z-10 flex shrink-0 [&_[data-slot=info-hint]]:pointer-events-auto! [&_[data-slot=info-hint]]:opacity-100!">
@@ -87,17 +109,16 @@ function Card({
             )}
           </span>
         </div>
-        <Button
+        <button
           type="button"
-          size="sm"
-          variant="outline"
-          className="text-ui-13 after:absolute after:inset-0 after:rounded-3xl hover:text-background group-hover/starter:bg-foreground group-hover/starter:text-background dark:group-hover/starter:bg-foreground"
+          className="flex h-9 shrink-0 cursor-pointer items-center rounded-full bg-foreground px-4 text-ui-13 font-medium text-background outline-none transition-opacity hover:opacity-88 focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-card disabled:cursor-default disabled:opacity-40"
           aria-describedby={`${titleId} ${factsId}`}
           disabled={disabled}
           onClick={() => onStart(entry, option)}
         >
-          {option.downloaded || planned === 0 ? "Load" : "Set up"}
-        </Button>
+          {here ? "Load" : "Set up"}
+          <span aria-hidden={true} className="absolute -inset-x-5 -bottom-5 -top-60" />
+        </button>
       </div>
     </li>
   );
@@ -123,12 +144,12 @@ export function StarterGallery({
   if (!cards.length || (scope === "image" && hasImageModel !== false)) return fallback;
   return (
     <section aria-labelledby={headingId} className="@container w-full max-w-4xl">
-      <p id={headingId} className="text-center text-ui-13 text-muted-foreground">
+      <p id={headingId} className="text-center text-ui-14 text-muted-foreground">
         Each one sets up a model and fills in an example to try.
       </p>
       <ul
         className={cn(
-          "mt-5 flex flex-wrap justify-center gap-3 text-left [&>*]:w-full @[36rem]:[&>*]:w-[calc(50%-0.375rem)] @[56rem]:[&>*]:w-[calc((100%-1.5rem)/3)]",
+          "mt-6 flex flex-wrap justify-center gap-3 text-left [&>*]:w-full @[36rem]:[&>*]:w-[calc(50%-0.375rem)] @[56rem]:[&>*]:w-[calc((100%-1.5rem)/3)]",
           cards.length === 3 && "@[40rem]:[&>*]:w-[calc((100%-1.5rem)/3)]",
         )}
       >

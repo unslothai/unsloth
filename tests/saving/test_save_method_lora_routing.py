@@ -46,6 +46,8 @@ def _load(*names, **env):
         "raise_if_merging_mistral_format_view": lambda model, save_method: None,
         "raise_if_merging_inkling2": lambda model, save_method: None,
         "raise_if_merging_nemochonk": lambda model, save_method: None,
+        "is_nemochonk": lambda model: False,
+        "nemochonk_merge_base": lambda model, token = None: None,
         "is_inkling2_config": lambda config: False,
         "lora_relative_to_original_base": lambda model: contextlib.nullcontext(),
         "_unmerge_flags_on_error": lambda streamed: contextlib.nullcontext(),

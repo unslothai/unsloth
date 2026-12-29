@@ -123,6 +123,9 @@ class LoadRequest(BaseModel):
     engine_mtp: Literal["auto", "on", "off"] = Field(
         "auto", description = "Strata's draft layer (strata launch --mtp)."
     )
+    strata_local_only: bool = Field(
+        False, description = "Use only local model weights for a Strata catalog load."
+    )
     engine_parallel_requests: Optional[int] = Field(
         None,
         ge = 1,
@@ -2736,6 +2739,7 @@ class InferenceStatusResponse(_InferenceRuntimeFields):
         False, description = "Whether the active model came from a local filesystem path"
     )
     gguf_variant: Optional[str] = Field(None, description = "GGUF quantization variant (e.g. Q4_K_M)")
+    audio_gguf_file: Optional[str] = Field(None, description = "Repo-relative audio.cpp file")
     memory_warning: Optional[str] = Field(
         None,
         description = "Non-blocking advisory about the active load, or null: the "
@@ -3736,10 +3740,10 @@ class ChatCompletionRequest(BaseModel):
         None,
         description = (
             "[x-unsloth] Hidden RAG retrieval scope for the search_knowledge_base "
-            "tool: {kb_id?, kb_ids?, thread_id?, default_top_k?, mode?, autoinject?, "
-            "autoinject_min_score?}. Candidate pools and the RRF constant come from "
-            "server config. The model never sees this; the server resolves which "
-            "documents to search."
+            "tool: {kb_id?, kb_ids?, thread_id?, main_thread_id?, default_top_k?, mode?, "
+            "autoinject?, autoinject_min_score?}. main_thread_id is the chat a side chat is "
+            "beside. Candidate pools and the RRF constant come from server config. The model "
+            "never sees this; the server resolves which documents to search."
         ),
     )
     cancel_id: Optional[str] = Field(
@@ -4274,6 +4278,7 @@ class NetworkDecisionRequest(BaseModel):
     session_id: Optional[str] = None
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
+    clicked: bool = False
 
 
 class ToolApprovalStatusRequest(BaseModel):
@@ -7909,6 +7914,15 @@ class AudioSpeechVoice(BaseModel):
     id: str = Field(..., pattern = _AUDIO_ID_PATTERN)
 
 
+class AudioPronunciation(BaseModel):
+    """Say ``word`` as ``say``: the model reads the respelling, history keeps the word."""
+
+    model_config = ConfigDict(extra = "forbid", str_strip_whitespace = True)
+
+    word: str = Field(..., min_length = 1, max_length = 80)
+    say: str = Field(..., min_length = 1, max_length = 200)
+
+
 class AudioGenerateRequest(ChatCompletionRequest):
     """``POST /audio/generate``: speak the last user message, as chat's read aloud does."""
 
@@ -7926,6 +7940,34 @@ class AudioGenerateRequest(ChatCompletionRequest):
     voice: Optional[str] = Field(
         None, max_length = 200, description = "[x-unsloth] A built-in speaker from audio_voices."
     )
+    take: Optional[int] = Field(
+        None,
+        ge = 1,
+        le = 4,
+        description = "[x-unsloth] One of several takes of a text; its clips share group_id.",
+    )
+    group_id: Optional[str] = Field(None, pattern = r"^[0-9a-f]{32}$")
+    part: bool = Field(
+        False,
+        description = "[x-unsloth] One line of a story: reachable by id, never listed in history, "
+        "deleted once joined or after 7 days.",
+    )
+    pronunciations: Optional[List[AudioPronunciation]] = Field(
+        None,
+        max_length = 200,
+        description = "[x-unsloth] How to say words in this clip, over the saved pronunciations.",
+    )
+    use_pronunciations: bool = Field(
+        True, description = "[x-unsloth] False reads the text exactly as written."
+    )
+
+    @model_validator(mode = "after")
+    def _take_fields(self):
+        if (self.take is None) != (self.group_id is None):
+            raise ValueError("take and group_id go together.")
+        if self.part and self.take is not None:
+            raise ValueError("A part is not a take: send part without take and group_id.")
+        return self
 
 
 class AudioRunInputs(BaseModel):
@@ -8007,7 +8049,13 @@ class AudioRunRequest(BaseModel):
     mode: Optional[Literal["song", "sfx", "edit"]] = None
     lyrics: Optional[str] = Field(None, max_length = 20000)
     instrumental: bool = False
-    duration_s: Optional[float] = Field(None, ge = 0.5, le = 600)
+    duration_s: Optional[float] = Field(
+        None,
+        ge = 0.5,
+        allow_inf_nan = False,
+        description = "Length wanted. More than the model can make becomes its longest; "
+        "see applied and warnings.",
+    )
     variations: int = Field(1, ge = 1, le = 4)
     # Music edits carry an action; speech edits (workflow edit) never do.
     edit: Optional[Union[AudioMusicEdit, AudioRunEdit]] = None
@@ -8018,9 +8066,13 @@ class AudioRunRequest(BaseModel):
     seed: Optional[int] = Field(None, ge = -(2**63), le = 2**64 - 1)
     max_tokens: Optional[int] = Field(None, ge = 1)
     convert: Optional[AudioConvertParams] = None
-    # One take of a music run the page sends take by take; its clips share group_id.
     take: Optional[int] = Field(None, ge = 1, le = 4)
     group_id: Optional[str] = Field(None, pattern = r"^[0-9a-f]{32}$")
+    part: bool = Field(
+        False,
+        description = "One line of a story, for speak and clone: reachable by id, never listed in "
+        "history, deleted once joined or after 7 days",
+    )
     cancel_id: Optional[str] = Field(
         None,
         min_length = 8,
@@ -8036,13 +8088,25 @@ class AudioRunRequest(BaseModel):
     voice: Optional[str] = Field(
         None, max_length = 256, description = "Voice on the connection named by `provider_id`."
     )
+    pronunciations: Optional[List[AudioPronunciation]] = Field(
+        None,
+        max_length = 200,
+        description = "How speak and clone say words in this run, over the saved pronunciations",
+    )
+    use_pronunciations: bool = Field(True, description = "False reads the text exactly as written")
 
     @model_validator(mode = "after")
     def _take_fields(self):
         if (self.take, self.group_id) != (None, None) and (
-            self.workflow != "music" or self.variations != 1 or None in (self.take, self.group_id)
+            self.workflow not in ("music", "speak", "clone")
+            or self.variations != 1
+            or None in (self.take, self.group_id)
         ):
-            raise ValueError("take and group_id go together, for music with variations 1.")
+            raise ValueError(
+                "take and group_id go together, for music, speak or clone with variations 1."
+            )
+        if self.part and (self.take is not None or self.workflow not in ("speak", "clone")):
+            raise ValueError("part is for speak or clone, without take and group_id.")
         return self
 
     @model_validator(mode = "after")
@@ -8211,6 +8275,17 @@ class TranscribeSourceRequest(SttContextSettings):
             "spoken language."
         ),
     )
+    vocabulary: Optional[str] = Field(
+        None,
+        max_length = 2000,
+        description = (
+            "Optional names and unusual words to listen for. Sent as a text hint to models that take "
+            "one (stt capabilities 'vocabulary')."
+        ),
+    )
+    translate: bool = Field(
+        False, description = "Write the speech in English (stt capabilities 'translate')"
+    )
     title: Optional[str] = Field(None, max_length = 255, description = "Defaults to the source's name")
     persist: bool = Field(True, description = "Save the transcript to history")
     provider_id: Optional[str] = Field(
@@ -8255,13 +8330,16 @@ class AudioCancelRequest(BaseModel):
 
 
 class TranscriptPatch(BaseModel):
-    """``PATCH /audio/transcripts/{id}``: archive or restore, and name speakers (None clears)."""
+    """``PATCH /audio/transcripts/{id}``: archive or restore, name speakers (None clears), fix words."""
 
     model_config = ConfigDict(extra = "forbid")
 
     archived: Optional[bool] = None
     # transcript_gallery.set_speaker_names validates ids and lengths against the record.
     speaker_names: Optional[Dict[str, Optional[str]]] = None
+    text: Optional[str] = Field(None, min_length = 1, max_length = 4_000_000)
+    segments: Optional[List[Dict[str, Any]]] = None
+    words: Optional[List[Dict[str, Any]]] = None
 
 
 class AudioVoice(BaseModel):
@@ -8269,10 +8347,15 @@ class AudioVoice(BaseModel):
     name: str
     transcript: Optional[str] = None
     language: Optional[str] = None
+    description: Optional[str] = None
+    tags: List[str] = Field(default_factory = list)
     duration_s: float
     sample_rate: int
     created_at: str
     url: str
+
+
+AudioVoiceTags = Annotated[List[Annotated[str, Field(max_length = 32)]], Field(max_length = 8)]
 
 
 class AudioVoiceCreate(BaseModel):
@@ -8282,6 +8365,8 @@ class AudioVoiceCreate(BaseModel):
     name: str = Field(..., min_length = 1, max_length = 80)
     transcript: Optional[str] = Field(None, max_length = 4000)
     language: Optional[str] = Field(None, max_length = 64)
+    description: Optional[str] = Field(None, max_length = 160)
+    tags: Optional[AudioVoiceTags] = None
 
     @model_validator(mode = "after")
     def _from_input_or_clip(self):
@@ -8296,6 +8381,8 @@ class AudioVoicePatch(BaseModel):
     name: Optional[str] = Field(None, min_length = 1, max_length = 80)
     transcript: Optional[str] = Field(None, max_length = 4000)
     language: Optional[str] = Field(None, max_length = 64)
+    description: Optional[str] = Field(None, max_length = 160)
+    tags: Optional[AudioVoiceTags] = None
 
 
 class AudioVoiceListResponse(BaseModel):

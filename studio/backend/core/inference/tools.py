@@ -238,8 +238,10 @@ _DDGS_RESET_MARKERS = (
     "forcibly closed",  # Windows WSAECONNRESET (10054)
 )
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
-# Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
+# Connect cap: a blocked engine or dead page must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
+# Longest silence from an engine or page; a slow answer that keeps arriving is not cut (#27701).
+_SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
 _DDGS_CONNECT_TIMEOUT_LOCK = threading.Lock()
@@ -859,11 +861,14 @@ def _network_gate(
     output_callback,
     cancel_event,
     task = None,
+    agreed_site = None,
 ):
     if not firewalled:
         return None
     from .network_gate import NetworkGate
-    return NetworkGate(tool, session_id, thread_id, output_callback, cancel_event, task)
+    return NetworkGate(
+        tool, session_id, thread_id, output_callback, cancel_event, task, agreed_site
+    )
 
 
 def _watched_network(gate, env):
@@ -16727,6 +16732,7 @@ def execute_tool(
     page_out: dict | None = None,
     request_text: str = "",
     count_text = None,
+    agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
     from state.tool_policy import require_tool_access
@@ -17129,6 +17135,7 @@ def execute_tool(
                 thread_id,
                 output_callback,
                 cancel_event,
+                agreed_site = agreed_site,
             )
         )
         try:
@@ -17277,7 +17284,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
 
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
-        from core.rag.document_query import picked_kb_ids
+        from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -17287,7 +17294,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
         scope_kb_id = picked_kb_ids(scope),
-        scope_thread_id = scope.get("thread_id"),
+        scope_thread_id = searched_threads(scope),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
         **_scope_retrieval_kwargs(scope),
@@ -17380,23 +17387,26 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
             branch_messages = scope.get("branch_messages"),
         )
 
-    found = _recall(top_k)
-    if not found:
-        return "No earlier turns of this conversation matched that query."
+    from core.rag.retrieval import query_vector_memo
 
-    if budget is not None:
-        counter = scope.get("token_counter")
-        attempt = max(1, int(top_k or 1))
-        while True:
-            if _conversation_search_cost(found[0], counter) <= int(budget):
-                return _rendered_conversation_search(found)
-            if attempt <= 1:
-                return "There is no room left in this context to search earlier conversation."
-            attempt -= 1
-            found = _recall(attempt)
-            if not found:
-                return "No earlier turns of this conversation matched that query."
-    return _rendered_conversation_search(found)
+    with query_vector_memo(), conversation_archive.recall_session():
+        found = _recall(top_k)
+        if not found:
+            return "No earlier turns of this conversation matched that query."
+
+        if budget is not None:
+            counter = scope.get("token_counter")
+            attempt = max(1, int(top_k or 1))
+            while True:
+                if _conversation_search_cost(found[0], counter) <= int(budget):
+                    return _rendered_conversation_search(found)
+                if attempt <= 1:
+                    return "There is no room left in this context to search earlier conversation."
+                attempt -= 1
+                found = _recall(attempt)
+                if not found:
+                    return "No earlier turns of this conversation matched that query."
+        return _rendered_conversation_search(found)
 
 
 # Role, call id and template wrapping around a tool message.
@@ -17865,12 +17875,12 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
-    from core.rag.document_query import picked_kb_ids
+    from core.rag.document_query import picked_kb_ids, searched_threads
 
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
-    thread_id = rag_scope.get("thread_id")
+    thread_id = searched_threads(rag_scope)
     kb_ids = picked_kb_ids(rag_scope)
     whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
@@ -17897,7 +17907,8 @@ def _thread_document_ids(thread_id) -> set | None:
 
         conn = rag_db.get_connection()
         try:
-            docs = store.list_documents(conn, store.thread_scope(thread_id))
+            ids = [thread_id] if isinstance(thread_id, str) else thread_id
+            docs = [d for i in ids for d in store.list_documents(conn, store.thread_scope(i))]
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -17925,6 +17936,14 @@ def build_rag_autoinject(
         )
     # The retries and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
+        if rag_scope and rag_scope.get("main_thread_id"):
+            return _build_side_chat_autoinject(
+                conversation,
+                rag_scope,
+                whole_document_only = whole_document_only,
+                passages_only = passages_only,
+                prompt_room = prompt_room,
+            )
         return _build_rag_autoinject(
             conversation,
             rag_scope,
@@ -17932,6 +17951,27 @@ def build_rag_autoinject(
             passages_only = passages_only,
             prompt_room = prompt_room,
         )
+
+
+def _build_side_chat_autoinject(
+    conversation: list[dict],
+    rag_scope: dict,
+    *,
+    whole_document_only: bool,
+    passages_only: bool,
+    prompt_room: Callable[[list[dict]], int] | None,
+) -> dict | None:
+    build = functools.partial(_build_rag_autoinject, conversation, prompt_room = prompt_room)
+    found = None
+    if not passages_only:
+        found = build(rag_scope, whole_document_only = True) or build(
+            {**rag_scope, "main_thread_id": None},
+            whole_document_only = True,
+            beside_thread_id = rag_scope["main_thread_id"],
+        )
+    if found or whole_document_only:
+        return found
+    return build(rag_scope, passages_only = True)
 
 
 def _cover_thread_attachments(
@@ -17942,12 +17982,14 @@ def _cover_thread_attachments(
     top_k,
     document_opening,
     ranked_thread_lead = None,
+    other_docs = 0,
 ):
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
     from core.rag.document_query import requested_document_set_size
 
-    if requested_document_set_size(query) not in (0, len(thread_docs)):
+    counts = (0, len(thread_docs), len(thread_docs) + other_docs)
+    if requested_document_set_size(query) not in counts:
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")
@@ -17998,17 +18040,17 @@ def _build_rag_autoinject(
     whole_document_only: bool = False,
     passages_only: bool = False,
     prompt_room: Callable[[list[dict]], int] | None = None,
+    beside_thread_id: str | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
         return None
     if not enabled and not whole_doc_requested:
         return None
-    thread_id = rag_scope.get("thread_id")
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
-        from core.rag.document_query import picked_kb_ids
+        from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -18022,6 +18064,7 @@ def _build_rag_autoinject(
     text: str | None = None
     sources: list[dict] = []
 
+    thread_id = searched_threads(rag_scope)
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
     context = _earlier_questions(conversation)
@@ -18111,22 +18154,48 @@ def _build_rag_autoinject(
         if whole is not None:
             whole_document = True
             text, sources = whole
-            project_id = rag_scope.get("project_id")
-            if project_id:
+            companions = []
+            if beside_thread_id:
+                companions.append({"scope_thread_id": beside_thread_id, "min_dense_score": None})
+            if rag_scope.get("project_id"):
+                companions.append(
+                    {"scope_project_id": rag_scope["project_id"], "min_dense_score": floor}
+                )
+            for companion in companions:
+                search = functools.partial(
+                    search_for_autoinject,
+                    query = query,
+                    **companion,
+                    top_k = top_k,
+                    context = context,
+                    column_names = not long_document,
+                )
+                proj = None
                 try:
-                    proj = search_for_autoinject(
-                        query = query,
-                        scope_project_id = project_id,
-                        top_k = top_k,
-                        min_dense_score = floor,
-                        context = context,
-                        # A long document may be shortened later by the stored text of its passages.
-                        column_names = not long_document,
-                        **_scope_retrieval_kwargs(rag_scope),
-                    )
+                    scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+                    proj = search(**scope_kwargs)
+                    if "scope_thread_id" in companion:
+                        # A named file's cover counts as a hit, so look for real ones without it.
+                        if scope_kwargs["mode"] == "lexical" and not search(
+                            top_k = 1, name_thread_documents = False, **scope_kwargs
+                        ):
+                            proj = search(mode = "hybrid") or proj
+                        covered = _cover_thread_attachments(
+                            query,
+                            beside_thread_id,
+                            _thread_document_ids(beside_thread_id),
+                            proj[1] if proj else [],
+                            top_k,
+                            document_opening,
+                            other_docs = len({s.get("documentId") for s in sources}),
+                        )
+                        if covered:
+                            proj = (None, covered[0])
+                        if proj:
+                            best = {s["documentId"]: s["chunkId"] for s in reversed(proj[1])}
+                            proj[1].sort(key = lambda s: s["chunkId"] != best[s["documentId"]])
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("RAG project retrieval (whole-doc companion) failed: %s", exc)
-                    proj = None
+                    logger.warning("RAG retrieval beside a whole document failed: %s", exc)
                 if proj is not None:
                     merged = sources + proj[1]
                     trimmed = _trim(render_sources(merged), merged, budget, keep_first = len(sources))
@@ -18719,7 +18788,8 @@ def _pinned_create_connection(addresses, origin = None):
             raise OSError(f"{origin} did not resolve here and no proxy took it")
 
         port = address[1]
-        expiry = None if timeout is None else time.monotonic() + timeout
+        dial_budget = max(_SEARCH_CONNECT_TIMEOUT, 2 * _PINNED_DIAL_TIMEOUT * len(addresses))
+        expiry = None if timeout is None else time.monotonic() + min(timeout, dial_budget)
         probe_timeout = (
             None
             if timeout is None
@@ -19874,6 +19944,8 @@ def _fetch_url_raw(
                 raw_bytes, current_url
             )
             if not refresh_url:
+                if meta_out is not None:
+                    meta_out["host"] = current_host
                 break
             current_url = refresh_url
             pending_post = None
@@ -20626,7 +20698,11 @@ def _fetch_page_text(
     page_out: dict | None = None,
 ) -> str:
     page = _download_page(
-        url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
+        url,
+        timeout = timeout,
+        cancel_event = cancel_event,
+        website_policy = website_policy,
+        page_out = page_out,
     )
     if page_out is not None:
         # The text of a page can itself start like an error.
@@ -20639,6 +20715,7 @@ def _download_page(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    page_out: dict | None = None,
 ):
     from .web_access_policy import check_url_access
 
@@ -20655,7 +20732,10 @@ def _download_page(
         return reason
     if refused := _page_refusal(_hostname):
         return refused
+    if page_out is not None:
+        page_out["host"] = _hostname
     deadline = None if timeout is None else time.monotonic() + timeout
+    timeout = _search_read_timeout(timeout)
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     if blocked_sites:
         policy_kwargs["blocked_sites"] = blocked_sites
@@ -20709,7 +20789,7 @@ def _download_page(
     if transcript:
         return ("text", url, transcript)
 
-    meta: dict = {}
+    meta = page_out if page_out is not None else {}
     err, body, content_type = fetch(
         url,
         timeout = timeout,
@@ -20744,7 +20824,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, html_to_markdown
+    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20765,15 +20845,28 @@ def _render_page(
         summary = _youtube_page_summary(url, body)
         if summary:
             return _truncate_page_text(summary, max_chars, start)
+    footer = footer_contact(body, url) if text.strip() else ""
+
+    def fits(shown: str) -> bool:
+        return (
+            not start
+            and bool(shown)
+            and len(shown) <= max_chars
+            and len(shown) <= _dense_char_limit(shown, max_chars)
+        )
+
     # a page that fits keeps same-site links so the model can follow them.
-    if (
-        not start
-        and text
-        and len(text) <= max_chars
-        and len(text) <= _dense_char_limit(text, max_chars)
-    ):
-        return text
-    return _truncate_page_text(site_links.strip(text), max_chars, start)
+    if not fits(text):
+        text = site_links.strip(text)
+        if not footer or not fits(text):
+            return _truncate_page_text(text + footer, max_chars, start)
+    if footer:
+        room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
+        if room < len(footer):
+            footer = footer[: footer.rfind("\n", 0, room + 1)]
+        if footer.strip("\n-"):
+            text += footer
+    return text
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
@@ -20785,6 +20878,12 @@ def _is_ddgs_servfail(exc: BaseException) -> bool:
     )
 
 
+def _is_connect_timeout(exc: BaseException) -> bool:
+    return type(exc).__name__ == "TimeoutException" and any(
+        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -20793,9 +20892,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             "Search failed: the search engines are rate limiting this machine. Wait a minute "
             'before searching again, or read a known page directly with {"url": "<URL>"}.'
         )
-    if name == "TimeoutException" and any(
-        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
-    ):
+    if _is_connect_timeout(exc):
         return (
             "Search failed: the search engines could not be reached within "
             f"{_search_connect_timeout(timeout):g}s, so they may be blocked on this network. "
@@ -20803,7 +20900,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             'directly with {"url": "<URL>"}.'
         )
     if name == "TimeoutException":
-        budget = f" within {timeout}s" if timeout else ""
+        budget = f" within {_search_read_timeout(timeout):g}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
     if _is_ddgs_servfail(exc):
         return (
@@ -20820,6 +20917,10 @@ def _search_connect_timeout(timeout) -> float:
     return min(timeout, _SEARCH_CONNECT_TIMEOUT) if timeout else _SEARCH_CONNECT_TIMEOUT
 
 
+def _search_read_timeout(timeout) -> float:
+    return min(timeout, _SEARCH_READ_TIMEOUT) if timeout else _SEARCH_READ_TIMEOUT
+
+
 class _PrimpWithConnectTimeout:
     _unsloth_connect_timeout = True
 
@@ -20830,7 +20931,11 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        timeout = kwargs.get("timeout")
+        ours = {
+            "connect_timeout": _search_connect_timeout(timeout),
+            "read_timeout": _search_read_timeout(timeout),
+        }
         if sys.platform == "win32":
             # primp's own lookup binds UDP on every address, triggering a Windows Firewall prompt.
             ours["dns_resolver"] = "system"
@@ -20884,7 +20989,7 @@ def _ddgs_text(client, query, max_results, backend) -> list:
 
 
 def _install_ddgs_connect_timeout() -> None:
-    """Caps only the connect time, so a slow engine that did connect can still answer late (#15143)."""
+    """Caps the connect time (#15143) and the silence after it (#27701), not the whole answer."""
     try:
         import concurrent.futures
 
@@ -20911,7 +21016,7 @@ def _install_ddgs_connect_timeout() -> None:
                 current = self.client.timeout
                 self.client.timeout = httpx.Timeout(
                     connect = _search_connect_timeout(current.connect),
-                    read = current.read,
+                    read = _search_read_timeout(current.read),
                     write = current.write,
                     pool = current.pool,
                 )
@@ -21069,12 +21174,17 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                     raise
             client = getattr(self, "client", None)
             proxy = config.get("proxy")
-            if dns_servfail:
-                import httpx
+            import httpx
 
+            read_timeout = _search_read_timeout(timeout)
+            if dns_servfail:
                 # primp may have taken its proxy from the environment, so keep that proxy on the httpx retry.
                 proxy = proxy or getattr(client, "proxy", None)
-                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
+                timeout = httpx.Timeout(
+                    timeout, connect = _search_connect_timeout(timeout), read = read_timeout
+                )
+            else:
+                timeout = httpx.Timeout(timeout, read = read_timeout)
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -21538,7 +21648,13 @@ def _web_search(
                     found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
-                    last_error = exc
+                    # An empty later tier must not hide that an engine went silent (#27701).
+                    if not (
+                        type(last_error).__name__ == "TimeoutException"
+                        and not _is_connect_timeout(last_error)
+                        and _search_failure_message(exc, timeout) == EMPTY_SEARCH_RESULTS[0]
+                    ):
+                        last_error = exc
                     continue
                 seen = {r.get("href") for r in results}
                 results += [r for r in found if r.get("href") not in seen]

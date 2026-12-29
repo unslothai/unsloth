@@ -85,7 +85,6 @@ try:
 except Exception:
     pass
 
-# Windows: Unsloth's 4-bit kernels replace bitsandbytes here too (image pipelines, checks below).
 try:
     from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
     _install_bnb_stand_in()
@@ -572,6 +571,7 @@ from routes.unsloth_instance import router as unsloth_instance_router
 from routes.whisper import router as whisper_router
 from routes.video_restyle import router as video_restyle_router
 from routes.media_catalog_updates import router as media_catalog_updates_router
+from routes.audio_tools import router as audio_tools_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
 from routes.preview import router as preview_router
@@ -2340,6 +2340,7 @@ app.add_middleware(
     expose_headers = [
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
+        "X-Unsloth-Chat-Source",
         "X-Unsloth-Refusal",
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
@@ -2398,6 +2399,7 @@ app.include_router(video_router, prefix = "/api/inference", tags = ["inference"]
 app.include_router(video_openai_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_restyle_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(media_catalog_updates_router, prefix = "/api/inference", tags = ["inference"])
+app.include_router(audio_tools_router, prefix = "/api/inference", tags = ["inference"])
 app.include_router(video_openai_router, prefix = "/v1", tags = ["openai-compat"])
 
 app.include_router(inference_router, prefix = "/v1", tags = ["openai-compat"])

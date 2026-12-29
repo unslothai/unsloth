@@ -2,14 +2,15 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { useLayoutEffect, useRef } from "react";
+import { type CSSProperties, Fragment, useLayoutEffect, useRef } from "react";
 
 import { usePlatformStore } from "@/config/env";
+import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 
-import { type ToolMenu, useCreateView } from "./create-store";
+import { type ToolMenu, useCreateView, useOnlyFavorites } from "./create-store";
 
 export interface CreateTool {
   id: string;
@@ -17,6 +18,9 @@ export interface CreateTool {
   icon: IconSvgElement;
   blocked?: string;
   dataTour?: string;
+  hint?: string;
+  busy?: boolean;
+  gap?: boolean;
 }
 
 export const TRAIN_TOOL = {
@@ -50,8 +54,17 @@ const SURFACE =
 
 const RAIL_NAMES =
   "has-[>[data-tool-menu=open]]:[--rail-names:calc(100px*var(--ui-space-scale,1))]";
-export const TOOL_RAIL_PANE = `-mt-(--create-top) @[44rem]:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
-export const TOOL_RAIL_OVER = `-mt-(--create-top) [--wall-rail:0px] @[44rem]:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
+const RAIL_END =
+  "beside:tool-rail:[--rail-end:calc(var(--tool-rail)+12px*var(--ui-space-scale,1))]";
+const SINGLE_PANE =
+  "in-data-single:[--dock-rail:0px] beside:in-data-single:[--tool-strip:max(calc(80px*var(--ui-space-scale,1)+var(--rail-names,0px)),calc(50%-55rem*var(--ui-space-scale,1)))]";
+const TOOL_RAIL_PANE = `${SINGLE_PANE} -mt-(--create-top) beside:tool-rail:[--tool-rail:calc(64px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_END} ${RAIL_NAMES}`;
+const TOOL_RAIL_OVER = `${SINGLE_PANE} -mt-(--create-top) [--wall-rail:0px] beside:tool-rail:[--tool-rail:calc(76px*var(--ui-space-scale,1)+var(--rail-names,0px))] ${RAIL_NAMES}`;
+
+export function useToolRailPane(over = false): string {
+  if (useOnlyFavorites()) return "-mt-(--create-top)";
+  return over ? TOOL_RAIL_OVER : TOOL_RAIL_PANE;
+}
 
 function ToolButtons({
   tools,
@@ -76,8 +89,8 @@ function ToolButtons({
         aria-disabled={tool.blocked ? true : undefined}
         title={
           rail && menu === "closed"
-            ? [tool.label, tool.blocked].filter(Boolean).join(": ")
-            : tool.blocked
+            ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
+            : tool.blocked ?? tool.hint
         }
         onClick={() =>
           tool.blocked
@@ -115,12 +128,27 @@ function ToolButtons({
           />
         </span>
         <span className={rail ? RAIL_NAME[menu] : undefined}>{tool.label}</span>
+        {tool.busy && (
+          <span className="size-1.5 animate-pulse rounded-full bg-primary">
+            <span className="sr-only">, working</span>
+          </span>
+        )}
       </button>
     );
   };
   return (
     <>
-      {tools.map((tool) => button(tool, () => onPick(tool.id)))}
+      {tools.map((tool) => (
+        <Fragment key={tool.id}>
+          {tool.gap && !rail && (
+            <span
+              aria-hidden={true}
+              className="mx-1 h-4.5 w-px shrink-0 bg-border"
+            />
+          )}
+          {button(tool, () => onPick(tool.id))}
+        </Fragment>
+      ))}
       {apart && (
         <>
           <span
@@ -150,61 +178,85 @@ export function ToolRail({
   label,
   dataTour,
   floating = false,
+  docked = true,
+  menuKey = "toolMenu",
   ...list
 }: ToolList & {
   floating?: boolean;
+  docked?: boolean;
+  menuKey?: "toolMenu" | "audioToolMenu";
 }) {
-  const menu = useCreateView((s) => s.toolMenu);
+  const menu = useCreateView((s) => s[menuKey]);
+  const none = useOnlyFavorites();
+  if (none) return null;
   return (
     <div
       data-tool-menu={menu}
+      style={docked ? undefined : ({ "--dock": "var(--create-top)" } as CSSProperties)}
       className={cn(
-        "create-rail-clear pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 @[44rem]:tool-rail:flex",
+        "create-rail-clear pointer-events-none absolute top-(--create-top) z-30 hidden items-center py-2 beside:tool-rail:flex",
         floating
           ? "left-[calc(var(--create-edge)+12px*var(--ui-space-scale,1))]"
           : "left-(--create-edge)",
       )}
     >
-      <div className="flex h-[min(100%,calc(353px*var(--ui-space-scale,1)))] items-start">
-        <div
-          role="toolbar"
-          aria-orientation="vertical"
-          aria-label={label}
-          data-tour={dataTour}
-          className={cn(
-            "create-rail group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
-            SURFACE,
-            floating && "create-rail-over",
-          )}
-        >
-          <ToolButtons {...list} rail={true} menu={menu} />
-        </div>
+      <div
+        role="toolbar"
+        aria-orientation="vertical"
+        aria-label={label}
+        data-tour={dataTour}
+        className={cn(
+          "create-rail group/rail pointer-events-auto flex max-h-full flex-col gap-0.5 overflow-y-auto rounded-[26px] p-1.5",
+          SURFACE,
+          floating && "create-rail-over",
+        )}
+      >
+        <ToolButtons {...list} rail={true} menu={menu} />
       </div>
     </div>
   );
 }
 
-export function ToolBar({ label, dataTour, ...list }: ToolList) {
+export function ToolBar({
+  label,
+  dataTour,
+  className,
+  ...list
+}: ToolList & { className?: string }) {
   const ref = useRef<HTMLDivElement>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: the open tool scrolls into sight when it changes
+  // biome-ignore lint/correctness/useExhaustiveDependencies: the open tool scrolls into sight when it or the width changes
   useLayoutEffect(() => {
     const el = ref.current;
-    const on = el?.querySelector<HTMLElement>("[aria-pressed=true]");
-    if (el && on)
-      el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
+    if (!el) return;
+    const show = () => {
+      const on = el.querySelector<HTMLElement>("[aria-pressed=true]");
+      if (on)
+        el.scrollLeft = on.offsetLeft - (el.clientWidth - on.offsetWidth) / 2;
+    };
+    show();
+    const observer = new ResizeObserver(show);
+    observer.observe(el);
+    return () => observer.disconnect();
   }, [list.value]);
+  const measure = useEdgeFades(ref, list.value);
   return (
     <div
-      ref={ref}
-      role="toolbar"
-      aria-label={label}
-      data-tour={dataTour}
       className={cn(
-        "relative flex max-w-full items-center gap-0.5 overflow-x-auto rounded-full p-1 @[44rem]:tool-rail:hidden",
+        "flex max-w-full overflow-hidden rounded-full p-1",
         SURFACE,
+        className ?? "beside:tool-rail:hidden",
       )}
     >
-      <ToolButtons {...list} />
+      <div
+        ref={ref}
+        role="toolbar"
+        aria-label={label}
+        data-tour={dataTour}
+        onScroll={measure}
+        className="edge-fade-scroll relative flex min-w-0 items-center gap-0.5 overflow-x-auto rounded-full"
+      >
+        <ToolButtons {...list} />
+      </div>
     </div>
   );
 }

@@ -759,11 +759,13 @@ def lost_experts(model, out):
     keys = [entry[0] for path in model_files(out) for entry in _entries(path)]
     filled = set(_loaded_names(model, keys) or keys)
     joins = [x for x in transforms(model) if hasattr(x, "operations")]
+    prefix = getattr(model, "base_model_prefix", "")
     for name in [x for x in filled if re.search(r"\.0\.\w+\.weight(_packed)?$", x)]:
         for transform in joins:
             new, hit = transform.rename_source_key(name.removesuffix("_packed"))
             if hit is not None:
-                filled.add(new)
+                # Files without the prefix, as DeepSeek-V4.1's: Transformers adds it after the join.
+                filled.update((new, f"{prefix}.{new}"))
                 break
     # Transformers splits the stacks of Llama 4 itself for these files.
     lost = [

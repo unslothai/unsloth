@@ -4837,6 +4837,13 @@ def fuse_hf_lora_gguf_halves(
     arch, names = _gguf_arch_and_tensor_names(gguf, path)
     if (arch in _HF_FUSED_SIBLING_ARCHS) != bool(sibling):
         return 0
+    if sibling and any(
+        name.split(".lora_")[0].split(".", 2)[-1] in _FUSED_ROW_SPLITS for name in names
+    ):
+        print(
+            "Unsloth: this llama.cpp converter joined the LoRAs of attn_qkv / attn_gate or ssm_beta / ssm_alpha, so the "
+            "LoRA GGUF does not load on base GGUFs that store them apart, such as Unsloth's Qwen3.5 GGUFs."
+        )
     dest = fused_lora_gguf_sibling(path) if sibling else path
     if sibling:
         # Drop a sibling from an earlier save; it would pair stale weights with this split LoRA.
@@ -7630,6 +7637,132 @@ def _refuse_densify_offloaded(model):
         )
 
 
+# None: the written base is exact. Else the largest grid step, a share of the RMS, that `keep_lora_for_requant` moves.
+_REQUANT_STEP = contextvars.ContextVar("unsloth_gguf_requant_step", default = None)
+
+
+@contextlib.contextmanager
+def lora_survives_requant(largest_step):
+    token = _REQUANT_STEP.set(largest_step)
+    try:
+        yield
+    finally:
+        _REQUANT_STEP.reset(token)
+
+
+def _adapted_weights(base):
+    found = {}
+    for module in base.modules():
+        if "base_layer" in module._modules and getattr(module, "scaling", None):
+            name = getattr(module, "parameter_name", None) or "weight"
+            found[id(module.get_base_layer()), name] = module
+    return found
+
+
+def _lora_delta_rows(layer, value, stack):
+    active = [a for a in layer.active_adapters if a in getattr(layer, "lora_A", ())]
+    if len(active) != 1 or getattr(layer, "fan_in_fan_out", False):
+        return None
+    adapter = active[0]
+    if adapter in (getattr(layer, "lora_variant", None) or ()) or layer.use_dora.get(adapter):
+        return None
+    if stack is not None:
+        from .gguf_stream_merge import _add_expert_lora_delta, _expert_lora_factors
+
+        experts, rows, cols = stack.packed_dims()
+        factors, _ = _expert_lora_factors(layer, stack, [adapter], experts, rows, cols)
+        if factors is None:
+            return None
+
+        def expert_rows(start, stop):
+            delta = torch.zeros(stop - start, cols, device = value.device)
+            _add_expert_lora_delta(delta, factors, value.device, start, rows, len(delta))
+            return delta
+
+        return expert_rows
+    A, B = (x[adapter].weight.detach() for x in (layer.lora_A, layer.lora_B))
+    if A.dim() != 2 or (B.shape[0], A.shape[1]) != tuple(value.shape):
+        return None
+    A, B = (x.to(value.device, torch.float32) for x in (A, B))
+    scale = float(layer.scaling[adapter])
+    return lambda start, stop: (B[start:stop] @ A).mul_(scale)
+
+
+def _moved_for_requant(value, layer, tensor, name):
+    from .lora_rounding import keep_lora_for_requant
+
+    if value.dim() not in (2, 3) or not value.is_floating_point():
+        return value
+    stack = tensor if hasattr(tensor, "packed_dims") else None
+    transposed = stack is not None and stack.packed_transposed
+    if transposed:
+        value = value.transpose(1, 2)
+    value = keep_lora_for_requant(
+        value, _lora_delta_rows(layer, value, stack), name, _REQUANT_STEP.get()
+    )
+    return value.transpose(1, 2) if transposed else value
+
+
+def _checkpoint_tensors(folder):
+    import glob
+    import json
+
+    kinds = {"BF16": torch.bfloat16, "F16": torch.float16, "F32": torch.float32}
+    found = {}
+    folder = glob.escape(os.fspath(folder))
+    # Only the files the merge wrote: a copy the user keeps beside them stays as it is.
+    for path in (
+        path
+        for name in ("model.safetensors", "model-*.safetensors")
+        for path in glob.glob(os.path.join(folder, name))
+    ):
+        with open(path, "rb") as file:
+            size = int.from_bytes(file.read(8), "little")
+            header = json.loads(file.read(size))
+        for name, info in header.items():
+            start, stop = info.get("data_offsets", (0, 0))
+            if info.get("dtype") in kinds and stop > start:
+                where = path, 8 + size + start, stop - start
+                found[name] = *where, kinds[info["dtype"]], tuple(info["shape"])
+    return found
+
+
+@torch.no_grad()
+def keep_lora_in_merged_files(model, folder):
+    """`lora_survives_requant` for the CPU export, which merges from the live weights: moves the merged ones."""
+    import numpy as np
+
+    from .lora_rounding import _checkpoint_key
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    names = {id(module): name.replace(".base_layer", "") for name, module in base.named_modules()}
+    files, missing = _checkpoint_tensors(folder), []
+    for (owner, field), layer in _adapted_weights(base).items():
+        name, module = names[owner], layer.get_base_layer()
+        key = _checkpoint_key(name, files) if field == "weight" else f"{name}.{field}"
+        if isinstance(module, UnslothGGUFLinear):
+            tensor, value = None, module.dequantize_weight(torch.float32)
+        else:
+            tensor = value = module._parameters.get(field)
+            if hasattr(tensor, "packed_dims"):
+                value = tensor.dequantize(dtype = torch.float32)
+        path, offset, size, dtype, shape = files.get(key, (None, 0, 0, None, None))
+        if value is None or shape != tuple(value.shape) or layer.merged_adapters:
+            missing.append(name)
+            continue
+        value = value.detach()
+        moved = _moved_for_requant(value, layer, tensor, name)
+        if moved is value:
+            continue
+        with open(path, "r+b") as file:
+            file.seek(offset)
+            merged = torch.from_numpy(np.fromfile(file, np.uint8, size)).view(dtype).view(shape)
+            merged = merged.float().add_(moved.float()).sub_(value.float()).to(dtype)
+            file.seek(offset)
+            file.write(memoryview(merged.view(-1).view(torch.uint8).numpy()))
+    return missing
+
+
 def _base_state_items(
     model,
     dtype,
@@ -7683,6 +7816,7 @@ def _base_state_items_of(
     densified = _merge_densified_bases(base)
     densified_experts = _merge_densified_expert_params(base)
     merged_dense = _merged_dense_bases(base)
+    adapted = _adapted_weights(base) if _REQUANT_STEP.get() is not None else {}
     seen = set()
     # Disk/compressed swapped weights are stand-ins read per layer: a plain state_dict() would host-copy them all.
     with _deferred_swapped_reads() as resolve:
@@ -7745,6 +7879,9 @@ def _base_state_items_of(
             elif offloaded and deferred is None:
                 # Possibly a view of the offload slot, which the next layer's fetch overwrites.
                 value = value.clone()
+        layer = adapted.get((id(owner), leaf.removesuffix("_packed")))
+        if layer is not None:
+            value = _moved_for_requant(value, layer, tensor, name)
         if name not in seen:
             seen.add(name)
             yield name, value
@@ -8000,6 +8137,9 @@ def _write_gguf_dense_base(
     max_shard_bytes = 4 << 30,
 ):
     import json
+
+    if _REQUANT_STEP.get() is not None and not is_gguf_packed_model(model):
+        max_shard_bytes = min(max_shard_bytes, 512 << 20)
 
     from safetensors.torch import save_file
 

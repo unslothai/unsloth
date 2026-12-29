@@ -611,3 +611,19 @@ export function chatGgufFit(
   });
   return fit === "fits" ? null : fit;
 }
+
+export function leadRows<T extends { id: string }>(
+  leadIds: readonly string[] | undefined,
+  rows: T[],
+): T[] {
+  if (!leadIds?.length) return rows;
+  const place = new Map(leadIds.map((id, i) => [id.toLowerCase(), i]));
+  const lead = rows
+    .filter(({ id }) => place.has(id.toLowerCase()))
+    .sort(
+      (a, b) =>
+        (place.get(a.id.toLowerCase()) ?? 0) -
+        (place.get(b.id.toLowerCase()) ?? 0),
+    );
+  return [...lead, ...rows.filter(({ id }) => !place.has(id.toLowerCase()))];
+}

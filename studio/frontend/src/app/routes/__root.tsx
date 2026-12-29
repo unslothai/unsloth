@@ -15,6 +15,7 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { NowPlayingMount } from "@/features/library/now-playing-mount";
 import { useEditDownload } from "@/features/images/edit-bar/edit-download";
 import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
 import { Navbar } from "@/components/navbar";
@@ -937,6 +938,7 @@ function RootLayout() {
       {/* Keep these mounts last so existing React useId paths do not shift. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <NowPlayingMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
         <LazyImportBoundary fallback={null}>

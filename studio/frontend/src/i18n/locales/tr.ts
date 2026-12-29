@@ -1397,6 +1397,7 @@ export const tr = {
     cancel: "İptal",
     close: "Kapat",
     delete: "Sil",
+    discard: "At",
     done: "Bitti",
     error: "Hata",
     export: "Dışa aktar",
@@ -3078,7 +3079,7 @@ export const tr = {
         engineLabel: "TTS motoru",
         engineSystemDescription: "Aygıta yerleşik sesler",
         engineStudioDescription:
-          "Ses › Metinden Konuşmaya bölümünde yüklenen bir modelle konuşur",
+          "Ses bölümünde yüklenen bir modelle konuşur",
         engineSystem: "Sistem sesleri",
         engineStudio: "Unsloth modeli",
         engineCustom: "Özel uç nokta",
@@ -3092,7 +3093,7 @@ export const tr = {
           "Uç noktanın beklediği ses adı; varsayılan olarak alloy",
         modelLabel: "TTS modeli",
         modelDescription:
-          "Yüklü model yok. Ses › Metinden Konuşmaya bölümünde bir model yükleyin.",
+          "Yüklü model yok. Ses bölümünde bir model yükleyin.",
         modelLoaded: "{model} yüklendi",
         keepBothLabel: "Sohbet modelini yüklü tut",
         keepBothDescription:
@@ -3348,6 +3349,9 @@ export const tr = {
         sectionTitle: "Bildirimler",
         showLoadedModels: "Yüklü modeller kartını göster",
         showLoadedModelsDescription: "Köşedeki küçük bir kart bellekteki modelleri listeler; herhangi birini tek tıkla kaldırabilirsiniz.",
+        showMiniPlayer: "Mini ses oynatıcıyı göster",
+        showMiniPlayerDescription:
+          "Çalan sesin denetimleri, her sayfanın köşesinde. Kapalıyken ses çalmaya devam eder.",
         updateReminders: "Güncelleme anımsatıcıları",
         updateRemindersDescription:
           "Yeni bir sürüm hazır olduğunda ne sıklıkla önerileceği.",
@@ -5084,7 +5088,7 @@ export const tr = {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
         makeDescription: "Sohbetleri, yüklenen dosyaları, belge aramasını, Kitaplığınızı ve ayarları tek bir dosyada saklar.",
-        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, parolalar ve oturum açma bilgileri dahil değildir.",
+        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, bağlantı olan beceriler, kurulu paketler, parolalar ve oturum açma bilgileri dahil değildir.",
         makeAction: "Yedekle",
         running: "Yedekleniyor… %{percent}",
         checking: "Denetleniyor… %{percent}",
@@ -5106,7 +5110,7 @@ export const tr = {
         automatic: "Otomatik",
         restore: "Geri yükle",
         restoreTitle: "Bu yedek geri yüklensin mi?",
-        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır.",
+        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır. Bu bilgisayardaki daha sıkı sınırlar, örneğin onaylar ve web siteleri için olanlar, korunur.",
         pending: "{name} yedeğini geri yüklemek için Unsloth'u yeniden başlatın.",
         cancelRestore: "Geri yüklemeyi iptal et",
         restored: "{name} geri yüklendi. Önceki verileriniz {folder} içinde. Özel depolama klasörlerindeki dosyalar hâlâ yerlerinde.",
@@ -5154,6 +5158,11 @@ export const tr = {
         label: "Araçları bu bilgisayarda asla çalıştırma",
         description:
           "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
+      },
+      holdMcpTools: {
+        label: "MCP araç listesini sabit tut",
+        description:
+          "Yeni eşleşen MCP araçlarını mesajınızdan sonra ekler, böylece sunucu tüm sohbeti yeniden okumaz. Model araçları atlıyor veya yanlış aracı çağırıyorsa bunu kapatın.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
@@ -7255,7 +7264,7 @@ export const tr = {
       unloadFailed: "Konuşma modeli kaldırılamadı",
       openAudio: "Ses'i aç",
       voice: "Ses",
-      studioHint: "Ses › Metinden Konuşmaya bölümünde kaydedilmiş bir ses ya da istediğiniz sesin kısa bir kaydı. Ses klonlayan bir konuşma modeli gerektirir.",
+      studioHint: "Ses bölümünde kaydedilmiş bir ses ya da istediğiniz sesin kısa bir kaydı. Ses klonlayan bir konuşma modeli gerektirir.",
       systemHint: "Bu cihazın seslerinden biri.",
       customHint: "Bağlantının sunduğu bir ses. Bir öneri seçin veya sunucunun beklediği adı yazın, örneğin nova.",
       connection: "Sağlayıcı",
@@ -7272,7 +7281,7 @@ export const tr = {
       sampleUploading: "Örnek kaydediliyor…",
       sampleSaved: "{name} sesi kaydedildi",
       sampleFailed: "Ses örneği kaydedilemedi",
-      sampleNoTranscript: "Sözleri yazıya dökülemedi. Bunlara ihtiyaç duyan modeller, siz Ses › Metinden Konuşmaya bölümünde ekleyene kadar bu sesi kullanmaz.",
+      sampleNoTranscript: "Sözleri yazıya dökülemedi. Bunlara ihtiyaç duyan modeller, siz Ses bölümünde ekleyene kadar bu sesi kullanmaz.",
       speed: "Hız",
       speedHint: "Bu karakterin ne kadar hızlı konuştuğu.",
       pitch: "Perde",
@@ -7713,6 +7722,7 @@ export const tr = {
       source: "Kaynak",
       fileType: "Dosya türü",
       unfiledOnly: "Yalnızca klasör dışındaki öğeler",
+      simpleAudioIcons: "Basit ses simgeleri",
       clearFilters: "Filtreleri temizle",
       workflow: "Oluşturma aracı",
       uploaded: "Yüklenenler",
@@ -7738,8 +7748,6 @@ export const tr = {
       play: "Oynat: {name}",
       pause: "Duraklat: {name}",
       playFailed: "Oynatılamadı: {name}",
-      fromRun: "Aynı çalıştırmadan",
-      downloadRun: "Tümünü indir",
     },
     create: {
       note: "Not",
@@ -8707,6 +8715,7 @@ export const tr = {
         "Bir yanıt üretilirken veya istem sırası etkinken yalnızca metin istemleri ve hazır ekler sıraya alınabilir.",
       modelLoading: "Bir model yükleniyor",
       modelLoadingDescription: "Bitmesini bekleyin veya önce iptal edin.",
+      changesKept: "{model} için yaptığınız değişiklikler korunuyor ve modeli yüklediğinizde geri gelir.",
       finishDictatingBeforeList: "Liste çalıştırmadan önce dikteyi bitirin",
       waitForTranscriptionBeforeList:
         "Liste çalıştırmadan önce metne dönüştürmenin bitmesini bekleyin",
@@ -8760,6 +8769,9 @@ export const tr = {
       retrySend: "Lütfen yeniden göndermeyi deneyin.",
       waitingForResponse: "Mevcut yanıtın bitmesi bekleniyor",
       waitingForImages: "Bırakılan görseller bekleniyor",
+      waitingForPhoto: "Fotoğrafınız hazırlanıyor…",
+      editedPhotoNotKept:
+        "Bu tarayıcı düzenlenen fotoğrafınızı saklayamıyor. Sayfayı yeniden yüklemeden önce mesajı gönderin veya fotoğrafı daha sonra yeniden ekleyin.",
       waitingForAudio: "Bırakılan ses bekleniyor",
       waitingForVideo: "Bırakılan video bekleniyor",
       waitingForSettings: "Bu sohbetin ayarları yükleniyor",
@@ -9943,6 +9955,7 @@ export const tr = {
     },
     announcement: {
       title: "Yeni yan panelle tanışın",
+      createTitle: "Görsel, ses ve video, yeniden tasarlandı",
       learnMore: "Daha fazla bilgi",
       description: "Web'de gezinin, dosyaları açın ve her adımı sohbetinizin hemen yanında izleyin.",
       editsTitle: "İnceleyin, commit ve push edin",
@@ -10055,6 +10068,7 @@ export const tr = {
   chatExtras: {
     edits: {
       note: "Sohbetin düzenleme çağrılarından, diskten okunmadı",
+      scopeNote: "Bu sohbetin düzenlediği dosyalar. Yalnızca komutlarla değişen dosyalar listelenmez.",
       filesOne: "1 dosya",
       files: "{count} dosya",
       added: "Bu sohbet oluşturdu",
@@ -10080,6 +10094,7 @@ export const tr = {
       filter: "Dosyaları filtrele",
       noMatch: "Eşleşen dosya yok",
       binary: "İkili dosya, karşılaştırılacak metin yok",
+      noLines: "Bu değişiklik satır satır gösterilemiyor",
       loadFailed: "Bu değişiklik yüklenemedi",
       firstFiles: "İlk {count} dosya gösteriliyor",
       onlyRenamed: "Yeniden adlandırıldı, başka değişiklik yok",
@@ -10343,6 +10358,7 @@ export const tr = {
         saved: "Bu model için kaydedildi",
         unsaved: "Kaydedilmemiş değişiklikler",
         willForget: "Kaydedilen ayarlar unutulacak",
+        afterLoad: "Model yüklenince kaydedilecek",
       },
     },
     browserUse: {

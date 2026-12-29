@@ -1409,6 +1409,7 @@ export const es419 = {
     cancel: "Cancelar",
     close: "Cerrar",
     delete: "Eliminar",
+    discard: "Descartar",
     done: "Listo",
     error: "Error",
     export: "Exportar",
@@ -3102,7 +3103,7 @@ export const es419 = {
         engineLabel: "Motor de TTS",
         engineSystemDescription: "Voces integradas del dispositivo",
         engineStudioDescription:
-          "Habla con un modelo cargado en Audio › Texto a voz",
+          "Habla con un modelo cargado en Audio",
         engineSystem: "Voces del sistema",
         engineStudio: "Modelo de Unsloth",
         engineCustom: "Endpoint personalizado",
@@ -3116,7 +3117,7 @@ export const es419 = {
           "Nombre de la voz que espera el endpoint; el valor predeterminado es alloy",
         modelLabel: "Modelo de TTS",
         modelDescription:
-          "No hay ninguno cargado. Carga uno en Audio › Texto a voz.",
+          "No hay ninguno cargado. Carga uno en Audio.",
         modelLoaded: "{model} está cargado",
         keepBothLabel: "Mantener cargado el modelo del chat",
         keepBothDescription:
@@ -3385,6 +3386,9 @@ export const es419 = {
         sectionTitle: "Notificaciones",
         showLoadedModels: "Mostrar tarjeta de modelos cargados",
         showLoadedModelsDescription: "Una pequeña tarjeta en la esquina con los modelos en memoria, para descargar cualquiera con un clic.",
+        showMiniPlayer: "Mostrar minirreproductor de audio",
+        showMiniPlayerDescription:
+          "Controles de lo que se está reproduciendo, en la esquina de cada página. El sonido continúa si está desactivado.",
         updateReminders: "Recordatorios de actualización",
         updateRemindersDescription:
           "Con qué frecuencia ofrecer una versión nueva cuando esté lista.",
@@ -5142,7 +5146,7 @@ export const es419 = {
         sectionTitle: "Copia de seguridad y restauración",
         make: "Crear copia ahora",
         makeDescription: "Guarda en un solo archivo los chats, los archivos subidos, la búsqueda en documentos, tu biblioteca y los ajustes.",
-        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las contraseñas ni los inicios de sesión.",
+        makeHint: "No se incluyen los modelos, los resultados de entrenamiento, las carpetas de proyectos, las skills enlazadas, los paquetes instalados, las contraseñas ni los inicios de sesión.",
         makeAction: "Crear copia",
         running: "Creando copia… {percent} %",
         checking: "Comprobando… {percent} %",
@@ -5164,7 +5168,7 @@ export const es419 = {
         automatic: "Automática",
         restore: "Restaurar",
         restoreTitle: "¿Restaurar esta copia?",
-        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están.",
+        restoreDescription: "Sustituye tus chats, archivos y ajustes la próxima vez que se inicie Unsloth. Los archivos se restauran en las carpetas predeterminadas. Los archivos de las carpetas personalizadas se quedan donde están. Los límites más estrictos de esta computadora, como las aprobaciones y el acceso a sitios web, se mantienen.",
         pending: "Reinicia Unsloth para restaurar {name}.",
         cancelRestore: "Cancelar restauración",
         restored: "Se restauró {name}. Tus datos anteriores están en {folder}. Los archivos de las carpetas personalizadas siguen allí.",
@@ -5214,6 +5218,11 @@ export const es419 = {
         label: "Nunca ejecutar herramientas en esta computadora",
         description:
           "Si el Unsloth remoto no puede ejecutar una herramienta, tu mensaje no se envía.",
+      },
+      holdMcpTools: {
+        label: "Mantener fija la lista de herramientas MCP",
+        description:
+          "Agrega las nuevas herramientas MCP encontradas después de tu mensaje, para que el servidor no vuelva a leer todo el chat. Desactívalo si el modelo pasa por alto herramientas o usa la equivocada.",
       },
       firstTokenWait: {
         useSettings: "Límite de Configuración",
@@ -7345,7 +7354,7 @@ export const es419 = {
       unloadFailed: "No se pudo descargar de memoria el modelo de voz",
       openAudio: "Abrir Audio",
       voice: "Voz",
-      studioHint: "Una voz guardada de Audio › Texto a voz, o un clip corto de la voz que quieras. Requiere un modelo de voz con clonación de voz.",
+      studioHint: "Una voz guardada de Audio, o un clip corto de la voz que quieras. Requiere un modelo de voz con clonación de voz.",
       systemHint: "Una de las voces de este dispositivo.",
       customHint: "Una voz que ofrece la conexión. Elige una sugerencia o escribe el nombre que espera su servidor, por ejemplo nova.",
       connection: "Proveedor",
@@ -7362,7 +7371,7 @@ export const es419 = {
       sampleUploading: "Guardando muestra…",
       sampleSaved: "Voz {name} guardada",
       sampleFailed: "No se pudo guardar la muestra de voz",
-      sampleNoTranscript: "Sus palabras no se pudieron transcribir. Los modelos que las necesitan no usarán esta voz hasta que las agregues en Audio › Texto a voz.",
+      sampleNoTranscript: "Sus palabras no se pudieron transcribir. Los modelos que las necesitan no usarán esta voz hasta que las agregues en Audio.",
       speed: "Velocidad",
       speedHint: "Qué tan rápido habla este personaje.",
       pitch: "Tono",
@@ -7802,6 +7811,7 @@ export const es419 = {
       source: "Origen",
       fileType: "Tipo de archivo",
       unfiledOnly: "Solo elementos sin carpeta",
+      simpleAudioIcons: "Íconos de audio simples",
       clearFilters: "Borrar filtros",
       workflow: "Creado con",
       uploaded: "Subidos",
@@ -7827,8 +7837,6 @@ export const es419 = {
       play: "Reproducir {name}",
       pause: "Pausar {name}",
       playFailed: "No se pudo reproducir {name}",
-      fromRun: "De la misma ejecución",
-      downloadRun: "Descargar todo",
     },
     create: {
       note: "Nota",
@@ -8807,6 +8815,7 @@ export const es419 = {
         "Mientras se genera una respuesta o la cola de mensajes está activa, solo se pueden poner en cola mensajes de texto y adjuntos ya listos.",
       modelLoading: "Se está cargando un modelo",
       modelLoadingDescription: "Espera a que termine o cancela antes la carga.",
+      changesKept: "Tus cambios para {model} se conservan y volverán cuando lo cargues.",
       finishDictatingBeforeList: "Termina de dictar antes de ejecutar una lista",
       waitForTranscriptionBeforeList:
         "Espera a que termine la transcripción antes de ejecutar una lista",
@@ -8862,6 +8871,9 @@ export const es419 = {
       retrySend: "Vuelve a enviarlo.",
       waitingForResponse: "Esperando a que termine la respuesta actual",
       waitingForImages: "Esperando las imágenes soltadas",
+      waitingForPhoto: "Preparando tu foto…",
+      editedPhotoNotKept:
+        "Este navegador no puede conservar tu foto editada. Envía el mensaje antes de volver a cargar la página o adjunta la foto de nuevo más tarde.",
       waitingForAudio: "Esperando el audio soltado",
       waitingForVideo: "Esperando el video soltado",
       waitingForSettings: "Cargando la configuración de este chat",
@@ -10050,6 +10062,7 @@ export const es419 = {
     },
     announcement: {
       title: "Conoce el nuevo panel lateral",
+      createTitle: "Imágenes, audio y video, reinventados",
       learnMore: "Más información",
       description: "Navega por la web, abre archivos y sigue cada paso, justo al lado de tu chat.",
       editsTitle: "Revisa, haz commit y push",
@@ -10162,6 +10175,7 @@ export const es419 = {
   chatExtras: {
     edits: {
       note: "De las llamadas de edición del chat, no leído del disco",
+      scopeNote: "Archivos que este chat editó. Los archivos modificados solo por comandos no aparecen.",
       filesOne: "1 archivo",
       files: "{count} archivos",
       added: "Creado por este chat",
@@ -10187,6 +10201,7 @@ export const es419 = {
       filter: "Filtrar archivos",
       noMatch: "Ningún archivo coincide",
       binary: "Archivo binario, no hay texto para comparar",
+      noLines: "Este cambio no se puede mostrar línea por línea",
       loadFailed: "No se pudo cargar este cambio",
       firstFiles: "Se muestran los primeros {count} archivos",
       onlyRenamed: "Renombrado, sin más cambios",
@@ -10450,6 +10465,7 @@ export const es419 = {
         saved: "Guardado para este modelo",
         unsaved: "Cambios sin guardar",
         willForget: "Se olvidará la configuración guardada",
+        afterLoad: "Se guardará cuando el modelo esté cargado",
       },
     },
     browserUse: {

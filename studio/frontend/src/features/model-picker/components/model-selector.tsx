@@ -127,6 +127,7 @@ interface ModelSelectorProps {
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -218,7 +219,7 @@ function ModelSelectorTrigger({
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
             <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span className="min-w-0 truncate">{triggerTitle}</span>
+              <span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
             {subtitle && (
               <span
@@ -321,6 +322,7 @@ function ModelSelectorContent({
   mediaCards,
   rowFilter,
   rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
   align = "start",
@@ -347,6 +349,7 @@ function ModelSelectorContent({
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
   rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -536,7 +539,7 @@ function ModelSelectorContent({
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))]",
             )
           : cn(
-              "pt-4 pb-0 pl-4",
+              "overflow-hidden pt-4 pb-0 pl-4",
               hasExternal
                 ? "w-[min(var(--picker-panel-w-external),calc(100vw-1rem))] pr-4"
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))] pr-2",
@@ -600,6 +603,7 @@ function ModelSelectorContent({
               mediaCards={mediaCards}
               rowFilter={rowFilter}
               rowNote={rowNote}
+              leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -653,6 +657,7 @@ export function ModelSelector({
   mediaCards,
   rowFilter,
   rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
   hubCapability,
@@ -806,7 +811,7 @@ export function ModelSelector({
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
         currentModel={triggerLabel ? undefined : currentModel}
-        isLoaded={isLoaded && !triggerLabel}
+        isLoaded={isLoaded && (!triggerLabel || triggerLabel !== placeholder)}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
@@ -844,6 +849,7 @@ export function ModelSelector({
         mediaCards={mediaCards}
         rowFilter={rowFilter}
         rowNote={rowNote}
+        leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
         align={align}

@@ -6,6 +6,7 @@ import test from "node:test";
 
 import type { AudioModelContext } from "../src/features/audio/tools/types.ts";
 import type { AudioWorkflowId } from "../src/features/audio/workflows.ts";
+import { panelsOf } from "./helpers/audio-panels.ts";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
@@ -96,14 +97,11 @@ test("a model that needs a description is held back without one", () => {
   );
 });
 
-test("instruction panels claim no spec option; clone panels claim theirs", async () => {
+test("instruction panels claim no spec option; clone panels claim theirs", () => {
   assert.match(registry, /claims: \[\],/);
-  const { CLONE_PANEL_LOGIC } = await import(
-    "../src/features/audio/tools/panel-logic.ts"
-  );
   assert.deepEqual(
     Object.fromEntries(
-      CLONE_PANEL_LOGIC.map((panel) => [panel.id, [...panel.claims]]),
+      panelsOf("clone").map((panel) => [panel.id, [...panel.claims]]),
     ),
     {
       "clone-description": [],

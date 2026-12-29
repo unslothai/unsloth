@@ -118,6 +118,7 @@ def _model(lora_dropout = 0.0):
         layer.self_attn = _Attention(layer.self_attn)
         layer.mlp.forward = types.MethodType(fast_lora.apply_lora_mlp_swiglu, layer.mlp)
     model.train()
+    _block_compile._set_block_peers(list(inner.layers))  # as the setup of a real model does
     return model, inner
 
 
@@ -163,8 +164,9 @@ def _assert_grads_match(a, b):
         torch.testing.assert_close(a[name], b[name], rtol = 1e-5, atol = 1e-7, msg = name)
 
 
-def test_compiled_replay_skips_down_projection(block):
-    model, inner = _model()
+@pytest.mark.parametrize("lora_dropout", [0.0, 0.1])
+def test_compiled_replay_skips_down_projection(block, lora_dropout):
+    model, inner = _model(lora_dropout = lora_dropout)
     replays = []
     head = _step(model, inner, skip = True, replay_outputs = replays)
     assert fast_lora.MLP_DOWN_SKIP_STATS["skipped"] == N_LAYERS
@@ -219,13 +221,6 @@ def test_compiled_replay_with_forward_hook_keeps_down_projection(block):
     assert all(torch.isfinite(v).all() for v in seen)
 
 
-def test_compiled_lora_dropout_keeps_down_projection(block):
-    model, inner = _model(lora_dropout = 0.1)
-    replays = []
-    _step(model, inner, skip = True, replay_outputs = replays)
-    assert all(torch.isfinite(r).all() for r in replays)
-
-
 def test_compiled_calls_outside_a_replay_never_skip(block):
     model, inner = _model()
     torch.manual_seed(0)
@@ -265,3 +260,83 @@ def test_only_the_tagged_forward_is_eligible():
             if inspect.isfunction(fn) and getattr(fn, "_unsloth_mlp_output_unread", False):
                 tagged.append(fn.__name__)
     assert set(tagged) == {"LlamaDecoderLayer_fast_forward", "GemmaDecoderLayer_fast_forward"}
+
+
+def _skips(
+    model,
+    inner,
+    seed = 0,
+):
+    before = fast_lora.MLP_DOWN_SKIP_STATS["skipped"]
+    _step(model, inner, skip = True, seed = seed)
+    return fast_lora.MLP_DOWN_SKIP_STATS["skipped"] - before
+
+
+def test_no_graph_for_one_micro_batch_while_the_kept_layers_are_planned(block, monkeypatch):
+    planning = [True]
+    monkeypatch.setattr(_block_compile, "_keep_plan_unsettled", lambda: planning[0])
+    model, inner = _model()
+    assert _skips(model, inner) == 0
+    graphs = _graphs()
+    assert _skips(model, inner, seed = 1) == 0
+    assert _graphs() == graphs
+    planning[0] = False
+    assert _skips(model, inner, seed = 2) == N_LAYERS
+    assert _graphs() > graphs
+
+
+@pytest.mark.parametrize(
+    "lora_dropout, left, skipped",
+    [(0.0, 199, 0), (0.0, 200, N_LAYERS), (0.0, None, N_LAYERS)]
+    + [(0.1, 399, 0), (0.1, 400, N_LAYERS), (0.1, None, 0)],
+)
+def test_a_second_graph_needs_enough_work_left(block, monkeypatch, lora_dropout, left, skipped):
+    remaining = [left]
+    monkeypatch.setattr(_block_compile, "_forwards_left", lambda: remaining[0])
+    monkeypatch.setattr(_block_compile, "_SKIP_DOWN_PAYS", 200 * N_LAYERS * 2 * SEQ * H * I)
+    planning = [True]
+    monkeypatch.setattr(_block_compile, "_keep_plan_unsettled", lambda: planning[0])
+    model, inner = _model(lora_dropout = lora_dropout)
+    assert _skips(model, inner) == 0  # the whole layer is compiled here
+    planning[0] = False
+    assert _skips(model, inner, seed = 1) == skipped
+    remaining[0] = 1  # a graph that is there is used to the end
+    assert _skips(model, inner, seed = 2) == skipped
+
+
+def test_only_recomputed_layers_count(block, monkeypatch):
+    monkeypatch.setattr(_block_compile, "_forwards_left", lambda: 300)
+    monkeypatch.setattr(_block_compile, "_SKIP_DOWN_PAYS", 200 * N_LAYERS * 2 * SEQ * H * I)
+    model, inner = _model()
+    x, first = torch.empty(2, SEQ, H), inner.layers[0]
+    monkeypatch.setattr(_block_compile, "_gc_peers", lambda layer: list(inner.layers))
+    first.__dict__["_unsloth_block_checked"] = 2
+    assert _block_compile._skip_down_pays(first, x)
+    inner.layers[1].__dict__["_unsloth_skip_checkpoint"] = True
+    assert _block_compile._skip_down_pays(first, x)
+    inner.layers[2].__dict__["_unsloth_skip_checkpoint"] = True
+    assert not _block_compile._skip_down_pays(first, x)
+
+
+def test_a_short_run_that_recomputes_every_layer_builds_only_the_smaller_graph(block, monkeypatch):
+    monkeypatch.setattr(_block_compile, "_forwards_left", lambda: 1)
+    model, inner = _model(lora_dropout = 0.1)
+    assert _skips(model, inner) == N_LAYERS
+
+
+def test_the_verdict_is_taken_once_per_pass_and_again_in_the_next(block, monkeypatch):
+    asked, answer = [], [False]
+    monkeypatch.setattr(
+        _block_compile, "_skip_down_pays", lambda layer, x: asked.append(layer) or answer[0]
+    )
+    model, inner = _model()
+    assert _skips(model, inner) == 0
+    assert _skips(model, inner, seed = 1) == 0
+    asked.clear()
+    assert _skips(model, inner, seed = 2) == 0
+    assert len(asked) == 2  # the forward pass and the recomputes, not every layer
+    answer[0] = True
+    assert _skips(model, inner, seed = 3) == N_LAYERS
+    asked.clear()
+    assert _skips(model, inner, seed = 4) == N_LAYERS
+    assert not asked  # built: nothing left to decide
