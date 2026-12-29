@@ -1458,6 +1458,10 @@ function VideoGenerator({
   const hostClass = useHostClass(mediaCard);
   const videoModels = useVideoModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
   const [pageMode, setPageMode] = useState<"create" | "restyle" | "train">("create");
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen]);
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   // Restyle stays mounted: its poll saves finished restyles to the gallery.

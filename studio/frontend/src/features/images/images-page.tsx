@@ -1966,6 +1966,10 @@ export function ImagesPage({
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   const setPageMode = useImageWorkflowStore((s) => s.setPageMode);
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen, setPageMode]);
   const tourSteps = useMemo(
     () => buildImagesTourSteps({ pageMode }),
     [pageMode],
