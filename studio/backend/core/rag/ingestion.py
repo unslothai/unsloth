@@ -961,9 +961,7 @@ def start_ingestion(
     if content_hash is not None and not _SHA256_HEX_RE.match(content_hash):
         raise ValueError("content_hash must be a lowercase hex sha256 digest")
     sha = content_hash or _sha256_file(stored_path)
-    folder_path = filename if dedupe and "/" in filename else None
-    if folder_path:
-        reuse_identical = True
+    reuse_identical = reuse_identical or (dedupe and "/" in filename)
     conn = rag_db.get_connection()
     try:
         # Resolve before BEGIN IMMEDIATE: it may run nvidia-smi or import torch, too slow to hold RESERVED.
@@ -971,9 +969,11 @@ def start_ingestion(
         effective_identity = embeddings.embedding_identity(effective_model)
         # Prefetch before BEGIN IMMEDIATE: a cold read scans the vec0 partition and would starve other writers.
         prefetched = None
-        if reuse_identical and (folder_path or not dedupe):
+        if reuse_identical:
             candidate = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if candidate is not None:
+            if candidate is not None and (
+                not dedupe or store.document_by_hash(conn, scope, sha, filename) is None
+            ):
                 prefetched = (candidate["id"], store.prefetch_donor_vectors(conn, candidate))
         # Lease and document commit in one transaction, so cleanup never sees an unowned document.
         conn.execute("BEGIN IMMEDIATE")

@@ -220,6 +220,8 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
 def test_identical_files_in_folders_and_loose_stay_separate_documents(
     rag_home, stub_embeddings, tmp_path
 ):
+    from unittest.mock import patch
+
     scope = store.kb_scope("K1")
 
     def upload(name):
@@ -230,8 +232,9 @@ def test_identical_files_in_folders_and_loose_stay_separate_documents(
         return doc_id
 
     one = upload("Book/one/cast.txt")
-    two = upload("Book/two/cast.txt")
-    assert upload("Book/one/cast.txt") == one
+    with patch.object(store, "prefetch_donor_vectors", wraps = store.prefetch_donor_vectors) as read:
+        two = upload("Book/two/cast.txt")
+        assert upload("Book/one/cast.txt") == one
     loose = upload("cast.txt")
     assert upload("renamed.txt") == loose
     conn = rag_db.get_connection()
@@ -246,6 +249,7 @@ def test_identical_files_in_folders_and_loose_stay_separate_documents(
         "cast.txt",
     ]
     assert hits
+    read.assert_called_once()
 
 
 def test_start_ingestion_accepts_precomputed_content_hash(
