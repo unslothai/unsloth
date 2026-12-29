@@ -9,6 +9,7 @@ import {
   audioCppNameForFileStem,
   isAudioCppFolderId,
 } from "./audio-cpp-catalog";
+import { lettersToSay } from "./text-language";
 
 export function audioModelLabel(id: string): string {
   if (isAudioCppFolderId(id)) return audioCppDisplayName(id);
@@ -32,10 +33,9 @@ export type RemoteCodeApproval = {
   approvedRemoteCodeFingerprint: string | null;
 };
 
-export function formatClipDuration(seconds: number): string {
-  if (!Number.isFinite(seconds) || seconds <= 0) return "0:00";
-  const whole = Math.round(seconds);
-  const minutes = Math.floor(whole / 60);
-  const rest = whole % 60;
-  return `${minutes}:${String(rest).padStart(2, "0")}`;
+const SPOKEN_CHARS_PER_SECOND = 15;
+
+export function spokenTime(text: string): string {
+  const seconds = Math.max(1, Math.round(lettersToSay(text.trim()) / SPOKEN_CHARS_PER_SECOND));
+  return `about ${seconds < 60 ? `${seconds} s` : `${Math.round(seconds / 60)} min`}`;
 }

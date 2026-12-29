@@ -120,7 +120,8 @@ def test_load_path_warns_only_for_its_own_cache_type(
 
     def record(cache_type_kv, mode, layers, installed_backends):
         result = real_warning(cache_type_kv, mode, layers, installed_backends)
-        warnings.append((cache_type_kv, mode, layers, result is not None))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            warnings.append((cache_type_kv, mode, layers, result is not None))
         return result
 
     monkeypatch.setattr(llama_cpp, "_kv_cache_gpu_fallback_warning", record)

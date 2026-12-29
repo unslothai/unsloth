@@ -469,16 +469,18 @@ def test_auto_keeps_cuda_when_only_the_old_marker_names_an_amd_gpu(monkeypatch, 
     assert host.has_physical_nvidia is True
 
 
-def test_force_rocm_torch_env_makes_auto_prefer_rocm(monkeypatch):
-    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: False)
+@pytest.mark.parametrize("torch_is_rocm, follows", [(None, True), (True, True), (False, False)])
+def test_the_rocm_request_only_decides_without_an_installed_torch(
+    monkeypatch, torch_is_rocm, follows
+):
+    monkeypatch.setattr(ilp, "_installed_torch_is_rocm", lambda: torch_is_rocm)
     monkeypatch.setenv("UNSLOTH_FORCE_ROCM_TORCH", " Yes ")
-    probes = _stub_amd_probe(monkeypatch, amd_present = True)
+    _stub_amd_probe(monkeypatch, amd_present = True)
 
     route = _route("auto")
 
-    assert probes == [True]
-    assert route.host.has_rocm is True
-    assert route.host.has_usable_nvidia is False
+    assert route.host.has_rocm is follows
+    assert route.host.has_usable_nvidia is not follows
 
 
 def test_explicit_cuda_ignores_rocm_torch(monkeypatch):
@@ -685,6 +687,7 @@ def _stub_selection(
     install_kind = "linux-cuda",
 ):
     seen = []
+    monkeypatch.setattr(ilp, "detect_host", lambda **kw: _linux_host("x86_64"))
     monkeypatch.setattr(ilp, "diffusion_visual_server_backfill_needed", lambda *a, **k: False)
 
     def _select(

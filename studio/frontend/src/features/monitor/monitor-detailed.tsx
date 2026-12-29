@@ -8,12 +8,12 @@ import {
   temperatureSuffix,
   temperatureValue,
 } from "@/components/monitor-details";
-import type { GpuDevice } from "@/hooks/use-system";
+import type { MonitorGpu } from "@/components/monitor-cards";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
 import type { TemperatureUnit } from "@/lib/temperature-unit";
 import { cn } from "@/lib/utils";
 import {
-  Layers01Icon,
+  RamMemoryIcon,
   TemperatureIcon,
   ZapIcon,
 } from "@hugeicons/core-free-icons";
@@ -24,7 +24,6 @@ import {
   type MonitorSample,
   type RequestTotals,
   formatTokens,
-  gpuLabel,
 } from "./live-history";
 import type { MonitorWidget } from "./monitor-grid";
 import {
@@ -35,7 +34,6 @@ import {
   SURFACE,
   formatTokPerSec,
 } from "./monitor-parts";
-import { gpuKey } from "./use-live-monitor";
 
 function gpuSeries(
   samples: readonly MonitorSample[],
@@ -62,23 +60,20 @@ function temperatureTone(celsius: number | null): string | undefined {
 
 export function sensorWidgets({
   energy: energyTotals,
-  devices,
-  unified,
+  gpus,
   counters,
   samples,
   windowMs,
   temperatureUnit,
 }: {
   energy: Readonly<Record<string, number>>;
-  devices: readonly GpuDevice[];
-  unified: boolean;
+  gpus: readonly MonitorGpu[];
   counters: LiveCounters | null;
   samples: readonly MonitorSample[];
   windowMs: number;
   temperatureUnit: TemperatureUnit;
 }): MonitorWidget[] {
   const cards: MonitorWidget[] = [];
-  const many = devices.length > 1;
   const cpuTemp = counters?.cpu.temperature_c ?? null;
   if (cpuTemp != null || samples.some((sample) => sample.cpuTempC != null)) {
     cards.push({
@@ -123,9 +118,8 @@ export function sensorWidgets({
       ),
     });
   }
-  devices.forEach((device, position) => {
-    const key = gpuKey(device, position);
-    const name = many ? gpuLabel(device, position) : "GPU";
+  for (const { key, device, label, name: cardName, vramTotalGb: total } of gpus) {
+    const name = label ?? (gpus.length > 1 ? cardName : "GPU");
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
     const limit = device.power_limit_w ?? null;
@@ -212,8 +206,7 @@ export function sensorWidgets({
         ),
       });
     }
-    const total = device.memory_total_gb ?? 0;
-    if (!unified && total > 0) {
+    if (total !== null) {
       const used = device.vram_used_gb ?? null;
       cards.push({
         id: `${key}-vram`,
@@ -222,7 +215,7 @@ export function sensorWidgets({
         element: (
           <MetricCard
             testId="monitor-gpu-vram"
-            icon={Layers01Icon}
+            icon={RamMemoryIcon}
             title={`${name} VRAM`}
             value={used == null ? "–" : used.toFixed(1)}
             unit={`/ ${formatGiB(total)}`}
@@ -253,7 +246,7 @@ export function sensorWidgets({
         ),
       });
     }
-  });
+  }
   return cards;
 }
 
@@ -300,7 +293,7 @@ export function SessionStrip({
         energy == null
           ? "–"
           : `${energy < 1 ? energy.toFixed(2) : energy.toFixed(1)} Wh`,
-      hint: "while Monitor was open",
+      hint: "while a monitor was open",
     },
     {
       label: "Load average",

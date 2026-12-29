@@ -232,6 +232,9 @@ CORE_FACTORIES = {
         )
     ),
     "routes.chat_history:GET:/projects/{project_id}": Factory("project", fragment = SENTINEL),
+    "routes.chat_history:GET:/projects/{project_id}/instructions": Factory(
+        "project", fragment = '"source":"text"'
+    ),
     "routes.chat_history:GET:/projects/{project_id}/files": Factory("project"),
     "routes.chat_history:GET:/projects/{project_id}/files/search": Factory(
         "project", query = {"q": "notes"}

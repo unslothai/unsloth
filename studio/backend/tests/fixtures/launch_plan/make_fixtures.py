@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regenerate the header-only GGUF fixtures (needs network; never runs in CI)."""
+"""Regenerate the header-only GGUF fixtures (needs network). CI runs only ``--newest``, daily."""
 
 from __future__ import annotations
 
 import gzip
+import http.client
 import io
 import json
 import os
 import struct
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -93,6 +96,16 @@ MODELS = {
         "3885219b",
         ["Qwen3.5-9B-UD-Q4_K_XL.gguf"],
     ),
+    "qwen35_35b_a3b_q4kxl": (
+        "unsloth/Qwen3.5-35B-A3B-GGUF",
+        "bc014a17",
+        ["Qwen3.5-35B-A3B-UD-Q4_K_XL.gguf"],
+    ),
+    "qwen36_27b_q4kxl": (
+        "unsloth/Qwen3.6-27B-GGUF",
+        "82d411ac",
+        ["Qwen3.6-27B-UD-Q4_K_XL.gguf"],
+    ),
     "nemochonk_95b_a7b_q4kxl": (
         "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF",
         "25d0e957",
@@ -124,6 +137,13 @@ SIDECAR_VARIANTS = {
         "__dspark",
         ["dspark-Inkling-2-Mini-Q8_0.gguf", "dspark-Inkling-2-Mini-Q8_0_Old.gguf"],
     ),
+}
+
+# Re-uploaded files: users keep the older ones, so the tables hold both, each in its own folder.
+NEWER_FILES = {
+    "qwen4_35b_a3b_iq3xxs_v35": ("qwen4_35b_a3b_iq3xxs", "b068eecc", "__v35"),
+    "qwen4_35b_a3b_q4kxl_v35": ("qwen4_35b_a3b_q4kxl", "b068eecc", "__v35"),
+    "qwen4_35b_a3b_q8kxl_v35": ("qwen4_35b_a3b_q8kxl", "b068eecc", "__v35"),
 }
 
 _SCALAR = {
@@ -238,21 +258,70 @@ def _encode(version, n_tensors, kvs, tensor_infos, alignment) -> bytes:
     return b.getvalue()
 
 
-def _get(repo, rev, path, a, b):
-    req = urllib.request.Request(
-        f"https://huggingface.co/{repo}/resolve/{rev}/{path}", headers = {"Range": f"bytes={a}-{b}"}
-    )
+class _HubAway(Exception):
+    """The Hub did not answer properly, which says nothing about the files."""
+
+
+# Anonymous rate limits last up to 5 minutes; the job stops after 40.
+_WAITS = (5, 15, 45, 90, 180)
+_GIVE_UP_AFTER = 900
+_NOT_A_HICCUP = {400, 401, 404, 410}
+
+
+def _fetch(
+    url,
+    headers = None,
+    until = None,
+):
+    until = until or time.monotonic() + _GIVE_UP_AFTER
+    req = urllib.request.Request(url, headers = headers or {})
     tok = os.environ.get("HF_TOKEN")
     if tok:
         req.add_header("Authorization", f"Bearer {tok}")
-    with urllib.request.urlopen(req, timeout = 300) as r:
-        return r.read()
+    for wait in (*_WAITS, None):
+        try:
+            with urllib.request.urlopen(req, timeout = 60) as r:
+                if req.has_header("Range") and r.status != 206:
+                    raise OSError(f"status {r.status} instead of the range asked for")
+                want, body = r.headers.get("Content-Length"), bytearray()
+                while chunk := r.read1(1 << 20):
+                    body += chunk
+                    if time.monotonic() > until:
+                        raise OSError("too slow")
+                if want and len(body) != int(want):
+                    raise OSError(f"{len(body)} of {want} bytes")
+                return bytes(body)
+        except (OSError, http.client.HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code in _NOT_A_HICCUP:
+                raise
+            if wait is None or time.monotonic() + wait > until:
+                raise _HubAway(f"{url}: {e}") from e
+            print(f"{url}: {e}, again in {wait} s", flush = True)
+            time.sleep(wait)
 
 
-def _header(repo, rev, path, size):
+def _get(
+    repo,
+    rev,
+    path,
+    a,
+    b,
+    until = None,
+):
+    url = f"https://huggingface.co/{repo}/resolve/{rev}/{path}"
+    return _fetch(url, {"Range": f"bytes={a}-{b}"}, until)
+
+
+def _header(
+    repo,
+    rev,
+    path,
+    size,
+    until = None,
+):
     n = min(size, 8 << 20)
     while True:
-        buf = _get(repo, rev, path, 0, n - 1)
+        buf = _get(repo, rev, path, 0, n - 1, until)
         try:
             return _parse(buf)
         except _Short:
@@ -267,10 +336,91 @@ def _entries():
     for key, (base, suffix, extra) in SIDECAR_VARIANTS.items():
         repo, rev, files = MODELS[base]
         yield key, repo, rev, files, repo.replace("/", "__") + suffix, tuple(extra)
+    for key, (base, rev, suffix) in NEWER_FILES.items():
+        repo, _, files = MODELS[base]
+        yield key, repo, rev, files, repo.replace("/", "__") + suffix, ()
+
+
+def _committed():
+    with open(os.path.join(HERE, "manifest.json"), encoding = "utf-8") as f:
+        manifest = json.load(f)
+    with gzip.open(os.path.join(HERE, "headers.tar.gz")) as gz:
+        with tarfile.open(fileobj = io.BytesIO(gz.read())) as tar:
+            return manifest, {m.name: tar.extractfile(m).read() for m in tar.getmembers()}
+
+
+def _save(manifest, blobs):
+    buf = io.BytesIO()
+    with tarfile.open(fileobj = buf, mode = "w") as tar:
+        for rel in sorted(blobs):
+            ti = tarfile.TarInfo(rel)
+            ti.size, ti.mtime = len(blobs[rel]), 0
+            tar.addfile(ti, io.BytesIO(blobs[rel]))
+    with open(os.path.join(HERE, "headers.tar.gz"), "wb") as f:
+        f.write(gzip.compress(buf.getvalue(), compresslevel = 9, mtime = 0))
+    with open(os.path.join(HERE, "manifest.json"), "w", encoding = "utf-8") as f:
+        json.dump(manifest, f, indent = 1, sort_keys = True)
+        f.write("\n")
+    print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
+
+
+def _swap_newest(manifest, blobs):
+    until = time.monotonic() + _GIVE_UP_AFTER
+    older = {base for base, _, _ in NEWER_FILES.values()}
+    keep = {rel for base in older for rel in manifest["models"][base]["weights"]}
+    listing, swapped = {}, set()
+
+    def files_at(repo, rev):
+        if (repo, rev) not in listing:
+            url = f"https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true"
+            try:
+                info = json.loads(_fetch(url, until = until))
+            except ValueError as e:
+                raise _HubAway(f"{url}: {e}") from e
+            listing[repo, rev] = (
+                info["sha"],
+                {
+                    s["rfilename"]: (s["size"], (s.get("lfs") or {}).get("sha256") or s["blobId"])
+                    for s in info["siblings"]
+                },
+            )
+        return listing[repo, rev]
+
+    for key, repo, _, _, root, _ in _entries():
+        if key in older:
+            continue
+        _, then = files_at(repo, manifest["models"][key]["revision"])
+        sha, now = files_at(repo, "main")
+        for rel in sorted(manifest["files"]):
+            folder, path = rel.split("/", 1)
+            if folder != root or rel in keep or rel in swapped:
+                continue
+            if path not in now:
+                swapped.add(rel)
+                print(f"::warning::{key}: {path} is no longer on the Hub, not compared", flush = True)
+            elif now[path] != then.get(path):
+                size = now[path][0]
+                version, n_tensors, kvs, tinfo, align = _header(repo, sha, path, size, until)
+                blobs[rel] = _encode(version, n_tensors, _compact(kvs), tinfo, align)
+                manifest["files"][rel] = {"size": size, "header_bytes": len(blobs[rel])}
+                swapped.add(rel)
+                print(f"{key}: {path} changed on the Hub", flush = True)
+
+
+def newest() -> int:
+    manifest, blobs = _committed()
+    try:
+        _swap_newest(manifest, blobs)
+    except _HubAway as e:
+        print(f"::warning::Hugging Face could not be read, nothing compared today. {e}", flush = True)
+        return 0
+    _save(manifest, blobs)
+    return 0
 
 
 def main() -> int:
-    """Fetch every header; ``--add`` keeps the committed ones and fetches only new entries."""
+    if "--newest" in sys.argv[1:]:
+        return newest()
     from huggingface_hub import HfApi
 
     api = HfApi()
@@ -282,12 +432,7 @@ def main() -> int:
     }
     blobs = {}
     if add:
-        with open(os.path.join(HERE, "manifest.json"), encoding = "utf-8") as f:
-            manifest = json.load(f)
-        with gzip.open(os.path.join(HERE, "headers.tar.gz")) as gz:
-            with tarfile.open(fileobj = io.BytesIO(gz.read())) as tar:
-                for m in tar.getmembers():
-                    blobs[m.name] = tar.extractfile(m).read()
+        manifest, blobs = _committed()
     for key, repo, rev, files, root, extra in _entries():
         if add and key in manifest["models"]:
             continue
@@ -305,24 +450,13 @@ def main() -> int:
                 weights.append(rel)
             if rel in manifest["files"]:
                 continue
-            version, n_tensors, kvs, tinfo, align = _header(repo, rev, path, sizes[path])
+            version, n_tensors, kvs, tinfo, align = _header(repo, info.sha, path, sizes[path])
             hdr = _encode(version, n_tensors, _compact(kvs), tinfo, align)
             blobs[rel] = hdr
             manifest["files"][rel] = {"size": sizes[path], "header_bytes": len(hdr)}
             print(f"{rel}: {sizes[path] / 2**30:.2f} GiB, header {len(hdr)} B", flush = True)
         manifest["models"][key] = {"repo": repo, "revision": info.sha, "weights": weights}
-    buf = io.BytesIO()
-    with tarfile.open(fileobj = buf, mode = "w") as tar:
-        for rel in sorted(blobs):
-            ti = tarfile.TarInfo(rel)
-            ti.size, ti.mtime = len(blobs[rel]), 0
-            tar.addfile(ti, io.BytesIO(blobs[rel]))
-    with open(os.path.join(HERE, "headers.tar.gz"), "wb") as f:
-        f.write(gzip.compress(buf.getvalue(), compresslevel = 9, mtime = 0))
-    with open(os.path.join(HERE, "manifest.json"), "w", encoding = "utf-8") as f:
-        json.dump(manifest, f, indent = 1, sort_keys = True)
-        f.write("\n")
-    print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
+    _save(manifest, blobs)
     return 0
 
 

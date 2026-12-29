@@ -9,6 +9,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useTheme } from "@/features/settings/stores/theme-store";
+import { subscribeLocale, translate } from "@/i18n";
 import { isExpanded, subscribeExpanded } from "@/lib/expanded-surface";
 import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
@@ -82,7 +83,25 @@ const handleToastPointerDownCapture = (
   event.stopPropagation();
 };
 
-function markMultilineToasts(scope: HTMLElement): () => void {
+// Sonner shares one close label across toasts and reuses the button on completion.
+function labelLoadControls(scope: HTMLElement): void {
+  for (const close of scope.querySelectorAll<HTMLButtonElement>("[data-close-button]")) {
+    const toast = close.closest(".chat-model-load-toast");
+    if (toast?.querySelector("[data-cancel]")) {
+      const hide = translate("common.hide");
+      if (close.title === hide) continue;
+      close.dataset.hideLabel ??= close.getAttribute("aria-label") ?? "";
+      close.setAttribute("aria-label", hide);
+      close.title = hide;
+    } else if (close.dataset.hideLabel !== undefined) {
+      close.setAttribute("aria-label", close.dataset.hideLabel);
+      delete close.dataset.hideLabel;
+      close.removeAttribute("title");
+    }
+  }
+}
+
+function watchToasts(scope: HTMLElement): () => void {
   const sized = new ResizeObserver((entries) => {
     for (const { target } of entries) {
       const toast = target.closest("[data-sonner-toast]");
@@ -103,6 +122,7 @@ function markMultilineToasts(scope: HTMLElement): () => void {
         observed.delete(content);
       }
     }
+    labelLoadControls(scope);
     for (const content of scope.querySelectorAll("[data-sonner-toast] [data-content]")) {
       if (!observed.has(content)) {
         sized.observe(content);
@@ -111,9 +131,11 @@ function markMultilineToasts(scope: HTMLElement): () => void {
     }
   };
   watch();
+  const unsubscribe = subscribeLocale(() => labelLoadControls(scope));
   const added = new MutationObserver(watch);
   added.observe(scope, { childList: true, subtree: true });
   return () => {
+    unsubscribe();
     added.disconnect();
     sized.disconnect();
     observed.clear();
@@ -162,12 +184,12 @@ function raiseOverExpanded(scope: HTMLElement): () => void {
 function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
-  const releaseLines = markMultilineToasts(element);
+  const releaseToasts = watchToasts(element);
   const releaseTopLayer = raiseOverExpanded(element);
   const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
-    releaseLines();
+    releaseToasts();
     releaseTopLayer();
     releaseTap();
   };
@@ -222,7 +244,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
           {
             "--normal-bg": "var(--popover)",
             "--normal-text": "var(--popover-foreground)",
-            "--normal-border": "transparent",
+            "--normal-border":
+              "color-mix(in srgb, var(--foreground) 10%, transparent)",
             "--border-radius": "calc(var(--radius-lg) + 2px)",
             "--toast-close-button-start": "auto",
             "--toast-close-button-end": "12px",

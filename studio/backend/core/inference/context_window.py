@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import operator
 import os
 import bisect
 import re
@@ -22,16 +23,24 @@ _COMPACTION_HEADROOM_RATIO = max(
 )
 
 
+def _priced_as_reported(part: Any) -> Any:
+    if not (isinstance(part, dict) and part.get("type") == "compaction" and "tokens" in part):
+        return part
+    if part["tokens"]:
+        return _image_stand_in(part["tokens"])
+    return {"type": "text", "text": part.get("content") or ""}
+
+
 def _message_without_unpriced_media(message: dict, priced: frozenset = frozenset()) -> dict:
     content = message.get("content")
     if not isinstance(content, list):
         return message
     countable = [
-        part
+        _priced_as_reported(part)
         for part in content
         if not (isinstance(part, dict) and part.get("type") in _UNPRICED_MEDIA_TYPES - priced)
     ]
-    if len(countable) == len(content):
+    if len(countable) == len(content) and all(map(operator.is_, countable, content)):
         return message
     copy = dict(message)
     copy["content"] = countable or ""
@@ -282,6 +291,14 @@ class Shortened(dict):
         return dict, (dict(self),)
 
 
+class SentAgain(dict):
+    """What stood in place of the first calls of a run, in the prompt that goes on from it."""
+
+
+class AskedAgain(Shortened):
+    """The request of such a run, with what was looked up for it."""
+
+
 class WithoutThought(Shortened):
     def __init__(self, message: dict):
         super().__init__(message)
@@ -427,6 +444,18 @@ def reply_lends(
     """What a prompt may still borrow of the room kept for the reply."""
     target = prompt_budget(context_length, max_tokens)
     return (context_length - target) // 4 - max(0, prompt_tokens - target)
+
+
+def prompt_ceiling(
+    context_length: int,
+    max_tokens: Optional[int],
+    asked: Optional[tuple[int, Optional[int]]] = None,
+) -> int:
+    """The budget with what the reply lends; a caller's limit that had its whole room keeps it."""
+    target = prompt_budget(context_length, max_tokens)
+    window, limit = asked or (context_length, max_tokens)
+    kept = limit if limit and 0 < limit <= window // 4 else 0
+    return max(target, min(target + reply_lends(context_length, max_tokens), window - kept))
 
 
 # "Auto-compact at" never lets the prompt past this share: the reply needs room in the window too.
@@ -1330,10 +1359,18 @@ def fit_rolling_context(
 
 
 # Must match the note withSandboxAttachmentPaths writes (sandbox-attachments.ts).
+_CHANGE_AT = r'(?:edit|save your change to) "(?:[^"\\\n]|\\.)*"(?: in the project)?'
 _SANDBOX_ATTACHMENT_NOTE_RE = re.compile(
     r"\[(?P<name>[^\n]*?): its text is below, so answer from it\. For calculations, the python tool has the "
     r'file at path = (?P<path>"(?:[^"\\\n]|\\.)*")(?:;[^\n]*?)??'
-    r'(?P<edit>; to change the file, (?:edit|save your change to) "(?:[^"\\\n]|\\.)*" in the project)?\]\n'
+    rf"(?P<edit>; to change the file, {_CHANGE_AT}"
+    rf"|; only when the user asks to change this file, {_CHANGE_AT}; a new version gets its own file"
+    r'|; "(?:[^"\\\n]|\\.)*" only says which file is meant'
+    r'; answer a question or a wish for ideas, such as "how about \.\.\.\?", "what if \.\.\.\?", "how would this sound \.\.\.\?", '
+    r'"could this be shorter\?" or "suggest \.\.\.", with a suggestion and without changing the file; only when the user tells you '
+    r'to change this file, such as "shorten this", "translate this" or "can you make this \.\.\.\?", '
+    rf'{_CHANGE_AT}; when in doubt, as with "could this be shorter", only answer; '
+    r"a second version gets its own file)?\]\n"
 )
 _SANDBOX_ATTACHMENT_NOTE_KEY = ": its text is below, so answer from it. For calculations, the python tool has the file at path = "
 _ATTACHMENT_OPEN_RE = re.compile(r"<(?P<tag>[A-Za-z_][\w-]*)(?:\s[^\n]*)?>\n")

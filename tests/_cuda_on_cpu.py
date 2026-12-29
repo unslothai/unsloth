@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Runs a CUDA C++ kernel of unsloth.kernels on the CPU with g++: every thread of a block is a fiber.
-
-`install(monkeypatch)` stands in for the compiler and the launch, so the Python side runs as it is, with CPU tensors."""
+"""Runs a CUDA C++ kernel on the CPU with g++, each thread a fiber; `install` replaces compiler and launch."""
 
 import contextlib
 import ctypes
@@ -22,7 +20,7 @@ _HEADER = r"""
 #include <algorithm>
 #include <cmath>
 #include <cstring>
-#include <vector>
+#include <memory>
 using std::max; using std::min;
 typedef unsigned int u32; typedef unsigned short u16; typedef unsigned char u8;
 struct uint2 { u32 x, y; }; struct alignas(16) uint4 { u32 x, y, z, w; };
@@ -79,7 +77,8 @@ template <class F> static void enter(u32 high, u32 low) {
   swapcontext(&fibers[current], &home);
 }
 template <class F> static void run(int blocks_x, int blocks_y, int n, F body) {
-  static std::vector<char> stacks(1024 * 65536);
+  // Freed after each launch: a loaded library is never unloaded, and there is one per kernel.
+  const std::unique_ptr<char[]> stacks(new char[(size_t)n * 65536]);
   threads = n;
   for (int y = 0; y < blocks_y; y++) for (int x = 0; x < blocks_x; x++) {
     blockIdx = {x, y, 0};
@@ -102,7 +101,7 @@ template <class F> static void run(int blocks_x, int blocks_y, int n, F body) {
 
 
 def _host(source, name):
-    """The kernel's text for g++, with one entry that takes what cuLaunchKernel takes."""
+    """The kernel's text for g++, with an entry like cuLaunchKernel's."""
     source = source.replace("#pragma unroll", "")
     source = re.sub(
         r'asm\("cvt.f32.f16 %0, %1;" : "=f"\((\w+)\) : "h"\((\w+)\)\);',
@@ -161,7 +160,7 @@ def install(monkeypatch, folder, C):
 
 
 def aligned(t):
-    """The same values at a 16-byte address, as CUDA's allocator gives them."""
+    """The same values at a 16-byte address, as on CUDA."""
     raw = torch.empty(t.numel() * t.element_size() + 16, dtype = torch.uint8)
     start = -raw.data_ptr() % 16
     return raw[start : start + t.numel() * t.element_size()].view(t.dtype).view(t.shape).copy_(t)

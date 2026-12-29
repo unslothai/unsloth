@@ -361,7 +361,6 @@ export async function refreshContextUsage(
       payloadThreadId,
       countHistory.messages,
       rolling,
-      runMessages,
     );
     if (!canPublish()) return;
 

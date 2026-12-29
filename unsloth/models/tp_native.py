@@ -9346,6 +9346,9 @@ def tp_trainer_setup(
         copies = _tp_rollout_copies(data_size, data_rank)
         trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
         _tp_share_grpo_rollout(trainer, tp_mesh, copies)
+    if pipeline:
+        trainer.accelerator.__dict__["_unsloth_tp_reward_group"] = tp_mesh.get_group()
+        _tp_share_grpo_rollout(trainer, tp_mesh, tp_mesh.size())
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world (tp-fold): fix only the new increment, not restored counts.
@@ -9948,6 +9951,9 @@ def _tp_save_optimizer_and_scheduler(self, output_dir):
 
     import torch.distributed as dist
 
+    from ._reference_marker import mark_base_reference
+
+    mark_base_reference(self, output_dir)
     _release_inference_replica(self.model)
     rank = dist.get_rank() if dist.is_initialized() else 0
     path = _ckpt_path(output_dir, rank)
@@ -10119,6 +10125,10 @@ def _tp_load_from_checkpoint(
     resume_from_checkpoint,
     model = None,
 ):
+    from ._reference_marker import refuse_other_reference
+
+    if not self.__dict__.get("_unsloth_tp_best_load"):
+        refuse_other_reference(self, resume_from_checkpoint)
     target = model if model is not None else self.model
     _release_inference_replica(self.model, target)
     payload = _tp_resume_payload(self, resume_from_checkpoint)

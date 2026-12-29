@@ -364,6 +364,11 @@ def system_available_mib() -> Optional[int]:
     return _meminfo_mib("MemAvailable")
 
 
+def free_mib() -> Optional[int]:
+    """Linux: RAM that nothing uses, cached files left out."""
+    return _meminfo_mib("MemFree")
+
+
 def system_total_mib() -> Optional[int]:
     """NOT cgroup-capped."""
     try:

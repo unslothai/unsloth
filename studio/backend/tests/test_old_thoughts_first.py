@@ -58,9 +58,8 @@ def _fit(
         messages,
         archive_health = {"degraded": False},
         context_length = window,
-        max_tokens = None,
         count_tokens = lambda rows: len(render(rows)),
-        **{"can_reset": True, **kwargs},
+        **{"can_reset": True, "max_tokens": None, **kwargs},
     )
 
 
@@ -84,6 +83,25 @@ def test_the_oldest_thoughts_go_first_and_no_message_goes():
     assert len(_render(fitted)) <= truncation["context_length"] * 0.75 * 0.75 + 1
     assert evicted_messages(chat, fitted) == []
     assert json.dumps(chat) == before
+
+
+@pytest.mark.parametrize("thought, stays", [(20, True), (400, False)])
+def test_a_few_old_thoughts_stay_while_the_reply_has_room(thought, stays):
+    chat = _chat(6, thought = thought, answer = 400)
+    size = len(_render(chat))
+    freed = size - len(_render_without(chat))
+    assert (freed < 0.08 * size) == stays
+    for share in (0.76, 0.78):
+        fitted, _ = _fit(chat, int(size / share))
+        assert (_render(fitted) == _render(chat)) == stays
+        assert [m["content"] for m in fitted] == [m["content"] for m in chat]
+
+
+def test_old_thoughts_leave_for_a_reply_limit_that_needs_its_room():
+    chat = _chat(6, thought = 20, answer = 400)
+    window = int(len(_render(chat)) / 0.76)
+    fitted, _ = _fit(chat, window, max_tokens = window // 4)
+    assert len(_render(fitted)) <= window - window // 4
 
 
 def test_a_reset_chooses_as_if_the_thoughts_of_earlier_turns_were_gone():
@@ -420,3 +438,61 @@ def test_a_cut_that_falls_inside_a_turn_leaves_out_what_stands_before_it(monkeyp
     assert [bool(m.get("reasoning_content")) for m in fitted[1:5]] == [False, False, False, True]
     # Turns were deleted: the cut stands past the end.
     assert not _thoughts(_fit(chat, 2 * _window(chat), sticky_thoughts = 99)[0])
+
+
+def test_a_chat_far_over_its_window_is_counted_once_to_see_that():
+    chat = _chat(60, thought = 0, answer = 400)
+    large = []
+
+    def count(rows):
+        size = len(_render(rows)) // 4 + (0 if counted_without_thoughts.get() else 3 * len(rows))
+        if size > 1000:
+            large.append((counted_without_thoughts.get(), size))
+        return size
+
+    _, truncation = checkpoint.fit_old_thoughts_first(
+        checkpoint.fit_checkpoint_context,
+        chat,
+        context_length = 2048,
+        max_tokens = None,
+        count_tokens = count,
+        can_reset = lambda: True,
+    )
+    assert truncation["fits"]
+    assert len(set(large)) == 1 and large[0][0]
+
+
+def test_thoughts_shorter_than_empty_tags_keep_a_chat_that_fits():
+    chat = _chat(60, answer = 0)
+    for message in chat:
+        if message.get("reasoning_content"):
+            message["reasoning_content"] = "ok"
+
+    def size(rows):
+        each = 12 if counted_without_thoughts.get() else 1
+        return sum(8 + each * (m["role"] == "assistant") for m in rows)
+
+    window = next(w for w in range(500, 5000) if checkpoint.prompt_budget(w, None) >= size(chat))
+    kept, truncation = checkpoint.fit_old_thoughts_first(
+        checkpoint.fit_checkpoint_context,
+        chat,
+        context_length = window,
+        max_tokens = None,
+        count_tokens = size,
+        estimate_message = lambda message: 13,
+        can_reset = lambda: True,
+    )
+    assert kept is chat and truncation is None
+
+
+def test_a_chat_that_fits_once_its_file_is_cut_keeps_every_message():
+    note = (
+        "[a.txt: its text is below, so answer from it. For calculations, the python tool has the "
+        'file at path = ".unsloth_attachments/abc123/a.txt"]\n'
+    )
+    file = "\n".join(f"line {i}" for i in range(5000))
+    chat = _chat(6, thought = 0)
+    chat[-1]["content"] = f"Read it.\n{note}<attachment name=a.txt>\n{file}\n</attachment>"
+    fitted, truncation = _fit(chat, 8000)
+    assert "too long for the context window" in fitted[-1]["content"]
+    assert fitted == chat and truncation is None

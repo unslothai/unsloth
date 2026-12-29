@@ -17,6 +17,7 @@ import {
   mergedToolCallArgumentsText,
   toolCallArgumentsText,
 } from "../tool-call-arguments";
+import { type PaidPicture, paidPictureFrom } from "../paid-picture";
 import type { CarriedPart } from "./chat-generation-recovery";
 import {
   newDeepResearchHandoff,
@@ -27,6 +28,7 @@ import {
   parseSourcesFromResult,
 } from "./document-citation-source";
 import { mergeGoogleNativeParts } from "./google-native-parts";
+import { type NetworkRequest, parseNetworkRequest } from "./network-request";
 import { extractMcpUiEnvelope } from "../mcp-apps/mcp-ui";
 import {
   providerCompactionPart,
@@ -140,8 +142,11 @@ export type RecoveredToolConfirmations = {
     sessionId: string,
     toolName?: string,
     mcpConnection?: string,
+    quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   resolve: (partId: string) => void;
+  network?: (partId: string, request: NetworkRequest | null, requestId?: string) => void;
 };
 
 export function createGenerationToolRecovery(
@@ -179,6 +184,8 @@ export function createGenerationToolRecovery(
         sessionId,
         typeof part?.toolName === "string" ? part.toolName : undefined,
         typeof part?.mcpConnection === "string" ? part.mcpConnection : undefined,
+        part?.quotedCall === true,
+        paidPictureFrom(part?.paidPicture),
       );
     }
   };
@@ -342,6 +349,17 @@ export function createGenerationToolRecovery(
   ) => {
     const chunk = record(payload);
     const event = record(chunk?._toolEvent) ?? chunk;
+    if (event?.type === "tool_output" && event.network_request !== undefined) {
+      const callId = typeof event.tool_call_id === "string" ? event.tool_call_id : "";
+      const partId = record(
+        ((callId ? pending.get(callId) : undefined) ?? findSavedEntry(callId, undefined))?.part,
+      )?.toolCallId;
+      const request = parseNetworkRequest(event.network_request);
+      if (typeof partId === "string" && partId && request !== undefined) {
+        toolConfirmations?.network?.(partId, request, record(event.network_request)?.id as string);
+      }
+      return;
+    }
     if (
       event?.type !== "tool_start" &&
       event?.type !== "tool_end" &&
@@ -500,7 +518,7 @@ export function createGenerationToolRecovery(
         backendToolCallId: backendId,
         generationToolCallId: `${runId}:${seq}`,
         ...(typeof event.approval_id === "string" && event.approval_id
-          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection }
+          ? { toolApprovalId: event.approval_id, mcpConnection: event.mcp_connection, paidPicture: event.paid_picture, ...(event.quoted_call === true ? { quotedCall: true } : {}) }
           : {}),
         toolName,
         args,
@@ -558,6 +576,8 @@ export function createGenerationToolRecovery(
       }
     }
     disarmApproval(entry);
+    const endedPartId = record(entry.part)?.toolCallId;
+    if (typeof endedPartId === "string") toolConfirmations?.network?.(endedPartId, null);
     if (backendId) completed.set(backendId, entry);
     else lastIdless = entry;
   };

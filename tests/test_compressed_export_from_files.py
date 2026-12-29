@@ -804,6 +804,46 @@ def test_model_classes_of_unsloth_are_exported_in_their_own_process(tmp_path, ki
     _loads_right(model, tmp_path / "o")
 
 
+@pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16"])
+def test_deepseek_v41_with_the_names_of_its_release_is_exported_and_loads(
+    tmp_path, monkeypatch, scheme
+):
+    _llm_compressor(), _transformers_5()
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text(json.dumps({"model_type": "deepseek_v41"}))
+    try:
+        assert child._register_own_model(str(tmp_path / "m"))
+        model = _tiny(tmp_path / "m", "deepseek_v41")
+    except (ImportError, KeyError):
+        pytest.skip("no deepseek_v41 with this Transformers")
+    path = tmp_path / "m" / "model.safetensors"
+    tensors = {name.removeprefix("model."): x for name, x in load_file(path).items()}
+    assert "layers.0.ffn.experts.0.w1.weight" in tensors
+    save_file(tensors, path, metadata = {"format": "pt"})
+    got, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "o", scheme)
+    assert sum(".experts." in x and x.endswith("weight_scale") for x in got) == 2 * 3 * 3
+    _loads_right(model, tmp_path / "o")
+    assert shards.lost_experts(model, tmp_path / "o") == []
+    (path,) = (tmp_path / "o").glob("*.safetensors")
+    save_file({x: y for x, y in got.items() if not x.startswith("layers.1.ffn.experts.")}, path)
+    assert shards.lost_experts(model, tmp_path / "o") == [
+        f"model.layers.1.mlp.experts.{x}" for x in ("gate_up_proj", "down_proj")
+    ]
+
+
+def test_deepseek_v41_leaves_packed_layers_alone_when_it_sets_up_missing_weights():
+    modeling = pytest.importorskip("unsloth.models.deepseek_v41.modeling")
+    packed = nn.Linear(4, 4)
+    del packed.weight
+    packed.weight_packed = nn.Parameter(torch.ones(4, 2, dtype = torch.uint8), requires_grad = False)
+    config = types.SimpleNamespace(
+        get_text_config = lambda: types.SimpleNamespace(initializer_range = 0.02)
+    )
+    holder = types.SimpleNamespace(config = config)
+    modeling.DeepseekV41PreTrainedModel._init_weights(holder, packed)
+    assert packed.weight_packed.eq(1).all()
+
+
 @pytest.mark.parametrize("version, refused", [("4.57.6", False), ("5.27.1", True)])
 def test_gpt_oss_with_calibration_samples(version, refused):
     assert child.gpt_oss_needs_its_stacks("gpt_oss", version) is refused
@@ -846,3 +886,137 @@ def test_export_bounds_reads_of_unquantized_tables(tmp_path, monkeypatch, capsys
         assert torch.equal(got[key], source[key].bfloat16())
         assert got[key].dtype == torch.bfloat16
         assert key not in reads, f"{key} was materialized in full"
+
+
+def _on_a_disk(monkeypatch, tmp_path, room):
+    """Counts the bytes of `tmp_path`: `room` are free at the start. Returns the most that was used at once."""
+    real = _load("_compressed_shards.py")
+    monkeypatch.setattr(real, "SHARD_BYTES", 60_000)
+    monkeypatch.setattr(real, "_DISK_HEADROOM_BYTES", 20_000)  # the headers of small files
+    monkeypatch.setattr(child, "_shards", lambda: real)
+
+    def used():
+        return sum(p.stat().st_size for p in tmp_path.rglob("*") if p.is_file())
+
+    start, most = used(), [0]
+
+    def disk_usage(path):
+        most[0] = max(most[0], used() - start)
+        return types.SimpleNamespace(free = start + room - used())
+
+    begin = real._Writer._begin
+
+    def counted(self, *args):
+        disk_usage(None)
+        begin(self, *args)
+
+    monkeypatch.setattr(real._Writer, "_begin", counted)
+    monkeypatch.setattr(real.shutil, "disk_usage", disk_usage)
+    return real, most
+
+
+def _in_shards(folder, kind = "qwen3"):
+    _tiny(folder, kind, num_hidden_layers = 4).save_pretrained(folder, max_shard_size = "60KB")
+    (folder / "model.safetensors").unlink(missing_ok = True)
+    return sorted(folder.glob("*.safetensors"))
+
+
+@pytest.mark.parametrize("kind", ["qwen3", "qwen3_moe"])
+def test_a_temporary_merge_is_deleted_only_when_the_disk_is_too_full(tmp_path, monkeypatch, kind):
+    _llm_compressor()
+    files = _in_shards(tmp_path / "m", kind)
+    assert len(files) > 3
+    size = sum(p.stat().st_size for p in files)
+    monkeypatch.setattr(shards, "SHARD_BYTES", 60_000)
+    monkeypatch.setattr(child, "_shards", lambda: shards)
+    want, config = _run(monkeypatch, tmp_path / "m", tmp_path / "want", "FP8_DYNAMIC")
+
+    temporary = "--model-is-temporary"
+    for name, flags, room in (("user", (), 0), ("roomy", (temporary,), 2 * size)):
+        with monkeypatch.context() as m:
+            _, most = _on_a_disk(m, tmp_path, room)
+            _same(_run(m, tmp_path / "m", tmp_path / name, "FP8_DYNAMIC", *flags)[0], want)
+        assert sorted((tmp_path / "m").glob("*.safetensors")) == files
+        assert most[0] > size // 3
+    room = size * 2 // 5
+    _, most = _on_a_disk(monkeypatch, tmp_path, room)
+    got, new_config = _run(
+        monkeypatch, tmp_path / "m", tmp_path / "tight", "FP8_DYNAMIC", temporary
+    )
+    _same(got, want)
+    assert new_config["quantization_config"] == config["quantization_config"]
+    assert (
+        most[0] < room < sum(p.stat().st_size for p in (tmp_path / "tight").glob("*.safetensors"))
+    )
+    assert set((tmp_path / "m").glob("*.safetensors")) < set(files)
+
+
+def test_a_merge_file_that_cannot_be_deleted_does_not_stop_the_export(tmp_path, monkeypatch):
+    """Windows, while a virus scanner reads the file."""
+    _llm_compressor()
+    files = _in_shards(tmp_path / "m")
+    want, _ = _run(monkeypatch, tmp_path / "m", tmp_path / "want", "FP8_DYNAMIC")
+    _on_a_disk(monkeypatch, tmp_path, 1000)
+    remove, asked = os.remove, []
+
+    def in_use(path, *args, **kwargs):
+        if Path(path) in files:
+            asked.append(path)
+            raise PermissionError(13, "The process cannot access the file", str(path))
+        return remove(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "remove", in_use)
+    got, _ = _run(
+        monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", "--model-is-temporary"
+    )
+    _same(got, want)
+    assert asked and sorted((tmp_path / "m").glob("*.safetensors")) == files
+
+
+@pytest.mark.parametrize("scheme", ["FP8_DYNAMIC", "NVFP4A16"])
+@pytest.mark.parametrize("kind", ["qwen3", "qwen3_moe"])
+def test_layers_spread_over_the_files_are_read_before_their_file_goes(
+    tmp_path, monkeypatch, kind, scheme
+):
+    """q, k and v of a layer share one FP4 scale, and lie in different files here."""
+    _llm_compressor()
+    folder = tmp_path / "m"
+    tensors = {}
+    for path in _in_shards(folder, kind):
+        tensors.update(load_file(path))
+        path.unlink()
+    places = {}
+    for i in range(5):
+        part = dict(list(sorted(tensors.items()))[i::5])
+        save_file(part, folder / f"part-{i}.safetensors")
+        places.update(dict.fromkeys(part, f"part-{i}.safetensors"))
+    (folder / "model.safetensors.index.json").write_text(json.dumps({"weight_map": places}))
+    want, _ = _run(monkeypatch, folder, tmp_path / "want", scheme)
+    _on_a_disk(monkeypatch, tmp_path, 1000)
+    got, _ = _run(monkeypatch, folder, tmp_path / "o", scheme, "--model-is-temporary")
+    _same(got, want)
+    left = {x.name for x in folder.glob("*.safetensors")}
+    assert left <= {"part-3.safetensors", "part-4.safetensors"}
+
+
+@pytest.mark.parametrize("why", ["no such luck", "CUDA out of memory"])
+def test_a_failure_after_the_merge_is_gone_is_an_error(tmp_path, monkeypatch, capsys, why):
+    """Not the exit code that starts the export again on the CPU: its files are gone."""
+    _llm_compressor()
+    _in_shards(tmp_path / "m")
+    real, _ = _on_a_disk(monkeypatch, tmp_path, 1000)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    quantize, calls = real._quantize, []
+
+    def fails(*args):
+        calls.append(1)
+        if len(calls) == 9:
+            raise ValueError(why)
+        return quantize(*args)
+
+    monkeypatch.setattr(real, "_quantize", fails)
+    flags = ("--model-is-temporary", "--or-cpu")
+    with pytest.raises(OSError, match = f"disk was too full.*{why}"):
+        _run(monkeypatch, tmp_path / "m", tmp_path / "o", "FP8_DYNAMIC", *flags)
+    assert "loading the whole model" not in capsys.readouterr().out
+    assert not list((tmp_path / "o").glob("*.safetensors"))

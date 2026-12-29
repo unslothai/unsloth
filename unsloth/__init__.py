@@ -98,12 +98,10 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
-    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-_patch_gpu_code_instead_of_rebuilding()
-del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -589,6 +587,10 @@ if _IS_MLX:
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
 
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
+
     class FastLanguageModel:
         @staticmethod
         def from_pretrained(*args, **kwargs):
@@ -648,7 +650,8 @@ if _IS_MLX:
             import re
             import mlx.core as mx
 
-            info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            # Name the GPU: with a CPU default device a bare call describes the CPU.
+            info = mx.device_info(mx.gpu) if hasattr(mx, "device_info") else mx.metal.device_info()
             # Family over name (VMs report "Apple Paravirtual device"); matches zoo's _apple_bf16_supported.
             match = re.fullmatch(r"applegpu_g(\d+)[a-z]", str(info.get("architecture", "") or ""))
             if match:
@@ -680,7 +683,7 @@ if _IS_MLX:
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0

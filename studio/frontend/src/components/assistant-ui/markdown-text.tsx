@@ -4,7 +4,8 @@
 "use client";
 
 import { useCharacterReplyText } from "@/features/characters";
-import { type ViewerImage, openImageViewer } from "@/components/image-viewer";
+import { openSessionImage, useSessionImages } from "@/components/assistant-ui/session-images";
+import type { ViewerImage } from "@/components/image-viewer";
 import { filesOpenInBrowser, openFileInBrowser } from "@/features/browser";
 import { useT } from "@/i18n";
 import {
@@ -279,13 +280,16 @@ function imageDownloadName(
   return `${(alt || tail || "image").replace(/\.[^/.]+$/, "")}.${ext}`;
 }
 
-function galleryImage({ src, alt }: GalleryPicture): ViewerImage {
+function galleryImage(
+  { src, alt }: GalleryPicture,
+  scope: Parameters<typeof markdownSandboxImageSrc>[1],
+): ViewerImage {
   const file =
-    markdownSandboxImageSrc(src, { threadId: undefined, projectId: null }) ??
+    markdownSandboxImageSrc(src, scope) ??
     desktopSignedMediaPath(src) ??
     protectedBackendMediaPath(src);
   return {
-    key: src,
+    key: file ?? src,
     title: alt || "Image",
     fileName: (type) => imageDownloadName({ file, src, alt }, type),
     load: () => (file === null ? urlToBlob(src) : loadBackendFile(file)),
@@ -335,8 +339,26 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
     (file !== null && sandbox.state.status === "failed");
   const sized = dom.width != null || dom.height != null;
   const downloadName = (blobType: string) => imageDownloadName({ file, src, alt }, blobType);
+  const wrapper = useRef<HTMLSpanElement>(null);
+  const images: ViewerImage[] =
+    failedNow || !resolved
+      ? []
+      : [
+          {
+            key: file ?? resolved,
+            title: alt || "Image",
+            fileName: downloadName,
+            load: () =>
+              file !== null && sandbox.state.status === "loaded"
+                ? Promise.resolve(sandbox.state.blob)
+                : urlToBlob(resolved),
+            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
+          },
+        ];
+  useSessionImages(wrapper, images);
   return (
     <span
+      ref={wrapper}
       data-streamdown="image-wrapper"
       data-chat-sandbox-path={sandboxPath ?? undefined}
       className="group relative my-4 inline-block"
@@ -358,22 +380,13 @@ const MarkdownImage = memo(function MarkdownImage(props: ComponentProps<"img">) 
         className={`max-w-full cursor-zoom-in rounded-lg ${failedNow && !sized ? "hidden" : ""} ${className ?? ""}`}
         {...dom}
         onClick={(event) => {
-          if (failedNow || !resolved || event.currentTarget.closest("a")) return;
-          const title = alt || "Image";
-          const image: ViewerImage = {
-            key: resolved,
-            title,
-            fileName: downloadName,
-            load: () =>
-              file !== null && sandbox.state.status === "loaded"
-                ? Promise.resolve(sandbox.state.blob)
-                : urlToBlob(resolved),
-            fallbackUrl: /^https?:/i.test(resolved) ? resolved : undefined,
-          };
+          if (images.length === 0 || event.currentTarget.closest("a")) return;
           const at = gallery?.findIndex((picture) => picture.src === src) ?? -1;
-          if (!gallery || at < 0) return openImageViewer([image]);
-          openImageViewer(
-            gallery.map((picture, index) => (index === at ? image : galleryImage(picture))),
+          if (!gallery || at < 0) return openSessionImage(event.currentTarget, images);
+          const scope = { threadId: remoteId ?? activeThreadId ?? undefined, projectId };
+          openSessionImage(
+            event.currentTarget,
+            gallery.map((picture, index) => (index === at ? images[0] : galleryImage(picture, scope))),
             at,
           );
         }}

@@ -23,7 +23,10 @@ BASE_URL = os.environ.get("STUDIO_E2E_URL", "http://127.0.0.1:8000").rstrip("/")
 OWNER_PASSWORD = os.environ.get("STUDIO_E2E_OWNER_PASSWORD")
 ENGINE = os.environ.get("PW_ENGINE", "chromium")
 STEP_TIMEOUT_MS = 30_000
+REDIRECT_S = 5
 ART_DIR = os.environ.get("PW_ART_DIR")
+# Playwright words an aborted navigation either way, depending on when the other one starts.
+ABORTED = ("ERR_ABORTED", "interrupted by another navigation")
 
 
 def api(
@@ -49,8 +52,26 @@ def api(
             return error.code, {}
 
 
+def is_login(url: str) -> bool:
+    return urlsplit(url).path == "/login"
+
+
+def redirected_to_login(page: Page) -> bool:
+    deadline = time.monotonic() + REDIRECT_S
+    while (left := deadline - time.monotonic()) > 0:
+        try:
+            page.wait_for_url(is_login, timeout = left * 1000)
+            return True
+        except PlaywrightTimeoutError:
+            return False
+        except PlaywrightError as error:
+            if not any(text in str(error) for text in ABORTED):
+                raise
+    return False
+
+
 def open_login(page: Page) -> None:
-    """The post-logout redirect can abort this navigation; aborts and timeouts each get one retry."""
+    """After an abort, wait for the post-logout redirect: a retry sent meanwhile would only run into it."""
     url = f"{BASE_URL}/login"
     aborts = timeouts = 0
     while True:
@@ -70,10 +91,9 @@ def open_login(page: Page) -> None:
             record_stalled_login(page, sorted(pending.values()))
         except PlaywrightError as error:
             aborts += 1
-            if "ERR_ABORTED" not in str(error) or aborts == 2:
+            if not any(text in str(error) for text in ABORTED) or aborts == 2:
                 raise
-            page.wait_for_load_state()
-            if urlsplit(page.url).path == "/login":
+            if redirected_to_login(page):
                 return
         finally:
             page.remove_listener("request", on_request)

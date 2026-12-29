@@ -11,7 +11,8 @@ import {
 } from "./transcript-model.ts";
 import type { TranscriptRecord } from "./transcript-stream.ts";
 
-export type TranscriptExportFormat = "txt" | "srt" | "vtt" | "json";
+type TextFormat = "txt" | "srt" | "vtt" | "json";
+export type TranscriptExportFormat = "docx" | "pdf" | TextFormat;
 
 // Listed records carry timing counts only.
 export function needsSavedTimings(
@@ -139,17 +140,20 @@ export function toJson(input: TranscriptExport): string {
   )}\n`;
 }
 
+/** Not at every dot: "Dr. Smith". */
+export const AUDIO_ENDING = /\.(wav|mp3|flac|ogg|oga|opus|m4a|aac|webm|mp4)$/i;
+
 export function exportFileName(title: string, ext: string): string {
   const base =
     title
-      .replace(/\.[^.]+$/, "")
+      .replace(AUDIO_ENDING, "")
       .replace(/[<>:"/\\|?*]/g, "_")
       .replace(/\p{Cc}/gu, "_") || "transcript";
   return `${base}.${ext}`;
 }
 
 const FORMATS: Record<
-  TranscriptExportFormat,
+  TextFormat,
   { mime: string; write: (input: TranscriptExport) => string }
 > = {
   txt: { mime: "text/plain;charset=utf-8", write: toTxt },
@@ -158,13 +162,33 @@ const FORMATS: Record<
   json: { mime: "application/json;charset=utf-8", write: toJson },
 };
 
-export const TRANSCRIPT_EXPORT_FORMATS = Object.keys(
-  FORMATS,
-) as TranscriptExportFormat[];
+export const TRANSCRIPT_EXPORT_FORMATS: readonly TranscriptExportFormat[] = [
+  "srt",
+  "docx",
+  "pdf",
+  "txt",
+  "vtt",
+  "json",
+];
 
 export function exportTranscript(
-  format: TranscriptExportFormat,
+  format: TextFormat,
   input: TranscriptExport,
 ): { content: string; mime: string } {
   return { content: FORMATS[format].write(input), mime: FORMATS[format].mime };
+}
+
+export async function transcriptFile(
+  format: TranscriptExportFormat,
+  input: TranscriptExport,
+): Promise<{ content: string | Uint8Array<ArrayBuffer>; mime: string }> {
+  if (format !== "docx" && format !== "pdf") return exportTranscript(format, input);
+  const { transcriptPage } = await import("./transcript/transcript-document.ts");
+  const page = transcriptPage(input);
+  if (format === "docx") {
+    const { DOCX_MIME, toDocx } = await import("./transcript/docx.ts");
+    return { content: toDocx(page), mime: DOCX_MIME };
+  }
+  const { PDF_MIME, toPdf } = await import("./transcript/pdf.ts");
+  return { content: await toPdf(page), mime: PDF_MIME };
 }

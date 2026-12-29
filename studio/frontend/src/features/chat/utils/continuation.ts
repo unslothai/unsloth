@@ -27,7 +27,7 @@ import { providerCompactionPart } from "./provider-compaction.ts";
 /**
  * `context_window`: a `length` cut the same request can never fit into. `empty`: a clean finish
  * that produced nothing, reported as a failure. `quote_cut`: possible mid-quote stop. `repeating`:
- * Studio ended a turn that repeated the same text.
+ * Studio ended a turn that repeated the same text. `token_limit`: the account's own limit.
  */
 export type IncompleteReason =
   | "length"
@@ -36,7 +36,8 @@ export type IncompleteReason =
   | "context_window"
   | "empty"
   | "quote_cut"
-  | "repeating";
+  | "repeating"
+  | "token_limit";
 
 export type IncompleteInfo = {
   reason: IncompleteReason;
@@ -61,6 +62,7 @@ const INCOMPLETE_REASONS: readonly IncompleteReason[] = [
   "empty",
   "quote_cut",
   "repeating",
+  "token_limit",
 ];
 
 const MIN_OVERLAP = 12;
@@ -131,6 +133,7 @@ const STATUS_REASON: Record<
   empty: "length",
   quote_cut: "length",
   repeating: "length",
+  token_limit: "length",
 };
 
 export function restoredAssistantStatus(
@@ -164,6 +167,7 @@ const INCOMPLETE_LABELS: Record<IncompleteReason, string> = {
   empty: "The model returned an empty response",
   quote_cut: "This response may have ended early",
   repeating: "Stopped because the model kept repeating the same text",
+  token_limit: "Stopped because your token limit was reached",
 };
 
 export function incompleteLabel(reason: IncompleteReason): string {
@@ -178,6 +182,7 @@ const INCOMPLETE_NOTICE_KEYS: Record<IncompleteReason, TranslationKey> = {
   empty: "chatExtras.continuation.notice.empty",
   quote_cut: "chatExtras.continuation.notice.quoteCut",
   repeating: "chatExtras.continuation.notice.repeating",
+  token_limit: "chatExtras.continuation.notice.tokenLimit",
 };
 
 export function incompleteNoticeKey(reason: IncompleteReason): TranslationKey {

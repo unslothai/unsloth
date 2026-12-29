@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// "Enable connections" is frontend-only, so the request guard is the whole enforcement.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -41,7 +39,6 @@ type StubProvider = {
 };
 
 function load(
-  connectionsEnabled: boolean,
   {
     providers = [{ id: "conn-1", hasApiKey: true }],
     legacyKey = "",
@@ -61,12 +58,10 @@ function load(
   adapter: Adapter;
   posted: string[];
   clearedProviderIds: string[];
-  setConnectionsEnabled: (enabled: boolean) => void;
   setProviders: (providers: StubProvider[]) => void;
 } {
   const posted: string[] = [];
   const clearedProviderIds: string[] = [];
-  let currentConnectionsEnabled = connectionsEnabled;
   let currentProviders = providers;
   const adapter = loadWithStubs<Adapter>(
     new URL(
@@ -80,7 +75,6 @@ function load(
           init: { body: string },
           options?: { beforeRetry?: () => void },
         ) => {
-          // The Unsloth Studio engine first lists the loaded models; it is not a speech request.
           if (input === "/api/inference/loaded-models") {
             return { ok: true, json: async () => ({ data: [] }) };
           }
@@ -96,7 +90,6 @@ function load(
           };
         },
       },
-      // The Unsloth Studio engine's model lookup.
       "@/lib/format-fastapi-error": { formatApiErrorBody: () => null },
       "@/lib/padded-reply": paddedReply,
       "../../settings/api/openai-model-catalog": {
@@ -108,6 +101,7 @@ function load(
         stripSearchImageTokens: (text: string) => text,
       },
       "../voice/speech-text": speechText,
+      "@/features/library/audio-playback": { soundStarted: () => () => {} },
       "../voice/linux-system-voice": { canProbeLinuxVoice: () => false },
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
       "../voice/read-aloud-selection": { takeReadSelection: () => null },
@@ -119,7 +113,6 @@ function load(
       "../stores/external-providers-store": {
         useExternalProvidersStore: {
           getState: () => ({
-            connectionsEnabled: currentConnectionsEnabled,
             providers: currentProviders,
           }),
         },
@@ -149,9 +142,6 @@ function load(
     adapter,
     posted,
     clearedProviderIds,
-    setConnectionsEnabled: (enabled) => {
-      currentConnectionsEnabled = enabled;
-    },
     setProviders: (nextProviders) => {
       currentProviders = nextProviders;
     },
@@ -162,17 +152,8 @@ Object.assign(globalThis, {
   URL: Object.assign(URL, { createObjectURL: () => "blob:tts" }),
 });
 
-test("custom TTS sends nothing once connections are switched off", async () => {
-  const { adapter, posted } = load(false);
-  await assert.rejects(
-    adapter.generateCustomTtsAudio("secret assistant reply"),
-    /Model providers are turned off/,
-  );
-  assert.deepEqual(posted, []);
-});
-
-test("custom TTS still reaches the saved connection while connections are on", async () => {
-  const { adapter, posted } = load(true);
+test("custom TTS reaches the saved connection", async () => {
+  const { adapter, posted } = load();
   assert.equal(await adapter.generateCustomTtsAudio("hello"), "blob:tts");
   assert.equal(posted.length, 1);
   assert.deepEqual(JSON.parse(posted[0]), {
@@ -184,17 +165,16 @@ test("custom TTS still reaches the saved connection while connections are on", a
 });
 
 test("custom TTS defaults a blank voice for strict OpenAI-compatible endpoints", async () => {
-  const { adapter, posted } = load(true, { voice: "  " });
+  const { adapter, posted } = load({ voice: "  " });
   await adapter.generateCustomTtsAudio("hello");
   assert.equal(JSON.parse(posted[0]).voice, "alloy");
 });
 
 test("read-aloud sends the speech text, not the markdown source (#12547)", async () => {
-  const { adapter, posted } = load(true, {
+  const { adapter, posted } = load({
     toSpeech: (text) => `Spoken ${text.replaceAll("*", "")}`,
   });
   new adapter.StudioSpeechSynthesisAdapter().speak("**Done.**");
-  // The model lookup adds a request before the speech one.
   for (let i = 0; i < 20 && posted.length === 0; i++) {
     await new Promise((resolve) => setTimeout(resolve, 0));
   }
@@ -202,7 +182,7 @@ test("read-aloud sends the speech text, not the markdown source (#12547)", async
 });
 
 test("custom TTS rejects a deleted provider even when Voice settings is unmounted", async () => {
-  const { adapter, posted, clearedProviderIds } = load(true, { providers: [] });
+  const { adapter, posted, clearedProviderIds } = load({ providers: [] });
   await assert.rejects(
     adapter.generateCustomTtsAudio("must stay local"),
     /provider.*no longer exists/i,
@@ -211,12 +191,12 @@ test("custom TTS rejects a deleted provider even when Voice settings is unmounte
   assert.deepEqual(clearedProviderIds, [""]);
 });
 
-test("custom TTS rechecks the global switch after legacy-key encryption", async () => {
+test("custom TTS rechecks the provider after legacy-key encryption", async () => {
   let releaseEncryption: ((value: string) => void) | undefined;
   const encryption = new Promise<string>((resolve) => {
     releaseEncryption = resolve;
   });
-  const { adapter, posted, setConnectionsEnabled } = load(true, {
+  const { adapter, posted, setProviders } = load({
     providers: [{ id: "conn-1", hasApiKey: false }],
     legacyKey: "sk-legacy",
     encrypt: async () => encryption,
@@ -224,10 +204,10 @@ test("custom TTS rechecks the global switch after legacy-key encryption", async 
 
   const pending = adapter.generateCustomTtsAudio("secret assistant reply");
   await Promise.resolve();
-  setConnectionsEnabled(false);
+  setProviders([]);
   releaseEncryption?.("enc(sk-legacy)");
 
-  await assert.rejects(pending, /Model providers are turned off/);
+  await assert.rejects(pending, /provider no longer exists/);
   assert.deepEqual(posted, []);
 });
 
@@ -236,7 +216,7 @@ test("custom TTS does not send a captured legacy key after the connection change
   const encryption = new Promise<string>((resolve) => {
     releaseEncryption = resolve;
   });
-  const { adapter, posted, setProviders } = load(true, {
+  const { adapter, posted, setProviders } = load({
     providers: [
       {
         id: "conn-1",
@@ -269,16 +249,16 @@ test("custom TTS does not send a captured legacy key after the connection change
   assert.deepEqual(posted, []);
 });
 
-test("custom TTS rechecks the connection switch before an authenticated retry", async () => {
-  let disableConnections = () => {};
-  const loaded = load(true, {
-    beforeAuthenticatedRetry: () => disableConnections(),
+test("custom TTS rechecks the provider before an authenticated retry", async () => {
+  let removeProvider = () => {};
+  const loaded = load({
+    beforeAuthenticatedRetry: () => removeProvider(),
   });
-  disableConnections = () => loaded.setConnectionsEnabled(false);
+  removeProvider = () => loaded.setProviders([]);
 
   await assert.rejects(
     loaded.adapter.generateCustomTtsAudio("secret assistant reply"),
-    /Model providers are turned off/,
+    /provider no longer exists/,
   );
   assert.deepEqual(loaded.posted, []);
 });
@@ -334,11 +314,11 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
         { method: "POST" },
         {
           beforeRetry: () => {
-            throw new Error("Model providers are turned off");
+            throw new Error("The provider changed");
           },
         },
       ),
-      /Model providers are turned off/,
+      /The provider changed/,
     );
     assert.deepEqual(fetched, [
       "/api/inference/audio/speech",
@@ -349,9 +329,8 @@ test("authFetch invokes its policy guard after refresh and before retry", async 
   }
 });
 
-// A failed key migration leaves the connection selectable on the retained key.
 test("custom TTS forwards a retained legacy key when the connection has none saved", async () => {
-  const { adapter, posted } = load(true, {
+  const { adapter, posted } = load({
     providers: [
       {
         id: "conn-1",
@@ -373,7 +352,7 @@ test("custom TTS forwards a retained legacy key when the connection has none sav
 });
 
 test("custom TTS sends no key when the connection already has one saved", async () => {
-  const { adapter, posted } = load(true, {
+  const { adapter, posted } = load({
     providers: [{ id: "conn-1", hasApiKey: true }],
     legacyKey: "sk-legacy",
   });
@@ -381,7 +360,6 @@ test("custom TTS sends no key when the connection already has one saved", async 
   assert.equal("encrypted_api_key" in JSON.parse(posted[0]), false);
 });
 
-// A deleted connection must not leave a stale ttsProviderId posted on every read aloud.
 test("the custom TTS selection is dropped when its connection disappears", () => {
   const voiceTab = readSrc("features/settings/tabs/voice-tab.tsx");
   assert.match(
@@ -395,7 +373,7 @@ test("the custom TTS selection is dropped when its connection disappears", () =>
 });
 
 test("a character's own connection, model and style reach the speech request (#23595)", async () => {
-  const { adapter, posted } = load(true, {
+  const { adapter, posted } = load({
     providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
   });
   await adapter.generateCustomTtsAudio("hello", undefined, "", {
@@ -403,7 +381,6 @@ test("a character's own connection, model and style reach the speech request (#2
     providerModel: "Qwen3-TTS-12Hz-1.7B-CustomVoice-GGUF",
     providerInstructions: " Warm and slow. ",
   });
-  // The Settings voice (af_sky) belongs to the Settings connection, so it is not sent elsewhere.
   assert.deepEqual(JSON.parse(posted[0]), {
     input: "hello",
     provider_id: "macbook",
@@ -414,7 +391,7 @@ test("a character's own connection, model and style reach the speech request (#2
 });
 
 test("a character on the Settings connection keeps its model and voice unless it picks its own", async () => {
-  const { adapter, posted } = load(true);
+  const { adapter, posted } = load();
   await adapter.generateCustomTtsAudio("hello", undefined, "nova", { providerInstructions: "Calm." });
   assert.deepEqual(JSON.parse(posted[0]), {
     input: "hello",
@@ -426,7 +403,7 @@ test("a character on the Settings connection keeps its model and voice unless it
 });
 
 test("a character's connection without a model, or one that was removed, fails without touching Settings", async () => {
-  const { adapter, posted, clearedProviderIds } = load(true, {
+  const { adapter, posted, clearedProviderIds } = load({
     providers: [{ id: "conn-1", hasApiKey: true }, { id: "macbook", hasApiKey: true }],
   });
   await assert.rejects(

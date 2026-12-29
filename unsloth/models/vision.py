@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._no_network import loads_without_network
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -162,6 +163,14 @@ def _is_bare_feature_extractor(processor):
     return isinstance(processor, FeatureExtractionMixin)
 
 
+def _run_custom_datatype(code, root):
+    """Runs a model's registered dtype code (`register_custom_dtype`) with `name` and `module` of every module of `root`."""
+    code = compile(code, "<custom dtype>", "exec")
+    with torch.no_grad():
+        for name, module in root.named_modules():
+            exec(code, globals(), {"name": name, "module": module})
+
+
 def _keep_classifier_padding_side(model, tokenizer, tokenizer_name, **hub_kwargs):
     """A BERT classifier counts positions from the left, so non-generating models keep their published side."""
     from ..save import _never_generates
@@ -265,6 +274,7 @@ from ._lora_fold_generate import lora_fold_generate as _lora_fold_generate
 from ._utils import estimate_training_reserve_bytes as _zoo_reserve_estimate
 from ._remote_code_buffers import restore_remote_code_non_persistent_buffers
 from ._custom_dtype import cast_mixed_linear_inputs, resolve_dtype, trusted_custom_dtype
+from ._load_env import load_disables_compile, load_env
 from ._mamba_lora import patch_mamba_fused_lora
 from .remote_code_shims import apply_remote_code_shims
 from .grouped_linear_lora import register_grouped_linear_lora
@@ -320,6 +330,7 @@ from .loader_utils import (
     _restore_dropped_fp8_scales,
     _dequantize_multihead_attention_out_proj,
     _prepare_compressed_tensors_model,
+    unpack_compressed_tensors_while_loading,
     quantize_moe_experts_if_requested,
     _dequantize_bitsandbytes_for_full_finetuning,
     planner_class_mismatch_reason,
@@ -2381,7 +2392,7 @@ def _sdpa_prefill_mask_does_not_fit(model, args, kwargs, input_ids):
 def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
-    if os.environ.get("UNSLOTH_DISABLE_STATIC_GENERATION", "0") != "0":
+    if load_env(model, "UNSLOTH_DISABLE_STATIC_GENERATION") != "0":
         return None
     generation_config = kwargs.get("generation_config") or getattr(model, "generation_config", None)
     if any(
@@ -2440,7 +2451,7 @@ def _compiles_decode(model):
         return False
     if os.environ.get("UNSLOTH_COMPILE_DECODE", "0") != "1":
         return False
-    if os.environ.get("UNSLOTH_COMPILE_DISABLE", "0") in ("1", "partial"):
+    if load_disables_compile(model):
         return False
     # Mirror transformers' own auto-compile exceptions.
     quantizer = getattr(model, "hf_quantizer", None)
@@ -2997,7 +3008,8 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
     default_pad_token_id = model_eos_token_id
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
-    is_dia = getattr(self.config, "model_type", None) == "dia"
+    model_type = getattr(self.config, "model_type", None)
+    is_dia = model_type == "dia"
     if is_dia:
         # Dia's audio pad fills its delay pattern; EOS there breaks the DAC decode (#2560).
         decoder_pad_token_id = getattr(
@@ -3005,10 +3017,16 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         )
         if decoder_pad_token_id is not None:
             config_pad_token_id = decoder_pad_token_id
+    override_pad = False
     if (is_dia or _is_text_seq2seq_config(self.config)) and config_pad_token_id is not None:
         default_pad_token_id = config_pad_token_id
+        # TRL supplies the tokenizer's pad, not necessarily Dia's audio pad or T5's encoder pad.
+        override_pad = model_type in ("dia", "t5") and _decode_graphs.rl_generating()
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", default_pad_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", default_pad_token_id),
+        overwrite = override_pad,
     )
 
     try:
@@ -3094,7 +3112,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
 
     cache_implementation = getattr(self.config, "cache_implementation", None)
     if getattr(self, "_supports_static_cache", getattr(self, "_can_compile_fullgraph", True)):
-        if os.environ.get("UNSLOTH_DISABLE_STATIC_GENERATION", "0") == "0":
+        if load_env(self, "UNSLOTH_DISABLE_STATIC_GENERATION") == "0":
             cache_implementation = "static"
         elif Version(transformers_version) < Version("4.56.0.dev0"):
             cache_implementation = None
@@ -3353,6 +3371,7 @@ from .loader_utils import (
     _load_pretrained_tokenizer_fast,
     _mark_loaded_revision,
     _offline_aware_load,
+    repos_loaded_instead,
 )
 
 
@@ -5104,6 +5123,7 @@ def _give_loading_attributes(config_class):
 
 class FastBaseModel:
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @_offline_aware_load
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-1B-Instruct",
@@ -6344,6 +6364,13 @@ class FastBaseModel:
                             ),
                             keep_fp8_experts_below_sm89(_keep_fp8_experts),
                         ):
+                            if _block_swap_state is not None and _offload_layers:
+                                unpack_compressed_tensors_while_loading(_block_swap_state)
+                            if _block_swap_state is not None and custom_datatype is not None:
+                                # A layer that goes to disk while loading is cast first: later it has no values.
+                                _block_swap_state.before_spill = functools.partial(
+                                    _run_custom_datatype, custom_datatype
+                                )
                             try:
                                 model = auto_model.from_pretrained(
                                     model_name,
@@ -6688,9 +6715,8 @@ class FastBaseModel:
                 ) and hasattr(module, "weight"):
                     module._pre_set_compute_dtype = torch.float32
         if custom_datatype is not None:
+            _run_custom_datatype(custom_datatype, model)
             with torch.no_grad():
-                for jj, (name, module) in enumerate(model.named_modules()):
-                    exec(custom_datatype)
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
@@ -7185,6 +7211,7 @@ class FastBaseModel:
             _placement = gguf_offload_placement_message(_block_swap_state)
             if _placement is not None:
                 print(_placement)
+        check_layers_on_disk(_block_swap_state)
         # Last, so the host copies carry the fp32 recasts the passes above make.
         finish_block_swap_load(
             model,

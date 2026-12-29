@@ -480,6 +480,7 @@ class ReplicaPool:
                 )
                 retried = True
                 front = True
+                primary_only = primary_only or self._retry_on_primary(exc)
             finally:
                 self._release(lane)
 
@@ -581,6 +582,9 @@ class ReplicaPool:
 
     def _is_replica_failure(self, exc: BaseException, server: Any) -> bool:
         return _replica_failure(exc, server)
+
+    def _retry_on_primary(self, exc: BaseException) -> bool:
+        return False
 
     def _acquire(
         self,
@@ -686,6 +690,25 @@ class ReplicaPool:
                 continue
             return lane
         return None
+
+    def lost_a_server(self) -> bool:
+        with self._cond:
+            if self.closed:
+                return False
+            lost = [
+                lane
+                for lane in self.lanes
+                if lane.status in ("refused", "dead")
+                or lane.status == "ready"
+                and (lane.server is None or not lane.server.is_alive())
+            ]
+        return any(
+            self._room_is_back(lane) and self._price_lane(lane, host_room_mib()).fits
+            for lane in lost
+        )
+
+    def _room_is_back(self, lane: Any) -> bool:
+        return True
 
     def _release(self, target: Any) -> None:
         with self._cond:

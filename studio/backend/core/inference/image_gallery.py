@@ -11,6 +11,7 @@ import os
 import re
 import sys
 import threading
+import time
 import uuid
 from collections import OrderedDict
 from collections.abc import Callable, Iterable, Iterator
@@ -18,7 +19,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Optional
 
-from core.inference import gallery_flags, png_encode, temporary_media
+from core.inference import gallery_flags, image_sources, png_encode, temporary_media
 from loggers import get_logger
 from utils.account_context import is_owner_context
 from utils.paths import ensure_account_dir, studio_root
@@ -57,7 +58,7 @@ def _params_text(meta: dict[str, Any]) -> str:
         lines.append(f"Negative prompt: {negative}")
     from core.inference.diffusion_sampler import sampler_label, schedule_label
 
-    if meta.get("model_kind") == "connection":
+    if meta.get("model_kind") == "connection" and meta.get("provider_type") != "unsloth_studio":
         lines.append(
             f"Size: {meta.get('width')}x{meta.get('height')}, Model: {meta.get('model', '')}"
         )
@@ -232,7 +233,8 @@ def _publish(image_id: str, meta: dict[str, Any], data: bytes) -> dict[str, Any]
     tmp_path = directory / f".{image_id}.png.tmp"
     try:
         tmp_path.write_bytes(data)
-        temporary_media.hold(directory, image_id)
+        source = image_sources.entry(meta.get("sources"), "init") or {}
+        temporary_media.hold(directory, image_id, source.get("id"))
         os.replace(tmp_path, final_path)
     except BaseException:
         try:
@@ -487,9 +489,8 @@ def list_images(
         if gallery_flags.on_shelf(flags, stem, archived)
     ]
     pngs.sort(
-        key = lambda png: (
-            gallery_flags.pin_rank(flags, png[0]),
-            gallery_flags.order_rank(flags, png[0], 0.0 if png[2] is None else png[2].st_mtime),
+        key = lambda png: gallery_flags.order_rank(
+            flags, png[0], 0.0 if png[2] is None else png[2].st_mtime
         ),
         reverse = True,
     )
@@ -506,7 +507,7 @@ def list_images(
             except OSError:
                 key = None
         meta = _listed_meta(path, key)
-        if meta is None:
+        if meta is None or _in_the_page(meta):
             continue
         record = _record(
             stem,
@@ -523,18 +524,13 @@ def list_images(
     return records[offset:] if limit is None else records[offset : offset + limit]
 
 
-def set_flags(
-    image_id: str,
-    *,
-    pinned: Optional[bool] = None,
-    archived: Optional[bool] = None,
-) -> Optional[dict[str, Any]]:
+def set_flags(image_id: str, *, archived: Optional[bool] = None) -> Optional[dict[str, Any]]:
     # Check and write under one lock so a concurrent clear cannot delete the file between them.
     with gallery_flags.exclusive(gallery_dir()):
         path = owned_image_path(image_id)
         if path is None:
             return None
-        gallery_flags.set_flags_locked(gallery_dir(), image_id, pinned = pinned, archived = archived)
+        gallery_flags.set_flags_locked(gallery_dir(), image_id, archived = archived)
         meta = _read_meta(path)
     if meta is None:
         return None
@@ -559,13 +555,7 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
             if not gallery_flags.is_archived(flags, stem):
                 info = _entry_stat(entry)
                 keyed.append((stem, 0.0 if info is None else info.st_mtime))
-        keyed.sort(
-            key = lambda pair: (
-                gallery_flags.pin_rank(flags, pair[0]),
-                gallery_flags.order_rank(flags, pair[0], pair[1]),
-            ),
-            reverse = True,
-        )
+        keyed.sort(key = lambda pair: gallery_flags.order_rank(flags, *pair), reverse = True)
         gallery_flags.place_locked(gallery_dir(), image_id, keyed, after_id = after_id)
         meta = _read_meta(path)
     if meta is None:
@@ -573,10 +563,131 @@ def move(image_id: str, after_id: Optional[str]) -> Optional[dict[str, Any]]:
     return _record(image_id, meta)
 
 
+def _all_meta(directory: Path, *, strict: bool = False) -> Iterator[tuple[str, dict[str, Any]]]:
+    try:
+        listed = _listed_pngs(directory)
+    except OSError:
+        if strict:
+            raise
+        return
+    for stem, entry in listed:
+        path = directory / entry.name
+        try:
+            meta = _listed_meta(path, os.stat(path))
+            if meta is None and strict:
+                _read_meta(path, strict_io = True)
+        except FileNotFoundError:
+            continue
+        except OSError:
+            if strict:
+                raise
+            continue
+        if meta is not None:
+            yield stem, meta
+
+
+def source_image(image_id: str, slot: str) -> Optional[Path]:
+    path = image_path(image_id)
+    meta = _read_meta(path) if path is not None else None
+    found = image_sources.entry((meta or {}).get("sources"), slot)
+    if found is None:
+        return None
+    if found.get("id"):
+        return owned_image_path(found["id"])
+    return image_sources.path_for(gallery_dir(), found.get("key"))
+
+
+# Longer than the page's last step takes, also in a tab the browser has slowed down.
+UNFINISHED_HIDDEN_S = 180.0
+
+
+def _in_the_page(meta: dict[str, Any]) -> bool:
+    if not meta.get("unfinished"):
+        return False
+    try:
+        return 0 <= time.time() - float(meta["created_at"]) < UNFINISHED_HIDDEN_S
+    except (TypeError, ValueError):
+        return False
+
+
+def unfinished(key: str) -> list[dict[str, Any]]:
+    directory = gallery_dir()
+    return [
+        _record(stem, meta, directory = directory)
+        for stem, meta in _all_meta(directory)
+        if meta.get("unfinished") == key
+    ]
+
+
+_VERSIONS_MAX = 200
+
+
+def versions(image_id: str) -> list[dict[str, Any]]:
+    directory = gallery_dir()
+    metas = dict(_all_meta(directory))
+    if image_id not in metas:
+        return []
+    parents: dict[str, str] = {}
+    children: dict[str, list[str]] = {}
+    for stem, meta in metas.items():
+        parent = (image_sources.entry(meta.get("sources"), "init") or {}).get("id")
+        if parent in metas and parent != stem:
+            parents[stem] = parent
+            children.setdefault(parent, []).append(stem)
+    root, seen = image_id, {image_id}
+    while root in parents and parents[root] not in seen:
+        root = parents[root]
+        seen.add(root)
+    order, queue, reached = [], [root], {root}
+    while queue and len(order) < _VERSIONS_MAX:
+        stem = queue.pop(0)
+        order.append(stem)
+        for child in children.get(stem, ()):
+            if child not in reached:
+                reached.add(child)
+                queue.append(child)
+    flags = gallery_flags.read(directory)
+    if not gallery_flags.is_held(flags, image_id):
+        order = [stem for stem in order if not gallery_flags.is_held(flags, stem)]
+    order = [stem for stem in order if stem == image_id or not _in_the_page(metas[stem])]
+    records = [
+        {**_record(stem, metas[stem], flags, directory = directory), "parent_id": parents.get(stem)}
+        for stem in order
+    ]
+    return sorted(records, key = lambda r: (r.get("created_at") or 0.0, r["order_at"]))
+
+
+def _release_sources(directory: Path, removed: Iterable[dict[str, Any]]) -> None:
+    keys: set[str] = set()
+    for meta in removed:
+        keys |= image_sources.keys_of(meta.get("sources"))
+    release_uploads(directory, keys)
+
+
+def release_uploads(directory: Path, keys: set[str]) -> None:
+    if not keys:
+        return
+    # Read inside release, under its lock: a save that finishes meanwhile would be in neither list.
+    used = (meta.get("sources") for _stem, meta in _all_meta(directory, strict = True))
+    try:
+        image_sources.release(directory, keys, used)
+    except OSError as exc:
+        logger.warning("image_gallery: kept the uploads of deleted edits: %s", exc)
+
+
+def sweep_uploads() -> None:
+    try:
+        directory = gallery_dir()
+        release_uploads(directory, image_sources.old_uploads(directory))
+    except OSError as exc:
+        logger.warning("image_gallery: kept the old uploads: %s", exc)
+
+
 def delete(image_id: str) -> bool:
     path = image_path(image_id)
+    meta = _read_meta(path, strict_io = True) if path is not None else None
     # A guessed id must not destroy a hand-dropped foreign PNG.
-    if path is None or _read_meta(path, strict_io = True) is None:
+    if path is None or meta is None:
         if _ID_RE.fullmatch(image_id):
             # Only prune absent files, preserving foreign files and symlinks.
             try:
@@ -594,6 +705,7 @@ def delete(image_id: str) -> bool:
         raise
     # Drop the flags with the file, or the id could hand out a stale pin.
     gallery_flags.forget(gallery_dir(), [image_id])
+    _release_sources(gallery_dir(), [meta])
     return removed
 
 
@@ -609,19 +721,25 @@ def clear(include_archived: bool = False) -> int:
         except OSError:
             return 0
         cleared: list[str] = []
+        cleared_meta: list[dict[str, Any]] = []
         for path in paths:
-            if _read_meta(path) is None:
+            meta = _read_meta(path)
+            if meta is None:
                 continue
-            if not include_archived and not gallery_flags.on_shelf(flags, path.stem, False):
+            if not include_archived and (
+                _in_the_page(meta) or not gallery_flags.on_shelf(flags, path.stem, False)
+            ):
                 continue
             try:
                 path.unlink()
                 removed += 1
                 cleared.append(path.stem)
+                cleared_meta.append(meta)
             except OSError:
                 continue
         if include_archived and not gallery_flags.is_trusted(directory):
             gallery_flags.reset_locked(directory)
         else:
             gallery_flags.forget_locked(directory, cleared)
+    _release_sources(directory, cleared_meta)
     return removed

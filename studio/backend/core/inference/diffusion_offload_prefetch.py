@@ -656,14 +656,13 @@ def _detach_from_slot(group: Any, buffers: list) -> None:
 
 
 def _pin_or_pageable(src: Any) -> Any:
-    """WSL2 may refuse to pin more: fall back to a slower pageable copy."""
     if src.is_pinned():
         return src
     try:
         return src.pin_memory()
     except RuntimeError as exc:
-        from .diffusion_memory import wsl2_pin_refused
-        if not wsl2_pin_refused(exc):
+        from .diffusion_memory import pin_refused
+        if not pin_refused(exc):
             raise
         return src
 
@@ -1421,8 +1420,8 @@ def _adopt_top_group(
         try:
             copy = to_cpu(src, False)
         except RuntimeError as exc:
-            from .diffusion_memory import wsl2_pin_refused
-            if not wsl2_pin_refused(exc, logger):
+            from .diffusion_memory import pin_refused
+            if not pin_refused(exc, logger):
                 raise
             return None
         if not copy.is_pinned():
@@ -1636,11 +1635,13 @@ def match_skipped_order(module: Any, skipped: list, *, skipping: bool) -> None:
     pf = module_prefetcher(module)
     if pf is None or not pf.active or pf.seen or pf.pos or not pf.order:
         return
+    from .diffusion_lora_placement import group_modules
+
     inside = {id(m) for block in skipped for m in block.modules()}
     ids = {
         gid
         for gid, group in pf.by_id.items()
-        if getattr(group, "modules", None) and all(id(m) in inside for m in group.modules)
+        if (mods := group_modules(group)) and all(id(m) in inside for m in mods)
     }
     if not ids:
         return

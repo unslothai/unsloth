@@ -21,6 +21,8 @@ on:
       - 'tests/conftest.py'
       # tests/conftest.py loads it.
       - 'unsloth/_onednn_amx_env.py'
+      # tests/test_installer_interactive_prompts.py scans it.
+      - 'unsloth/_windows_signed_files.py'
       - 'tests/__init__.py'
       - 'tests/test_cli_chat_compare_precision.py'
       - 'tests/test_datasets_audio_fallback.py'

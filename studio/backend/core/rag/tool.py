@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Sequence
-from typing import Callable
+from typing import Callable, Optional
 from xml.sax.saxutils import quoteattr
 
 from storage import rag_db
@@ -126,6 +126,7 @@ def format_conversation_recall(
     hits,
     *,
     trim_overlap = False,
+    changed_by: Optional[dict] = None,
 ) -> tuple[str, list[dict]]:
     if not hits:
         return "No matching turns were found in this conversation.", []
@@ -152,7 +153,10 @@ def format_conversation_recall(
                 "score": round(float(h.score), 4) if h.score is not None else None,
             }
         )
-    return render_conversation_sources(sources, rows = rows if trim_overlap else None), sources
+    text = render_conversation_sources(
+        sources, rows = rows if trim_overlap else None, changed_by = changed_by
+    )
+    return text, sources
 
 
 def _conversation_overlap(previous, current) -> int:
@@ -186,8 +190,25 @@ def _conversation_overlap(previous, current) -> int:
     return overlap if previous["text"].endswith(text[:overlap]) else 0
 
 
-def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
-    """Trim only the model's copy after final selection. Citations retain the complete chunks."""
+def _may_change(turn, later: list) -> str:
+    if turn is None or not later:
+        return ""
+    if len(later) == 1:
+        return f"\nTurn {later[0]} was said later and may change turn {turn}."
+    named = f"{', '.join(map(str, later[:-1]))} and {later[-1]}"
+    return f"\nTurns {named} were said later and may change turn {turn}."
+
+
+def render_conversation_sources(
+    sources: list[dict],
+    *,
+    rows = None,
+    changed_by: Optional[dict] = None,
+) -> str:
+    """Trim only the model's copy after final selection. Citations retain the complete chunks.
+
+    ``changed_by`` names the later passages that may change one: a correction seldom names its subject."""
+    turns = {s.get("chunkId"): s.get("turn") for s in sources}
     blocks: list[str] = []
     previous = None
     for i, s in enumerate(sources, 1):
@@ -199,9 +220,10 @@ def render_conversation_sources(sources: list[dict], *, rows = None) -> str:
             text = text[_conversation_overlap(previous, current) :]
             previous = current
         turn_attr = f" turn={quoteattr(str(turn))}" if turn is not None else ""
+        later = {turns.get(chunk_id) for chunk_id in (changed_by or {}).get(s.get("chunkId"), ())}
         blocks.append(
             f'<chunk id="{i}" source={quoteattr(s.get("filename") or "unknown")}'
-            f'{turn_attr}>\n{_quoted(text)}\n</chunk>'
+            f'{turn_attr}>\n{_quoted(text)}\n</chunk>{_may_change(turn, sorted(later - {None, turn}))}'
         )
     body = "\n\n".join(blocks)
     return f"{CONVERSATION_RECALL_HEADER}\n\n{body}" if len(sources) >= 2 else body
@@ -551,25 +573,24 @@ def explain_search(
     top_k: int,
     used_k: int,
     min_dense_score: float,
-    scope_kb_id: str | Sequence[str] | None = None,
+    scope_kb_id: str | None = None,
     scope_project_id: str | None = None,
-    scope_thread_id: str | None = None,
     mode: str = "hybrid",
 ) -> dict:
     from core.inference.instruction_pin import is_thin_query
 
-    scope = _resolve_scope(scope_kb_id, scope_thread_id, scope_project_id)
+    scope = _resolve_scope(scope_kb_id, None, scope_project_id)
     if scope is None or not query.strip():
         return {"results": [], "bestMatch": None, "clearsCutoff": False}
-    scopes = {
-        "scope_kb_id": scope_kb_id,
-        "scope_project_id": scope_project_id,
-        "scope_thread_id": scope_thread_id,
-    }
 
     def used(floor):
         found = search_for_autoinject(
-            query = query, top_k = used_k, min_dense_score = floor, mode = mode, **scopes
+            query = query,
+            scope_kb_id = scope_kb_id,
+            scope_project_id = scope_project_id,
+            top_k = used_k,
+            min_dense_score = floor,
+            mode = mode,
         )
         return [source["chunkId"] for source in found[1]] if found else []
 
@@ -588,30 +609,22 @@ def explain_search(
             rows = store.chunks_by_id(conn, ids)
         finally:
             conn.close()
-    results = []
-    for chunk_id in ids:
-        row, hit = rows.get(chunk_id), hits.get(chunk_id)
-        if row is None:
-            continue
-        results.append(
-            {
-                "chunkId": chunk_id,
-                "documentId": row["document_id"],
-                "filename": row["filename"],
-                "page": row["page_number"],
-                "text": row["text"],
-                "score": hit.score if hit else None,
-                "meaning": hit.dense_score if hit else None,
-                "keywords": bool(hit and hit.lexical_score),
-                "used": chunk_id in chosen,
-            }
-        )
+    results = [
+        {
+            "chunkId": chunk_id,
+            "documentId": rows[chunk_id]["document_id"],
+            "filename": rows[chunk_id]["filename"],
+            "page": rows[chunk_id]["page_number"],
+            "text": rows[chunk_id]["text"],
+            "meaning": hits[chunk_id].dense_score if chunk_id in hits else None,
+            "keywords": chunk_id in hits and bool(hits[chunk_id].lexical_score),
+            "used": chunk_id in chosen,
+        }
+        for chunk_id in ids
+        if chunk_id in rows
+    ]
     meanings = [h.dense_score for h in hits.values() if h.dense_score is not None]
-    return {
-        "results": results,
-        "bestMatch": max(meanings, default = None),
-        "clearsCutoff": clears,
-    }
+    return {"results": results, "bestMatch": max(meanings, default = None), "clearsCutoff": clears}
 
 
 def _drop_chunk_overlap(text: str, start: int | None, prev_end: int | None) -> str:

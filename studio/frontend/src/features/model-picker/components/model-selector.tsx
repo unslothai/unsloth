@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 
@@ -125,6 +126,8 @@ interface ModelSelectorProps {
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
@@ -134,6 +137,8 @@ interface ModelSelectorProps {
   hubCapability?: HubCapabilityFilter;
   hubRepo?: string;
   placeholder?: string;
+  triggerLabel?: string;
+  align?: "start" | "end";
 }
 
 // Inside the text box so the gap truncates away with the text.
@@ -214,7 +219,7 @@ function ModelSelectorTrigger({
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
             <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span className="min-w-0 truncate">{triggerTitle}</span>
+              <span title={triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
             {subtitle && (
               <span
@@ -240,7 +245,10 @@ function ModelSelectorTrigger({
             </span>
           )}
         </span>
-        <span className="-ml-1 flex size-4 shrink-0 items-center justify-center">
+        <span
+          data-empty={currentModel ? undefined : ""}
+          className="-ml-1 flex size-4 shrink-0 items-center justify-center"
+        >
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.75}
@@ -313,8 +321,11 @@ function ModelSelectorContent({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
+  align = "start",
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -337,11 +348,14 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
   moreModels?: {
     label: string;
     models: (ModelOption & { sizeBytes?: number | null })[];
   };
+  align?: "start" | "end";
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -495,8 +509,8 @@ function ModelSelectorContent({
 
   return (
     <PopoverContent
-      align="start"
-      alignOffset={10}
+      align={align}
+      alignOffset={align === "start" ? 10 : 0}
       dropdownGlow="picker"
       collisionPadding={smallScreen ? 8 : undefined}
       ref={surfaceRef}
@@ -525,13 +539,14 @@ function ModelSelectorContent({
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))]",
             )
           : cn(
-              "pt-4 pb-0 pl-4",
+              "overflow-hidden pt-4 pb-0 pl-4",
               hasExternal
                 ? "w-[min(var(--picker-panel-w-external),calc(100vw-1rem))] pr-4"
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))] pr-2",
             ),
       )}
     >
+      {mediaCards && <ClearCornerCards of="[data-slot=popover-content]" />}
       <TooltipProvider
         delayDuration={0}
         skipDelayDuration={0}
@@ -587,6 +602,8 @@ function ModelSelectorContent({
               opaqueKind={opaqueKind}
               mediaCards={mediaCards}
               rowFilter={rowFilter}
+              rowNote={rowNote}
+              leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
               npu={npu}
@@ -639,11 +656,15 @@ export function ModelSelector({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
   hubCapability,
   hubRepo,
   placeholder,
+  triggerLabel,
+  align,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -789,13 +810,13 @@ export function ModelSelector({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
-        currentModel={currentModel}
-        isLoaded={isLoaded}
+        currentModel={triggerLabel ? undefined : currentModel}
+        isLoaded={isLoaded && (!triggerLabel || triggerLabel !== placeholder)}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
-        placeholder={placeholder}
+        placeholder={triggerLabel ?? placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =
             !open && event.pointerType === "touch" && isMobileViewport();
@@ -827,8 +848,11 @@ export function ModelSelector({
         opaqueKind={opaqueKind}
         mediaCards={mediaCards}
         rowFilter={rowFilter}
+        rowNote={rowNote}
+        leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        align={align}
       />
     </Popover>
   );

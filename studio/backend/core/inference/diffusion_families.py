@@ -14,11 +14,13 @@ import re
 import sys
 import tempfile
 from dataclasses import dataclass, field, replace
+from functools import lru_cache
 from pathlib import Path, PurePosixPath
 from typing import Any, Iterable, Mapping, NamedTuple, Optional, Sequence, Union
 from utils.paths.path_utils import is_appledouble_metadata
 
 from .diffusion_flow_shift import flux_mu_shift
+from .fast_model_names import FULL_LENGTH_STEPS, fast_name_steps
 from .family_name_match import (
     model_identity,
     name_key_in,
@@ -137,6 +139,7 @@ class DiffusionFamily:
     # Never infer from reference: a reference family is not necessarily trained to edit.
     unified_edit: bool = False
     reference_edit: bool = False
+    edit_output_size: bool = False
     layer_count: int = 0
     layer_resolution: int = 640
     # Includes the init image; overflow is refused, never sliced.
@@ -215,6 +218,7 @@ class DiffusionFamily:
     # The arch marker proves text-to-image only; this literal marks a build that can EDIT.
     sd_cpp_edit_marker: Optional[str] = None
     sd_cpp_reference: bool = False
+    sd_cpp_init_image: bool = False
     trainable: bool = False
     train_base_repos: tuple[str, ...] = field(default_factory = tuple)
     deploy_base_repo: Optional[str] = None
@@ -729,6 +733,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         sd_cpp_sampling_method = "euler",
         sd_cpp_flow_shift = 16.0,
         sd_cpp_arch_marker = _FLUX3_SD_CPP_ARCH_MARKER,
+        sd_cpp_init_image = True,
         sd_cpp_reference = True,
     ),
     # FLUX.2-dev: gated base, text-to-image only.
@@ -786,7 +791,10 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         te_quant_auto = "fp8",
         aliases = ("flux.1-kontext-dev", "flux1-kontext", "flux-kontext", "kontext"),
         edit = True,
+        edit_output_size = True,
         max_condition_images = 1,
+        # Measured on a Radeon 8060S: 0.03 at 2048x1536, 0.08 at 1920x1088.
+        condition_pixel_weight = 0.08,
         sd_cpp_vae = ("black-forest-labs/FLUX.1-schnell", "ae.safetensors"),
         sd_cpp_metal_vae_conv_direct = True,
         sd_cpp_text_encoders = _FLUX1_SD_CPP_TEXT_ENCODERS,
@@ -832,6 +840,9 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
             "qwenimageedit",
         ),
         edit = True,
+        # QwenImageEditPlusPipeline renders at calculate_dimensions(1024 * 1024) on a 32 px grid.
+        edit_output_size = True,
+        dimension_multiple = 32,
         max_condition_images = 3,
         # The original Qwen-Image-Edit was trained on the source alone.
         max_condition_images_variants = (
@@ -1661,10 +1672,17 @@ def _family_from_hub_evidence(
     return detect_family("", override = name) if name else None
 
 
+def _names_another_model(needles: Sequence[str]) -> bool:
+    """A video model or one Unsloth excludes: neither is in this module's image families."""
+    from .video_families import detect_video_family
+    return any(excluded_model_reason(n) or detect_video_family(n) is not None for n in needles)
+
+
 def _family_from_content(
     fam: Optional[DiffusionFamily], repo_id: str, gguf_filename: Optional[str]
 ) -> Optional[DiffusionFamily]:
     from .diffusion_content import local_pick_file, resolve_family_with_content
+    from .diffusion_own_files import own_prequant_file
 
     path = local_pick_file(repo_id, gguf_filename)
     if not path:
@@ -1675,9 +1693,12 @@ def _family_from_content(
     )
     if fam is None and not vetoed:
         fam = _family_from_gguf_arch(path)
-    name, _ = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
+    name, refused = resolve_family_with_content(fam.name if fam else None, path, "image", vetoed)
     if name is None:
-        return None
+        if refused or vetoed or _names_another_model(needles):
+            return None
+        own = own_prequant_file(repo_id, gguf_filename)
+        return detect_family(own.base) if own is not None else None
     if fam is not None and fam.name == name:
         return fam
     return detect_family("", override = name)
@@ -2036,7 +2057,6 @@ def prefer_ungated_mirror(
     return base if cached else mirror
 
 
-# Matched by substring, most specific first; keep in sync with UI MODEL_DEFAULTS.
 _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("z-image-turbo", 8, 0.0),
     # FLUX.1 Krea dev is not a Krea 2: must precede the generic "krea" key.
@@ -2118,6 +2138,13 @@ _GENERATION_DEFAULTS: tuple[tuple[str, int, float], ...] = (
     ("chroma", 26, 3.5),
 )
 _GENERATION_DEFAULT_FALLBACK = (9, 0.0)
+_NATIVE_SIZES: tuple[tuple[str, int, int], ...] = (
+    ("minimax-h3-image", 2048, 2048),
+    ("sdxl-turbo", 512, 512),
+)
+# These embed guidance rather than run CFG, so a fast build keeps the row's value.
+_EMBEDDED_GUIDANCE_KEYS = ("flux.1", "flux1", "kontext", "flux.2-dev", "hunyuanimage")
+_CFG_OFF_AT_ZERO_KEYS = ("z-image", "krea", "sdxl", "stable-diffusion-xl", "hidream")
 
 
 def _first_variant(rows: Any, identifiers: tuple[Optional[str], ...]) -> Optional[tuple]:
@@ -2208,33 +2235,58 @@ def transformer_variant_differs_from_base(
     return base_row is not None and _first_variant(rows, identifiers) not in (None, base_row)
 
 
-# Speed-LoRA files run at guidance 1.0. "v2-step2500" is a training step, not a recipe. Mirrored by the UI's namedSteps.
-_FEW_STEP_ROWS = frozenset(
-    {"qwen-image", "qwen-image-edit", "qwen-image-edit-2509", "qwen-image-2512"}
-)
-_NAMED_STEPS = re.compile(
-    r"(?<![0-9.])([1-9]|1[0-6])[-_ ]?step(?:s(?![a-z0-9])|(?![a-z0-9]|[-_ ]?[0-9]))"
-)
-
-
-def _named_steps(key: str, needle: str) -> Optional[int]:
-    named = _NAMED_STEPS.search(needle) if key in _FEW_STEP_ROWS else None
-    return int(named.group(1)) if named else None
-
-
+@lru_cache(maxsize = 512)
 def _generation_defaults_row(*identifiers: Optional[str]) -> Optional[tuple[str, int, float]]:
     for identifier in identifiers:
         needle = model_identity(identifier).lower()
         for row in _GENERATION_DEFAULTS:
             if name_key_in(row[0], needle):
-                steps = _named_steps(row[0], needle)
-                return (row[0], steps, 1.0) if steps else row
+                return row
     return None
+
+
+def fast_guidance(row: tuple[str, int, float]) -> Optional[float]:
+    key, steps, guidance = row
+    if steps < FULL_LENGTH_STEPS:
+        return None
+    if key.startswith(_EMBEDDED_GUIDANCE_KEYS):
+        return guidance
+    return 0.0 if key.startswith(_CFG_OFF_AT_ZERO_KEYS) else 1.0
+
+
+@lru_cache(maxsize = 1)
+def unlisted_families() -> tuple[str, ...]:
+    """Families no row names: a bare "anima" row would match Animagine XL."""
+    return tuple(fam.name for fam in _FAMILIES if _generation_defaults_row(fam.name) is None)
+
+
+def _names_model(segment: str) -> bool:
+    return _generation_defaults_row(segment) is not None or any(
+        token_in_name(name, segment) for name in unlisted_families()
+    )
+
+
+_RECIPE_KEYS = frozenset(row[0] for row in _GENERATION_DEFAULTS)
+
+
+@lru_cache(maxsize = 512)
+def _fast_steps(identifiers: tuple[Optional[str], ...]) -> Optional[int]:
+    names = tuple(name for name in identifiers if name and name.lower() not in _RECIPE_KEYS)
+    return fast_name_steps("image", names, _names_model)
 
 
 def named_generation_params(*identifiers: Optional[str]) -> Optional[tuple[int, float]]:
     row = _generation_defaults_row(*identifiers)
-    return (row[1], row[2]) if row is not None else None
+    if row is None:
+        return None
+    guidance = fast_guidance(row)
+    steps = None if guidance is None else _fast_steps(identifiers)
+    return (row[1], row[2]) if steps is None else (steps, guidance)
+
+
+def _unnamed_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
+    steps, guidance = _GENERATION_DEFAULT_FALLBACK
+    return _fast_steps(identifiers) or steps, guidance
 
 
 def anima_turbo_named(filename: Optional[str], repo_id: Optional[str] = None) -> bool:
@@ -2261,7 +2313,7 @@ def krea2_sd_cpp_flow_shift(width: int, height: int) -> float:
 
 
 def default_generation_params(*identifiers: Optional[str]) -> tuple[int, float]:
-    return named_generation_params(*identifiers) or _GENERATION_DEFAULT_FALLBACK
+    return named_generation_params(*identifiers) or _unnamed_generation_params(*identifiers)
 
 
 def generation_params_with_grid(
@@ -2272,7 +2324,7 @@ def generation_params_with_grid(
         return named
     if grid:
         return len(grid), _GENERATION_DEFAULT_FALLBACK[1]
-    return _GENERATION_DEFAULT_FALLBACK
+    return _unnamed_generation_params(*identifiers)
 
 
 def family_prequant_repo(
