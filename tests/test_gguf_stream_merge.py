@@ -10,6 +10,7 @@ import numpy as np
 import pytest
 import torch
 from torch import nn
+from local_names import stored_names
 from real_accelerator import has_real_cuda
 
 from unsloth.kernels import gguf_reference as ref
@@ -659,9 +660,7 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
             if isinstance(statement, ast.Delete):
                 deleted.update(t.id for t in statement.targets if isinstance(t, ast.Name))
                 continue
-            for node in ast.walk(statement):
-                if isinstance(node, ast.Name) and isinstance(node.ctx, ast.Store):
-                    bound.add(node.id)
+            bound.update(stored_names(statement))
         return False
 
     assert visit(function.body)
@@ -674,6 +673,26 @@ def test_gguf_export_passes_no_stray_local_to_the_merge():
     }
     stray = bound - parameters - deleted - removed
     assert not stray, stray
+
+
+def test_only_names_that_reach_locals_count_as_stray():
+    import ast
+
+    body = """
+kept = ["bf16" if q == "mxfp4" else q for q in methods]
+seen = {k: v for k, v in pairs if (last := v)}
+for left in methods:
+    pass
+"""
+    scope = {"methods": ["mxfp4"], "pairs": [(1, 2)]}
+    exec(
+        "def f(methods, pairs):\n"
+        + "".join(f"    {line}\n" for line in body.splitlines())
+        + "    return set(locals())",
+        scope,
+    )
+    in_locals = scope["f"](scope["methods"], scope["pairs"]) - {"methods", "pairs"}
+    assert stored_names(ast.parse(body)) == in_locals == {"kept", "seen", "last", "left"}
 
 
 def test_kept_merge_takes_the_16bit_route():
@@ -1315,7 +1334,10 @@ def test_a_real_weight_scale_still_takes_the_16bit_route(tmp_path):
 
 
 def test_only_gemma4_router_scales_are_exempt():
-    archs = pytest.importorskip("unsloth.models.gguf_packed_archs", reason = "needs transformers 5")
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models import gguf_packed_archs as archs
+
     stems = [f"blk.0.{leaf}" for leaf in ("attn_q", "ffn_up", "ffn_gate_inp", "ffn_down_exps")]
     known = set(archs.GGUF_ARCH_PARAMETER_SCALES) | {
         "llama",

@@ -1123,7 +1123,7 @@ def native_package_refusal(
     from .torch_free import torch_absent
 
     if torch_absent():
-        return f"{head} Its other versions need PyTorch, which this install does not have: upgrade to the full install."
+        return f"{head} Every other version needs PyTorch, which this install does not have: upgrade to the full install."
     runs_in_torch = family_pipeline_available(fam) and not pipeline_device_refused(
         fam, getattr(target, "device", None)
     )

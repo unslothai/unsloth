@@ -15,6 +15,9 @@ export const ENGINE_HINT =
 export const ENGINE_HINT_CPU_ONLY =
   "Which engine runs this GGUF. This device has no GPU PyTorch can use, so GGUF image models run on the native sd.cpp engine only. Applies on the next load (Reapply).";
 
+export const ENGINE_HINT_NO_PYTORCH =
+  "Which engine runs this GGUF. This install has no PyTorch, so image models run on the native sd.cpp engine. The full install adds Diffusers. Applies on the next load (Reapply).";
+
 const KEY = "unsloth:images:engine-by-model";
 
 export function engineModelKey(repoId: string | null | undefined, filename: string | null | undefined): string {

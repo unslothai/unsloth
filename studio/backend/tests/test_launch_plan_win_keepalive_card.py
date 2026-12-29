@@ -24,7 +24,7 @@ LINUX_PRO6000 = "cuda-linux|qwen4_35b_a3b_q4kxl|v96|g4|r128|auto"
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
-def test_windows_keepalive_default_only_on_geforce(tmp_path):
+def test_windows_keepalive_only_when_asked_for(tmp_path):
     cids = [WIN_5090, WIN_PRO6000, WIN_6000ADA, LINUX_PRO6000]
     dflt, forced, off = H.plan_variants(
         tmp_path,
@@ -38,12 +38,8 @@ def test_windows_keepalive_default_only_on_geforce(tmp_path):
     row, summ, argv = dflt[WIN_PRO6000]
     assert H.flag(argv, "--spec-type") == "draft-mtp" and H.flag(argv, "--parallel") == "4", summ
     assert H.flag(argv, "-ngl") == "-1" and "--mmproj" in argv, summ
-    assert KA not in row["env_added"], summ
-    assert KA not in dflt[WIN_6000ADA][0]["env_added"], dflt[WIN_6000ADA][1]
-
-    assert dflt[WIN_5090][0]["env_added"].get(KA) == "1", dflt[WIN_5090][1]
-
     for cid in (WIN_5090, WIN_PRO6000, WIN_6000ADA):
+        assert KA not in dflt[cid][0]["env_added"], (cid, dflt[cid][1])
         assert forced[cid][0]["env_added"].get(KA) == "1", (cid, forced[cid][1])
         assert KA not in off[cid][0]["env_added"], (cid, off[cid][1])
 
@@ -59,12 +55,13 @@ def test_qwen4_launches_without_the_prompt_pause(tmp_path):
     qwen4 = WIN_5090.replace("|auto", "|pause_lib")
     gemma = "cuda-win|gemma4_26b_a4b_q4kxl|v32|g4|r32|pause_lib"
     flash_next = "cuda-win|qwen38_flash_next_q4kxl|v96|g4|r256|pause_lib"
+    on = {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"}
     dflt, forced, other = H.plan_variants(
         tmp_path,
         [
-            ([qwen4, gemma], {}),
-            ([qwen4, gemma], {"UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE": "1"}),
-            ([flash_next], {"UNSLOTH_WIN_CUDA_KEEPALIVE": "1"}),
+            ([qwen4, gemma], on),
+            ([qwen4, gemma], {**on, "UNSLOTH_WIN_CUDA_KEEPALIVE_PROMPT_PAUSE": "1"}),
+            ([flash_next], on),
         ],
         profiles = {"pause_lib": {"lib_names": (pause,)}},
     )
