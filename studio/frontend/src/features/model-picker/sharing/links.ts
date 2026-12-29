@@ -111,6 +111,9 @@ function readParameter(
       );
     }
     result.format = value;
+  } else if (key === "llamaRuntimeId" || key === "llama_runtime_id" || key === "expectedLlamaRuntimeRevision" || key === "expected_llama_runtime_revision") {
+    // A local runtime identifier is never portable, even when a sender forges it.
+    return;
   } else if (isSharedConfigKey(key)) {
     const { valid } = SHARED_CONFIG_FIELDS[key];
     let decoded: unknown = value;

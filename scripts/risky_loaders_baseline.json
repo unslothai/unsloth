@@ -643,6 +643,14 @@
       "reason": "Loads _import_metadata_cache.py from the installed unsloth package, located via find_spec; no model, request or download picks the path."
     },
     {
+      "file": "studio/backend/utils/llama_runtime_probe_worker.py",
+      "rule": "dynamic-import",
+      "sink": "runpy.run_path",
+      "digest": "ceb12a86d2124361",
+      "count": 1,
+      "reason": "Windows probe supervisor is itself Studio's resolved script, launched with trusted Python -I -S. The run_path argument is the fixed shipped process_lifetime.py sibling of __file__, never argv, runtime directories, registry, environment or downloaded metadata. It shares Studio's code trust boundary without adding cwd or the selected runtime to sys.path, and the supervisor refuses to launch the probe if the private kill-on-close job is unavailable."
+    },
+    {
       "file": "studio/backend/utils/mlx_repair.py",
       "rule": "dynamic-import",
       "sink": "import_module",

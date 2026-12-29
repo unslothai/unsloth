@@ -2610,6 +2610,18 @@ def run_server(
     if not isinstance(host, str) or not host.strip():
         raise SystemExit("--host cannot be empty; use 0.0.0.0 to bind every IPv4 interface.")
 
+    from utils.prebuilt import prismml_managed_isolated as managed_test
+
+    managed_test.arm_if_requested(
+        host = host,
+        port = port,
+        cloudflare = cloudflare,
+        secure = secure,
+        enable_tools = enable_tools,
+        api_only = api_only,
+        parallel = llama_parallel_slots,
+    )
+
     boot_started = time.perf_counter()
 
     # Reject before the tee replaces stdout/stderr, or retries nest tees.
@@ -2775,6 +2787,8 @@ def run_server(
     if abort_if_own_studio is None:
         abort_if_own_studio = not api_only
     port = _resolve_port(host, port, avoid_own_studio = abort_if_own_studio)
+    if managed_test.active() and port != original_port:
+        raise RuntimeError("Private isolated PrismML managed test cannot use fallback port")
     if port != original_port:
         blocker = _get_pid_on_port(original_port)
         if not silent:

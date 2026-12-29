@@ -16,7 +16,7 @@ function validateModelRequestFields(): string[] {
   const start = source.indexOf("class ValidateModelRequest(BaseModel):");
   assert.ok(start >= 0, "ValidateModelRequest moved");
   const body = source.slice(start, source.indexOf("\nclass ", start + 1));
-  return [...body.matchAll(/^ {4}(\w+):/gm)].map((match) => match[1]);
+  return [...body.matchAll(/^ {4}(\w+):/gm)].map((match) => match[1]).filter((field) => !field.startsWith("_"));
 }
 
 function loadModelRequestFields(): Set<string> {

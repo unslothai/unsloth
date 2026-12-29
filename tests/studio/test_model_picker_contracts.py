@@ -1365,7 +1365,21 @@ def test_save_settings_is_not_rendered_when_it_could_do_nothing():
     gate = " ".join(_save_button_gate().split())
     assert "!canSave" in gate, gate
     page = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
-    assert "? !atDefault || (savedRemember && !loadsOnce)" in page
+    # A Default reset has no custom settings but must still be persisted to
+    # clear the named runtime. The once-only selection must not save it.
+    assert (
+        "? !atDefault || (!loadsOnce && (hasRememberedCustomization || pendingRuntimeReset))"
+        in page
+    )
+    assert (
+        "const pendingRuntimeReset = !loadsOnce && "
+        "isExplicitDefaultRuntimeReset(normalizedForSetPersistence(runtimeConfig)) && "
+        '(!storedRecord.remembered || storedRecord.config.llamaRuntimeId !== "default");' in page
+    )
+    assert (
+        "const hasRememberedCustomization = savedRemember && "
+        "!(storedRecord.remembered && isExplicitDefaultRuntimeReset(storedRecord.config));" in page
+    )
 
 
 def test_save_settings_reflects_the_context_it_pinned():
@@ -2224,7 +2238,18 @@ def test_batch_sizes_setting_wired_end_to_end():
     chat_api = " ".join(_read("features/chat/api/chat-api.ts").split())
     assert "validateRequestBody(payload, preparedToken.token)" in chat_api
     composer = " ".join(_read("features/chat/shared-composer.tsx").split())
-    assert composer.count("...llamaServerLoadFields(ownConfig, {") == 1
+    # Preserve all per-pane settings, including batch sizes, while binding
+    # the load to the runtime revision observed during validation.
+    assert (
+        len(
+            re.findall(
+                r"\.\.\.llamaServerLoadFields\(\s*\{\s*\.\.\.ownConfig,\s*"
+                r"expectedLlamaRuntimeRevision:\s*paneRuntimeRevision\s*,?\s*\}\s*,\s*\{",
+                composer,
+            )
+        )
+        == 1
+    )
     adapter = " ".join(_read("features/chat/api/chat-adapter.ts").split())
     assert (
         adapter.count("...llamaServerLoadFields( { ...config, llamaExtraArgs: resolvedExtraArgs },")
@@ -2403,11 +2428,16 @@ def test_adoption_takes_its_own_pin_before_moving_the_checkpoint():
 
 def test_only_gguf_configs_are_mirrored_to_the_server():
     src = " ".join(_read("features/model-picker/components/model-config-page.tsx").split())
+    # The concrete persistence decision, not the run-set UI alone, governs
+    # mirroring: an explicit Default reset is saved even without a named set.
+    assert "const persistence = runSettingsPersistenceMode(normalized, keep, savedRemember);" in src
+    assert 'const retain = persistence === "save";' in src
+    assert 'const forgets = persistence === "forget";' in src
     assert (
-        "if ( saved && (keep || forgets) && (target.apiLoadable ?? target.isGguf) && "
+        "if ( saved && (retain || forgets) && (target.apiLoadable ?? target.isGguf) && "
         "!nativePathToken ) { syncModelOverride(" in src
     )
-    assert "const saved = keep ? savePerModelConfig(" in src
+    assert "const saved = retain ? savePerModelConfig(" in src
 
 
 def test_a_native_leased_gguf_is_not_mirrored_to_the_server():
@@ -2662,7 +2692,9 @@ def test_the_settings_page_judges_the_config_storage_actually_keeps():
     assert "storedSpeculativeAuto(rememberedConfig, !target.isGguf)" in src
     assert "defaultConfig: isDefaultConfig(normalized)" in src
     assert "savePerModelConfig(configId, target.ggufVariant, normalized, evicted)" in src
-    assert "keep ? normalized : null," in src
+    assert "const persistence = runSettingsPersistenceMode(normalized, keep, savedRemember);" in src
+    assert 'const retain = persistence === "save";' in src
+    assert "retain ? normalized : null," in src
     assert "isDefaultConfig(effectiveRuntimeConfig)" not in src
     assert "isDefaultConfig(next)" not in src
 

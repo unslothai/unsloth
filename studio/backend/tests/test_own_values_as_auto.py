@@ -1349,3 +1349,64 @@ def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
     assert backend._last_kill_monotonic == 12.0 and L._AS_AUTO_PLAN.cards is None
     read("server", for_llama_server = True)
     assert len(asked) == 4
+
+
+def test_named_runtime_bypasses_unqualified_auto_replanning(monkeypatch):
+    calls = []
+
+    def refuse_stock_planning(_intent):
+        pytest.fail("A named runtime must not enter the stock replanner")
+
+    monkeypatch.setattr(L, "_own_values_as_auto", refuse_stock_planning)
+    backend = SimpleNamespace()
+    intent = SimpleNamespace(runtime = SimpleNamespace(allows_stock_recovery = False))
+    cancel = threading.Event()
+
+    def load(actual_backend, actual_intent, *, load_cancel_event):
+        calls.append((actual_backend, actual_intent, load_cancel_event))
+        return "qualified"
+
+    assert L._plan_again_as_auto(load)(backend, intent, cancel) == "qualified"
+    assert calls == [(backend, intent, cancel)]
+
+
+def test_named_runtime_does_not_learn_or_retry_stock_tensor_failure(monkeypatch):
+    runtime = SimpleNamespace(allows_stock_recovery = False)
+    intent = SimpleNamespace(runtime = runtime)
+    backend = SimpleNamespace()
+    calls = []
+    failed = set()
+    monkeypatch.setattr(L.LlamaCppBackend, "_auto_tensor_split_failed", failed)
+
+    def load(actual_backend, actual_intent, *, load_cancel_event):
+        calls.append(actual_intent)
+        actual_backend._auto_tensor_launch_key = ("binary", "model", "binary", "memo")
+        return False
+
+    assert L._retry_failed_auto_tensor_split(load)(backend, intent) is False
+    assert calls == [intent]
+    assert backend._auto_tensor_launch_key is None
+    assert failed == set()
+
+
+@pytest.mark.parametrize("named", [True, False])
+def test_assumed_limit_retry_is_stock_only(named):
+    backend = SimpleNamespace(_serial_load_lock = threading.RLock(), _cancel_event = threading.Event())
+    intent = SimpleNamespace(runtime = SimpleNamespace(allows_stock_recovery = not named))
+    calls = []
+
+    def load(_backend, _intent, *, load_cancel_event):
+        calls.append(bool(getattr(L._ASSUMED_LIMIT_PLAN, "active", False)))
+        if len(calls) == 1:
+            raise L._AssumedLimitPlan
+        return True
+
+    wrapped = L._plan_again_within_assumed_limit(load)
+    if named:
+        with pytest.raises(RuntimeError, match = "unqualified stock memory plan"):
+            wrapped(backend, intent)
+        assert calls == [False]
+    else:
+        assert wrapped(backend, intent) is True
+        assert calls == [False, True]
+    assert not L._ASSUMED_LIMIT_PLAN.active

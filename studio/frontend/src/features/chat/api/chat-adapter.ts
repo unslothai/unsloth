@@ -37,7 +37,7 @@ import {
   engineLaunchFieldsFromParams,
   nonStackEngineFields,
 } from "../lib/engine-launch-fields";
-import { llamaServerLoadFields } from "../lib/load-request";
+import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
 import {
   clearedServerTuningState,
   committedMlxServerTuningState,
@@ -3196,6 +3196,9 @@ const VISIBLE_MODEL_RUNTIME_KEYS = [
   "activeGgufVariant",
   "activeModelIsLocal",
   "loadedEngine",
+  "loadedLlamaRuntimeId",
+  "loadedLlamaRuntimeRevision",
+  "loadedLlamaRuntimeStale",
   "loadedEnginePrecision",
   "loadedEngineParallelism",
   "loadedEngineLaunch",
@@ -4189,7 +4192,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       throw error;
     });
     options?.abortSignal?.throwIfAborted();
-    // Background auto-load never runs custom code or unsafe files without consent.
+    request.expected_llama_runtime_revision = validatedLlamaRuntimeRevision(request, validation);
+    // Background auto-load never runs custom code or unsafe files; those need explicit consent.
     if (
       validation.requires_trust_remote_code ||
       validation.requires_security_review
@@ -4349,6 +4353,7 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
             config.selectedGpuIndexKind,
             isDiffusion,
             candidate.kind === "gguf" && !diffusionUnknown && engine === "auto",
+            candidate.kind === "gguf" && !isDiffusion && !diffusionUnknown && engine === "auto" ? config.llamaRuntimeId : undefined,
           )
         : null;
     // A tensor split only fits the GPU set it was saved with.

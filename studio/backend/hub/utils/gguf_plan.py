@@ -538,9 +538,35 @@ def build_gguf_variant_plans(
             else preferred_mmproj_sibling([*target_main_siblings, *mmproj])
         )
         companion_expected = expected_file_from_sibling(companion) if companion and mmproj else None
+        from hub.utils.prismml_qualification import verified_packed_projector
+
+        qualified_projector = verified_packed_projector(
+            repo_id,
+            main_expected,
+            tuple(
+                file
+                for sibling in mmproj
+                if (file := expected_file_from_sibling(sibling)) is not None
+            ),
+        )
+        variant_companions = (
+            (qualified_projector,)
+            if qualified_projector
+            else ((companion_expected,) if companion_expected is not None else ())
+        )
+        variant_mmproj_filenames = (
+            frozenset({qualified_projector.path})
+            if qualified_projector
+            else frozenset(getattr(s, "rfilename") for s in mmproj)
+        )
+        variant_mmproj_hashes = (
+            frozenset({qualified_projector.sha256})
+            if qualified_projector
+            else frozenset(h for s in mmproj if (h := sibling_sha256(s)))
+        )
         expected_files = (
             *main_expected,
-            *((companion_expected,) if companion_expected is not None else ()),
+            *variant_companions,
             *mtp_expected,
             *dflash_expected,
         )
@@ -549,8 +575,8 @@ def build_gguf_variant_plans(
                 plan_from_expected_files(
                     quant,
                     expected_files,
-                    all_mmproj_filenames = frozenset(getattr(s, "rfilename") for s in mmproj),
-                    all_mmproj_hashes = frozenset(h for s in mmproj if (h := sibling_sha256(s))),
+                    all_mmproj_filenames = variant_mmproj_filenames,
+                    all_mmproj_hashes = variant_mmproj_hashes,
                 ),
                 siblings,
             ),

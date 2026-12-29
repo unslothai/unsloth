@@ -138,6 +138,21 @@ class LoadRequest(BaseModel):
         "'vllm' and 'sglang' require an installed optional engine.",
     )
     model_path: str = Field(..., description = "Model identifier or local path")
+    llama_runtime_id: Optional[str] = Field(
+        None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection"
+    )
+    expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None, description = "Index namespace of an explicit named-runtime GPU pin"
+    )
+    _resolved_llama_runtime: Any = PrivateAttr(default = None)
+
+    @field_validator("llama_runtime_id", mode = "before")
+    @classmethod
+    def _validate_llama_runtime_id(cls, value):
+        from utils.llama_runtime_profiles import validate_runtime_id
+        return validate_runtime_id(value)
+
     _gguf_companion_roots: tuple[str, ...] = PrivateAttr(default = ())
     # `()` also means "do not widen", so this marks unset vs explicitly empty.
     _gguf_companion_roots_set: bool = PrivateAttr(default = False)
@@ -816,6 +831,21 @@ class ValidateModelRequest(BaseModel):
     )
     engine: EngineChoice = "auto"
     model_path: str = Field(..., description = "Model identifier or local path")
+    llama_runtime_id: Optional[str] = Field(
+        None, description = "Approved llama.cpp runtime ID; omission keeps existing default selection"
+    )
+    expected_llama_runtime_revision: Optional[str] = Field(None, pattern = r"^[0-9a-f]{64}$")
+    expected_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None, description = "Index namespace of an explicit named-runtime GPU pin"
+    )
+    _resolved_llama_runtime: Any = PrivateAttr(default = None)
+
+    @field_validator("llama_runtime_id", mode = "before")
+    @classmethod
+    def _validate_llama_runtime_id(cls, value):
+        from utils.llama_runtime_profiles import validate_runtime_id
+        return validate_runtime_id(value)
+
     # The same inventory handle the picker was shown; see `resolve_inventory_handle`.
     _resolve_the_handle = field_validator("model_path")(resolve_inventory_handle)
     _strip_named_quant = model_validator(mode = "after")(strip_named_quant)
@@ -1128,6 +1158,8 @@ class ValidateModelResponse(BaseModel):
     valid == True means from_identifier() succeeded and GGUF/LoRA/vision flags are available.
     """
 
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
     valid: bool = Field(..., description = "Whether the model identifier looks valid")
     message: str = Field(..., description = "Human-readable validation message")
     identifier: Optional[str] = Field(None, description = "Resolved model identifier")
@@ -1221,6 +1253,17 @@ class EstimateMemoryRequest(BaseModel):
     """
 
     model_path: str = Field(..., description = "Model identifier or local path")
+    llama_runtime_id: Optional[str] = Field(
+        None,
+        description = "Runtime to price; named runtimes without verified device mapping are unsizable.",
+    )
+
+    @field_validator("llama_runtime_id", mode = "before")
+    @classmethod
+    def _validate_llama_runtime_id(cls, value):
+        from utils.llama_runtime_profiles import validate_runtime_id
+        return validate_runtime_id(value)
+
     gguf_variant: Optional[str] = Field(
         None, description = "GGUF quantization to price (e.g. Q4_K_M); the picked variant."
     )
@@ -1844,6 +1887,10 @@ class MlxOffloadStatus(BaseModel):
 class _InferenceRuntimeFields(BaseModel):
     """Runtime fields shared by load and status responses."""
 
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
+    llama_runtime_stale: Optional[bool] = None
+
     gguf_lora: Optional[str] = Field(
         None,
         description = "File name of the LoRA adapter GGUF llama.cpp applies on top of the "
@@ -2440,6 +2487,10 @@ class _InferenceRuntimeFields(BaseModel):
             "or None for automatic selection."
         ),
     )
+    requested_gpu_index_kind: Optional[Literal["physical", "vulkan", "cuda_device"]] = Field(
+        None,
+        description = "Verified index namespace of the successful named-runtime requested GPU pin.",
+    )
     requested_parallel_slots: Optional[int] = Field(
         None,
         description = (
@@ -2601,7 +2652,8 @@ class LoadProgressResponse(BaseModel):
     phase: Optional[str] = Field(
         None,
         description = (
-            "Load phase: 'fit' (llama-server's --fit is searching for a layer "
+            "Load phase: 'preparing_runtime' (checking the selected named runtime and "
+            "preparing launch; no weight progress yet), 'fit' (llama-server's --fit is searching for a layer "
             "placement and reads no weights yet), 'mmap' (weights paging into "
             "RAM via mmap), 'downloading' (a managed engine such as Strata is "
             "downloading the model itself, or the load is fetching the projector "
@@ -2634,6 +2686,26 @@ class LoadProgressResponse(BaseModel):
     )
 
 
+class LlamaRuntimeInfoResponse(BaseModel):
+    """Nonexecuting selected runtime lookup, with no native filesystem paths."""
+
+    llama_runtime_id: str
+    llama_runtime_revision: Optional[str] = None
+    availability: Literal["default", "missing", "registered"]
+    build: Optional[int] = None
+    device_count: Optional[int] = None
+
+
+class LlamaRuntimeDevicesResponse(BaseModel):
+    """Explicit selected-device probe; ordinals are not physical memory capacity."""
+
+    llama_runtime_id: str
+    llama_runtime_revision: str
+    index_kind: Optional[Literal["vulkan"]] = None
+    ordinals: list[int] = Field(default_factory = list)
+    availability: Literal["verified", "mapping_unverified", "probe_unavailable"]
+
+
 class LlamaFlagCatalogResponse(BaseModel):
     """Every llama-server flag THIS build documents, for validating pass-through args.
 
@@ -2642,9 +2714,11 @@ class LlamaFlagCatalogResponse(BaseModel):
     would reject a flag that works, or accept one that does not exist.
     """
 
+    llama_runtime_id: Optional[str] = None
+    llama_runtime_revision: Optional[str] = None
     flags: dict[str, str] = Field(
         default_factory = dict,
-        description = "Flag name -> its help text, e.g. {'--top-k': 'top-k sampling ...'}",
+        description = "Flag name -> safe help or selected-runtime support description",
     )
     managed: list[str] = Field(
         default_factory = list,

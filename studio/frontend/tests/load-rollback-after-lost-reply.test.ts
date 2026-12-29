@@ -9,6 +9,8 @@ import test from "node:test";
 
 import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import * as runtimePayload from "../src/features/settings/api/llama-runtime-payload.ts";
+import * as runtimeIdentity from "../src/features/chat/lib/llama-runtime-identity.ts";
 
 const paddedResponse = await import("../src/features/chat/api/padded-response.ts");
 const { shouldRestorePreviousModel, loadOutcomeUnknown } = await import(
@@ -114,10 +116,12 @@ function realLoadModel(auth: AuthApi): ChatApi {
     },
     "../utils/openapi-support": { readAdvertisedPatchGuards: () => null },
     "../utils/load-warning-toast": { showLoadWarning: () => {} },
+    "../lib/llama-runtime-identity": runtimeIdentity,
     "../lib/load-request": loadWithStubs(
       new URL("../src/features/chat/lib/load-request.ts", import.meta.url),
       {
         "./server-tuning-fields": {},
+        "../../settings/api/llama-runtime-payload.ts": runtimePayload,
         "../../../lib/managed-engine.ts": loadWithStubs(
           new URL("../src/lib/managed-engine.ts", import.meta.url),
           {},

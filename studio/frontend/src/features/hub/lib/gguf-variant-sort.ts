@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { GgufVariantDetail } from "@/features/hub/inventory";
+import { requiresQualifiedGgufRuntime, withGgufRuntimeRequirementLabel } from "@/lib/gguf-runtime-requirement";
 import { formatBytes } from "@/features/hub/lib/format";
 import { ggufVariantsMatch } from "@/features/hub/lib/model-identity";
 import {
@@ -13,9 +14,9 @@ import {
 } from "@/lib/gguf-fit";
 
 export function ggufVariantDisplayLabel(
-  variant: Pick<GgufVariantDetail, "display_label" | "quant">,
+  variant: Pick<GgufVariantDetail, "display_label" | "quant" | "runtime_requirement">,
 ): string {
-  return variant.display_label?.trim() || variant.quant;
+  return withGgufRuntimeRequirementLabel(variant.display_label?.trim() || variant.quant, variant);
 }
 
 export function ggufVariantDownloadSizeBytes(
@@ -91,6 +92,8 @@ export function sortDownloadableGgufVariants(
   resources: GgufFitInput,
 ): GgufVariantDetail[] {
   return [...variants].sort((a, b) => {
+    const runtimeDelta = Number(requiresQualifiedGgufRuntime(a)) - Number(requiresQualifiedGgufRuntime(b));
+    if (runtimeDelta !== 0) return runtimeDelta;
     const statusDelta =
       ggufVariantDownloadStatusRank(a) - ggufVariantDownloadStatusRank(b);
     if (statusDelta !== 0) return statusDelta;

@@ -441,3 +441,7 @@ This structure helps support ongoing Unsloth development while keeping the proje
 
 ### Thank You to
 Thank you to everyone who has contributed to or used Unsloth. Also thanks to the libraries [llama.cpp](https://github.com/ggml-org/llama.cpp), [Hugging Face](https://github.com/huggingface/transformers), [TRL](https://github.com/huggingface/trl) and [diffusers](https://github.com/huggingface/diffusers), [stable-diffusion.cpp](https://github.com/leejet/stable-diffusion.cpp), [audio.cpp](https://github.com/0xShug0/audio.cpp), [assistant-ui](https://github.com/assistant-ui/assistant-ui), the PyTorch and [Torch AO](https://github.com/unslothai/unsloth/pull/3391) teams, and NVIDIA for [NeMo DataDesigner](https://github.com/NVIDIA-NeMo/DataDesigner) and their contributions.
+
+## Experimental runtime-profile development
+
+Managed llama.cpp runtime profiles and alternate-runtime model compatibility are staged for review, not a released feature. The public source keeps the runtime-profile UI/API and named runtime launch readiness gates disabled; the stock/default runtime behavior is unchanged. The private qualification launch setup is not distributed, and its public-source placeholders cannot enable the public build. Packed GGUF compatibility notices are informational, not execution approval.

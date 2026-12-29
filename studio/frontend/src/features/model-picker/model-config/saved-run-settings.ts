@@ -9,6 +9,7 @@ import {
   deletePerModelConfigsForOverrideKeys,
   fromStoredPerModelConfig,
   isChatTemplateWithinLimit,
+  isExplicitDefaultRuntimeReset,
   modelOverrideKeyOwners,
   perModelConfigChangedSince,
   toStoredPerModelConfig,
@@ -31,6 +32,24 @@ export interface SavedRunSettings {
   name: string;
   savedAt: number;
   config: PerModelConfig;
+}
+
+/** An older set implies stock, but do not clear a server choice we could not read. */
+export function applySavedSetRuntimeChoice(
+  next: PerModelConfig,
+  current: PerModelConfig,
+  remembered: PerModelConfig | undefined,
+  hydrated: boolean,
+): PerModelConfig {
+  const named = (id: string | undefined) => id !== undefined && id !== "default";
+  if (
+    hydrated &&
+    next.llamaRuntimeId === undefined &&
+    (named(current.llamaRuntimeId) || named(remembered?.llamaRuntimeId))
+  ) {
+    return { ...next, llamaRuntimeId: "default" };
+  }
+  return next;
 }
 
 type StoredEntry = { name: string; savedAt: number; config: unknown };
@@ -496,6 +515,12 @@ export function adoptRememberedRunSettings(
   config: PerModelConfig,
   modelName: string,
 ): string | null {
+  // A hydrated stock-runtime marker remains the unnamed Default, not an
+  // adopted custom setting. Keep the concrete marker in per-model storage.
+  if (isExplicitDefaultRuntimeReset(config)) {
+    setSelectedRunSettings(modelId, ggufVariant, null);
+    return null;
+  }
   const stored = JSON.stringify(toStoredPerModelConfig(config));
   const list = listSavedRunSettings(modelId);
   let name = list.find(

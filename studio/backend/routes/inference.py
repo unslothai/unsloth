@@ -3946,6 +3946,8 @@ from models.inference import (
     UnloadResponse,
     InferenceStatusResponse,
     LlamaFlagCatalogResponse,
+    LlamaRuntimeInfoResponse,
+    LlamaRuntimeDevicesResponse,
     ChatCompletionRequest,
     ChatCountTokensRequest,
     ChatCompletionChunk,
@@ -10065,11 +10067,13 @@ def _same_launch_target(loaded_id, loaded_variant, identifier, variant) -> bool:
 
 _REPLAY_LOAD_FIELDS = frozenset(
     {
+        "llama_runtime_id",
         "max_seq_length",
         "max_seq_length_auto_derived",
         "chat_template_override",
         "cache_type_kv",
         "gpu_ids",
+        "expected_gpu_index_kind",
         "speculative_type",
         "spec_draft_n_max",
         "n_parallel",
@@ -10117,6 +10121,8 @@ def _note_replay_launch(llama_backend, request: LoadRequest) -> None:
     )
     owned = model_override_load_kwargs(override, is_gguf = True)
     fields = (request.model_fields_set & _REPLAY_LOAD_FIELDS) - owned.keys()
+    if "gpu_ids" not in fields or not request.gpu_ids or not _requests_named_runtime(request):
+        fields.discard("expected_gpu_index_kind")
     llama_backend.replay_launch = request.model_dump(include = fields)
 
 
@@ -10126,8 +10132,10 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
     if launch.get("cpu_fallback"):
         for name in _PLACEMENT_FIELDS:
             kwargs.pop(name, None)
+        kwargs.pop("expected_gpu_index_kind", None)
     if "gpu_ids" in override_kwargs:
         kwargs.pop("tensor_split", None)
+        kwargs.pop("expected_gpu_index_kind", None)
     if "max_seq_length" in override_kwargs:
         kwargs.pop("max_seq_length_auto_derived", None)
     if "gpu_memory_mode" in override_kwargs:
@@ -10143,6 +10151,148 @@ def _replay_load_kwargs(launch, override_kwargs) -> dict[str, Any]:
             strip_load_mode_aliases = "load_mode" in override_kwargs,
         )
     return kwargs
+
+
+def _deny_unintegrated_runtime(runtime_id):
+    # The schemas/persistence are available to test the migration, but no
+    # named load may run through the stock executable until selected-runtime
+    # planning, authority and residency checks are in place.
+    if runtime_id not in (None, "default"):
+        from utils.prebuilt import prismml_managed_isolated as managed_test
+        from routes import llama_runtime_profiles as runtime_routes
+
+        if runtime_routes.named_launch_ready():
+            from utils.prebuilt import runtime_qualification as qualification
+            try:
+                qualification.require_profile(runtime_id, verify_bytes = False, fresh_host = False)
+                return
+            except (RuntimeError, ValueError, OSError):
+                pass
+        if managed_test.launch_active():
+            try:
+                managed_test.require_profile(runtime_id)
+                return
+            except (RuntimeError, ValueError, OSError):
+                pass
+        raise HTTPException(
+            status_code = 409, detail = "Named llama.cpp runtime execution is unavailable"
+        )
+
+
+def _requests_named_runtime(request) -> bool:
+    return getattr(request, "llama_runtime_id", None) not in (None, "default")
+
+
+def _requires_stock_llama_server(request) -> bool:
+    # Model metadata has to be interpreted with the selected runtime, not the
+    # presence of Unsloth's bundled executable.
+    return not _requests_named_runtime(request) and not _engine_takes_gguf(request.engine)
+
+
+async def _validate_named_host(request) -> None:
+    """Reject a no-longer-qualified host before validation or placement can evict a resident."""
+    if not _requests_named_runtime(request) or not LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY:
+        return
+    from utils.prebuilt import runtime_qualification as qualification
+
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+
+    def check():
+        release = qualification.managed_release_for_runtime(runtime)
+        if release is None:
+            raise RuntimeError("No qualified managed runtime")
+        qualification.require_host(release)
+        if qualification.managed_release_for_runtime(runtime) != release:
+            raise RuntimeError("Qualified runtime changed during host observation")
+
+    try:
+        await asyncio.to_thread(check)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(
+            status_code = 409,
+            detail = "The selected runtime's exact device and driver qualification is unavailable; refresh the runtime settings",
+        ) from None
+
+
+async def _validate_named_chat_config(config, request) -> None:
+    if not _requests_named_runtime(request):
+        return
+    if (
+        request.engine != "auto"
+        or not config.is_gguf
+        or getattr(config, "audio_cpp", None)
+        or getattr(config, "is_audio", False)
+        or await asyncio.to_thread(_classify_diffusion_gguf, config) is not False
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = "Select a supported GGUF chat model to use a named llama.cpp runtime",
+        )
+    await _validate_named_gpu_namespace(request)
+
+
+async def _validate_named_gpu_namespace(request) -> None:
+    """Prove the caller's pinned index space without consulting Default's binary."""
+    if not _requests_named_runtime(request):
+        return
+    expected = getattr(request, "expected_gpu_index_kind", None)
+    gpu_ids = getattr(request, "gpu_ids", None)
+    if not gpu_ids:
+        return
+    if expected is None:
+        raise HTTPException(
+            status_code = 409,
+            detail = "Explicit GPU selection for a named llama.cpp runtime requires a verified index namespace; refresh the model settings",
+        )
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+    if runtime is None or not await _override_gpu_ids_still_resolve(
+        gpu_ids, expected, runtime = runtime
+    ):
+        raise HTTPException(
+            status_code = 409,
+            detail = "GPU selection or index namespace changed for the selected llama.cpp runtime; refresh the model settings",
+        )
+
+
+async def _capture_request_runtime(
+    request: LoadRequest | ValidateModelRequest, *, verify_named_bytes: bool = False
+):
+    """Capture an internal selection once, or reject a changed snapshot.
+
+    Legacy requests without a runtime choice or revision retain their existing
+    Default planning path until selected-runtime loading is fully integrated.
+    This helper resolves approved identity only; it does not execute a binary.
+    """
+    from utils.llama_runtime_resolution import assert_current_authority
+
+    selected = getattr(request, "llama_runtime_id", None)
+    expected = getattr(request, "expected_llama_runtime_revision", None)
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+    if selected in (None, "default") and expected is None and runtime is None:
+        return None
+    selected = selected or "default"
+    if selected != "default" and getattr(request, "engine", "auto") != "auto":
+        raise HTTPException(
+            status_code = 400, detail = "Select a llama.cpp chat model to use a named runtime"
+        )
+    try:
+        if runtime is None:
+            runtime = await asyncio.to_thread(LlamaCppBackend.resolve_selected_runtime, selected)
+        elif runtime.key.profile_id != selected:
+            raise RuntimeError("Selection changed")
+        elif verify_named_bytes and selected != "default":
+            await asyncio.to_thread(LlamaCppBackend._assert_selected_runtime_current, runtime)
+        else:
+            await asyncio.to_thread(assert_current_authority, runtime)
+        if expected is not None and expected != runtime.public_revision:
+            raise RuntimeError("Revision changed")
+    except (ValueError, OSError, RuntimeError):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Selected llama.cpp runtime changed or is unavailable; refresh and try again",
+        ) from None
+    request._resolved_llama_runtime = runtime
+    return runtime
 
 
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
@@ -10181,6 +10331,15 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
     sent = request.model_dump(include = request.model_fields_set)
+    if "llama_runtime_id" in sent:
+        override = {key: value for key, value in override.items() if key != "llama_runtime_id"}
+    effective_runtime_id = sent.get("llama_runtime_id", override.get("llama_runtime_id"))
+    named_runtime = effective_runtime_id not in (None, "default")
+    _deny_unintegrated_runtime(effective_runtime_id)
+    if named_runtime and not is_gguf:
+        raise HTTPException(
+            status_code = 400, detail = "Saved llama.cpp runtime requires a GGUF chat model"
+        )
     fill = {
         name: value
         for name, value in model_override_load_kwargs(override, is_gguf = is_gguf).items()
@@ -10220,16 +10379,45 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         fill.pop("tensor_split", None)
     if fill.get("llama_extra_args"):
         fill["llama_extra_args"] = _strip_inherited_extras(request, fill["llama_extra_args"])
+    selected = None
+    filled = None
+    if named_runtime and fill.get("gpu_ids"):
+        saved_kind = stored_gpu_index_kind(override)
+        if "expected_gpu_index_kind" in sent:
+            if request.expected_gpu_index_kind != saved_kind:
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "Saved GPU index namespace changed; refresh the model settings",
+                )
+        else:
+            fill["expected_gpu_index_kind"] = saved_kind
+    if named_runtime:
+        # Resolve the effective saved/explicit selection before interpreting any GPU pin.
+        # This request-local plan is not a second model slot or a changed saved preference.
+        if account_access.managed_account():
+            await asyncio.to_thread(account_access.require_model_access, request.model_path)
+        filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
+        filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
+        selected = await _capture_request_runtime(filled)
     if fill.get("gpu_ids") and not await _override_gpu_ids_still_resolve(
-        fill["gpu_ids"], stored_gpu_index_kind(override)
+        fill["gpu_ids"],
+        stored_gpu_index_kind(override),
+        **({"runtime": selected} if selected is not None else {}),
     ):
+        if named_runtime:
+            # For a named build, an invalid pin must not quietly launch on other hardware.
+            raise HTTPException(
+                status_code = 409,
+                detail = "Saved GPU selection is unavailable for the selected llama.cpp runtime; update the model settings",
+            )
         fill.pop("gpu_ids", None)
         fill.pop("tensor_split", None)
-    if not fill:
-        return request
-    filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
-    filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
-    # Replay and the managed path check re-read by this alias; a repo id misses snapshot-keyed rows.
+    if filled is None:
+        if not fill:
+            return request
+        filled = LoadRequest(**request.model_dump(exclude_unset = True), **fill)
+        filled.__pydantic_private__ = dict(request.__pydantic_private__ or {})
+    # Replay and the managed path check re-read the row by this alias: a repo id misses a snapshot-keyed one.
     filled._override_alias_id = key or alias
     return filled
 
@@ -10496,6 +10684,37 @@ def _unsloth_serving_fields(model_info: dict) -> dict:
     }
 
 
+def _resident_runtime_identity_fields(llama_backend) -> dict:
+    """Report successful captured identity, never the current preference or a new probe."""
+    from utils.llama_runtime_resolution import resident_runtime_metadata
+
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    return resident_runtime_metadata(
+        runtime, loaded = bool(getattr(llama_backend, "is_loaded", False))
+    )
+
+
+def _resident_named_gpu_index_kind(llama_backend) -> Optional[str]:
+    """Echo only an explicit pin proved by the successful selected-runtime launch."""
+    if not getattr(llama_backend, "is_loaded", False):
+        return None
+    intent = getattr(llama_backend, "last_load_intent", None)
+    runtime = getattr(intent, "runtime", None)
+    if runtime is None or runtime.allows_stock_recovery:
+        return None
+    kind = getattr(intent, "expected_gpu_index_kind", None)
+    pins = getattr(llama_backend, "requested_gpu_ids", None)
+    ordinals = getattr(intent, "gpu_ids_are_vulkan_ordinals", None)
+    if (
+        kind not in ("physical", "vulkan", "cuda_device")
+        or not pins
+        or tuple(pins) != getattr(intent, "gpu_ids", None)
+        or ordinals is not (kind == "vulkan")
+    ):
+        return None
+    return kind
+
+
 def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
     from core.inference.chat_template_helpers import tts_voice_options
 
@@ -10583,6 +10802,8 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
             )
         ),
     )
+    fields.update(_resident_runtime_identity_fields(llama_backend))
+    fields["requested_gpu_index_kind"] = _resident_named_gpu_index_kind(llama_backend)
     unresolved = (
         set(_InferenceRuntimeFields.model_fields) - fields.keys() - {"requires_trust_remote_code"}
     )
@@ -10658,8 +10879,11 @@ def _gguf_request_intent(
     settings = {
         name: getattr(request, name)
         for name in (f.name for f in dataclass_fields(source))
-        if hasattr(request, name) and (name != "hf_token" or source.hf_repo)
+        if name != "runtime" and hasattr(request, name) and (name != "hf_token" or source.hf_repo)
     }
+    resolved = getattr(request, "_resolved_llama_runtime", None)
+    if resolved is not None:
+        settings["runtime"] = resolved
     settings.update(
         n_ctx = request.max_seq_length,
         chat_template_override = chat_template_override,
@@ -13422,6 +13646,18 @@ def _validated_target_is_resident(
     is_gguf: bool,
     native_grant_backed: bool,
 ) -> bool:
+    """Judges the artifact validation resolved, including the selected runtime identity."""
+    if is_gguf:
+        from utils.llama_runtime_resolution import runtime_matches
+
+        desired = getattr(request, "_resolved_llama_runtime", None)
+        resident = getattr(
+            getattr(get_llama_cpp_backend(), "last_load_intent", None), "runtime", None
+        )
+        if getattr(request, "llama_runtime_id", None) not in (None, "default") and desired is None:
+            return False
+        if not runtime_matches(resident, desired):
+            return False
     if is_ollama_manifest_ref(request.model_path):
         return _resolves_to_resident(request.model_path, llama_only = is_gguf)
     if native_grant_backed or not is_gguf:
@@ -14047,6 +14283,135 @@ async def _npu_path_for_display_name(
     raise _refuse(404, message, "model_not_found")
 
 
+@dataclass(frozen = True)
+class _ApiRuntimeSelection:
+    runtime_id: str
+    runtime: Any = None
+    resolved: Any = None
+    continuation: bool = False
+    target_id: Optional[str] = None
+    alias_id: Optional[str] = None
+    variant: Optional[str] = None
+
+
+def _has_saved_named_runtime_choice():
+    from utils.openai_auto_switch_settings import get_model_overrides
+    from utils.account_context import OWNER
+
+    def includes(rows):
+        return any(row.get("llama_runtime_id") not in (None, "default") for row in rows.values())
+
+    return includes(get_model_overrides()) or (
+        not current_account().is_owner and includes(run_as(OWNER, get_model_overrides))
+    )
+
+
+def _check_api_runtime_plan(plan):
+    """Re-read the effective row at admission boundaries; continuation keeps its launch."""
+    if plan is None or plan.continuation or plan.target_id is None:
+        return
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    _, override = resolve_override_for_load(plan.target_id, plan.alias_id, plan.variant)
+    if (override.get("llama_runtime_id") or "default") != plan.runtime_id:
+        raise HTTPException(
+            status_code = 409, detail = "Saved llama.cpp runtime changed during selection; try again"
+        )
+
+
+def _switch_runtime_matches(plan, backend = None):
+    from utils.llama_runtime_resolution import runtime_matches
+
+    if plan is None:
+        return True
+    backend = backend if backend is not None else get_llama_cpp_backend()
+    return runtime_matches(_successful_runtime(backend), plan.runtime)
+
+
+async def _preselect_api_runtime(requested, fastapi_request, cancel_id):
+    """Resolve a runtime-sensitive API selection before any resident shortcut/claim.
+
+    Keep the old stock fast path when neither account preferences nor residents
+    use named builds. A same-account chat continuation uses its captured build;
+    a fresh selection reads the winning saved row using the same concrete target.
+    """
+    from core.inference.llama_keepwarm import loaded_account
+    from core.inference.local_model_resolver import (
+        resolve_trusted_cached_local_gguf,
+        resolve_local_gguf_for_switch,
+        local_target_is_gguf,
+    )
+    from core.inference.openai_auto_download import split_model_ref, looks_like_quant
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+    from utils.llama_runtime_resolution import assert_current_authority
+
+    candidates = (None, *model_slots.visible())
+    named_resident = any(
+        _is_named_runtime(_successful_runtime(model_slots.in_slot(slot, get_llama_cpp_backend)))
+        for slot in candidates
+    )
+    if not named_resident and not await asyncio.to_thread(_has_saved_named_runtime_choice):
+        return None
+    if account_access.managed_account():
+        await _require_named_model_access(requested, fastapi_request)
+    if _uses_chat_model(fastapi_request, cancel_id):
+        for slot in candidates:
+            backend = model_slots.in_slot(slot, get_llama_cpp_backend)
+            gguf = getattr(backend, "gguf_path", getattr(backend, "_gguf_path", None))
+            owner = slot.account if slot is not None else loaded_account(gguf)
+            if owner != current_account_id() or not await asyncio.to_thread(
+                model_slots.in_slot, slot, lambda: _loaded_satisfies(requested)
+            ):
+                continue
+            captured = _successful_runtime(backend)
+            if captured is not None:
+                try:
+                    await asyncio.to_thread(assert_current_authority, captured)
+                except (ValueError, OSError, RuntimeError):
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "The running llama.cpp runtime is no longer approved; select the model again",
+                    ) from None
+            return _ApiRuntimeSelection(
+                captured.key.profile_id if captured is not None else "default",
+                captured,
+                continuation = True,
+            )
+    resolved = resolve_trusted_cached_local_gguf(requested, include_companion_scope = True)
+    if resolved is None:
+        resolved = await asyncio.to_thread(
+            resolve_local_gguf_for_switch, requested, include_companion_scope = True
+        )
+    if resolved is not None:
+        target, variant, alias = resolved[:3]
+    else:
+        target, suffix = split_model_ref(requested)
+        variant, alias = (suffix if looks_like_quant(suffix) else None), target
+    _, override = await asyncio.to_thread(resolve_override_for_load, target, alias, variant)
+    selected = override.get("llama_runtime_id") or "default"
+    _deny_unintegrated_runtime(selected)
+    target_is_gguf = await asyncio.to_thread(local_target_is_gguf, target, alias)
+    if not target_is_gguf and selected == "default":
+        return None  # a separate non-GGUF engine retains its existing policy
+    if selected != "default":
+        if not target_is_gguf:
+            raise HTTPException(
+                status_code = 400, detail = "Saved llama.cpp runtime requires a GGUF chat model"
+            )
+        request = LoadRequest(
+            model_path = target,
+            gguf_variant = variant,
+            llama_runtime_id = selected,
+            engine = override.get("engine", "auto"),
+        )
+        runtime = await _capture_request_runtime(request)
+    else:
+        runtime = None
+    return _ApiRuntimeSelection(
+        selected, runtime, resolved, target_id = target, alias_id = alias, variant = variant
+    )
+
+
 @_serves_alias_load_settings
 async def _maybe_auto_switch_model(
     requested_model: Optional[str],
@@ -14088,8 +14453,40 @@ async def _maybe_auto_switch_model(
     switch_kind = (
         "audio" if require_audio_workflow == "music" else "tts" if require_speech else "llm"
     )
+    runtime_plan = None
+    scope = getattr(fastapi_request, "scope", None)
+    exact_restore = scope.get("_exact_named_runtime_restore") if isinstance(scope, dict) else None
+    if exact_restore is not None:
+        # Only an internal maintenance/media restore may carry this constraint.
+        # Its saved model row is not authority to substitute a different build.
+        from core.inference.llama_keepwarm import get_last_unloaded_model
+
+        identity, runtime_id, revision = exact_restore
+        if (
+            requested_model != _RELOAD_ONLY_MODEL
+            or get_last_unloaded_model() != identity
+            or model_slots.slots
+            or get_llama_cpp_backend().is_loaded
+        ):
+            raise HTTPException(status_code = 409, detail = "Original chat restore target changed")
+        _deny_unintegrated_runtime(runtime_id)
+        restore_request = LoadRequest(
+            model_path = identity[0],
+            llama_runtime_id = runtime_id,
+            expected_llama_runtime_revision = revision,
+        )
+        runtime = await _capture_request_runtime(restore_request)
+        runtime_plan = _ApiRuntimeSelection(runtime_id, runtime, continuation = True)
+    elif (
+        isinstance(named_model, str) and named_model and not _auto_switch_opted_out(fastapi_request)
+    ):
+        runtime_plan = await _preselect_api_runtime(named_model, fastapi_request, cancel_id)
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
     held = routed_slot.get()
-    if (
+    if exact_restore is not None:
+        routed = None
+    elif (
         requested_model == _RELOAD_ONLY_MODEL
         and held in model_slots.visible()
         and not _auto_switch_opted_out(fastapi_request)
@@ -14098,10 +14495,19 @@ async def _maybe_auto_switch_model(
         routed = held
     else:
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
-        routed = await _route_to_extra_slot(
-            None if _auto_switch_opted_out(fastapi_request) else named_model
-        )
-    # An unnamed audio request may have a healthy kept worker while the primary recovers.
+        if runtime_plan is None:
+            routed = await _route_to_extra_slot(
+                None if _auto_switch_opted_out(fastapi_request) else named_model
+            )
+        else:
+            await _reap_exited_workers()
+
+            def _runtime_route_matches(name):
+                _check_api_runtime_plan(runtime_plan)
+                return _loaded_satisfies(name) and _switch_runtime_matches(runtime_plan)
+
+            routed = await model_slots.route(named_model, _runtime_route_matches)
+    # An unnamed audio request may already have a healthy worker beside the recovering primary.
     if (
         routed is None
         and requested_model == _RELOAD_ONLY_MODEL
@@ -14114,10 +14520,13 @@ async def _maybe_auto_switch_model(
     await _await_crash_reload(fastapi_request, cancel_id)
     if account_access.managed_account():
         if named_model:
-            await _require_named_model_access(named_model, fastapi_request)
+            if runtime_plan is None:
+                await _require_named_model_access(named_model, fastapi_request)
         elif account_access.resident_hidden("chat", _loaded_slot_ident()):
             raise HTTPException(status_code = 404, detail = "Model not found")
     if routed is not None:
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         return
 
     async def _refuse_foreign_resident() -> None:
@@ -14213,6 +14622,12 @@ async def _maybe_auto_switch_model(
         if not await asyncio.to_thread(_loaded_identity_satisfies, named_model):
             raise HTTPException(status_code = 404, detail = "Model not found")
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
+        if not _switch_runtime_matches(runtime_plan):
+            raise HTTPException(
+                status_code = 409, detail = "Loaded model uses a different llama.cpp runtime"
+            )
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
         return
@@ -14244,6 +14659,14 @@ async def _maybe_auto_switch_model(
         # Reject before claiming the slot.
         await _reject_unservable_model(requested_model, fastapi_request)
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
+        if not _switch_runtime_matches(runtime_plan):
+            raise HTTPException(
+                status_code = 409,
+                detail = "Loaded model uses a different llama.cpp runtime; switching is disabled",
+            )
+        # Auto-switch off: this non-preview turn uses the resident model, claim it.
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
         return
@@ -14252,6 +14675,7 @@ async def _maybe_auto_switch_model(
     if (
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
+        and _switch_runtime_matches(runtime_plan)
         and not _alias_reload_due(fastapi_request)
         and not (
             not _managed_engine_reuse_ok(managed_engine_ok, fastapi_request)
@@ -14259,6 +14683,8 @@ async def _maybe_auto_switch_model(
         )
     ):
         await _refuse_foreign_resident()
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         warm_index_soon()
         if claim_resident:
             _claim_slot_for_non_preview(fastapi_request)
@@ -14269,6 +14695,11 @@ async def _maybe_auto_switch_model(
         auto_switch_on = False
         if not idle_unload_is_configured():
             await _reject_unservable_model(requested_model, fastapi_request)
+            if not _switch_runtime_matches(runtime_plan):
+                raise HTTPException(
+                    status_code = 409,
+                    detail = "Loaded model uses a different llama.cpp runtime; switching is disabled",
+                )
             return
 
     from core.inference.npu_backend import is_npu_model_path
@@ -14320,6 +14751,8 @@ async def _maybe_auto_switch_model(
                 requested_model,
                 bool(require_speech or require_audio_workflow),
             )
+            if resolved is None and runtime_plan is not None and runtime_plan.resolved is not None:
+                resolved = runtime_plan.resolved
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
                     requested_model,
@@ -14359,6 +14792,8 @@ async def _maybe_auto_switch_model(
                 )
             # Reload what idle-unload freed; keying the override by advertised id keeps an alias servable.
             last = get_last_unloaded_model()
+            if exact_restore is not None and last != exact_restore[0]:
+                raise HTTPException(status_code = 409, detail = "Original chat restore target changed")
             # Do not resurrect a stale GGUF over a live non-GGUF model.
             if (
                 not last
@@ -14367,6 +14802,11 @@ async def _maybe_auto_switch_model(
                     await asyncio.to_thread(get_inference_backend), "active_model_name", None
                 )
             ):
+                # Unknown name must not implicitly use an incompatible runtime.
+                if not _switch_runtime_matches(runtime_plan):
+                    raise HTTPException(
+                        status_code = 409, detail = "Loaded model uses a different llama.cpp runtime"
+                    )
                 # Unknown name, model already resident: the non-preview call uses it,
                 # so claim it for Unsloth.
                 if claim_resident:
@@ -14422,6 +14862,10 @@ async def _maybe_auto_switch_model(
             and not looks_like_audio_cpp(target_id)
             and await asyncio.to_thread(local_target_is_gguf, target_id, override_id)
         )
+        if runtime_plan is not None and runtime_plan.runtime_id != "default" and not target_is_gguf:
+            raise HTTPException(
+                status_code = 400, detail = "Selected llama.cpp runtime requires a GGUF chat model"
+            )
         gguf_companion_roots: tuple[str, ...] = ()
         if target_is_gguf:
             if resolved is None:
@@ -14550,6 +14994,9 @@ async def _maybe_auto_switch_model(
             return target_backend
 
         def _already_serving() -> bool:
+            if not _switch_runtime_matches(runtime_plan, backend):
+                return False
+            # Match the load path and advertised repo id, so either load style counts as already serving.
             if not target_is_gguf:
                 active = getattr(target_backend, "active_model_name", None)
                 if not active or _audio_cpp_other_variant(requested_model, target_backend):
@@ -14623,6 +15070,8 @@ async def _maybe_auto_switch_model(
             if getattr(serving, "_openai_advertised_id", None) != override_id:
                 serving._openai_advertised_id = override_id
 
+        if runtime_plan is not None:
+            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
         if _already_serving():
             # Claim it so a later preview cannot swap it out from under an active OpenAI caller.
             if claim_resident:
@@ -14872,6 +15321,8 @@ async def _maybe_auto_switch_model(
                                 _same_ollama_system, target_id, backend
                             )
                         _refuse_changed_alias(fastapi_request)
+                        if runtime_plan is not None:
+                            await asyncio.to_thread(_check_api_runtime_plan, runtime_plan)
                         if _already_serving():
                             if claim_resident:
                                 _set_preview_resident(None)
@@ -14951,6 +15402,30 @@ async def _maybe_auto_switch_model(
                                     replay.pop(name, None)
                             load_kwargs.update(replay)
                         load_kwargs.update(override_kwargs)
+                        if exact_restore is not None:
+                            # Preserve normal saved settings, but never replace the exact
+                            # captured runtime with the current saved runtime preference.
+                            load_kwargs["llama_runtime_id"] = exact_restore[1]
+                            load_kwargs["expected_llama_runtime_revision"] = exact_restore[2]
+                            if not target_is_gguf or (target_id, variant, override_id) != tuple(
+                                exact_restore[0][:3]
+                            ):
+                                raise HTTPException(
+                                    status_code = 409, detail = "Original chat restore target changed"
+                                )
+                        effective_id = load_kwargs.get("llama_runtime_id") or "default"
+                        if runtime_plan is not None and runtime_plan.runtime_id != effective_id:
+                            raise HTTPException(
+                                status_code = 409,
+                                detail = "Selected llama.cpp runtime changed during selection; try again",
+                            )
+                        _deny_unintegrated_runtime(effective_id)
+                        selected_for_load = None
+                        if effective_id != "default":
+                            planning_request = LoadRequest(**load_kwargs)
+                            if runtime_plan is not None and runtime_plan.runtime_id == effective_id:
+                                planning_request._resolved_llama_runtime = runtime_plan.runtime
+                            selected_for_load = await _capture_request_runtime(planning_request)
                         if _engine_takes_gguf(load_kwargs.get("engine")):
                             # Only llama.cpp reads a standalone Engram table; the load would refuse it.
                             load_kwargs.pop("engram_precision", None)
@@ -14964,14 +15439,40 @@ async def _maybe_auto_switch_model(
                         if beside:
                             load_kwargs["alongside"] = True
                         saved_gpu_ids = load_kwargs.get("gpu_ids")
-                        if saved_gpu_ids and not await _override_gpu_ids_still_resolve(
-                            saved_gpu_ids,
-                            # A replayed pin was sent in this process's index space.
+                        # A saved or replayed pin must retain the exact selected index space
+                        # through validation, preparation, and the actual named-runtime load.
+                        saved_gpu_kind = (
                             stored_gpu_index_kind(override)
                             if "gpu_ids" in override_kwargs
-                            else None,
+                            else load_kwargs.get("expected_gpu_index_kind")
+                        )
+                        if selected_for_load is not None and saved_gpu_ids:
+                            if saved_gpu_kind is None:
+                                raise HTTPException(
+                                    status_code = 409,
+                                    detail = "Saved GPU pin has no verified index namespace for the selected llama.cpp runtime",
+                                )
+                            load_kwargs["expected_gpu_index_kind"] = saved_gpu_kind
+                        else:
+                            load_kwargs.pop("expected_gpu_index_kind", None)
+                            if "gpu_ids" not in override_kwargs:
+                                saved_gpu_kind = None
+                        if saved_gpu_ids and not await _override_gpu_ids_still_resolve(
+                            saved_gpu_ids,
+                            saved_gpu_kind,
+                            **(
+                                {"runtime": selected_for_load}
+                                if selected_for_load is not None
+                                else {}
+                            ),
                         ):
-                            # Drop a stale pin (GPU removed, other host, backend change renumbering ids) rather than 400 the load.
+                            if selected_for_load is not None:
+                                raise HTTPException(
+                                    status_code = 409,
+                                    detail = "Saved GPU selection is unavailable for the selected llama.cpp runtime",
+                                )
+                            # Stale pin (GPU removed, another host, or a backend change
+                            # renumbering these ids): drop it rather than 400 the load.
                             load_kwargs.pop("gpu_ids", None)
                             load_kwargs.pop("tensor_split", None)
                             logger.warning(
@@ -15042,6 +15543,7 @@ async def _maybe_auto_switch_model(
 
                             try:
                                 load_request = LoadRequest(**load_kwargs)
+                                load_request._resolved_llama_runtime = selected_for_load
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
@@ -15049,7 +15551,8 @@ async def _maybe_auto_switch_model(
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
                                 if not (
-                                    exc.status_code == 400
+                                    selected_for_load is None
+                                    and exc.status_code == 400
                                     and load_kwargs.get("gpu_ids")
                                     and "gpu" in str(exc.detail).lower()
                                 ):
@@ -15063,6 +15566,7 @@ async def _maybe_auto_switch_model(
                                 load_kwargs.pop("gpu_ids", None)
                                 load_kwargs.pop("tensor_split", None)
                                 load_request = LoadRequest(**load_kwargs)
+                                load_request._resolved_llama_runtime = selected_for_load
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
                                 load_request._override_alias_id = override_id
@@ -16163,6 +16667,17 @@ def _remote_required_ubatch(
     )
 
 
+def _pricing_runtime_capabilities(selected_runtime = None):
+    if selected_runtime is None:
+        return LlamaCppBackend.probe_server_capabilities()
+    caps = LlamaCppBackend.probe_server_capabilities(runtime = selected_runtime)
+    if not selected_runtime.allows_stock_recovery and (
+        not caps.get("found") or caps.get("help_probe_ok") is False
+    ):
+        raise RuntimeError("Selected llama.cpp runtime capabilities are unavailable")
+    return caps
+
+
 def _gguf_runtime_bytes(
     gguf_path: str,
     max_seq_length: int,
@@ -16180,8 +16695,10 @@ def _gguf_runtime_bytes(
     launch_required_ubatch: int = 0,
     # True also reserves for a flash-attention-off respawn (guard use).
     reserve_no_flash_respawn: bool = False,
+    selected_runtime = None,
 ) -> _GgufRuntimeBytes:
-    """ctx_last_wins uses the -c the launch runs, not the guard's max of max_seq_length and -c."""
+    """Max of max_seq_length and -c; 0 if metadata unreadable; diffusion skips compute. ctx_last_wins uses the -c the launch runs, not the over-reserving guard rule"""
+    named = selected_runtime is not None and not selected_runtime.allows_stock_recovery
     try:
         from core.inference.llama_cpp import (
             _ASSUMED_MAX_VOCAB,
@@ -16201,7 +16718,7 @@ def _gguf_runtime_bytes(
         # getattr because stand-ins may lack the build probe.
         try:
             probe._reserves_micro_batch_outputs = bool(
-                getattr(LlamaCppBackend, "reserves_micro_batch_outputs", lambda: False)()
+                named or getattr(LlamaCppBackend, "reserves_micro_batch_outputs", lambda: False)()
             )
         except Exception as _rows_exc:
             logger.debug("llama-server build probe failed: %s", _rows_exc)
@@ -16280,8 +16797,14 @@ def _gguf_runtime_bytes(
                 n_batch = _emitted_n_batch(n_batch, slots),
                 n_ubatch = n_ubatch,
             )
-        # Probe only when slots > 1: it shells out, and a raise loses the whole estimate.
-        _kv_caps = LlamaCppBackend.probe_server_capabilities() if slots > 1 else {}
+        # KV, flash attention and checkpoint sizing are one pure planning
+        # calculation, not separate probe/launch boundaries. A reader made
+        # here cannot survive this pricing call.
+        _price_caps = lambda: _pricing_runtime_capabilities(selected_runtime)
+        if named and LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY:
+            _price_caps = LlamaCppBackend._planning_capability_reader(selected_runtime, _price_caps)
+        # Probe only when slots > 1: it shells out and a raise loses the whole runtime estimate.
+        _kv_caps = _price_caps() if slots > 1 else {}
         _supports_kv_unified = bool(_kv_caps.get("supports_kv_unified", False))
         if slots > 1 and _kv_caps.get("found") and not _supports_kv_unified:
             # Without --kv-unified load_model uses one slot, as --parallel N would split -c.
@@ -16295,11 +16818,13 @@ def _gguf_runtime_bytes(
         # load_model adds --flash-attn when supported, so default ON; off pads V to the model-wide max and can overflow. Grok forced off first.
         _fa_supported = True
         try:
-            _fa_caps = LlamaCppBackend.probe_server_capabilities()
+            _fa_caps = _price_caps()
             # Check 'found': the defaults dict reports nothing supported.
             if _fa_caps.get("found") and not _fa_caps.get("supports_flash_attn", True):
                 _fa_supported = False
         except Exception as _fa_exc:
+            if named:
+                raise
             logger.debug("flash-attention capability probe failed: %s", _fa_exc)
         flash_attn = _planned_flash_attn_state(
             llama_extra_args,
@@ -16319,8 +16844,10 @@ def _gguf_runtime_bytes(
             )
         _cc_caps: dict = {}
         try:
-            _cc_caps = LlamaCppBackend.probe_server_capabilities() or {}
+            _cc_caps = _price_caps() or {}
         except Exception as _cc_exc:
+            if named:
+                raise
             logger.debug("ctx-checkpoints capability probe failed: %s", _cc_exc)
         _per_checkpoint = getattr(probe, "_ctx_checkpoint_bytes", lambda *_a, **_k: 0)(
             cache_type_for_budget, swa_full = swa_full, flash_attn = flash_attn
@@ -16421,6 +16948,8 @@ def _gguf_runtime_bytes(
             compute = int(getattr(probe, "_TENSOR_PARALLEL_BUFFER_RESERVE_MIB", 0)) * 1024**2
         return _GgufRuntimeBytes(kv_bytes = int(kv), compute_bytes = int(compute), **_resolved)
     except Exception as e:
+        if named:
+            raise RuntimeError("Selected llama.cpp runtime memory estimate unavailable") from None
         logger.warning(f"Could not size GGUF KV cache for training guard: {e}")
         return _GGUF_RUNTIME_UNKNOWN
 
@@ -16440,6 +16969,7 @@ def _estimate_gguf_kv_gb(
     model_identifier: Optional[str] = None,
     launch_required_ubatch: int = 0,
     shared_memory_pool: bool = True,
+    selected_runtime = None,
 ) -> float:
     """Checkpoints drop out only if shared_memory_pool is False (iGPU VRAM is host RAM); an unreadable header is 0 GB, never a refusal alone."""
     runtime = _gguf_runtime_bytes(
@@ -16457,6 +16987,7 @@ def _estimate_gguf_kv_gb(
         model_identifier = model_identifier,
         launch_required_ubatch = launch_required_ubatch,
         reserve_no_flash_respawn = True,
+        **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
     )
     gpu_kv_bytes = (
         runtime.kv_bytes
@@ -16601,9 +17132,22 @@ def _estimate_gguf_required_gb(
     local_only: bool = False,
     # Only a caller that confirmed a discrete pool may drop the host-resident checkpoint share.
     shared_memory_pool: bool = True,
+    selected_runtime = None,
 ) -> Optional[float]:
-    """None when nothing resolves, so the caller default-denies."""
+    """Approximate GGUF VRAM (GB): quantized weights + companions, plus the KV
+    cache for local files (unreadable pre-download for remote). None when nothing
+    resolves so the caller default-denies."""
+    named = selected_runtime is not None and not selected_runtime.allows_stock_recovery
     try:
+        selected_caps = _pricing_runtime_capabilities(selected_runtime) if named else None
+
+        def _caps():
+            return (
+                selected_caps
+                if selected_caps is not None
+                else _pricing_runtime_capabilities(selected_runtime)
+            )
+
         from core.inference.llama_cpp import (
             _canonicalize_spec_mode,
             _dflash_drafter_breaks_on_images,
@@ -16638,14 +17182,15 @@ def _estimate_gguf_required_gb(
         if _forced_dspark or _auto_dspark:
             # An unreadable capability probe keeps the DSpark sidecar counted.
             try:
-                _dspark_capable = bool(
-                    LlamaCppBackend.probe_server_capabilities().get("supports_dspark")
-                )
+                _dspark_capable = bool(_caps().get("supports_dspark"))
             except Exception:
                 pass
         # Auto alone also needs the loader's build gate.
         if _auto_dspark and not _forced_dspark and _dspark_capable:
-            _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
+            # Foreign version numbers are not upstream patch evidence. Keep the
+            # possible sidecar charged until the selected launch planner decides.
+            if not named:
+                _dspark_capable = LlamaCppBackend._dspark_auto_build_allowed()
         dspark_requested = bool(
             _dspark_capable
             and (_forced_dspark or (_auto_dspark and getattr(config, "gguf_dspark_file", None)))
@@ -16693,7 +17238,7 @@ def _estimate_gguf_required_gb(
                 and _mtp_drafter_loads_standalone(str(_tp_mtp))
             ):
                 try:
-                    if LlamaCppBackend.probe_server_capabilities().get("mtp_token"):
+                    if _caps().get("mtp_token"):
                         _auto_dflash = False
                 except Exception:
                     pass
@@ -16709,7 +17254,7 @@ def _estimate_gguf_required_gb(
                     str(_vd_mmproj),
                 )
         # Mirrors load_model's tap-fix rule (unslothai/llama.cpp#544).
-        if _auto_dflash and getattr(config, "gguf_dflash_file", None):
+        if not named and _auto_dflash and getattr(config, "gguf_dflash_file", None):
             try:
                 if _qwen4_dflash2_lacks_tap_fix(
                     LlamaCppBackend._find_llama_server_binary(),
@@ -16722,9 +17267,7 @@ def _estimate_gguf_required_gb(
         _dflash_capable = True
         if _forced_dflash or _auto_dflash:
             try:
-                _dflash_capable = bool(
-                    LlamaCppBackend.probe_server_capabilities().get("supports_dflash")
-                )
+                _dflash_capable = bool(_caps().get("supports_dflash"))
             except Exception:
                 pass
         # DSpark keeps first refusal under Auto, mirroring the loader.
@@ -16776,7 +17319,16 @@ def _estimate_gguf_required_gb(
                 _sized_attrs = []
                 _mmproj_override_bytes = LlamaCppBackend._get_gguf_size_bytes(_mmproj_override)
                 _sized_keys.add(_same_file_key(_mmproj_override))
-        if not _charge_no_drafter:
+        if (
+            named
+            and _spec_mode == "auto"
+            and not _extra_args_own_spec
+            and not _charge_no_drafter
+            and main
+            and Path(main).is_file()
+        ):
+            _sized_attrs.extend(("gguf_dspark_file", "gguf_dflash_file", "gguf_mtp_file"))
+        elif not _charge_no_drafter:
             if dspark_requested:
                 _sized_attrs.append("gguf_dspark_file")
             elif dflash_requested:
@@ -16830,7 +17382,7 @@ def _estimate_gguf_required_gb(
             # A binary without draft-eagle3 never opens it.
             if _eagle3:
                 try:
-                    if not LlamaCppBackend.probe_server_capabilities().get("supports_eagle3"):
+                    if not _caps().get("supports_eagle3"):
                         _eagle3 = None
                 except Exception:
                     _eagle3 = None
@@ -16887,6 +17439,7 @@ def _estimate_gguf_required_gb(
                     config, llama_extra_args, disable_vision
                 ),
                 shared_memory_pool = shared_memory_pool,
+                **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
             )
 
         repo = getattr(config, "gguf_hf_repo", None)
@@ -16946,6 +17499,8 @@ def _estimate_gguf_required_gb(
             return total_gb
         return None
     except Exception as e:
+        if named:
+            return None  # admission must refuse an unpriced named runtime
         logger.warning(f"Could not size GGUF model for training guard: {e}")
         return None
 
@@ -17244,6 +17799,7 @@ def _gguf_resident_file_gb(
     disable_vision: bool = False,
     local_only: bool = False,
     tensor_parallel: bool = False,
+    selected_runtime = None,
 ) -> Optional[float]:
     """Files-only part of _estimate_gguf_required_gb, so the two cannot drift."""
     main = getattr(config, "gguf_file", None)
@@ -17261,7 +17817,9 @@ def _gguf_resident_file_gb(
     # local_only is in the key: a local-only answer would drop a remote drafter the guard must charge.
     key = (*key, local_only, bool(tensor_parallel))
     now = time.monotonic()
-    hit = _estimate_files_cache.get(key)
+    # Selected estimates depend on verified approval, current visibility and
+    # capability evidence. Do not reuse the legacy model-only cache for them.
+    hit = _estimate_files_cache.get(key) if selected_runtime is None else None
     if hit is not None and now - hit[0] < _ESTIMATE_FILES_TTL_SECONDS:
         return hit[1]
 
@@ -17273,6 +17831,8 @@ def _gguf_resident_file_gb(
         local_only = local_only,
         tensor_parallel = tensor_parallel,
     )
+    if selected_runtime is not None:
+        priced["selected_runtime"] = selected_runtime
     required_gb = _estimate_gguf_required_gb(config, max_seq_length = 0, **priced)
     if required_gb is None:
         return None  # Not cached: usually a download is still in flight.
@@ -17284,6 +17844,8 @@ def _gguf_resident_file_gb(
             llama_extra_args,
             tensor_parallel = tensor_parallel,
             model_identifier = getattr(config, "identifier", None),
+            **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
+            # Subtract the same runtime term added above.
             launch_required_ubatch = _launch_required_ubatch_for_config(
                 config, llama_extra_args, disable_vision
             ),
@@ -17296,7 +17858,9 @@ def _gguf_resident_file_gb(
             required_ubatch = _remote_required_ubatch(config, llama_extra_args, disable_vision),
         )
     files_gb = max(0.0, required_gb - context_term_gb)
-    # Lock: to_thread workers run concurrently, and racing min()/pop would 500.
+    if selected_runtime is not None:
+        return files_gb
+    # Lock: route runs in to_thread workers; concurrent min()/pop would 500 a slider drag.
     with _ESTIMATE_CACHE_LOCK:
         if len(_estimate_files_cache) >= _ESTIMATE_FILES_CACHE_MAX:
             oldest = min(_estimate_files_cache, key = lambda k: _estimate_files_cache[k][0])
@@ -17648,8 +18212,10 @@ def _inherited_remote_files_unsized(extras: Optional[list[str]], disable_vision:
     return False
 
 
-def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
-    """Never probes the binary, so an unprobed build is assumed to use the deepest default shipped."""
+def _build_default_spec_draft_n_max(
+    extras: Optional[list[str]] = None, *, selected_runtime = None
+) -> int:
+    """Default draft depth: inherited LLAMA_ARG_SPEC_* depth wins first, then the build default; never probed, so unprobed assumes the deepest llama.cpp shipped."""
     from core.inference.llama_cpp import _child_spec_env, _is_positive_int
 
     spec_env = _child_spec_env(extras)
@@ -17667,6 +18233,15 @@ def _build_default_spec_draft_n_max(extras: Optional[list[str]] = None) -> int:
     if inherited is not None:
         return int(str(inherited).strip())
     try:
+        if selected_runtime is not None:
+            LlamaCppBackend._assert_selected_runtime_current(selected_runtime)
+            key = LlamaCppBackend._selected_probe_cache_key(
+                selected_runtime.executable, selected_runtime
+            )
+            with LlamaCppBackend._capability_cache_lock:
+                caps = LlamaCppBackend._capability_cache.get(key) if key else None
+            default = (caps or {}).get("spec_draft_n_max_default")
+            return int(default) if default else LlamaCppBackend._UNKNOWN_SPEC_DRAFT_N_MAX
         binary = LlamaCppBackend._exec_path_for_launch(LlamaCppBackend._find_llama_server_binary())
         stat = os.stat(str(binary))
         caps = LlamaCppBackend._capability_cache.get((str(binary), stat.st_mtime_ns, stat.st_size))
@@ -17723,6 +18298,7 @@ def _estimate_draft_n_max(
     header_names: tuple = (),
     new_head: bool = False,
     planned_ctx: Optional[int] = None,
+    selected_runtime = None,
 ) -> int:
     """A blank draft depth means the launch default, since zero drops the rollback allocation."""
     from core.inference.llama_cpp import (
@@ -17733,7 +18309,11 @@ def _estimate_draft_n_max(
 
     depth = _extra_args_spec_draft_n_max(extras)
     if depth is None and _extra_args_set_spec_type(extras):
-        depth = _build_default_spec_draft_n_max(extras)
+        # No depth emitted here, so the child uses the build default.
+        depth = _build_default_spec_draft_n_max(
+            extras,
+            **({"selected_runtime": selected_runtime} if selected_runtime is not None else {}),
+        )
     if depth is None:
         depth = requested
     if depth is not None:
@@ -19281,23 +19861,41 @@ async def _validate_reasoning_budget_preflight(
     if not requested:
         return
     backend = get_llama_cpp_backend()
+    runtime = getattr(request, "_resolved_llama_runtime", None)
     try:
         await asyncio.to_thread(
             backend.validate_reasoning_budget_capabilities,
-            backend._find_llama_server_binary(),
+            runtime.executable if runtime is not None else backend._find_llama_server_binary(),
             extra_args = extra_args,
             reasoning_budget = effective_budget,
             reasoning_budget_message = effective_message,
+            **({"runtime": runtime} if runtime is not None else {}),
         )
     except ValueError as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    except RuntimeError as exc:
+        if runtime is None:
+            raise
+        raise HTTPException(
+            status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable"
+        ) from exc
 
 
 async def _override_gpu_ids_still_resolve(
-    gpu_ids: List[int], stored_index_kind: Optional[str] = "physical"
+    gpu_ids: List[int],
+    stored_index_kind: Optional[str] = "physical",
+    *,
+    runtime = None,
 ) -> bool:
     """Vulkan ordinals and CUDA ids name different devices."""
     try:
+        if runtime is not None and not runtime.allows_stock_recovery:
+            # A host CUDA/HIP ordinal is not proof of the named child device.
+            # Vulkan selection uses the child's own ordinal namespace instead.
+            if stored_index_kind != "vulkan":
+                return False
+            await asyncio.to_thread(LlamaCppBackend.resolve_selected_gpu_pin, runtime, gpu_ids)
+            return True
         from utils.hardware import DeviceType, get_device
         from utils.hardware.hardware import (
             resolve_requested_gpu_ids,
@@ -19375,9 +19973,28 @@ async def _resolve_gguf_gpu_ids_for_request(
     gpu_ids: Optional[List[int]],
     *,
     diffusion_kind: Optional[bool] | object = _DIFFUSION_KIND_UNSET,
+    runtime = None,
 ) -> tuple[Optional[List[int]], bool]:
     if not gpu_ids:
         return None, False
+
+    if runtime is not None and not runtime.allows_stock_recovery:
+        if diffusion_kind is _DIFFUSION_KIND_UNSET:
+            diffusion_kind = _classify_diffusion_gguf(config)
+        if diffusion_kind is not False:
+            raise HTTPException(
+                status_code = 400,
+                detail = "Named runtime GPU selection requires a supported GGUF chat model",
+            )
+        try:
+            resolved = await asyncio.to_thread(
+                LlamaCppBackend.resolve_selected_gpu_pin, runtime, gpu_ids
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code = 409, detail = str(exc)) from exc
+        return resolved, True
 
     from utils.hardware import DeviceType, get_device
     from utils.hardware.hardware import resolve_requested_gpu_ids
@@ -19465,10 +20082,12 @@ async def _resolve_gguf_gpu_ids_for_request(
 
     if ids_are_vulkan_ordinals and resolved:
         binary = LlamaCppBackend._find_llama_server_binary()
-        if binary:
-            probed = {
-                gpu[0] for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)
-            }
+        probed = (
+            {gpu[0] for gpu in await asyncio.to_thread(LlamaCppBackend._get_gpu_memory, binary)}
+            if binary
+            else None
+        )
+        if probed is not None:
             wanted = {int(gpu_id) for gpu_id in resolved}
             if not wanted.issubset(probed):
                 raise HTTPException(
@@ -19750,7 +20369,10 @@ def _spec_fallback_binary_changed(llama_backend) -> Optional[bool]:
 
 
 def _spec_probe_retry_pending(llama_backend) -> Optional[bool]:
-    """Mirrors the inconclusive-probe arm of _runtime_matches_intent."""
+    """Mirrors the inconclusive-probe arm of _runtime_matches_intent; reloads once the probe is decisive."""
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    if runtime is not None and not runtime.allows_stock_recovery:
+        return False  # status is not an explicit named-runtime capability probe
     if not getattr(llama_backend, "_capability_probe_inconclusive", False):
         return False
     if getattr(llama_backend, "_is_diffusion", False):
@@ -19850,8 +20472,12 @@ async def _prepare_load_placement(
     if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return _LoadPlacement(requested, None, False, False)
     diffusion_kind = _classify_diffusion_gguf(config)
+    runtime = getattr(request, "_resolved_llama_runtime", None)
     resolved, is_vulkan = await _resolve_gguf_gpu_ids_for_request(
-        config, requested, diffusion_kind = diffusion_kind
+        config,
+        requested,
+        diffusion_kind = diffusion_kind,
+        **({"runtime": runtime} if runtime is not None else {}),
     )
     _reject_draft_device_with_gpu_ids(resolved, extra_args, gpu_ids_are_vulkan_ordinals = is_vulkan)
     return _LoadPlacement(requested, resolved, is_vulkan, diffusion_kind)
@@ -20358,6 +20984,30 @@ def _guard_chat_load_against_training(
         return
     if is_gguf and _guard_gpu_memory_mode == "manual" and (diffusion_kind is False):
         return
+    selected_runtime = getattr(request, "_resolved_llama_runtime", None)
+    if is_gguf and (
+        (selected_runtime is not None and not selected_runtime.allows_stock_recovery)
+        or (
+            selected_runtime is None
+            and getattr(request, "llama_runtime_id", None) not in (None, "default")
+        )
+    ):
+        # The ordinary training guard quotes per-device free space in the
+        # installed Default backend's index namespace. A foreign runtime can
+        # reorder or omit devices: an ordinal is not a physical identity.
+        # Until a selected-runtime mapping can prove the same physical pool,
+        # an automatic fit during training cannot safely use that view.
+        # Existing explicit manual placement and inactive-training behavior
+        # above remain unchanged. Never probe or substitute Default here.
+        raise HTTPException(
+            status_code = 409,
+            detail = (
+                "The selected llama.cpp runtime's GPU memory cannot be "
+                "verified against active training. Try again after training "
+                "finishes, or use the existing explicit manual placement policy."
+            ),
+        )
+    # Zero-layer diffusion split uses no VRAM; mirrors the loader's cpu_only.
     diffusion_ngl = (
         _diffusion_manual_ngl(_guard_gpu_memory_mode, _guard_gpu_layers) if is_gguf else None
     )
@@ -21695,6 +22345,7 @@ async def load_model(
 
     GGUF models load via llama-server (llama.cpp) instead of Unsloth.
     """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     named = request.model_path
     if _resolve_trained_run_request(request):
         # The job's name stays the served id, so chat and /v1/models answer to it.
@@ -21825,6 +22476,232 @@ _NOT_A_CHAT_MODEL = (
 )
 
 
+@dataclass(repr = False)
+class _NamedLoadPreparation:
+    """One gate-owned model proof, including any consumed grant or held Ollama lease.
+
+    Never serialized or accepted from HTTP. The outer gate owns the stack across
+    placement retries and replacement; the model loader must use this same proof.
+    """
+
+    stack: ExitStack
+    signature: Any = None
+    normalized: Any = None
+    requested_model_id: Optional[str] = None
+    identifier: Optional[str] = None
+    log_label: Optional[str] = None
+    native_grant: bool = False
+    ollama_path: Optional[str] = None
+    config: Any = None
+    source_signature: Any = None
+
+
+def _named_preparation_signature(request):
+    return (
+        current_account_id(),
+        request.model_path,
+        request.gguf_variant,
+        request.hf_token,
+        request.native_path_lease,
+        request.spec_draft_model,
+        request.engine,
+        request.llama_runtime_id,
+        request.expected_llama_runtime_revision,
+        request.expected_gpu_index_kind,
+        None if request.gpu_ids is None else tuple(request.gpu_ids),
+        request._override_alias_id,
+        request._advertised_id,
+        tuple(request._gguf_companion_roots),
+        request._gguf_companion_roots_set,
+    )
+
+
+def _named_model_source_signature(config):
+    main = _local_gguf_main_path(config)
+    if not main:
+        return None
+    paths = [main] + [
+        str(path)
+        for name in (
+            "gguf_mmproj_file",
+            "gguf_local_mmproj_file",
+            "gguf_lora_file",
+            "gguf_mtp_file",
+            "gguf_dspark_file",
+            "gguf_dflash_file",
+        )
+        if (path := getattr(config, name, None))
+    ]
+    identities = tuple((path, LlamaCppBackend._gguf_load_source_identity(path)) for path in paths)
+    return identities if all(identity for _, identity in identities) else None
+
+
+async def _check_named_load_preparation(request, prepared):
+    if prepared.signature != _named_preparation_signature(request) or prepared.config is None:
+        raise HTTPException(
+            status_code = 409, detail = "Prepared GGUF model selection changed; try again"
+        )
+    account_access.require_live_account()
+    if account_access.managed_account():
+        model_ref = (
+            prepared.identifier if _defers_access_to_native_grant(request) else request.model_path
+        )
+        await asyncio.to_thread(account_access.require_model_access, model_ref)
+        await _require_drafter_access(request)
+        if account_access.account_hf_token(request.hf_token) != prepared.normalized.hf_token:
+            raise HTTPException(
+                status_code = 409, detail = "Model access credential changed; try again"
+            )
+    await asyncio.to_thread(_require_resolved_base_access, prepared.config)
+    if prepared.native_grant:
+        # The actual read already consumed this lease. Recheck signed identity and
+        # expiry without consuming its nonce a second time on a placement retry.
+        try:
+            grant = await asyncio.to_thread(
+                verify_native_path_lease,
+                request.native_path_lease,
+                operation = "load-model",
+                expected_kind = "model",
+                expected_path_type = "file",
+                allowed_suffixes = (".gguf",),
+                consume = False,
+            )
+        except NativePathLeaseError:
+            raise HTTPException(
+                status_code = 409, detail = "Native model selection changed; select the file again"
+            ) from None
+        if str(grant.canonical_path) != prepared.identifier:
+            raise HTTPException(
+                status_code = 409, detail = "Native model selection changed; select the file again"
+            )
+    if (
+        await asyncio.to_thread(_named_model_source_signature, prepared.config)
+        != prepared.source_signature
+    ):
+        raise HTTPException(status_code = 409, detail = "Prepared GGUF model files changed; try again")
+    await _capture_request_runtime(request, verify_named_bytes = True)
+    await _validate_named_gpu_namespace(request)
+
+
+async def _prepare_named_load(
+    request,
+    fastapi_request,
+    prepared,
+    *,
+    background = False,
+):
+    """Prove actual named GGUF chat metadata before choosing/unloading any slot."""
+    if prepared.config is not None:
+        await _check_named_load_preparation(request, prepared)
+        await _validate_named_host(request)
+        return
+    from core.inference.llama_cpp import _hf_offline_if_unreachable_for
+    from core.inference.npu_backend import is_npu_model_path
+
+    deferred = _defers_access_to_native_grant(request)
+    if account_access.managed_account() and not deferred:
+        await asyncio.to_thread(account_access.require_model_access, request.model_path)
+    account_access.require_live_account()
+    await _require_drafter_access(request)
+    await _capture_request_runtime(request, verify_named_bytes = True)
+    try:
+        extra_args = validate_extra_args(request.llama_extra_args)
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc))) from None
+    _refuse_managed_custom_projector(
+        extra_args, request.model_path, request._override_alias_id, request.gguf_variant
+    )
+    if is_npu_model_path(request.model_path):
+        raise HTTPException(
+            status_code = 400, detail = "Select a GGUF chat model to use a named llama.cpp runtime"
+        )
+    signature = _named_preparation_signature(request)
+    normalized = await asyncio.to_thread(_as_ollama_manifest_request, request.model_copy())
+    normalized = await asyncio.to_thread(
+        run_as, current_account(), _as_ollama_mlx_request, normalized
+    )
+    requested_model_id = normalized.model_path
+    normalized = await asyncio.to_thread(
+        _as_local_scan_folder_request, normalized, _owner_session(fastapi_request)
+    )
+    if account_access.managed_account():
+        normalized = normalized.model_copy(
+            update = {"hf_token": account_access.account_hf_token(normalized.hf_token)}
+        )
+    if not normalized.native_path_lease and await asyncio.to_thread(
+        _is_decision_folder, normalized.model_path, normalized.hf_token or None
+    ):
+        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
+    # Even failed metadata reads must attribute anything fetched with a request token.
+    model_ref, token = normalized.model_path, normalized.hf_token
+    cached_before = _repo_is_in_the_hub_cache(model_ref)
+    footprint_before = _hub_cache_footprint(model_ref)
+    lora_before = _lora_base_already_in_the_hub_cache(model_ref)
+
+    def note_fetched():
+        if _load_fetched_bytes(model_ref, cached_before, footprint_before):
+            _note_load_fetched_with_a_request_token(model_ref, token)
+        _note_lora_base_fetched_with_a_request_token(model_ref, token, already_cached = lora_before)
+
+    prepared.stack.callback(note_fetched)
+    ollama_path = await _lease_ollama_model_ref(
+        normalized, operation = "load-model", stack = prepared.stack
+    )
+    identifier, label, native = _resolve_model_identifier_for_request(
+        normalized, operation = "load-model", resolved_ollama_path = ollama_path
+    )
+    if deferred:
+        await asyncio.to_thread(account_access.require_model_access, identifier)
+    if not normalized._gguf_companion_roots and not normalized._gguf_companion_roots_set:
+        normalized._gguf_companion_roots = await asyncio.to_thread(
+            _path_load_companion_roots, identifier, native
+        )
+        normalized._gguf_companion_roots_set = True
+
+    def resolve():
+        with _hf_offline_if_unreachable_for(identifier), shared_hub_model_info():
+            return ModelConfig.from_identifier(
+                model_id = identifier,
+                hf_token = normalized.hf_token,
+                gguf_variant = normalized.gguf_variant,
+                owner_session = _owner_session(fastapi_request) and not background,
+                require_llama_server = False,
+                drafter_accept = _native_drafter_accept if native else None,
+                mmproj_accept = _native_mmproj_accept if native else None,
+                gguf_companion_roots = normalized._gguf_companion_roots or None,
+            )
+
+    try:
+        config = await asyncio.to_thread(resolve)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(
+            status_code = 400, detail = "Could not validate the selected GGUF chat model"
+        ) from None
+    if not config:
+        raise HTTPException(
+            status_code = 400, detail = "Could not validate the selected GGUF chat model"
+        )
+    await asyncio.to_thread(_require_resolved_base_access, config)
+    await asyncio.to_thread(_refuse_missing_adapter_base, config)
+    await _validate_named_chat_config(config, normalized)
+    source_signature = await asyncio.to_thread(_named_model_source_signature, config)
+    if source_signature is None:
+        raise HTTPException(
+            status_code = 400,
+            detail = "Select an available local GGUF chat model to use a named runtime",
+        )
+    prepared.signature, prepared.normalized = signature, normalized
+    prepared.requested_model_id = requested_model_id
+    prepared.identifier, prepared.log_label, prepared.native_grant = identifier, label, native
+    prepared.ollama_path, prepared.config, prepared.source_signature = (
+        ollama_path,
+        config,
+        source_signature,
+    )
+    await _check_named_load_preparation(request, prepared)
+    await _validate_named_host(request)
+
+
 async def load_model_gated(
     request: LoadRequest,
     fastapi_request: Request,
@@ -21835,8 +22712,31 @@ async def load_model_gated(
     impl_kwargs: Optional[dict] = None,
     background: bool = False,
     swap_gates_held: bool = False,
+    _named_preparation: Optional[_NamedLoadPreparation] = None,
 ):
-    """In-process callers must await this, not POST /load, whose streamed body would hide a late failure."""
+    """Everything ``POST /load`` does except the tunnel-safe padding.
+
+    In-process callers (preview) must await THIS, not the route: the route's slow
+    path returns a StreamingResponse nobody in-process drains, so awaiting it would
+    return mid-load and hide a late failure in an unread body. This blocks until the
+    model is resident and raises the real exception. A chat-image restore already
+    holds the model load, lifecycle and media admission gates.
+    """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
+    if _requests_named_runtime(request) and _named_preparation is None:
+        # Retain the preparation across the existing beside-to-replace retry.
+        with ExitStack() as stack, collecting_hub_token_rejections():
+            return await load_model_gated(
+                request,
+                fastapi_request,
+                current_subject,
+                user_initiated = user_initiated,
+                current_request_counted = current_request_counted,
+                impl_kwargs = impl_kwargs,
+                background = background,
+                swap_gates_held = swap_gates_held,
+                _named_preparation = _NamedLoadPreparation(stack),
+            )
     if is_decision_api_model(request.model_path):
         raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
     # Sidecar swaps are rechecked under the gate: an install can reserve while this request queues.
@@ -21913,11 +22813,32 @@ async def load_model_gated(
                 await asyncio.to_thread(_require_idle_for_load, attempt)
                 # Media can claim the GPU outside the chat gate, up to the instant of handoff.
                 impl_kwargs = {**(impl_kwargs or {}), "allow_gpu_owner_eviction": False}
+            # Named preparation already performs a fresh complete bundle
+            # check after the gate and before any slot can unload a resident,
+            # for both a fresh preparation and a reused retry. Keep the legacy
+            # check for all other paths. No launch can rely on this snapshot
+            # alone: later lifetime and actual spawn checks remain independent.
+            if (
+                _named_preparation is None
+                or not _requests_named_runtime(request)
+                or not LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY
+            ):
+                await _capture_request_runtime(request, verify_named_bytes = True)
+            if _named_preparation is not None:
+                _raise_if_load_cancelled(attempt, impl_kwargs)
+                await _prepare_named_load(
+                    request, fastapi_request, _named_preparation, background = background
+                )
+                _raise_if_load_cancelled(attempt, impl_kwargs)
+                impl_kwargs = {**(impl_kwargs or {}), "_named_preparation": _named_preparation}
             # Chosen under the gate, so two loads cannot both claim an empty primary.
             extra = await _select_load_slot(request)
             model_slots.mark_used(extra)
             new_slot = extra is not None and extra not in model_slots.slots
             if new_slot:
+                # Keep a potentially mixed-runtime candidate out of routing, but
+                # still count it in the same slot/GPU admission pool.
+                extra.runtime_pending = _has_named_runtime_in_slots(request)
                 model_slots.slots.append(extra)
                 pinned = await asyncio.to_thread(_pin_quant_beside_its_repo, request, extra)
                 if pinned is not None:
@@ -22181,6 +23102,26 @@ async def load_model_gated(
             if extra is None and isinstance(response, LoadResponse):
                 from core.inference.chat_media_swap import remember_transformers_load
                 remember_transformers_load(request, response, user_initiated)
+            if new_slot and extra is not None and extra.runtime_pending:
+                from utils.llama_runtime_resolution import runtime_matches
+
+                expected_runtime = getattr(request, "_resolved_llama_runtime", None)
+                actual_runtime = _successful_runtime(extra.llama)
+                if not runtime_matches(actual_runtime, expected_runtime) or await asyncio.to_thread(
+                    _served_runtime_collision, extra
+                ):
+                    # Late alias/quant convergence onto a different runtime is a
+                    # conflict, never a successful load routed to the incumbent.
+                    if model_slots.claim_victim(extra):
+                        model_slots.loading = None
+                        await asyncio.to_thread(model_slots.drop, extra)
+                        routed_slot.set(None)
+                        await asyncio.to_thread(release_chat_gpu_claim)
+                        extra = None
+                    raise HTTPException(
+                        status_code = 409,
+                        detail = "A different llama.cpp runtime is already serving this checkpoint; retry the model selection",
+                    )
             twin, survivor = (
                 await asyncio.to_thread(_served_twice, extra)
                 if new_slot and extra is not None
@@ -22193,6 +23134,8 @@ async def load_model_gated(
                 # A low-disk fallback can land on a quant already served beside it: keep that one.
                 model_slots.loading = None
                 await asyncio.to_thread(model_slots.drop, extra)
+                if extra.runtime_pending:
+                    routed_slot.set(survivor)
                 await asyncio.to_thread(release_chat_gpu_claim)
                 routed_slot.set(survivor)
                 model_slots.mark_used(survivor)
@@ -22204,6 +23147,9 @@ async def load_model_gated(
                     extra.llama._record_matching_gpu_request(None)
                 extra.request = request
                 extra.last_used = time.monotonic()
+                if extra.runtime_pending:
+                    with model_slots.lock:
+                        extra.runtime_pending = False
                 # A fresh load is use: without it the idle loop drops the slot on its next tick.
                 _note_activity()
         # Record load provenance once resident, covering fast paths; preview keeps False: only explicit UI loads pin.
@@ -22273,6 +23219,9 @@ async def load_model_gated(
             impl_kwargs = impl_kwargs,
             background = background,
             swap_gates_held = swap_gates_held,
+            **(
+                {"_named_preparation": _named_preparation} if _named_preparation is not None else {}
+            ),
         )
     finally:
         _replaces_its_repo.reset(token)
@@ -22297,6 +23246,58 @@ _TWIN_SETTINGS = (
 )
 
 
+def _successful_runtime(llama):
+    return getattr(getattr(llama, "last_load_intent", None), "runtime", None)
+
+
+def _is_named_runtime(runtime) -> bool:
+    return runtime is not None and not runtime.allows_stock_recovery
+
+
+def _has_named_runtime_in_slots(request) -> bool:
+    if _is_named_runtime(getattr(request, "_resolved_llama_runtime", None)):
+        return True
+    return any(
+        _is_named_runtime(_successful_runtime(model_slots.in_slot(slot, get_llama_cpp_backend)))
+        for slot in (None, *model_slots.visible())
+    )
+
+
+def _served_runtime_collision(slot) -> bool:
+    """Detect late convergence on the exact weights or same checkpoint/quant, irrespective of aliases."""
+    from utils.llama_runtime_resolution import runtime_matches
+
+    own = slot.llama
+    if not getattr(own, "is_loaded", False):
+        return False
+    own_runtime = _successful_runtime(own)
+    own_files = getattr(own, "_gguf_load_identity", None)
+    for other in (None, *model_slots.visible()):
+        if other is slot:
+            continue
+        llama = model_slots.in_slot(other, get_llama_cpp_backend)
+        if not getattr(llama, "is_loaded", False):
+            continue
+        other_runtime = _successful_runtime(llama)
+        if not (_is_named_runtime(own_runtime) or _is_named_runtime(other_runtime)):
+            continue
+        if runtime_matches(other_runtime, own_runtime) and runtime_matches(
+            own_runtime, other_runtime
+        ):
+            continue
+        same_weights = own_files is not None and own_files == getattr(
+            llama, "_gguf_load_identity", None
+        )
+        same_checkpoint = (
+            str(own.model_identifier) == str(llama.model_identifier)
+            and (getattr(own, "hf_variant", None) or "").casefold()
+            == (getattr(llama, "hf_variant", None) or "").casefold()
+        )
+        if same_weights or same_checkpoint:
+            return True
+    return False
+
+
 def _served_twice(slot) -> tuple[bool, Optional[_ExtraSlot]]:
     def identity(llama):
         if not getattr(llama, "is_loaded", False) or not getattr(llama, "hf_variant", None):
@@ -22309,10 +23310,19 @@ def _served_twice(slot) -> tuple[bool, Optional[_ExtraSlot]]:
         # Path case is kept: paths differing only in case are two files on most filesystems.
         return (str(llama.model_identifier), llama.hf_variant.casefold(), served, files)
 
+    from utils.llama_runtime_resolution import runtime_matches
+
     own = identity(slot.llama)
+    own_runtime = _successful_runtime(slot.llama)
     for other in (None, *model_slots.visible()):
         if other is not slot and own is not None:
-            if identity(model_slots.in_slot(other, get_llama_cpp_backend)) == own:
+            llama = model_slots.in_slot(other, get_llama_cpp_backend)
+            other_runtime = _successful_runtime(llama)
+            if (
+                identity(llama) == own
+                and runtime_matches(other_runtime, own_runtime)
+                and runtime_matches(own_runtime, other_runtime)
+            ):
                 return True, other
     return False, None
 
@@ -22336,7 +23346,7 @@ def _gpus_of_loaded_repo(repo: str, exclude) -> Optional[list[int]]:
         if slot is exclude or not model_slots.in_slot(slot, lambda: _loaded_satisfies(repo)):
             continue
         planned = model_slots.in_slot(
-            slot, lambda: dict(getattr(get_llama_cpp_backend(), "_planned_vram_mib", None) or {})
+            slot, lambda: dict(model_slots.physical_planned_vram_mib(get_llama_cpp_backend()))
         )
         if not planned:
             return None
@@ -22348,7 +23358,7 @@ def _pin_quant_beside_its_repo(request: LoadRequest, extra) -> Optional[LoadRequ
     """Keeps another quant on its repo's GPUs, so a quant switch cannot land on a slower card."""
     if os.environ.get(_QUANT_BESIDE_ANY_GPU_ENV, "").strip() == "1":
         return None
-    if request.gpu_ids or not request.gguf_variant:
+    if request.gpu_ids or not request.gguf_variant or _requests_named_runtime(request):
         return None
     if not _repo_loaded_beside(request.model_path, extra):
         return None
@@ -22441,6 +23451,8 @@ def _active_model_holds_none_of(exc) -> bool:
     llama = get_llama_cpp_backend()
     if not (exc.discrete and exc.gpu_indices and llama.is_active):
         return False
+    if model_slots.unverified_runtime_gpu_mapping(llama):
+        return False
     if getattr(_peek_inference_backend(), "active_model_name", None):
         return False
     if not getattr(llama, "_planned_vram_mib", None) and model_slots.cpu_only(llama):
@@ -22458,7 +23470,7 @@ def _kept_victims_beside_primary(exc) -> list:
     gpus = exc.gpu_indices or None
     held = sum(
         mib
-        for idx, mib in (getattr(get_llama_cpp_backend(), "_planned_vram_mib", None) or {}).items()
+        for idx, mib in model_slots.physical_planned_vram_mib(get_llama_cpp_backend()).items()
         if not gpus or idx in gpus
     )
     if not held or held >= exc.short_mib:
@@ -22688,6 +23700,35 @@ def _reassert_chat_claim(policy: str, allow_evict: bool = True) -> None:
         pass
 
 
+def _guard_unqualified_runtime_peers(
+    request,
+    replacing_slot,
+    *,
+    new_slot = False,
+):
+    """Reject only unverifiable simultaneous GPU placement, not a lone replacement.
+
+    Keep multiple models loaded remains the ordinary slot/eviction policy.
+    Named child GPU ordinals cannot be used to price another runtime's fit.
+    """
+    incoming_named = _requests_named_runtime(request)
+    peers = [s for s in model_slots.resident() if s is not replacing_slot]
+    backends = [(s.llama, s.orchestrator) for s in peers]
+    if replacing_slot is not None or new_slot:
+        backends.append((_llama_cpp_backend, _peek_inference_backend()))
+    for llama, orchestrator in backends:
+        if model_slots.unverified_runtime_gpu_conflict(incoming_named, llama) or (
+            incoming_named and _orchestrator_occupied(orchestrator)
+        ):
+            raise HTTPException(
+                status_code = 409,
+                detail = (
+                    "GPU device correspondence is not verified across these runtimes. "
+                    "Unload the other GPU model before loading this one."
+                ),
+            )
+
+
 async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     """None means the primary slot."""
     from core.inference.npu_backend import is_npu_model_path
@@ -22696,6 +23737,7 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     await _reap_exited_workers()
     # NPU replaces the primary and vLLM/SGLang reserve a GPU share up front, so none of them uses a kept slot.
     if is_npu_model_path(request.model_path) or request.engine != "auto":
+        _guard_unqualified_runtime_peers(request, None)
         routed_slot.set(None)
         return None
     from utils.multi_model_settings import get_multi_model_enabled
@@ -22708,8 +23750,10 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
         # Another quant replaces its repo in place unless models are kept loaded and it fits beside it.
         slot = await _route_to_extra_slot(request.model_path)
         if slot is not None or await asyncio.to_thread(_loaded_satisfies, request.model_path):
+            _guard_unqualified_runtime_peers(request, slot)
             return slot
     if slot is not None:
+        _guard_unqualified_runtime_peers(request, slot)
         return slot
     # When keeping is disabled, a kept model left busy is evicted once idle.
     if not keeps:
@@ -22727,11 +23771,14 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
             ]
             note_evictions(unloaded)
             _record_unloads(unloaded, "evicted")
+        _guard_unqualified_runtime_peers(request, None)
         return None
     if not request.alongside:
+        _guard_unqualified_runtime_peers(request, None)
         return None
     orchestrator = _peek_inference_backend()
     if getattr(orchestrator, "_managed_engine", None) is not None:
+        _guard_unqualified_runtime_peers(request, None)
         return None
     occupied = (
         _llama_cpp_backend.is_active
@@ -22739,7 +23786,9 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
         or _resident_npu_model() is not None
     )
     if not occupied or await asyncio.to_thread(_loaded_satisfies, requested):
+        _guard_unqualified_runtime_peers(request, None)
         return None
+    _guard_unqualified_runtime_peers(request, None, new_slot = True)
     slot = _ExtraSlot(
         await asyncio.to_thread(LlamaCppBackend),
         await asyncio.to_thread(InferenceOrchestrator),
@@ -23244,10 +24293,41 @@ async def _load_model_impl(
     anonymous_hf_access: bool = False,
     speech_codec_path: Optional[str] = None,
     restoring_chat_swap: bool = False,
+    _named_preparation: Optional[_NamedLoadPreparation] = None,
 ):
+    # Internal auto-switch, replay and recovery callers can bypass /load.
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
+    if _requests_named_runtime(request) and _named_preparation is None:
+        # Use the same proof for an internal primary switch, without a second
+        # metadata resolution or grant consumption. The direct caller owns its gates.
+        with ExitStack() as stack, collecting_hub_token_rejections():
+            prepared = _NamedLoadPreparation(stack)
+            await _prepare_named_load(
+                request, fastapi_request, prepared, background = not _load_warnings_reach_user.get()
+            )
+            if load_cancel_event is not None and load_cancel_event.is_set():
+                raise HTTPException(status_code = 409, detail = "Model load cancelled")
+            return await _load_model_impl(
+                request,
+                fastapi_request,
+                current_subject,
+                current_request_counted = current_request_counted,
+                on_reload_confirmed = on_reload_confirmed,
+                allow_gpu_owner_eviction = allow_gpu_owner_eviction,
+                load_cancel_event = load_cancel_event,
+                cache_environment = cache_environment,
+                anonymous_hf_access = anonymous_hf_access,
+                speech_codec_path = speech_codec_path,
+                restoring_chat_swap = restoring_chat_swap,
+                _named_preparation = prepared,
+            )
     from core.inference.npu_backend import is_npu_model_path
 
     if is_npu_model_path(request.model_path):
+        if _requests_named_runtime(request):
+            raise HTTPException(
+                status_code = 400, detail = "Select a GGUF chat model to use a named llama.cpp runtime"
+            )
         return await _load_npu_model(
             request,
             current_request_counted = current_request_counted,
@@ -23256,35 +24336,64 @@ async def _load_model_impl(
         )
 
     engine_options = None
-    if request.engine != "auto":
-        request = await _managed_engine_request(request)
-    native_access_deferred = _defers_access_to_native_grant(request)
-    if account_access.managed_account() and not native_access_deferred:
-        await asyncio.to_thread(account_access.require_model_access, request.model_path)
-    await _require_drafter_access(request)
-    request = await asyncio.to_thread(_as_ollama_manifest_request, request)
-    request = await asyncio.to_thread(run_as, current_account(), _as_ollama_mlx_request, request)
-    request = await asyncio.to_thread(_as_strata_catalog_request, request)
-    _requested_model_id = request.model_path
-    request = await asyncio.to_thread(
-        _as_local_scan_folder_request, request, _owner_session(fastapi_request)
-    )
-    scan_folder_public_id = (
-        _requested_model_id if request.model_path != _requested_model_id else None
-    )
-    if account_access.managed_account():
+    if _named_preparation is not None:
+        await _check_named_load_preparation(request, _named_preparation)
+        normalized = _named_preparation.normalized
+        native_access_deferred = _defers_access_to_native_grant(request)
+        _requested_model_id = _named_preparation.requested_model_id
         request = request.model_copy(
-            update = {"hf_token": account_access.account_hf_token(request.hf_token)}
+            update = {
+                "model_path": normalized.model_path,
+                "gguf_variant": normalized.gguf_variant,
+                "hf_token": normalized.hf_token,
+            }
         )
-    # Share paths are refused before disk calls; `or None` stops the False sentinel skipping the cache read.
-    if not request.native_path_lease and await asyncio.to_thread(
-        _is_decision_folder, request.model_path, request.hf_token or None
-    ):
-        raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
-    # A one-off X-Unsloth-HF-Token leaves no record, so record provenance in finally; existing repos can gain blobs.
-    _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
-    _cache_footprint_before = _hub_cache_footprint(request.model_path)
-    _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
+        request._advertised_id = normalized._advertised_id
+        request._gguf_companion_roots = normalized._gguf_companion_roots
+        request._gguf_companion_roots_set = True
+        scan_folder_public_id = (
+            _requested_model_id if request.model_path != _requested_model_id else None
+        )
+        # The outer preparation owns token attribution and the lease until all retries finish.
+        _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
+        _cache_footprint_before = _hub_cache_footprint(request.model_path)
+        _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
+    else:
+        if request.engine != "auto":
+            request = await _managed_engine_request(request)
+        native_access_deferred = _defers_access_to_native_grant(request)
+        if account_access.managed_account() and not native_access_deferred:
+            await asyncio.to_thread(account_access.require_model_access, request.model_path)
+        await _require_drafter_access(request)
+        if _requests_named_runtime(request):
+            await _capture_request_runtime(request, verify_named_bytes = True)
+        request = await asyncio.to_thread(_as_ollama_manifest_request, request)
+        request = await asyncio.to_thread(
+            run_as, current_account(), _as_ollama_mlx_request, request
+        )
+        request = await asyncio.to_thread(_as_strata_catalog_request, request)
+        _requested_model_id = request.model_path
+        request = await asyncio.to_thread(
+            _as_local_scan_folder_request, request, _owner_session(fastapi_request)
+        )
+        # The client keeps the repo id it picked as the checkpoint; only the load reads the copy.
+        scan_folder_public_id = (
+            _requested_model_id if request.model_path != _requested_model_id else None
+        )
+        if account_access.managed_account():
+            request = request.model_copy(
+                update = {"hf_token": account_access.account_hf_token(request.hf_token)}
+            )
+        # After the access check: share paths are refused before any disk call. `or None`: the anonymous False sentinel
+        # would skip the cache read. A native lease's model_path is a label.
+        if not request.native_path_lease and await asyncio.to_thread(
+            _is_decision_folder, request.model_path, request.hf_token or None
+        ):
+            raise HTTPException(status_code = 400, detail = _NOT_A_CHAT_MODEL)
+        # A one-off X-Unsloth-HF-Token keeps no record, so record provenance in the finally; header presence alone is not the test (an existing repo can gain blobs).
+        _cached_before_this_load = _repo_is_in_the_hub_cache(request.model_path)
+        _cache_footprint_before = _hub_cache_footprint(request.model_path)
+        _lora_base_before_this_load = _lora_base_already_in_the_hub_cache(request.model_path)
     from core.inference.llama_cpp import GpuMemoryShortError, LlamaServerNotFoundError
     from core.inference.gpu_arbiter import MultiModelAlwaysRefusal
 
@@ -23395,18 +24504,24 @@ async def _load_model_impl(
         if _reasoning_updates:
             request = request.model_copy(update = _reasoning_updates)
 
-        resolved_ollama_path = await _lease_ollama_model_ref(
-            request,
-            operation = "load-model",
-            stack = gguf_load_stack,
-        )
-        model_identifier, model_log_label, native_grant_backed = (
-            _resolve_model_identifier_for_request(
+        if _named_preparation is not None:
+            resolved_ollama_path = _named_preparation.ollama_path
+            model_identifier = _named_preparation.identifier
+            model_log_label = _named_preparation.log_label
+            native_grant_backed = _named_preparation.native_grant
+        else:
+            resolved_ollama_path = await _lease_ollama_model_ref(
                 request,
                 operation = "load-model",
-                resolved_ollama_path = resolved_ollama_path,
+                stack = gguf_load_stack,
             )
-        )
+            model_identifier, model_log_label, native_grant_backed = (
+                _resolve_model_identifier_for_request(
+                    request,
+                    operation = "load-model",
+                    resolved_ollama_path = resolved_ollama_path,
+                )
+            )
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
@@ -23534,6 +24649,7 @@ async def _load_model_impl(
             llama_backend.is_loaded
             and (request.gguf_variant or is_direct_gguf_request)
             and not _engine_takes_gguf(request.engine)
+            and not _requests_named_runtime(request)
         ):
             reused = _reuse_loaded_gguf(
                 _active_gguf_intent(
@@ -23553,8 +24669,10 @@ async def _load_model_impl(
                 return reused
         from hub.utils.mlx_variants import is_precision_folder
 
-        if not is_direct_gguf_request and (
-            not request.gguf_variant or is_precision_folder(request.gguf_variant)
+        if (
+            not _requests_named_runtime(request)
+            and not is_direct_gguf_request
+            and (not request.gguf_variant or is_precision_folder(request.gguf_variant))
         ):
             _inherit_resident_load_in_4bit(backend, request, model_identifier)
             await asyncio.to_thread(reap_dead_worker, backend)
@@ -23709,13 +24827,20 @@ async def _load_model_impl(
                     hf_token = request.hf_token,
                     gguf_variant = request.gguf_variant,
                     owner_session = _caller_is_owner,
-                    require_llama_server = not _engine_takes_gguf(request.engine),
+                    require_llama_server = _requires_stock_llama_server(request),
+                    # A native grant covers one directory; pass the boundary to the first drafter pass.
                     drafter_accept = _native_drafter_accept if native_grant_backed else None,
                     mmproj_accept = _native_mmproj_accept if native_grant_backed else None,
                     gguf_companion_roots = request._gguf_companion_roots or None,
                 )
 
-        config = await asyncio.to_thread(_resolve_config)
+        # A gate-prepared named load uses the exact proof it admitted, not a
+        # second model lookup, materialization, or consumption of the grant.
+        config = (
+            replace(_named_preparation.config)
+            if _named_preparation is not None
+            else await asyncio.to_thread(_resolve_config)
+        )
 
         if not config:
             raise HTTPException(
@@ -23726,6 +24851,7 @@ async def _load_model_impl(
         if await asyncio.to_thread(_needs_absent_torch, config, request.engine):
             _raise_torch_required()
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
+        await _validate_named_chat_config(config, request)
 
         extra_llama_args = _resolve_inherited_extra_args(
             request,
@@ -24066,6 +25192,8 @@ async def _load_model_impl(
                         restoring_chat_swap = restoring_chat_swap,
                     )
                 )
+                if _requests_named_runtime(request):
+                    handoff_kwargs["unqualified_gpu_mapping"] = True
                 await asyncio.to_thread(
                     acquire_for_request,
                     CHAT,
@@ -24714,15 +25842,17 @@ async def _load_model_impl(
         )
     finally:
         gguf_load_stack.close()
-        # Also for partly failed loads: the bytes they pulled are cached anyway.
-        if _load_fetched_bytes(
-            request.model_path, _cached_before_this_load, _cache_footprint_before
-        ):
-            _note_load_fetched_with_a_request_token(request.model_path, request.hf_token)
-        _note_lora_base_fetched_with_a_request_token(
-            request.model_path, request.hf_token, already_cached = _lora_base_before_this_load
-        )
-        # Otherwise an errored or cancelled load leaves the row "loading".
+        # Runs for a load that failed part way too: the bytes it pulled are cached anyway.
+        if _named_preparation is None:
+            if _load_fetched_bytes(
+                request.model_path, _cached_before_this_load, _cache_footprint_before
+            ):
+                _note_load_fetched_with_a_request_token(request.model_path, request.hf_token)
+            # The LoRA base, unknown until the adapter's config is on disk.
+            _note_lora_base_fetched_with_a_request_token(
+                request.model_path, request.hf_token, already_cached = _lora_base_before_this_load
+            )
+        # Catch-all: an error or cancelled load would otherwise leave the row "loading".
         api_monitor.fail_open(_load_event, "Load did not complete")
 
 
@@ -24884,6 +26014,7 @@ async def validate_model(
     Checks that ModelConfig.from_identifier() can resolve model_path, but does
     NOT load model weights into GPU memory.
     """
+    _deny_unintegrated_runtime(getattr(request, "llama_runtime_id", None))
     # Return the incoming string, not the resolved path.
     from hub.utils.host_paths import restore_inventory_handles
 
@@ -24930,6 +26061,8 @@ async def validate_model(
         if native_access_deferred:
             await asyncio.to_thread(account_access.require_model_access, model_identifier)
 
+        if _requests_named_runtime(request):
+            await _capture_request_runtime(request, verify_named_bytes = True)
         # Same roots /load will use, or a sibling-revision projector is missed.
         _validate_companion_roots = await asyncio.to_thread(
             _path_load_companion_roots, model_identifier, native_grant_backed
@@ -24947,7 +26080,7 @@ async def validate_model(
                     hf_token = request.hf_token,
                     gguf_variant = request.gguf_variant,
                     owner_session = _caller_is_owner,
-                    require_llama_server = not _engine_takes_gguf(request.engine),
+                    require_llama_server = _requires_stock_llama_server(request),
                     # A native grant covers one directory; pass the boundary to the first drafter pass.
                     drafter_accept = _native_drafter_accept if native_grant_backed else None,
                     mmproj_accept = _native_mmproj_accept if native_grant_backed else None,
@@ -24969,6 +26102,10 @@ async def validate_model(
         ) and not await asyncio.to_thread(_managed_engine_offer_for, config, request.hf_token):
             _raise_torch_required()
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
+        await _validate_named_chat_config(config, request)
+        await _validate_named_host(request)
+        if config.is_gguf and request.engine == "auto" and not _requests_named_runtime(request):
+            await _capture_request_runtime(request)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so run /load's engine checks here.
             _reject_unsupported_managed_kind(request, config)
@@ -25254,6 +26391,16 @@ async def validate_model(
                     ["Model identifier is valid."] + _hub_access_warnings(token_rejections)
                 ),
                 identifier = model_log_label if native_grant_backed else config.identifier,
+                llama_runtime_id = (
+                    request._resolved_llama_runtime.key.profile_id
+                    if is_gguf and request._resolved_llama_runtime is not None
+                    else None
+                ),
+                llama_runtime_revision = (
+                    request._resolved_llama_runtime.public_revision
+                    if is_gguf and request._resolved_llama_runtime is not None
+                    else None
+                ),
                 resident = await asyncio.to_thread(
                     _validated_target_is_resident,
                     request,
@@ -25925,6 +27072,10 @@ async def estimate_memory(
     tokens the cache can outweigh the weights. Where the metadata cannot supply the dims
     this answers ``kv_estimable = false`` rather than quoting an assumed total.
     """
+    # No physical capacity or stock executable estimate may be assigned to a
+    # named child's unqualified device namespace. Return without probes or metadata reads.
+    if _requests_named_runtime(request):
+        return EstimateMemoryResponse(available = False, reason = "unsizable")
     native_access_deferred = _defers_access_to_native_grant(request)
     if account_access.managed_account() and not native_access_deferred:
         await asyncio.to_thread(account_access.require_model_access, request.model_path)
@@ -27099,6 +28250,15 @@ async def generate_stream(
 
 
 def _probe_llama_cpp_status(llama_backend) -> tuple[bool, dict]:
+    """Read Default capabilities/freshness or the named resident's captured evidence."""
+    runtime = getattr(getattr(llama_backend, "last_load_intent", None), "runtime", None)
+    if (
+        getattr(llama_backend, "is_loaded", False)
+        and runtime is not None
+        and not runtime.allows_stock_recovery
+    ):
+        captured = getattr(llama_backend, "_runtime_launch_capabilities", None) or {}
+        return bool(captured.get("supports_mtp", False)), {}
     try:
         binary = type(llama_backend)._find_llama_server_binary()
         capabilities = type(llama_backend).probe_server_capabilities(binary)
@@ -27136,11 +28296,135 @@ async def _effective_default_slots(fastapi_request) -> tuple[int, bool]:
     return effective, effective == 1
 
 
+def _parse_runtime_info_id(llama_runtime_id):
+    from utils.llama_runtime_profiles import validate_runtime_id
+    if llama_runtime_id is None:
+        return None
+    try:
+        return validate_runtime_id(llama_runtime_id)
+    except ValueError:
+        raise HTTPException(status_code = 422, detail = "Invalid llama.cpp runtime ID") from None
+
+
+async def _resolve_runtime_for_info(selected):
+    from routes.llama_runtime_profiles import _enabled
+    if selected != "default":
+        _enabled()
+    try:
+        return await asyncio.to_thread(LlamaCppBackend.resolve_selected_runtime, selected)
+    except (ValueError, OSError, RuntimeError):
+        raise HTTPException(
+            status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable"
+        ) from None
+
+
+@router.get("/llama-runtime-info", response_model = LlamaRuntimeInfoResponse)
+async def get_llama_runtime_info(
+    llama_runtime_id: str = "default", current_subject: str = Depends(get_current_subject)
+):
+    from utils import llama_runtime_profiles as profiles
+    from utils.llama_runtime_resolution import assert_current_authority
+
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    runtime = await _resolve_runtime_for_info(selected)
+    result = dict(
+        llama_runtime_id = selected,
+        llama_runtime_revision = runtime.public_revision,
+        availability = "default" if runtime.executable else "missing",
+        build = None,
+        device_count = None,
+    )
+    if selected != "default":
+        try:
+            registry = await asyncio.to_thread(profiles.read_registry)
+            entry = registry["entries"][selected]
+            evidence = registry["instances"][entry["active_instance_id"]].get("last_probe", {})
+            await asyncio.to_thread(assert_current_authority, runtime)
+        except (KeyError, ValueError, OSError, RuntimeError):
+            raise HTTPException(
+                status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable"
+            ) from None
+        build, count = evidence.get("build"), evidence.get("device_count")
+        result.update(
+            availability = "registered",
+            build = build if type(build) is int and build > 0 else None,
+            device_count = count if type(count) is int and 0 <= count <= 256 else None,
+        )
+    return result
+
+
+# Only one explicit picker inventory probe at a time. The worker owns the
+# lock, so cancellation of an HTTP request cannot release a live native probe.
+_selected_device_inventory_lock = threading.Lock()
+
+
+def _selected_device_inventory(runtime):
+    if not _selected_device_inventory_lock.acquire(blocking = False):
+        raise HTTPException(
+            status_code = 429, detail = "Selected runtime device inventory is being checked"
+        )
+    try:
+        LlamaCppBackend._assert_selected_runtime_current(runtime)
+        if not LlamaCppBackend._is_vulkan_backend(runtime.executable):
+            return "mapping_unverified", None, []
+        try:
+            ordinals = LlamaCppBackend.selected_vulkan_device_ordinals(runtime)
+        except (OSError, ValueError, RuntimeError):
+            ordinals = None
+        # Discard evidence if the approved executable or generation changed.
+        LlamaCppBackend._assert_selected_runtime_current(runtime)
+        if (
+            ordinals is None
+            or len(ordinals) > 256
+            or any(type(i) is not int or not 0 <= i <= 65535 for i in ordinals)
+        ):
+            return "probe_unavailable", None, []
+        return "verified", "vulkan", sorted(ordinals)
+    finally:
+        _selected_device_inventory_lock.release()
+
+
+@router.get("/llama-runtime-devices", response_model = LlamaRuntimeDevicesResponse)
+async def get_llama_runtime_devices(
+    llama_runtime_id: str,
+    expected_llama_runtime_revision: str,
+    current_subject: str = Depends(get_current_subject),
+):
+    """Explicit, bounded capability query; detail and status remain nonexecuting."""
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    if selected in (None, "default") or not _re.fullmatch(
+        r"[0-9a-f]{64}", expected_llama_runtime_revision
+    ):
+        raise HTTPException(status_code = 422, detail = "Expected named runtime and revision")
+    runtime = await _resolve_runtime_for_info(selected)
+    if runtime.public_revision != expected_llama_runtime_revision:
+        raise HTTPException(
+            status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable"
+        )
+    try:
+        availability, index_kind, ordinals = await asyncio.to_thread(
+            _selected_device_inventory, runtime
+        )
+        await asyncio.to_thread(LlamaCppBackend._assert_selected_runtime_current, runtime)
+    except (OSError, ValueError, RuntimeError):
+        raise HTTPException(
+            status_code = 409, detail = "Selected llama.cpp runtime changed or is unavailable"
+        ) from None
+    return LlamaRuntimeDevicesResponse(
+        llama_runtime_id = selected,
+        llama_runtime_revision = runtime.public_revision,
+        index_kind = index_kind,
+        ordinals = ordinals,
+        availability = availability,
+    )
+
+
 @router.get("/llama-flags", response_model = LlamaFlagCatalogResponse)
 async def get_llama_flags(
     fastapi_request: Request = None,
     managed_only: bool = False,
     current_subject: str = Depends(get_current_subject),
+    llama_runtime_id: Optional[str] = None,
 ):
     """Flags the installed llama-server accepts, for the extra-arguments editor.
 
@@ -27161,7 +28445,23 @@ async def get_llama_flags(
         sorted_managed_flags,
     )
 
-    _default_slots, _slots_clamped = await _effective_default_slots(fastapi_request)
+    selected = _parse_runtime_info_id(llama_runtime_id)
+    runtime = None
+    if managed_only:
+        # A shared denylist never needs native execution or a runtime lookup.
+        _default_slots, _slots_clamped = (
+            _resolve_parallel_slots(_NoParallelRequest(), fastapi_request),
+            False,
+        )
+    elif selected is not None:
+        runtime = await _resolve_runtime_for_info(selected)
+        _default_slots, _slots_clamped = (
+            _resolve_parallel_slots(_NoParallelRequest(), fastapi_request),
+            False,
+        )
+    else:
+        _default_slots, _slots_clamped = await _effective_default_slots(fastapi_request)
+    # Size limits this host enforces, so editors reject what the server would reject with a 400.
     limits = {
         "max_bytes": max_extra_args_bytes(),
         "windows_command_budget": (
@@ -27181,8 +28481,17 @@ async def get_llama_flags(
             **limits,
         )
     try:
-        backend = get_llama_cpp_backend()
-        capabilities = await asyncio.to_thread(type(backend).probe_server_capabilities)
+        # Off-loop: a cold cache runs `llama-server --help` with a 10s timeout.
+        # Explicit named queries do not create or touch a resident backend.
+        if runtime is not None:
+            capabilities = await asyncio.to_thread(
+                LlamaCppBackend.probe_server_capabilities, runtime = runtime
+            )
+            if capabilities.get("found") and not capabilities.get("supports_kv_unified"):
+                limits.update(default_parallel_slots = 1, parallel_slots_clamped = True)
+        else:
+            backend = get_llama_cpp_backend()
+            capabilities = await asyncio.to_thread(type(backend).probe_server_capabilities)
         flags = capabilities.get("flags") or {}
         switch_flags = list(capabilities.get("switch_flags") or ())
         # A partial --help catalogue would mark later flags as typos.
@@ -27192,11 +28501,26 @@ async def get_llama_flags(
             and bool(capabilities.get("help_probe_ok", True))
         )
     except Exception as exc:  # noqa: BLE001 -- an unverifiable flag is not a failed request
-        logger.debug(f"llama-server flag catalogue unavailable: {exc}")
+        if runtime is None:
+            logger.debug(f"llama-server flag catalogue unavailable: {exc}")
+        else:
+            logger.debug("Selected llama.cpp flag catalogue unavailable")
         flags = {}
         switch_flags = []
         probe_ok = False
+    if runtime is not None and not runtime.allows_stock_recovery:
+        # Native help can contain arbitrary paths or text. Publish only safe
+        # parsed flag names and a generic support label for a foreign build.
+        flags = {
+            flag: "Supported by selected runtime"
+            for flag in flags
+            if isinstance(flag, str) and _re.fullmatch(r"--?[A-Za-z0-9][A-Za-z0-9_-]{0,78}", flag)
+        }
+        switch_flags = [flag for flag in switch_flags if flag in flags]
+        probe_ok = probe_ok and bool(flags)
     return LlamaFlagCatalogResponse(
+        llama_runtime_id = runtime.key.profile_id if runtime is not None else None,
+        llama_runtime_revision = runtime.public_revision if runtime is not None else None,
         flags = {str(k): str(v) for k, v in flags.items()},
         managed = sorted_managed_flags(),
         switch_flags = [str(flag) for flag in switch_flags],
@@ -27283,6 +28607,10 @@ def _llama_resident() -> "tuple[Optional[int], Optional[bool], Optional[dict[int
         mib = llama.resident_memory_mib()
         if mib is None:
             return None, None, None
+        if model_slots.unverified_runtime_gpu_mapping(llama):
+            # RSS is still useful, but a named runtime's ordinals and buffer
+            # totals are not proven to describe the stock Live monitor's cards.
+            return mib, None, None
         vulkan = getattr(llama, "vulkan_gpu_footprint_gb", None)
         by_ordinal = vulkan() if callable(vulkan) else None
         sizes = (

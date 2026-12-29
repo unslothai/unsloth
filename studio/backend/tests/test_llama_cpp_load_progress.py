@@ -195,3 +195,45 @@ class TestLoadProgressDegradation:
 
         out = inst.load_progress()
         assert out is None
+
+
+def test_managed_prelaunch_progress_is_indeterminate_and_scoped():
+    from types import SimpleNamespace
+    from core.inference.llama_cpp import _with_managed_prelaunch_progress
+
+    inst = _make_instance()
+    inst._NAMED_RUNTIME_LAUNCH_READY = True
+    previous = _FakeProc(pid = 123)
+    inst._process = previous
+    intent = SimpleNamespace(runtime = SimpleNamespace(allows_stock_recovery = False))
+    label = {"phase": "preparing_runtime", "bytes_loaded": 0, "bytes_total": 0, "fraction": 0.0}
+
+    @_with_managed_prelaunch_progress
+    def load(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        assert self.load_progress() == label
+        self._process = None
+        assert self.load_progress() == label
+        self._companion_download = SimpleNamespace(progress = lambda: {"phase": "downloading"})
+        assert self.load_progress() == {"phase": "downloading"}
+        self._companion_download = None
+        self._process = _FakeProc(pid = None)
+        assert self.load_progress() is None  # new child, no fabricated verification progress
+        raise RuntimeError("load cancelled")
+
+    with pytest.raises(RuntimeError, match = "cancelled"):
+        load(inst, intent)
+    assert inst.load_progress() is None
+
+    @_with_managed_prelaunch_progress
+    def stock(
+        self,
+        intent,
+        load_cancel_event = None,
+    ):
+        assert self.load_progress() is None
+
+    stock(inst, SimpleNamespace(runtime = SimpleNamespace(allows_stock_recovery = True)))

@@ -378,3 +378,217 @@ def test_the_engram_mirror_flag_alone_is_a_removal(override_store):
 
     _put(MODEL, mirrors_engram_precision = True)
     assert settings.get_model_override(MODEL) == {}
+
+
+RUNTIME_ID = "a29af7e7-9db3-4fdd-bd58-bfdb58d66c4e"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        None,
+        " default",
+        "C:/runtime",
+        "https://host/runtime",
+        "anything",
+        12,
+        {},
+        RUNTIME_ID.upper(),
+    ],
+)
+def test_runtime_id_wire_syntax_strict(value):
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes.settings import ModelOverridePayload
+    from pydantic import ValidationError
+
+    for cls, kwargs in (
+        (LoadRequest, {"model_path": MODEL}),
+        (ValidateModelRequest, {"model_path": MODEL}),
+        (ModelOverridePayload, {"model_id": MODEL}),
+    ):
+        with pytest.raises(ValidationError):
+            cls(**kwargs, llama_runtime_id = value)
+
+
+def test_runtime_id_omitted_differs_from_explicit_default():
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes.settings import ModelOverridePayload
+    for cls, kwargs in (
+        (LoadRequest, {"model_path": MODEL}),
+        (ValidateModelRequest, {"model_path": MODEL}),
+        (ModelOverridePayload, {"model_id": MODEL}),
+    ):
+        absent = cls(**kwargs)
+        assert "llama_runtime_id" not in absent.model_fields_set
+        for value in ("default", RUNTIME_ID):
+            explicit = cls(**kwargs, llama_runtime_id = value)
+            assert (
+                "llama_runtime_id" in explicit.model_fields_set
+                and explicit.llama_runtime_id == value
+            )
+
+
+def test_runtime_selection_is_saved_carried_and_explicit_default_shadows(
+    override_store, monkeypatch
+):
+    from routes import llama_runtime_profiles as runtime_routes
+
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", lambda value: value)
+    _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = RUNTIME_ID)
+    assert settings.get_model_override(MODEL)["llama_runtime_id"] == RUNTIME_ID
+    _put(MODEL, **PRE_TUNING_PAYLOAD)
+    saved = settings.get_model_override(MODEL)
+    assert saved["llama_runtime_id"] == RUNTIME_ID
+    assert (
+        settings.model_override_load_kwargs(saved, is_gguf = True)["llama_runtime_id"] == RUNTIME_ID
+    )
+    assert "llama_runtime_id" not in settings.model_override_load_kwargs(saved, is_gguf = False)
+    _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = "default")
+    assert settings.get_model_override(MODEL)["llama_runtime_id"] == "default"
+    assert (
+        settings.model_override_load_kwargs(settings.get_model_override(MODEL), is_gguf = True)[
+            "llama_runtime_id"
+        ]
+        == "default"
+    )
+    _put(MODEL, remove = True)
+    assert settings.get_model_override(MODEL) == {}
+
+
+def test_corrupt_runtime_value_cannot_silently_become_default():
+    raw = {"llama_runtime_id": "C:/private/path", "max_seq_length": 4096}
+    normalized = settings.normalize_model_override(raw)
+    assert normalized["llama_runtime_id"] == "unavailable" and normalized["max_seq_length"] == 4096
+    with pytest.raises(ValueError, match = "runtime"):
+        settings.model_override_load_kwargs(normalized, is_gguf = True)
+
+
+def test_named_runtime_is_rejected_before_real_load_or_validate_work():
+    import asyncio
+    from fastapi import HTTPException
+    from models.inference import LoadRequest, ValidateModelRequest
+    from routes.inference import load_model_gated, validate_model
+
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            load_model_gated(
+                LoadRequest(model_path = MODEL, llama_runtime_id = RUNTIME_ID), None, "tester"
+            )
+        )
+    assert error.value.status_code == 409
+    with pytest.raises(HTTPException) as error:
+        asyncio.run(
+            validate_model(
+                ValidateModelRequest(model_path = MODEL, llama_runtime_id = RUNTIME_ID), None, "tester"
+            )
+        )
+    assert error.value.status_code == 409
+
+
+def test_resaving_unavailable_runtime_retains_selection_but_rejects_new_selection(
+    override_store, monkeypatch
+):
+    from routes import llama_runtime_profiles as runtime_routes
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", lambda value: value)
+    _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = RUNTIME_ID)
+
+    def unavailable(value):
+        raise ValueError("unregistered runtime")
+
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", unavailable)
+    _put(MODEL, **dict(PRE_TUNING_PAYLOAD, n_batch = 2048), llama_runtime_id = RUNTIME_ID)
+    row = settings.get_model_override(MODEL)
+    assert row["llama_runtime_id"] == RUNTIME_ID and row["n_batch"] == 2048
+    with pytest.raises(HTTPException) as error:
+        _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = "d55c1160-929a-4c75-9935-854c2ae4e765")
+    assert error.value.status_code == 400
+    assert settings.get_model_override(MODEL) == row
+
+
+@pytest.mark.parametrize("runtime_id", ["default", RUNTIME_ID])
+def test_runtime_preference_recovery_after_legacy_replacement(tmp_path, monkeypatch, runtime_id):
+    """Recover just the selection; do not roll back the user's other model settings."""
+    from routes import llama_runtime_profiles as runtime_routes
+    from routes import settings as settings_route
+    from storage import studio_db
+    from utils.prebuilt import runtime_qualification
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes, "named_launch_ready", lambda: True)
+    monkeypatch.setattr(runtime_routes.profiles, "get_named_runtime_key", lambda value: value)
+    qualification_calls = []
+
+    def qualified(profile_id, **options):
+        # Simulate an available profile without probing hardware or a real registry.
+        qualification_calls.append((profile_id, options))
+
+    monkeypatch.setattr(runtime_qualification, "require_profile", qualified)
+    settings._cache.clear()
+    try:
+        other = "unsloth/Other-GGUF:Q4_K_M"
+        _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = runtime_id)
+        _put(other, custom_context_length = 4096, llama_runtime_id = "default")
+        backup = {
+            model: row["llama_runtime_id"]
+            for model, row in settings_route.get_openai_auto_switch_overrides(
+                current_subject = "tester"
+            ).overrides.items()
+            if "llama_runtime_id" in row
+        }
+        assert backup[MODEL] == runtime_id
+        # A pre-profile backend replaces the entire row and cannot send this field.
+        changed_payload = dict(PRE_TUNING_PAYLOAD, custom_context_length = 16384)
+        legacy_row = settings.normalize_model_override(changed_payload)
+        studio_db.upsert_app_setting_map_entry(
+            settings.MODEL_OVERRIDES_SETTING_KEY, MODEL, legacy_row
+        )
+        settings._cache.clear()
+        before = settings_route.get_openai_auto_switch_overrides(current_subject = "tester").overrides
+        assert "llama_runtime_id" not in before[MODEL]
+        assert before[MODEL]["custom_context_length"] == 16384
+        qualification_calls.clear()
+        # Exercise the route's save operation using the current configuration;
+        # named selections must still pass its qualification boundary.
+        _put(MODEL, **changed_payload, llama_runtime_id = backup[MODEL])
+        after = settings_route.get_openai_auto_switch_overrides(current_subject = "tester").overrides
+        assert qualification_calls == (
+            []
+            if runtime_id == "default"
+            else [(runtime_id, {"verify_bytes": False, "fresh_host": False})]
+        )
+        assert after[MODEL] == {**before[MODEL], "llama_runtime_id": runtime_id}
+        assert after[other] == before[other]
+        assert (
+            settings.model_override_load_kwargs(after[MODEL], is_gguf = True)["llama_runtime_id"]
+            == runtime_id
+        )
+    finally:
+        settings._cache.clear()
+
+
+def test_runtime_preference_recovery_rejects_missing_profile(tmp_path, monkeypatch):
+    """The qualification guard rejects a lost profile before any settings write."""
+    from routes import llama_runtime_profiles as runtime_routes
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    monkeypatch.setattr(studio_db, "_schema_ready", set())
+    monkeypatch.setattr(runtime_routes, "RUNTIME_PROFILES_ENABLED", True)
+    monkeypatch.setattr(runtime_routes, "named_launch_ready", lambda: True)
+    monkeypatch.setattr(runtime_routes.profiles, "read_registry", lambda: {"entries": {}})
+    settings._cache.clear()
+    try:
+        _put(MODEL, **PRE_TUNING_PAYLOAD)
+        before = studio_db.get_app_setting(settings.MODEL_OVERRIDES_SETTING_KEY)
+        assert "llama_runtime_id" not in before[MODEL]
+        with pytest.raises(RuntimeError, match = "runtime is unavailable"):
+            _put(MODEL, **PRE_TUNING_PAYLOAD, llama_runtime_id = RUNTIME_ID)
+        assert studio_db.get_app_setting(settings.MODEL_OVERRIDES_SETTING_KEY) == before
+    finally:
+        settings._cache.clear()

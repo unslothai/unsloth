@@ -48,7 +48,7 @@ test("a collapsed section is re-judged once the catalogue lands", () => {
     PANEL,
     /if \(showAdvanced \|\| !target\.isGguf \|\| resolvedIsDiffusion\) \{/,
   );
-  assert.match(PANEL, /loadLlamaFlagCatalog\(\)\.then\(\(catalog\) => \{/);
+  assert.match(PANEL, /loadLlamaFlagCatalog\(configState\.llamaRuntimeId\)\.then\(\(catalog\) => \{/);
 });
 
 const ADAPTER = readFileSync(
@@ -91,7 +91,7 @@ test("the hidden revalidation can only tighten the verdict", () => {
 
 test("a mounted row re-reads the catalogue when the binary changes", () => {
   assert.match(PANEL, /subscribeLlamaFlagCatalog\(\(\) => setCatalogEpoch/);
-  assert.match(PANEL, /\}, \[catalogEpoch\]\);/);
+  assert.match(PANEL, /\}, \[catalogEpoch, runtimeId\]\);/);
 });
 
 test("the hidden validation re-runs when the binary changes", () => {
@@ -99,7 +99,7 @@ test("the hidden validation re-runs when the binary changes", () => {
     PANEL,
     /subscribeLlamaFlagCatalog\(\(\) =>\s*\n?\s*setHiddenCatalogEpoch/,
   );
-  assert.match(PANEL, /hiddenCatalogEpoch,\n\s*\]\);/);
+  assert.match(PANEL, /hiddenCatalogEpoch,\s*configState\.llamaRuntimeId,\s*\]\);/);
 });
 
 const OVERRIDES = readFileSync(
@@ -128,7 +128,7 @@ test("the panel adopts a shared server config without overwriting a live edit", 
   );
   assert.match(
     PANEL,
-    /\.\.\.configAtStart,\s*\n?\s*llamaExtraArgs: sanitizedLocal,/,
+    /\.\.\.configAtStart,\s*llamaRuntimeId: undefined,\s*llamaExtraArgs: sanitizedLocal,/,
   );
   assert.match(PANEL, /let sanitizedLocal = localAtStart;/);
   assert.match(
@@ -231,7 +231,7 @@ test("the hydration write-back rejects a stale server response", () => {
   const writeBack = PANEL.slice(adoptionStart, writeBackEnd);
   assert.match(
     writeBack,
-    /const storedConfig = resolveInitialConfig\(\s*configId,\s*target\.ggufVariant,\s*\);\s*if \(perModelConfigStorageChanged\(storedAtStart, storedConfig\)\) \{\s*return;\s*\}[\s\S]*const rememberedConfig = fromApiOverride\(\s*resolvedRow,\s*storedConfig\.config,\s*\);[\s\S]*savePerModelConfig\(\s*configId,\s*target\.ggufVariant,\s*storedSpeculativeAuto\(rememberedConfig, !target\.isGguf\),/,
+    /const storedConfig = resolveInitialConfig\(\s*configId,\s*target\.ggufVariant,\s*\);\s*if \(perModelConfigStorageChanged\(storedAtStart, storedConfig\)\) \{\s*return;\s*\}[\s\S]*const rememberedConfig = fromApiOverride\(\s*resolvedRow,\s*\{ \.\.\.storedConfig\.config, llamaRuntimeId: undefined \},\s*\);[\s\S]*savePerModelConfig\(\s*configId,\s*target\.ggufVariant,\s*storedSpeculativeAuto\(rememberedConfig, !target\.isGguf\),/,
   );
 });
 

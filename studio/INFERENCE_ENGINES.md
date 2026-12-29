@@ -1,5 +1,7 @@
 # Optional inference engines
 
+For saved llama.cpp runtime profiles, see [downgrade and recovery instructions](LLAMA_RUNTIME_PROFILES.md).
+
 Unsloth can install and run vLLM or SGLang for local text and image chat. Installation
 is opt-in. Select a model, open its run settings, and choose **Inference engine**.
 Choose **Install engine** to install and load the selected model. Selecting **Default** returns

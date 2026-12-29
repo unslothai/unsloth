@@ -49,7 +49,7 @@ test("the save status covers every Remember state and is always rendered", () =>
 test("the status compares what Save would store against the stored record", () => {
   assert.match(
     CONFIG_PAGE,
-    /normalizePerModelConfig\(storedSpeculativeAuto\(runtimeConfig, targetIsMlx\)\),\s*storedRecord\.config/,
+    /runtimeChoiceForUiComparison\(\s*normalizePerModelConfig\(storedSpeculativeAuto\(runtimeConfig, targetIsMlx\)\),\s*\),\s*runtimeChoiceForUiComparison\(storedRecord\.config\)/,
   );
   assert.match(
     CONFIG_PAGE,
@@ -63,12 +63,12 @@ test("a Load on Default forgets only settings that were remembered", () => {
     CONFIG_PAGE.indexOf("const finishPersist = "),
   );
   assert.match(persist, /keep = selectedSet !== null\) =>/);
-  assert.match(persist, /const forgets = !keep && savedRemember;/);
+  assert.match(persist, /const persistence = runSettingsPersistenceMode\(normalized, keep, savedRemember\);/);
   assert.match(
     persist,
-    /: forgets\s*\?\s*deletePerModelConfig\(configId, target\.ggufVariant\)\s*:\s*true;/,
+    /: forgets\s*\?\s*deletePerModelConfig\(configId, target\.ggufVariant\)\s*:\s*persistence !== \"refuse\";/,
   );
-  assert.match(persist, /saved &&\s*\(keep \|\| forgets\) &&/);
+  assert.match(persist, /saved &&\s*\(retain \|\| forgets\) &&/);
 });
 
 test("a fresh editor adopts the server row when nothing changed in flight", () => {

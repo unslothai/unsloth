@@ -21,7 +21,9 @@ import {
 } from "../lib/cache-miss-download";
 import { mlxRuntimeStateFrom } from "../lib/mlx-runtime-state";
 import { shouldRestorePreviousModel } from "../lib/restore-previous-model";
-import { llamaServerLoadFields } from "../lib/load-request";
+import { llamaServerLoadFields, validatedLlamaRuntimeRevision } from "../lib/load-request";
+import { clearedRuntimeIdentityFields, loadedRuntimeIdentityFields, namedRuntimeRestoreFields, runtimeSelectionMatches } from "../lib/llama-runtime-identity";
+import { loadRuntimeInfo } from "@/features/settings/api/llama-runtime-profiles";
 import {
   type ServerTuningValues,
   clearedServerTuningState,
@@ -239,6 +241,7 @@ import {
 import { confirmManagedEngineIfNeeded } from "@/features/model-picker/hooks/managed-engine-offer";
 import {
   invalidateLlamaFlagCatalog,
+  loadLlamaFlagCatalog,
   loadManagedLlamaFlags,
 } from "@/features/model-picker/api/llama-flags";
 import { sanitizeStoredExtraArgs } from "@/features/model-picker/model-config/llama-extra-args";
@@ -802,7 +805,7 @@ export async function syncInferenceStatusToStore(options?: {
       (resolveInferenceCheckpointId(statusRes) !== selectedCheckpoint ||
         (statusRes.gguf_variant ?? null) !== (variantNow ?? null))
     ) {
-      useChatRuntimeStore.setState({ residentCheckpoint: null });
+      useChatRuntimeStore.setState({ residentCheckpoint: null, ...clearedRuntimeIdentityFields() });
       return;
     }
     if (
@@ -862,6 +865,7 @@ export async function syncInferenceStatusToStore(options?: {
       // specFallbackReason survives; clearing only activeModelIsLocal mislabels the warning.
       useChatRuntimeStore.setState({
         residentCheckpoint: null,
+        ...clearedRuntimeIdentityFields(),
         modelRequiresTrustRemoteCode: false,
         loadedIsMultimodal: false,
         loadedVisionDisabledByUser: null,
@@ -1617,19 +1621,36 @@ export function useChatModelRuntime() {
               (live.activeGgufVariant ?? null) !== (ggufVariant ?? null)) &&
             !keepSpeculative,
         );
-        const comparedConfig =
-          pendingConfig ??
-          (resetsPerModelSettings
-            ? {
-                ...DEFAULT_PER_MODEL_CONFIG,
-                tensorParallel: live.tensorParallel ?? false,
-                gpuMemoryMode: live.gpuMemoryMode,
-              }
-            : currentRuntimePerModelConfig());
-        const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
+        const sameRuntimePick = live.params.checkpoint === modelId && (live.activeGgufVariant ?? null) === (ggufVariant ?? null);
+        const storedRuntimeId = resolveInitialConfig(modelId, ggufVariant).config.llamaRuntimeId;
+        const comparedConfig = pendingConfig ?? {
+          ...(resetsPerModelSettings
+            ? { ...DEFAULT_PER_MODEL_CONFIG, tensorParallel: live.tensorParallel ?? false, gpuMemoryMode: live.gpuMemoryMode }
+            : currentRuntimePerModelConfig()),
+          llamaRuntimeId: sameRuntimePick && live.loadedLlamaRuntimeId && live.loadedLlamaRuntimeId !== "default" ? live.loadedLlamaRuntimeId : storedRuntimeId,
+        };
+        const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
+        const namedChoice =
+          (comparedConfig.engine ?? "auto") === "auto" &&
+          residentStatus?.is_gguf !== false && residentStatus?.is_diffusion !== true &&
+          comparedConfig.llamaRuntimeId !== "default"
+            ? comparedConfig.llamaRuntimeId
+            : undefined;
+        const comparePickedSettings = !adoptOnly || pickedGpuIds !== undefined;
+        const readRuntimeRevision = async () =>
+          residentStatus && comparePickedSettings && namedChoice
+            ? (await loadRuntimeInfo(namedChoice).catch(() => null))?.revision
+            : undefined;
+        // Slot defaults are binary-dependent. Do not use the stock slot estimate for a named build.
+        let expectedRuntimeRevision = await readRuntimeRevision();
+        const readNamedSlots = () =>
+          namedChoice && expectedRuntimeRevision
+            ? loadLlamaFlagCatalog(namedChoice, expectedRuntimeRevision).catch(() => null)
+            : Promise.resolve(null);
+        let namedFlags = await readNamedSlots();
+        const managedFlags = residentStatus && comparePickedSettings && !namedChoice
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
-        const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
         const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
           !residentSpeculativeNeedsRepair(
@@ -1638,7 +1659,11 @@ export function useChatModelRuntime() {
               readPersistedSpeculativeType(),
             (loadPath ?? modelId).toLowerCase().endsWith(".gguf"),
           ) &&
+          // A missing or failed named capability probe cannot lend confidence to stock defaults.
+          (!namedChoice || namedFlags?.probeOk === true) &&
+          // Identity alone is not enough: differing launch config is a real reload.
           residentRuntimeMatchesConfig(status, comparedConfig, {
+            expectedRuntimeRevision,
             speculativeType: readPersistedSpeculativeType(),
             gpuMemoryMode: readPersistedGpuMemoryMode(),
             gpuLayers: GPU_LAYERS_AUTO,
@@ -1668,7 +1693,7 @@ export function useChatModelRuntime() {
                 defaultMaxSeqLength: live.params.maxSeqLength || DEFAULT_MAX_SEQ_LENGTH,
               });
             },
-            parallelSlots: managedFlags?.defaultParallelSlots || null,
+            parallelSlots: (namedChoice ? namedFlags : managedFlags)?.defaultParallelSlots || null,
             splitRatio:
               pendingConfig?.tensorSplit !== undefined
                 ? pendingConfig.tensorSplit
@@ -1681,6 +1706,7 @@ export function useChatModelRuntime() {
                 savedIndexKind,
                 status.is_diffusion ?? false,
                 status.is_gguf === true && !ggufOnManagedEngine(true, status.engine),
+                namedChoice ? comparedConfig.llamaRuntimeId : undefined,
               ),
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
@@ -1693,6 +1719,13 @@ export function useChatModelRuntime() {
             ggufVariant,
           }) &&
           status.audio_probe_pending !== true &&
+          // Passive adoption observes the actual build, but cannot adopt a
+          // stale or incomplete named authority from the server.
+          (!adoptOnly || runtimeSelectionMatches(
+            status,
+            status.llama_runtime_id ?? undefined,
+            status.llama_runtime_revision ?? undefined,
+          )) &&
           // Only explicit picks can reload with different settings.
           (adoptOnly || runsPickedSettings(status));
         if (
@@ -1700,6 +1733,9 @@ export function useChatModelRuntime() {
           adoptable(residentStatus) &&
           (adoptOnly || !(await readServerWideReloadHints()))
         ) {
+          // Re-read status: the earlier one may describe a model swapped out during the awaits.
+          expectedRuntimeRevision = await readRuntimeRevision();
+          namedFlags = await readNamedSlots();
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
             if (rivalLoadStarted()) return;
@@ -1749,6 +1785,7 @@ export function useChatModelRuntime() {
                 confirmedStatus.is_diffusion ?? false,
                 confirmedStatus.is_gguf === true &&
                   !ggufOnManagedEngine(true, confirmedStatus.engine),
+                namedChoice ? comparedConfig.llamaRuntimeId : undefined,
               );
               const hydrated = useChatRuntimeStore.getState();
               if (!sameGpuSelection(hydrated.selectedGpuIds, picked)) {
@@ -2095,6 +2132,10 @@ export function useChatModelRuntime() {
           const currentCheckpoint =
             useChatRuntimeStore.getState().params.checkpoint;
           const stateBeforeUnload = useChatRuntimeStore.getState();
+          const sameRuntimePick = currentCheckpoint === modelId && (stateBeforeUnload.activeGgufVariant ?? null) === (ggufVariant ?? null);
+          const requestedRuntimeId = pendingLoadConfig ? pendingLoadConfig.llamaRuntimeId :
+            sameRuntimePick && stateBeforeUnload.loadedLlamaRuntimeId && stateBeforeUnload.loadedLlamaRuntimeId !== "default"
+              ? stateBeforeUnload.loadedLlamaRuntimeId : resolveInitialConfig(modelId, ggufVariant).config.llamaRuntimeId;
           const rollbackState = inheritedPendingRollback?.loadedState ?? stateBeforeUnload;
           const platform = usePlatformStore.getState();
           let trustRemoteCode = stateBeforeUnload.params.trustRemoteCode ?? false;
@@ -2214,6 +2255,9 @@ export function useChatModelRuntime() {
             isGguf &&
             !ggufDiffusionUnknown &&
             !ggufOnManagedEngine(true, stateBeforeUnload.params.engine);
+          const namedGpuRuntimeId = isGguf && !targetIsDiffusion &&
+            !ggufOnManagedEngine(true, stateBeforeUnload.params.engine)
+            ? requestedRuntimeId : undefined;
           const stagedGpuIds =
             pendingLoadConfig?.selectedGpuIds !== undefined
               ? reconcilePersistedGpuIds(
@@ -2221,6 +2265,7 @@ export function useChatModelRuntime() {
                   pendingLoadConfig.selectedGpuIndexKind,
                   targetIsDiffusion,
                   llamaGguf,
+                  namedGpuRuntimeId,
                 )
               : null;
           let loadSelectedGpuIds =
@@ -2231,6 +2276,7 @@ export function useChatModelRuntime() {
                   stateBeforeUnload.selectedGpuIndexKind,
                   targetIsDiffusion,
                   llamaGguf,
+                  namedGpuRuntimeId,
                 );
           loadSplitRatio = reconcileTensorSplit(
             loadSplitRatio,
@@ -2417,6 +2463,8 @@ export function useChatModelRuntime() {
             );
             const effectiveChatTemplateOverride =
               loadChatTemplateOverride?.trim() ? loadChatTemplateOverride : null;
+            let loadRuntimeRevision: string | undefined;
+            // Build lazily: validation, the engine offer and consent update these values.
             const loadRequest = (): LoadModelRequest => ({
               model_path: loadPathForEngine(
                 engineForModel(loadEngineFields.engine, isGguf),
@@ -2455,6 +2503,11 @@ export function useChatModelRuntime() {
                   nBatch: loadNBatch,
                   nUbatch: loadNUbatch,
                   llamaExtraArgs: loadLlamaExtraArgs,
+                  llamaRuntimeId: requestedRuntimeId,
+                  expectedLlamaRuntimeRevision: loadRuntimeRevision,
+                  selectedGpuIds: loadSelectedGpuIds,
+                  selectedGpuIndexKind: pendingLoadConfig?.selectedGpuIds !== undefined
+                    ? pendingLoadConfig.selectedGpuIndexKind : stateBeforeUnload.selectedGpuIndexKind,
                   ...loadServerTuning,
                 },
                 {
@@ -2477,6 +2530,7 @@ export function useChatModelRuntime() {
               ...loadRequest(),
               nativePathLease: validateNativePathLease,
             });
+            loadRuntimeRevision = validatedLlamaRuntimeRevision(loadRequest(), validation);
             isLora = validation.is_lora ?? isLora;
             if (abortCtrl.signal.aborted) throw new Error("Cancelled");
             const engineOffer =
@@ -2998,6 +3052,7 @@ export function useChatModelRuntime() {
                     cacheRam: rollbackState.loadedCacheRam,
                     engramPrecision: rollbackState.loadedEngramPrecision,
                   }),
+                  ...namedRuntimeRestoreFields(rollbackState),
                   // Explicit: the target is resident now, so an omitted field would inherit across models.
                   ...(rollbackState.loadedLlamaExtraArgs != null
                     ? { llama_extra_args: rollbackState.loadedLlamaExtraArgs }
@@ -3058,6 +3113,7 @@ export function useChatModelRuntime() {
                   cacheRam: previousServerTuning.cacheRam ?? null,
                   loadedCacheRam: rollbackState.loadedCacheRam ?? null,
                   engramPrecision: previousServerTuning.engramPrecision ?? null,
+                  ...loadedRuntimeIdentityFields(rollbackResponse),
                   loadedEngramPrecision:
                     rollbackState.loadedEngramPrecision ?? null,
                   loadedSpeculativeType: rollbackSpeculativeType,
@@ -3435,6 +3491,10 @@ export function useChatModelRuntime() {
             if (!prog || prog.phase == null) return;
             // On a reload this can be the previous model: keep polling.
             if (prog.phase === "ready") return;
+            if (prog.phase === "preparing_runtime") {
+              showStarting("Checking approved runtime files, device and model before launch.");
+              return;
+            }
             if (showEngineDownload(prog)) return;
             if ((managedLoad || engineSwitched || engineLoad) && prog.bytes_total <= 0) {
               const label = prog.phase === "warming_up"

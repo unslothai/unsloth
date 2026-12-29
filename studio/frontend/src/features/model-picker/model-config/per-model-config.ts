@@ -27,7 +27,11 @@ import {
   SEPARATE_DRAFT_MODEL_SPEC_TYPES,
 } from "@/lib/speculative-modes";
 
+import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
+
 export interface PerModelConfig {
+  /** Undefined preserves an unread server choice; explicit Default clears a named selection. */
+  llamaRuntimeId?: string;
   engineParallelism?: "tensor" | "pipeline" | "data";
   enginePrecision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engineKvCacheDtype?: "auto" | "fp8";
@@ -497,8 +501,15 @@ export const PER_MODEL_CONFIG_STORAGE_KEY = "unsloth_model_configs";
 const STORAGE_KEY = PER_MODEL_CONFIG_STORAGE_KEY;
 const LEGACY_STORAGE_KEY = "unsloth_load_settings";
 const LEGACY_MIGRATION_FLAG = "unsloth_model_configs_migrated";
-// Bump for new fields, or older clients drop them; skip v8 (#12725).
-const STORAGE_SCHEMA_VERSION = 18;
+// would normalize the unknown field straight back out of the record.
+// v2 added nBatch/nUbatch, v3 llamaExtraArgs, v4 disableVision, v5 the llama-server tuning group
+// (loadMode / specDraftCacheDtype / ctxCheckpoints / cacheRam), v6 the reasoning budget pair,
+// v7 mlxKvQuant, v9 mlxInt8Prefill, v10 the per-GPU split, v11 the MLX drafter, v12 the MLX offload pair, v13 mlxAnePrefill, v14 mlxFastVerify, v15 engramPrecision, v16 the NPU trio, v17 mlxPreserveDtype,
+// v18 an explicit f16 KV or draft KV type (older clients fold "f16" back to Auto). v8 is skipped: nightly builds stamped it for the reverted custom
+// llama.cpp config (#12725), so a v8 client must not claim to understand an int8 prefill record.
+// v19 adds the machine-local approved runtime identifier.
+const STORAGE_SCHEMA_VERSION = 19;
+const PRE_RUNTIME_SCHEMA_VERSION = 18;
 const PRE_KV_F16_PIN_SCHEMA_VERSION = 17;
 const PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;
 const PRE_NPU_FLM_SCHEMA_VERSION = 15;
@@ -578,6 +589,7 @@ const STORED_CONFIG_FIELDS = new Set([
   "engramPrecision",
   "chatTemplateOverride",
   "llamaExtraArgs",
+  "llamaRuntimeId",
   "gpuMemoryMode",
   "gpuLayers",
   "nCpuMoe",
@@ -1246,6 +1258,8 @@ function normalizeV1(partial: RawConfig): PerModelConfig {
         ? partial.chatTemplateOverride
         : null,
     llamaExtraArgs: normalizeLlamaExtraArgs(partial.llamaExtraArgs),
+    ...(isRuntimeId(partial.llamaRuntimeId) || partial.llamaRuntimeId === "unavailable"
+      ? { llamaRuntimeId: partial.llamaRuntimeId } : {}),
     ...normalizeGpuFields(partial),
     tensorSplit: normalizeTensorSplit(partial.tensorSplit, partial.selectedGpuIds),
   };
@@ -1270,10 +1284,17 @@ function normalize(raw: unknown): PerModelConfig {
 
 /** Oldest version knowing every present field, so older clients can rewrite it. */
 function storedSchemaVersion(normalized: PerModelConfig): number {
+  // Explicit Default still shadows a remembered named server choice on
+  // current clients, but is semantically stock on legacy clients. Let those
+  // clients retain every other supported setting. A legacy backend cannot
+  // preserve named runtime fields; back up and remap them before downgrade.
+  if (normalized.llamaRuntimeId !== undefined && normalized.llamaRuntimeId !== "default") {
+    return STORAGE_SCHEMA_VERSION;
+  }
   const mode = normalized.speculativeType;
   const mlxMode = mode === "auto" || (MLX_ONLY_SPEC_TYPES as readonly string[]).includes(mode ?? "");
   if (normalized.kvCacheDtype === "f16" || normalized.specDraftCacheDtype === "f16") {
-    return STORAGE_SCHEMA_VERSION;
+    return PRE_RUNTIME_SCHEMA_VERSION;
   }
   if (normalized.mlxPreserveDtype) {
     return PRE_KV_F16_PIN_SCHEMA_VERSION;
@@ -1474,8 +1495,39 @@ export function resolveOnlyRememberedGgufVariant(
   return { ggufVariant, config: normalize(map[key]) };
 }
 
+/** Absent and explicit Default are visually identical, but only an explicit
+ * Default overwrites a named runtime on the server. Compare a copy; never
+ * normalize away the marker when persisting settings or hydrating an edit.
+ */
+export function runtimeChoiceForUiComparison(config: PerModelConfig): PerModelConfig {
+  return config.llamaRuntimeId === "default"
+    ? { ...config, llamaRuntimeId: undefined }
+    : config;
+}
+
+/** This record only shadows a previously selected runtime; it is not a custom run set. */
+export function isExplicitDefaultRuntimeReset(config: PerModelConfig): boolean {
+  return config.llamaRuntimeId === "default" &&
+    isDefaultConfig(runtimeChoiceForUiComparison(config));
+}
+
+/** The run-set selection is a UI concern; a concrete runtime reset must still
+ * persist even without a named set. Only forget known remembered records.
+ */
+export function runSettingsPersistenceMode(
+  normalized: PerModelConfig,
+  keep: boolean,
+  savedRemember: boolean,
+): "save" | "forget" | "none" | "refuse" {
+  if (keep || isExplicitDefaultRuntimeReset(normalized)) return "save";
+  // A failed custom-set save must not become a forget of a concrete runtime.
+  if (normalized.llamaRuntimeId !== undefined) return "refuse";
+  return savedRemember ? "forget" : "none";
+}
+
 export function isDefaultConfig(config: PerModelConfig): boolean {
   return (
+    config.llamaRuntimeId === undefined &&
     (config.engine ?? "auto") === "auto" &&
     (config.enginePrecision ?? "auto") === "auto" &&
     (config.engineParallelism ?? "tensor") === "tensor" &&

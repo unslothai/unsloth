@@ -199,6 +199,7 @@ export interface ScanFolderInfo {
 }
 
 export interface GgufVariantDetail {
+  runtime_requirement?: import("@/lib/gguf-runtime-requirement").GgufRuntimeRequirement | null;
   is_strata_ple?: boolean;
   context_length?: number | null;
   cache_path?: string | null;

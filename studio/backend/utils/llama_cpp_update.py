@@ -9,7 +9,7 @@ import re
 import subprocess
 import sys
 import threading
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import Optional
 
@@ -1197,6 +1197,7 @@ def _capture_reload_snapshot(backend):
         from core.inference import model_slots
         from core.inference.chat_media_swap import ChatSnapshot
         from core.inference.llama_keepwarm import launch_to_replay, loaded_identity
+        from utils.llama_runtime_resolution import named_runtime_restore_key
 
         if not getattr(backend, "is_loaded", False):
             return None
@@ -1222,6 +1223,7 @@ def _capture_reload_snapshot(backend):
             launch = launch,
             model = getattr(backend, "model_identifier", None),
             context_length = getattr(backend, "_effective_context_length", None),
+            exact_runtime = named_runtime_restore_key(backend),
             extra = {"user_loaded": bool(getattr(backend, "_loaded_by_user_action", False))},
         )
     except Exception as exc:
@@ -1278,7 +1280,11 @@ def _run_reload_phase(set_progress) -> dict:
         logger.info("llama update: model reloaded", model = name)
         return {
             "reload_required": True,
-            "message": f"Reloaded {name} on the new build.",
+            "message": (
+                f"Reloaded {name} on its original runtime."
+                if snap.exact_runtime is not None
+                else f"Reloaded {name} on the new build."
+            ),
         }
     logger.warning("llama update: automatic reload failed", model = name, error = error)
     return {
@@ -1563,6 +1569,29 @@ def _whisper_phase_plan(
             repair = _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
             return repair if repair.get("phase") is not None else chained
     return _repair_pairing_plan_or_empty(llama_will_run, llama_skip_reason)
+
+
+@contextmanager
+def runtime_catalog_checkpoint():
+    """Short admission checkpoint shared with stock planning/maintenance.
+
+    No stock status changes, installer, reload, or unload. Callers must release
+    this scope before transport, native probes, model waits or owner input.
+    """
+    with _job_lock:
+        if not _operation_lock.acquire(blocking = False):
+            raise RuntimeError(
+                "Stock llama.cpp maintenance is in progress; retry the runtime operation"
+            )
+        if _job["state"] == _JOB_RUNNING:
+            _operation_lock.release()
+            raise RuntimeError(
+                "Stock llama.cpp maintenance is in progress; retry the runtime operation"
+            )
+    try:
+        yield
+    finally:
+        _operation_lock.release()
 
 
 def _claim_operation(backend_request: Optional[str]) -> bool:

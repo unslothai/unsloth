@@ -50,6 +50,23 @@ def _wait_gate_source() -> str:
 LOAD_REQUEST = _source_path("studio/frontend/src/features/chat/lib/load-request.ts")
 # Must be inlined ahead of load-request.ts, whose llamaServerLoadFields calls it.
 MANAGED_ENGINE = _source_path("studio/frontend/src/lib/managed-engine.ts")
+RUNTIME_PAYLOAD = _source_path("studio/frontend/src/features/settings/api/llama-runtime-payload.ts")
+GPU_SELECTION = _source_path("studio/frontend/src/hooks/gpu-selection.ts")
+
+
+def _named_runtime_load_helpers_source() -> str:
+    # These production helpers are used by the inlined load request builder.
+    # Never stub them: even stock GGUF launches call preserveNamedGpuSelection.
+    parts = []
+    for path, pattern in (
+        (RUNTIME_PAYLOAD, r"^export const RUNTIME_ID_PATTERN =.*?;\n"),
+        (RUNTIME_PAYLOAD, r"^export function isRuntimeId\(.*?^}\n"),
+        (GPU_SELECTION, r"^export function preserveNamedGpuSelection\(.*?^}\n"),
+    ):
+        match = re.search(pattern, path.read_text(encoding = "utf-8"), re.S | re.M)
+        assert match, f"required load-request helper missing in {path}: {pattern}"
+        parts.append(match.group(0))
+    return "\n".join(parts)
 
 
 def _load_request_source() -> str:
@@ -64,7 +81,7 @@ def _load_request_source() -> str:
         )
     )
     assert "export function llamaServerLoadFields(" in source
-    return managed_engine + "\n" + source
+    return managed_engine + "\n" + _named_runtime_load_helpers_source() + "\n" + source
 
 
 LOCAL_PATH = _source_path("studio/frontend/src/lib/local-path.ts")
@@ -153,6 +170,11 @@ def _loaded_model_state_source() -> str:
         parts.append(match.group(0))
     launch_fields = (CHAT_LIB / "engine-launch-fields.ts").read_text(encoding = "utf-8")
     parts += [line for line in launch_fields.splitlines() if not line.startswith("import ")]
+    # loadedModelState now adopts only server-observed runtime identity. Keep
+    # the actual helper and its transitive helpers in the harness too.
+    runtime_identity = (CHAT_LIB / "llama-runtime-identity.ts").read_text(encoding = "utf-8")
+    assert "export function loadedRuntimeIdentityFields(" in runtime_identity
+    parts += [line for line in runtime_identity.splitlines() if not line.startswith("import ")]
     return "\n".join(parts)
 
 

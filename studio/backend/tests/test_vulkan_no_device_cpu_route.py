@@ -80,6 +80,11 @@ def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(mon
             returncode = 1, stdout = "", stderr = "ggml-vulkan load failed: [WinError 193] no image"
         )
 
+    monkeypatch.setattr(
+        LlamaCppBackend,
+        "_find_llama_server_binary",
+        staticmethod(lambda: str(tmp_path / "bin" / "llama-server")),
+    )
     rows, outcome = _outcome(monkeypatch, tmp_path, run)
     assert outcome == "devices"
     assert [(r["index"], r["free_mib"], r["total_mib"], r["name"]) for r in rows] == [
@@ -91,6 +96,30 @@ def test_an_arm64_module_an_x64_python_cannot_load_is_listed_by_llama_server(mon
     )
     reserve = llama_cpp._IGPU_HOST_RESERVE_MIB
     assert LlamaCppBackend._get_gpu_free_memory_vulkan("x") == [(0, 16000 - reserve, 0)]
+
+
+def test_nondefault_runtime_loader_error_never_uses_raw_server_probe(monkeypatch, tmp_path):
+    stock = tmp_path / "stock-server"
+    stock.write_bytes(b"stock")
+    monkeypatch.setattr(
+        LlamaCppBackend, "_find_llama_server_binary", staticmethod(lambda: str(stock))
+    )
+    calls = []
+
+    def run(cmd, **_kw):
+        calls.append(cmd)
+        if "--list-devices" in cmd:
+            return SimpleNamespace(
+                returncode = 0,
+                stdout = "Available devices:\n  Vulkan0: Radeon (16000 MiB, 10000 MiB free)\n",
+                stderr = "",
+            )
+        return SimpleNamespace(
+            returncode = 1, stdout = "", stderr = "ggml-vulkan load failed: [WinError 193] no image"
+        )
+
+    assert _outcome(monkeypatch, tmp_path, run) == ([], "error")
+    assert len(calls) == 1 and "--list-devices" not in calls[0]
 
 
 def test_unparseable_output_is_not_zero_devices(monkeypatch, tmp_path):

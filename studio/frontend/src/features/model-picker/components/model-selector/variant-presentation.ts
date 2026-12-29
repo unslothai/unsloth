@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-type PresentableGgufVariant = {
+import { type GgufRuntimeAwareVariant, withGgufRuntimeRequirementLabel } from "../../../../lib/gguf-runtime-requirement.ts";
+
+type PresentableGgufVariant = GgufRuntimeAwareVariant & {
   filename: string;
   quant: string;
   display_label?: string | null;
@@ -89,7 +91,7 @@ export function ggufVariantPickerLabel(
       ? h3.quantLabel
       : `${h3.quantLabel} · ${h3.build}`;
   }
-  return variant.display_label?.trim() || quantDisplayCase(variant.quant);
+  return withGgufRuntimeRequirementLabel(variant.display_label?.trim() || quantDisplayCase(variant.quant), variant);
 }
 
 export function h3PickerHasOnlyPrunedBuilds(

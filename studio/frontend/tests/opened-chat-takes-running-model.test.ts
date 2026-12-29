@@ -15,6 +15,7 @@ const { settingsHttp } = await import("./helpers/store-stubs/settings-http.ts");
 const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair } = await import(
   "../src/features/chat/lib/resident-config-match.ts"
 );
+const { runtimeSelectionMatches } = await import("../src/features/chat/lib/llama-runtime-identity.ts");
 const { residentModelMatchesPick } = await import(
   "../src/features/chat/lib/resident-model-match.ts"
 );
@@ -26,6 +27,8 @@ const srcUrl = (path: string) => new URL(`../src/features/chat/${path}`, import.
 const MODEL = "unsloth/Qwen3-8B-GGUF";
 const OTHER = "unsloth/gemma-4-E2B-it-GGUF";
 const QUANT = "Q4_K_M";
+const NAMED = "00000000-0000-4000-8000-000000000001";
+const REVISION = "b".repeat(64);
 const RUNNING = {
   active_model: MODEL,
   gguf_variant: QUANT,
@@ -48,6 +51,8 @@ type Options = {
   reloadHint?: boolean;
   config?: Record<string, unknown>;
   selected?: { id: string; quant: string };
+  namedRevision?: string;
+  namedProbeOk?: boolean;
 };
 
 async function select(t: TestContext, options: Options = {}) {
@@ -70,6 +75,7 @@ async function select(t: TestContext, options: Options = {}) {
 
   let reads = 0;
   let flagReads = 0;
+  let namedReads = 0;
   const scope = {
     adoptOnly,
     modelId: MODEL,
@@ -96,8 +102,11 @@ async function select(t: TestContext, options: Options = {}) {
     }),
     ensureGpuDeviceCache: async () => {},
     loadManagedLlamaFlags: async () => { flagReads++; return null; },
+    loadRuntimeInfo: async () => { namedReads++; return { revision: options.namedRevision ?? REVISION }; },
+    loadLlamaFlagCatalog: async () => ({ probeOk: options.namedProbeOk ?? true, defaultParallelSlots: null }),
     loadPathForEngine: (_engine: unknown, _id: string, path: string) => path,
     residentModelMatchesPick,
+    runtimeSelectionMatches,
     residentRuntimeMatchesConfig,
     residentSpeculativeNeedsRepair,
     normalizeSpeculativeType: runtime.normalizeSpeculativeType,
@@ -130,6 +139,8 @@ async function select(t: TestContext, options: Options = {}) {
   return {
     adopted: state.params.checkpoint === MODEL,
     flagReads,
+    namedReads,
+    loadedRuntimeId: state.loadedLlamaRuntimeId,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
   };
@@ -176,4 +187,34 @@ test("a model that is already running does not inherit the previous model's file
     const sameModel = { id: MODEL, quant: QUANT };
     assert.equal((await select(t, { adoptOnly, selected: sameModel })).fileToken, "picked-file");
   }
+});
+
+test("an explicit named runtime pick requires the verified resident revision and capability probe", async (t) => {
+  const config = { llamaRuntimeId: NAMED };
+  const status = { llama_runtime_id: NAMED, llama_runtime_revision: REVISION, llama_runtime_stale: false };
+  assert.equal((await select(t, { adoptOnly: false, config, status })).adopted, true);
+  assert.equal((await select(t, { adoptOnly: false, config, status: { ...status, llama_runtime_revision: "c".repeat(64) } })).adopted, false);
+  assert.equal((await select(t, { adoptOnly: false, config, status, namedProbeOk: false })).adopted, false);
+  assert.equal((await select(t, { adoptOnly: false, config, status, confirmed: { llama_runtime_stale: true } })).adopted, false);
+  assert.equal((await select(t, { adoptOnly: false, config, status, confirmed: { llama_runtime_id: "default" } })).adopted, false);
+});
+
+test("opening a running chat observes the actual runtime without reloading or probing a saved selection", async (t) => {
+  const actual = { llama_runtime_id: NAMED, llama_runtime_revision: REVISION, llama_runtime_stale: false };
+  const opened = await select(t, { config: { llamaRuntimeId: "default" }, status: actual });
+  assert.equal(opened.adopted, true);
+  assert.equal(opened.loadedRuntimeId, NAMED);
+  assert.equal(opened.flagReads, 0);
+  assert.equal(opened.namedReads, 0);
+  const stock = await select(t, { config: { llamaRuntimeId: NAMED } });
+  assert.equal(stock.adopted, true);
+  assert.equal(stock.loadedRuntimeId, null);
+  assert.equal(stock.namedReads, 0);
+});
+
+test("passive adoption refuses stale or incomplete named runtime authority", async (t) => {
+  const actual = { llama_runtime_id: NAMED, llama_runtime_revision: REVISION, llama_runtime_stale: false };
+  assert.equal((await select(t, { status: { ...actual, llama_runtime_stale: true } })).adopted, false);
+  assert.equal((await select(t, { status: { ...actual, llama_runtime_revision: null } })).adopted, false);
+  assert.equal((await select(t, { status: actual, confirmed: { llama_runtime_stale: true } })).adopted, false);
 });

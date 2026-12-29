@@ -22,8 +22,10 @@ import {
   type StagedDims,
 } from "../model-config/staged-dims-cache";
 import { type RunSettingsNaming, RunSettingsPicker } from "./saved-run-settings-row";
+import { LlamaRuntimeChoice, NamedRuntimeGpuChoice } from "./llama-runtime-choice";
 import {
   adoptRememberedRunSettings,
+  applySavedSetRuntimeChoice,
   deleteSavedRunSettings,
   findSavedRunSettings,
   getPinnedRunSettings,
@@ -251,6 +253,9 @@ import {
   deletePerModelConfig,
   floorMaxSeqLength,
   isDefaultConfig,
+  runtimeChoiceForUiComparison,
+  isExplicitDefaultRuntimeReset,
+  runSettingsPersistenceMode,
   isReasoningBudgetMessageValid,
   contextPinPatch,
   isServedByMlx,
@@ -487,7 +492,11 @@ function reconcileConfigGpuSelection(
   const supported = isDiffusion
     ? withoutUnsupportedDiffusionSettings(config, context.indexKind ?? null)
     : config;
-  if (supported.selectedGpuIds == null) {
+  if (supported.selectedGpuIds == null || (
+    !isDiffusion && (supported.engine ?? "auto") === "auto" &&
+    supported.llamaRuntimeId && supported.llamaRuntimeId !== "default"
+  )) {
+    // Do not reinterpret a named runtime's GPU ordinal using Default's inventory.
     return supported;
   }
   const reconciled = reconcileGpuSelection(
@@ -828,8 +837,11 @@ function GpuMemorySettings({
   const showMoeSlider =
     isManual && moeCpuOffloadApplies(gpuLayers) && moeLayersMax > 0;
   const selectedGpuIds = config.selectedGpuIds ?? null;
+  // Hidden only for Studio's llama.cpp; the load drops a saved pick of it once the runtime is known.
+  const namedRuntime = !isDiffusion && !ggufOnManagedEngine(true, config.engine) &&
+    config.llamaRuntimeId && config.llamaRuntimeId !== "default" ? config.llamaRuntimeId : null;
   const gpuContext = pinnableGpuContext(
-    gpuDevices,
+    namedRuntime ? [] : gpuDevices,
     isDiffusion,
     !ggufOnManagedEngine(true, config.engine),
   );
@@ -1060,6 +1072,11 @@ function GpuMemorySettings({
           )}
         </>
       )}
+      {namedRuntime ? (
+        <NamedRuntimeGpuChoice key={namedRuntime} runtimeId={namedRuntime}
+          ids={config.selectedGpuIds} kind={config.selectedGpuIndexKind}
+          onChange={(ids) => update({selectedGpuIds: ids, selectedGpuIndexKind: ids ? "vulkan" : null, tensorSplit: null})} />
+      ) : null}
       {showGpuPicker && (
         <div className="space-y-2">
           <div className="flex min-w-0 items-center gap-1.5">
@@ -3071,7 +3088,11 @@ function ExtraArgsRow({
   draftKey: string;
 }) {
   const t = useT();
-  const [catalog, setCatalog] = useState<LlamaFlagCatalog | null>(null);
+  const [catalogResult, setCatalogResult] = useState<{
+    runtimeId: string | undefined;
+    epoch: number;
+    catalog: LlamaFlagCatalog | null;
+  } | null>(null);
   const adviceId = useId();
   // Share the typed draft, or the other editor re-quotes half-typed input.
   const edit = useSyncExternalStore(
@@ -3083,22 +3104,27 @@ function ExtraArgsRow({
   const text = edit && edit.source === external ? edit.text : external;
 
   const [catalogEpoch, setCatalogEpoch] = useState(0);
+  const runtimeId = config.llamaRuntimeId;
+  const catalog =
+    catalogResult?.runtimeId === runtimeId && catalogResult?.epoch === catalogEpoch
+      ? catalogResult.catalog
+      : null;
   useEffect(
     () => subscribeLlamaFlagCatalog(() => setCatalogEpoch((epoch) => epoch + 1)),
     [],
   );
   useEffect(() => {
     let cancelled = false;
-    loadLlamaFlagCatalog().then((loaded) => {
+    loadLlamaFlagCatalog(runtimeId).then((loaded) => {
       if (!cancelled) {
         // Adopt null (cannot verify) too, or the row checks against the previous binary.
-        setCatalog(loaded);
+        setCatalogResult({runtimeId, epoch: catalogEpoch, catalog: loaded});
       }
     });
     return () => {
       cancelled = true;
     };
-  }, [catalogEpoch]);
+  }, [catalogEpoch, runtimeId]);
 
   // apply_model_memory_policy strips load-mode flags, so a typed --mlock is never passed.
   const [modelMemory, setModelMemory] = useState<ModelMemorySettings | null>(
@@ -3124,8 +3150,9 @@ function ExtraArgsRow({
     gpuSelectionActive: config.selectedGpuIds != null,
     manualGpuMemory: config.gpuMemoryMode === "manual",
     gpuLayers: config.gpuLayers,
-    // A clamping build serves one slot, so Slots must not raise the floor.
-    batchFloor: effectiveBatchFloor(config.nParallel, catalog),
+    // A clamping build serves one slot, so an explicit Slots value must not raise the floor.
+    batchFloor: runtimeId && runtimeId !== "default" && !catalog?.probeOk
+      ? 2 : effectiveBatchFloor(config.nParallel, catalog),
     keepResident: modelMemory?.keepResident ?? false,
     noRamReserve: modelMemory?.noRamReserve ?? false,
   });
@@ -3639,7 +3666,7 @@ export function ModelConfigPage({
       return;
     }
     let cancelled = false;
-    loadLlamaFlagCatalog().then((catalog) => {
+    loadLlamaFlagCatalog(configState.llamaRuntimeId).then((catalog) => {
       if (cancelled || !catalog) {
         return;
       }
@@ -3647,7 +3674,8 @@ export function ModelConfigPage({
         diagnoseExtraArgs(formatExtraArgs(args), catalog, {
           gpuSelectionActive: configState.selectedGpuIds != null,
           manualGpuMemory: configState.gpuMemoryMode === "manual",
-          batchFloor: effectiveBatchFloor(configState.nParallel, catalog),
+          batchFloor: configState.llamaRuntimeId && configState.llamaRuntimeId !== "default" && !catalog.probeOk
+            ? 2 : effectiveBatchFloor(configState.nParallel, catalog),
         }),
       );
       // Only tighten: formatExtraArgs rebalances quotes, hiding unfinished input.
@@ -3667,6 +3695,7 @@ export function ModelConfigPage({
     target.isGguf,
     resolvedIsDiffusion,
     hiddenCatalogEpoch,
+    configState.llamaRuntimeId,
   ]);
 
   // The server copy is shared across origins; localStorage is only a seed.
@@ -3758,11 +3787,15 @@ export function ModelConfigPage({
         const serverConfig = resolvedRow
           ? fromApiOverride(resolvedRow, {
               ...configAtStart,
+              llamaRuntimeId: undefined,
               llamaExtraArgs: sanitizedLocal,
             })
           : null;
         // Judge the whole list, or an empty server list clears a locally refused flag.
         const hydratedArgs = serverConfig?.llamaExtraArgs ?? stored;
+        const hydratedRuntimeId = (serverConfig ?? configRef.current).llamaRuntimeId;
+        // The fast shared denylist is probe-free, but its slot default is not a named runtime's.
+        const namedHydration = hydratedRuntimeId && hydratedRuntimeId !== "default";
         const hydratedIsLoadable =
           !target.isGguf || hydratedArgs.length === 0
             ? true
@@ -3781,7 +3814,7 @@ export function ModelConfigPage({
                     probeOk: false,
                   },
                   {
-                    batchFloor: effectiveBatchFloor(
+                    batchFloor: namedHydration ? 2 : effectiveBatchFloor(
                       serverConfig?.nParallel ?? configRef.current.nParallel,
                       managed,
                     ),
@@ -3818,7 +3851,7 @@ export function ModelConfigPage({
           // Save even a default merge: savePerModelConfig clears by deleting.
           const rememberedConfig = fromApiOverride(
             resolvedRow,
-            storedConfig.config,
+            { ...storedConfig.config, llamaRuntimeId: undefined },
           );
           const hydrationEvicted: {
             modelId: string;
@@ -3903,7 +3936,9 @@ export function ModelConfigPage({
       config.selectedGpuIds != null ||
       config.nBatch != null ||
       config.nUbatch != null);
-  const gpuSelectionContext = pinnableGpuContext(gpuDevices, resolvedIsDiffusion);
+  const namedRuntimeSelected = Boolean(target.isGguf && !resolvedIsDiffusion && !audioRuntimeGguf &&
+    (config.engine ?? "auto") === "auto" && config.llamaRuntimeId && config.llamaRuntimeId !== "default");
+  const gpuSelectionContext = pinnableGpuContext(namedRuntimeSelected ? [] : gpuDevices, resolvedIsDiffusion);
   const gpuIndexKind = gpuSelectionContext.indexKind ?? null;
   const handleSharedConfigEdit = () => {
     cancelRunConfigImportForEdit(draftKey);
@@ -3971,9 +4006,9 @@ export function ModelConfigPage({
   const atDefault =
     contextAtDefault &&
     perModelConfigsEqual(
-      normalizePerModelConfig(
+      runtimeChoiceForUiComparison(normalizePerModelConfig(
         storedSpeculativeAuto({ ...config, customContextLength: null }, targetIsMlx),
-      ),
+      )),
       normalizePerModelConfig(
         storedSpeculativeAuto(DEFAULT_PER_MODEL_CONFIG, targetIsMlx),
       ),
@@ -4023,7 +4058,7 @@ export function ModelConfigPage({
   // Classification is tri-state: an unclassified GGUF may be DiffusionGemma.
   const pricingResident = isActiveModel && atBaseline && !budgetReloadRequired && !targetIsMlx;
   const memoryEstimateRequest =
-    shouldRequestMemoryEstimate({
+    !namedRuntimeSelected && shouldRequestMemoryEstimate({
       isGguf: Boolean(target.isGguf),
       isAppleUnifiedMemory,
       classifiedIsDiffusion:
@@ -4083,7 +4118,7 @@ export function ModelConfigPage({
     gpuDevices: target.isGguf ? estimateGpuDevices : undefined,
   });
   const estimateAwaitingProbe =
-    memoryEstimateRequest == null &&
+    !namedRuntimeSelected && memoryEstimateRequest == null &&
     contextFetchKey != null &&
     stagedDims == null &&
     !isDiffusion &&
@@ -4274,8 +4309,10 @@ export function ModelConfigPage({
   const matchesStored =
     storedRecord.remembered &&
     perModelConfigsEqual(
-      normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
-      storedRecord.config,
+      runtimeChoiceForUiComparison(
+        normalizePerModelConfig(storedSpeculativeAuto(runtimeConfig, targetIsMlx)),
+      ),
+      runtimeChoiceForUiComparison(storedRecord.config),
     );
   const modelName =
     npuName ?? (targetIsNpu ? configId.replace(/^lemonade:/, "") : modelDisplayName(configId));
@@ -4296,8 +4333,12 @@ export function ModelConfigPage({
       adoptRememberedRunSettings(configId, target.ggufVariant, storedRecord.config, modelName);
     }
   }, [storedRecord, persistedSet, configId, target.ggufVariant, modelName, npuNamePending]);
-  const forSetStore = (next: PerModelConfig) =>
+  const normalizedForSetPersistence = (next: PerModelConfig) =>
     normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
+  // Use only when comparing UI selections. Persistence must retain an explicit
+  // Default so the server does not inherit the previously named runtime.
+  const forSetStore = (next: PerModelConfig) =>
+    runtimeChoiceForUiComparison(normalizedForSetPersistence(next));
   const persistedEntry =
     typeof persistedSet === "string" ? findSavedRunSettings(savedSets, persistedSet) : null;
   // This model's record is gone, so the set no longer loads and Save would write defaults over it.
@@ -4355,6 +4396,11 @@ export function ModelConfigPage({
     wantedSet === null ? null : findSavedRunSettings(savedSets, wantedSet);
   const selectedSet = selectedEntry?.name ?? null;
   const loadsOnce = pinnedSet !== null && selectedSet !== pinnedSet;
+  const pendingRuntimeReset = !loadsOnce &&
+    isExplicitDefaultRuntimeReset(normalizedForSetPersistence(runtimeConfig)) &&
+    (!storedRecord.remembered || storedRecord.config.llamaRuntimeId !== "default");
+  const hasRememberedCustomization = savedRemember &&
+    !(storedRecord.remembered && isExplicitDefaultRuntimeReset(storedRecord.config));
   const setUnsaved =
     selectedEntry !== null &&
     (!perModelConfigsEqual(forSetStore(runtimeConfig), forSetStore(selectedEntry.config)) ||
@@ -4369,18 +4415,18 @@ export function ModelConfigPage({
   const canSave = naming
     ? normalizeSavedRunSettingsName(naming.name) !== ""
     : selectedSet === null
-      ? !atDefault || (savedRemember && !loadsOnce)
+      ? !atDefault || (!loadsOnce && (hasRememberedCustomization || pendingRuntimeReset))
       : setUnsaved;
-  const pickEdited = selectedSet === null ? !atDefault : setUnsaved;
+  const pickEdited = selectedSet === null ? !atDefault || pendingRuntimeReset : setUnsaved;
   // Always mounted: a status appearing on save would move Load.
   const saveStatusKey: TranslationKey | null = naming
     ? null
     : loadsOnce && !pickEdited
       ? "modelConfigPage.saveStatus.loadsOnce"
       : selectedSet === null
-        ? !atDefault
+        ? !atDefault || pendingRuntimeReset
           ? "modelConfigPage.saveStatus.unsaved"
-          : savedRemember
+          : hasRememberedCustomization
             ? "modelConfigPage.saveStatus.willForget"
             : "modelConfigPage.saveStatus.usingDefault"
         : setUnsaved
@@ -4477,25 +4523,30 @@ export function ModelConfigPage({
   const persistConfig = (next: PerModelConfig, keep = selectedSet !== null) => {
     const normalized = normalizePerModelConfig(storedSpeculativeAuto(next, targetIsMlx));
     const evicted: { modelId: string; ggufVariant: string | null }[] = [];
-    // Forget only remembered settings: a seeded or failed read must not delete unseen rows.
-    const forgets = !keep && savedRemember;
-    const saved = keep
+    // Only remembered settings can be forgotten: a seeded or failed read must not delete unseen rows.
+    const persistence = runSettingsPersistenceMode(normalized, keep, savedRemember);
+    const retain = persistence === "save";
+    const forgets = persistence === "forget";
+    const saved = retain
       ? savePerModelConfig(configId, target.ggufVariant, normalized, evicted)
       : forgets
         ? deletePerModelConfig(configId, target.ggufVariant)
-        : true;
-    // Skip the API mirror if the local write failed; gate on auto-switch reach, not GGUF-ness.
+        : persistence !== "refuse";
+    // Best-effort mirror for API loads, skipped if the localStorage write failed (they would
+    // disagree); gated on auto-switch reach, not GGUF-ness, since the resolver skips materialized
+    // Ollama links and native-path leases; a forget also clears local records for every other
+    // spelling the server reports.
     if (
       saved &&
-      (keep || forgets) &&
+      (retain || forgets) &&
       (target.apiLoadable ?? target.isGguf) &&
       !nativePathToken
     ) {
       syncModelOverride(
         configId,
         target.ggufVariant,
-        keep ? normalized : null,
-        keep
+        retain ? normalized : null,
+        retain
           ? {
               resetReasoningBudget:
                 baseline.reasoningBudget !== -1 &&
@@ -4566,7 +4617,7 @@ export function ModelConfigPage({
     }
   };
   const saveSharedSet = (name: string, committed: PerModelConfig): boolean => {
-    const stored = forSetStore(committed);
+    const stored = normalizedForSetPersistence(committed);
     if (!saveRunSettings(configId, name, stored)) {
       return false;
     }
@@ -4644,7 +4695,12 @@ export function ModelConfigPage({
     clearExtraArgsEditForDraft(draftKey);
     const applied: PerModelConfig = {
       ...DEFAULT_PER_MODEL_CONFIG,
-      ...next,
+      ...applySavedSetRuntimeChoice(
+        next,
+        configRef.current,
+        resolveInitialConfig(configId, target.ggufVariant).config,
+        target.isGguf && isExtraArgsHydratedForDraft(draftKey),
+      ),
       // null, not absent: absent makes a reload inherit the running process's arguments.
       llamaExtraArgs: next.llamaExtraArgs ?? null,
     };
@@ -4948,6 +5004,7 @@ export function ModelConfigPage({
             {t("modelConfigPage.audioRuntimeNote")}
           </p>
         ) : null}
+        {namedRuntimeSelected ? <p className="text-ui-11 text-muted-foreground">{t("settings.resources.llamaBackend.runtimes.runtimeMemoryEstimateUnavailable")}</p> : null}
         {!onManagedEngine && (memoryEstimateRequest != null || estimateAwaitingProbe) && !audioRuntimeGguf && (
           <MemoryEstimateRow
             estimate={memoryEstimate.estimate}
@@ -4988,6 +5045,15 @@ export function ModelConfigPage({
         )}
         {target.isGguf && !audioRuntimeGguf && (
           <>
+            {!resolvedIsDiffusion && (config.engine ?? "auto") === "auto" && !target.meta.audioType ? (
+              <LlamaRuntimeChoice value={config.llamaRuntimeId}
+                gpuIds={config.selectedGpuIds} tensorSplit={config.tensorSplit}
+                onChange={(llamaRuntimeId, resetGpuPin) => update({
+                  llamaRuntimeId,
+                  ...(resetGpuPin ? { selectedGpuIds: null, selectedGpuIndexKind: null, tensorSplit: null } : {}),
+                })}
+                rowClass={ROW_CLASS} labelClass={LABEL_CLASS} disabled={budgetSettling} />
+            ) : null}
             <GgufContextLengthSetting
               value={contextIsAuto ? 0 : contextValue}
               autoValue={

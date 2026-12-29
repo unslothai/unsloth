@@ -22,9 +22,13 @@ import {
 } from "../model-config/per-model-config";
 import { forgetPerModelConfigsForOverrideKeys } from "../model-config/saved-run-settings";
 
+import { isRuntimeId } from "@/features/settings/api/llama-runtime-payload";
+
 const OVERRIDES_URL = "/api/settings/openai-auto-switch/overrides";
 
 export interface ApiModelOverride {
+  // biome-ignore lint/style/useNamingConvention: API schema
+  llama_runtime_id?: string;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine?: InferenceEngineId;
@@ -268,11 +272,15 @@ export async function resolvePickConfig(
   const tuning = { ...row };
   delete tuning.llama_extra_args;
   if (!presentOverride(tuning)) {
-    return local;
+    // A winning flags-only row also shadows other launch settings. A missing
+    // runtime field on that row is Default, not a browser's stale local profile.
+    return row && local ? { ...local, llamaRuntimeId: undefined } : local;
   }
   const config = fromApiOverride(tuning, {
     ...DEFAULT_PER_MODEL_CONFIG,
     llamaExtraArgs: local?.llamaExtraArgs,
+    // This is the authoritative winning server row, not an omitted-field write.
+    llamaRuntimeId: undefined,
   });
   if (config.llamaExtraArgs) {
     config.llamaExtraArgs = dropShadowedExtraArgs(config.llamaExtraArgs, config);
@@ -371,6 +379,9 @@ export function fromApiOverride(
     chatTemplateOverride:
       override.chat_template_override ?? local.chatTemplateOverride,
     llamaExtraArgs: extraArgs,
+    llamaRuntimeId: override.llama_runtime_id === undefined
+      ? local.llamaRuntimeId
+      : isRuntimeId(override.llama_runtime_id) ? override.llama_runtime_id : "unavailable",
     gpuMemoryMode: override.gpu_memory_mode ?? local.gpuMemoryMode,
     gpuLayers: override.gpu_layers ?? local.gpuLayers,
     nCpuMoe: override.n_cpu_moe ?? local.nCpuMoe,
@@ -481,6 +492,9 @@ export function toApiOverride(config: PerModelConfig | null): ApiModelOverride {
   }
   if (config.llamaExtraArgs !== undefined) {
     payload.llama_extra_args = config.llamaExtraArgs ?? [];
+  }
+  if (isRuntimeId(config.llamaRuntimeId)) {
+    payload.llama_runtime_id = config.llamaRuntimeId;
   }
   if (config.gpuMemoryMode === "manual") {
     payload.gpu_memory_mode = "manual";

@@ -10,6 +10,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
 import { reconcileTensorSplit } from "@/hooks/gpu-tensor-split";
+import { preserveNamedGpuSelection } from "@/hooks/gpu-selection";
 import { defaultInferenceParams } from "@/features/chat/presets/preset-policy";
 // Separate module so signature-only hosts skip the chat runtime store.
 import { gpuFieldsSignature } from "./config-signature";
@@ -74,11 +75,13 @@ export function applyPerModelConfigToRuntime(
   }
   const gpuSelection =
     config.selectedGpuIds !== undefined
-      ? reconcilePersistedGpuSelection(
+      ? ((!options.isDiffusion && engine === "auto"
+          ? preserveNamedGpuSelection(config.llamaRuntimeId, config.selectedGpuIds, config.selectedGpuIndexKind)
+          : undefined) ?? reconcilePersistedGpuSelection(
           config.selectedGpuIds,
           config.selectedGpuIndexKind,
           options.isDiffusion,
-        )
+        ))
       : { ids: null, indexKind: null };
   useChatRuntimeStore.setState({
     customContextLength: config.customContextLength ?? null,
@@ -145,6 +148,7 @@ export function currentRuntimePerModelConfig(
 ): PerModelConfig {
   const s = useChatRuntimeStore.getState();
   return {
+    ...(s.loadedLlamaRuntimeId && s.loadedLlamaRuntimeId !== "default" && s.residentCheckpoint && (s.residentCheckpoint === s.params.checkpoint || s.residentCheckpoint === s.activeLoadId) ? { llamaRuntimeId: s.loadedLlamaRuntimeId } : {}),
     engine: s.params.engine ?? "auto",
     enginePrecision: s.params.enginePrecision ?? "auto",
     engineParallelism: s.params.engineParallelism ?? "tensor",
@@ -252,6 +256,7 @@ export function perModelConfigsEqual(
     sameEngramPrecision(a.engramPrecision, b.engramPrecision) &&
     cleanTemplate(a.chatTemplateOverride) ===
       cleanTemplate(b.chatTemplateOverride) &&
+    (followGlobal ? (a.llamaRuntimeId ?? "default") === (b.llamaRuntimeId ?? "default") : a.llamaRuntimeId === b.llamaRuntimeId) &&
     extraArgsSignature(a.llamaExtraArgs) === extraArgsSignature(b.llamaExtraArgs) &&
     gpuFieldsEqual(a, b)
   );

@@ -58,6 +58,8 @@ import {
   type ReconciledGpuSelection,
   type GpuIndexKind,
 } from "@/hooks/use-gpu-info";
+import { preserveNamedGpuSelection } from "@/hooks/gpu-selection";
+import { namedRuntimeGpuSelection } from "../lib/llama-runtime-identity";
 import { toast } from "@/lib/toast";
 import { DRAFT_N_MAX_SPEC_TYPES } from "@/lib/speculative-modes";
 import { create, type StateCreator } from "zustand";
@@ -3332,12 +3334,14 @@ export function reconcilePersistedGpuIds(
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
   forGguf = false,
+  namedRuntimeId?: string,
 ): number[] | null {
   return reconcilePersistedGpuSelection(
     ids,
     savedIndexKind,
     forDiffusion,
     forGguf,
+    namedRuntimeId,
   ).ids;
 }
 
@@ -3346,8 +3350,10 @@ export function reconcilePersistedGpuSelection(
   savedIndexKind?: GpuIndexKind | null,
   forDiffusion = false,
   forGguf = false,
+  namedRuntimeId?: string,
 ): ReconciledGpuSelection {
-  return reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
+  return (!forDiffusion ? preserveNamedGpuSelection(namedRuntimeId, ids, savedIndexKind) : undefined) ??
+    reconcileCachedGpuSelection(ids, savedIndexKind, forDiffusion, forGguf);
 }
 
 export function requestedGpuIdsFromResponse(resp: {
@@ -3373,6 +3379,8 @@ export function loadedGpuMemoryFields(resp: {
   gpu_ids?: number[] | null;
   requested_gpu_ids?: number[] | null;
   diffusion_requested_ngl?: number | null;
+  llama_runtime_id?: string | null;
+  requested_gpu_index_kind?: GpuIndexKind | null;
 }) {
   // Non-GGUF responses still say gpu_memory_mode "auto"; gate on is_gguf.
   if (!resp.is_gguf) {
@@ -3407,14 +3415,16 @@ export function loadedGpuMemoryFields(resp: {
     resp.cpu_fallback_reason,
   );
   const reportedGpuIds = requestedGpuIdsFromResponse(resp);
-  const gpuIndexKind =
-    reportedGpuIds == null
+  const namedPin = namedRuntimeGpuSelection(resp, reportedGpuIds);
+  const gpuIndexKind = namedPin
+    ? namedPin.indexKind
+    : reportedGpuIds == null
       ? null
       : cachedPinnableGpuIndexKind(resp.is_diffusion === true);
-  // Don't adopt a known non-physical numeric id; keep the pin while cache is cold.
-  const gpuIds =
-    reportedGpuIds != null && gpuIndexKind !== null ? reportedGpuIds : null;
-  // A shim without --ngl reports Auto while the backend holds the split.
+  // A named pin stays visible even if its namespace is missing; rollback must refuse it.
+  const gpuIds = namedPin ? namedPin.ids
+    : reportedGpuIds != null && gpuIndexKind !== null ? reportedGpuIds : null;
+  // A shim without --ngl reports Auto while the backend holds the split, so recover it.
   const droppedSplit = recoverDroppedDiffusionSplit(
     resp.is_diffusion,
     mode,
@@ -3733,6 +3743,10 @@ type ChatRuntimeStore = {
   nBatch: number | null;
   loadedNBatch: number | null;
   loadedLlamaExtraArgs: string[] | null;
+  /** Successful resident runtime, not a desired or saved profile. */
+  loadedLlamaRuntimeId: string | null;
+  loadedLlamaRuntimeRevision: string | null;
+  loadedLlamaRuntimeStale: boolean | null;
   nUbatch: number | null;
   loadedNUbatch: number | null;
   specDraftCacheDtype: string | null;
@@ -5745,6 +5759,9 @@ function scheduleLegacyQwenDefaultsRetry(
 
 function unloadedModelState() {
   return {
+    loadedLlamaRuntimeId: null,
+    loadedLlamaRuntimeRevision: null,
+    loadedLlamaRuntimeStale: null,
     activeGgufVariant: null,
     // Unknown, not null: null reads as "was evicted".
     residentCheckpoint: undefined,
