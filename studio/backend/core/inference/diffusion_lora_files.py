@@ -1509,11 +1509,32 @@ def _flux3_split_qkv(raw: dict) -> dict:
     return out
 
 
+def _flux3_pattern_alphas(raw: dict, metadata: Optional[dict]) -> dict:
+    """``alpha_pattern`` may use the file's own layer names, which are gone once the layers are renamed."""
+    import torch
+
+    patterns = (metadata or {}).get("alpha_pattern")
+    alphas: dict = {}
+    for key, value in raw.items() if patterns else ():
+        layout, module, suffix = _flux3_split(key) or (None, None, None)
+        alpha = f"{key.removesuffix(f'.{suffix}')}.alpha"
+        if (
+            layout in ("bfl", "bfl-model")
+            and suffix in ("lora_A.weight", "lora_down.weight")
+            and alpha not in raw
+            and _pattern_value(patterns, module, None) is not None
+        ):
+            rank = int(value.shape[0])
+            alphas[alpha] = torch.tensor(_metadata_scale(metadata, module, rank) * rank)
+    return {**raw, **alphas} if alphas else raw
+
+
 def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
     """None when diffusers' own loader already reads the whole file."""
     import torch
 
-    whole, raw = raw, _flux3_split_qkv(raw)
+    metadata = _rewrite_metadata(path)
+    whole, raw = raw, _flux3_split_qkv(_flux3_pattern_alphas(raw, metadata))
     split = {key: _flux3_split(key) for key in raw}
     if any(v is None for v in split.values()):
         return None  # DoRA scales, full deltas and unknown prefixes are left to diffusers' loader.
@@ -1563,7 +1584,7 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
                 f"LoRA key {key} names a layer another key already adapts ({target})"
             )
         renamed[out_key] = raw[key]
-    normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], _rewrite_metadata(path))
+    normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], metadata)
     for target in swapped:
         for key in (f"transformer.{target}.lora_B.weight", f"transformer.{target}.lora_B.bias"):
             t = normalized.get(key)

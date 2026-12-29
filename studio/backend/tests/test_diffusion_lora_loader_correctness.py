@@ -1026,6 +1026,34 @@ def test_a_flux3_qkv_layer_is_the_same_adapter_as_separate_layers(
         assert torch.equal(whole, ((alpha or RANK) / RANK * b) @ a)
 
 
+@pytest.mark.parametrize("rslora", [False, True])
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.parametrize("lead", ["diffusion_model.", "model.diffusion_model."])
+def test_flux3_alpha_pattern_in_the_names_of_the_file_sets_the_strength(
+    tmp_path, lead, fused, rslora
+):
+    a, b = _pair(16, 48, 95)
+    block = "single_blocks.0."
+    layers = {"qkv": b} if fused else {f"{c}_proj": rows for c, rows in zip("qkv", b.chunk(3))}
+    file = {}
+    for layer, up in layers.items():
+        file[f"{lead}{block}{layer}.lora_A.weight"] = a.clone()
+        file[f"{lead}{block}{layer}.lora_B.weight"] = up.contiguous()
+    patterns = {block + layer: 8 for layer in layers}
+    config = {"r": RANK, "lora_alpha": RANK, "use_rslora": rslora, "alpha_pattern": patterns}
+    saved = json.dumps({f"transformer.{k}": v for k, v in config.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(file, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    pipe = flux3()
+    lf.load_adapter(pipe, path, "x", FLUX3)
+    scale = 8 / RANK ** (0.5 if rslora else 1)
+    want = {
+        f"single_transformer_blocks.0.attn.to_{c}": scale * rows @ a
+        for c, rows in zip("qkv", b.chunk(3))
+    }
+    _assert_changes(pipe, want)
+
+
 def test_a_flux3_file_with_qkv_and_separate_layers_loads_both(tmp_path):
     file, pairs = _flux3_fused_file("diffusion_model.", ("lora_down", "lora_up"), 2.0)
     block = "single_blocks.0."
