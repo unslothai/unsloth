@@ -26,7 +26,7 @@ CHIP = {"name": "AMD Radeon 780M Graphics", "gfx": "gfx1103", "dedicated_memory_
 CARD = {"name": "AMD Radeon RX 6400", "gfx": "gfx1034", "dedicated_memory_bytes": 4 << 30}
 ARC = {"name": "Intel(R) Arc(TM) A380 Graphics", "dedicated_memory_bytes": 6 << 30}
 OFFLOAD = ("--offload-to-cpu", "--clip-on-cpu", "--diffusion-fa", "--vae-tiling")
-ON_THE_CHIP = ("--clip-on-cpu", "--params-backend", "te=cpu", "--diffusion-fa", "--vae-tiling")
+ON_THE_CHIP = ("--clip-on-cpu", "--params-backend", "te=cpu", "--diffusion-fa")
 
 
 @pytest.fixture
@@ -38,7 +38,10 @@ def pc(monkeypatch):
         engine = "vulkan",
         platform = "win32",
     ):
-        monkeypatch.setattr(dm, "sys", SimpleNamespace(platform = platform, modules = sys.modules))
+        for module in (dm, sd_cpp_backend):
+            monkeypatch.setattr(
+                module, "sys", SimpleNamespace(platform = platform, modules = sys.modules)
+            )
         monkeypatch.setattr(
             dm, "_system_memory_mib", lambda: (int(ram_gb * 1024), int(ram_gb * 700))
         )
@@ -102,18 +105,20 @@ def load(pc, monkeypatch):
     monkeypatch.setattr(sd_cpp_args, "whole_vae_tiles", lambda *_a: ())
     monkeypatch.setattr(sd_cpp_args, "gpu_offload_maps_weights", lambda *_a: True)
     monkeypatch.setattr(diffusion_small_host, "host_commit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_apu_dedicated_mib", 0)
 
     def flags(
         ram = 11_500,
         chip = 7_700,
-        igpu = True,
         offload = OFFLOAD,
         automatic = True,
+        row = None,
         **host,
     ):
         pc(**host)
         monkeypatch.setattr(diffusion_small_host, "host_ram_mib", lambda: (15_564, ram))
-        row = {"free_mib": chip, "total_mib": 8_300, "is_igpu": igpu, "name": CHIP["name"]}
+        monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram)
+        row = {"free_mib": chip, "is_igpu": True, "name": CHIP["name"], **(row or {})}
         monkeypatch.setattr(sd_cpp_backend, "_vulkan_card_row", lambda _binary: row)
         return sd_cpp_backend._with_mmap_when_ram_short(
             offload,
@@ -131,21 +136,36 @@ def load(pc, monkeypatch):
 @pytest.mark.parametrize(
     "tile, host",
     [
-        ("512", {}),
-        ("256", {"chip": 5_000}),
-        ("256", {"ram": 8_500}),
-        ("1024", {"ram": 16_000, "chip": 12_000}),
+        ("768", {}),
+        ("512", {"chip": 5_000}),
+        ("512", {"ram": 8_500}),
+        ("256", {"chip": 3_500}),
+        ("1024", {"ram": 14_000, "chip": 12_000}),
     ],
 )
 def test_the_weights_have_no_second_copy_in_ram(load, tile, host):
-    assert load(**host) == (*ON_THE_CHIP, "--vae-tile-size", tile)
+    assert load(**host) == (*ON_THE_CHIP, "--vae-tiling", "--vae-tile-size", tile)
+
+
+def test_on_linux_only_when_the_ram_is_short(load):
+    host = {"platform": "linux", "ram_gb": 31.2}
+    assert load(ram = 9_000, **host) == (
+        *ON_THE_CHIP[:3],
+        "--mmap",
+        "--diffusion-fa",
+        "--vae-tiling",
+        "--vae-tile-size",
+        "768",
+    )
+    assert load(ram = 14_000, **host) == OFFLOAD
 
 
 @pytest.mark.parametrize(
     "host",
     [
         {"ram_gb": 31.2},
-        {"igpu": False},
+        {"row": {"is_igpu": False}},
+        {"row": {"name": "Intel(R) Iris(R) Xe Graphics"}},
         {"automatic": False},
         {"offload": ("--offload-to-cpu", "--diffusion-fa", "--vae-tiling")},
     ],

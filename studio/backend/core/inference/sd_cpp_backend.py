@@ -3806,7 +3806,11 @@ def _shared_gpu_flags(
 
 
 def _shared_gpu_vae_tile(
-    files: Any, binary: Optional[str], family: Optional[str], ordinal: Optional[int]
+    files: Any,
+    binary: Optional[str],
+    family: Optional[str],
+    ordinal: Optional[int],
+    free_mib: Optional[int] = None,
 ) -> tuple[str, ...]:
     try:
         from core.inference.diffusion_memory import shared_gpu_room_mib
@@ -3814,7 +3818,9 @@ def _shared_gpu_vae_tile(
 
         encoders = sum(file_mib(getattr(files, f, None)) for f in TEXT_ENCODER_FIELDS)
         vae = file_mib(getattr(files, "vae", None))
-        room = shared_gpu_room_mib(file_mib(files.diffusion_model) + vae, encoders, ordinal)
+        room = shared_gpu_room_mib(
+            file_mib(files.diffusion_model) + vae, encoders, ordinal, free_mib
+        )
         if room is None or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary):
             return ()
         tile = sd_cpp_args_mod.gpu_vae_tile_size(
@@ -3826,7 +3832,7 @@ def _shared_gpu_vae_tile(
     return ("--vae-tiling", "--vae-tile-size", str(tile or sd_cpp_args_mod.VAE_SMALL_TILE))
 
 
-def _small_pc_vulkan_flags(
+def _vulkan_chip_flags(
     offload: tuple[str, ...],
     files: Any,
     binary: Optional[str],
@@ -3834,45 +3840,41 @@ def _small_pc_vulkan_flags(
     cancel_event: threading.Event,
     family: Optional[str],
 ) -> tuple[str, ...]:
-    """What ``_shared_gpu_flags`` gives a 16 GB Radeon PC, for one whose GPU only the Vulkan engine drives. The
-    offload keeps a copy of the weights in RAM beside the GPU's, which is the same memory here. Empty keeps it."""
-    from core.inference.diffusion_memory import (
-        SHARED_GPU_KEEP_FREE_MIB,
-        _user_budget_reserve_mib,
-        small_windows_radeon_pc,
-    )
-    from core.inference.sd_cpp_multigpu import file_mib
+    """``_shared_gpu_flags`` for a Radeon in the processor that only the Vulkan engine drives. The offload keeps a
+    copy of the weights in RAM beside the GPU's, which is the same memory here. Empty keeps the offload."""
+    from core.inference.diffusion_memory import _user_budget_reserve_mib, small_windows_radeon_pc
+    from core.inference.video_minimax_h3 import vulkan_device_is_amd
 
     if (
         device != "vulkan"
         or offload[:2] != ("--offload-to-cpu", "--clip-on-cpu")
-        or not small_windows_radeon_pc()
         or not sd_cpp_args_mod.sd_cpp_supports_flag(binary, "--params-backend")
-        or not sd_cpp_args_mod.sd_cpp_vae_tile_size_in_pixels(binary)
     ):
         return ()
+    if sys.platform == "win32":
+        spare = _settled_host_spare_mib(files, cancel_event) if small_windows_radeon_pc() else None
+        if spare is None or spare < 0:
+            return ()  # Other PCs are not measured; weights that do not fit are mapped, as before.
+        flags = _SHARED_GPU_FLAGS
+    else:
+        flags = _SHARED_GPU_FLAGS + ("--mmap",)
+        if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):
+            return ()
+        spare = _settled_host_spare_mib(files, cancel_event, _SHARED_GPU_COMPUTE_MIB)
+        if spare is None or spare >= _SHARED_GPU_COMPUTE_MIB:
+            return ()
     row = _vulkan_card_row(binary)
-    if row is None or not row.get("is_igpu") or _user_budget_reserve_mib(int(row["free_mib"])) > 0:
+    if row is None or not row.get("is_igpu") or not vulkan_device_is_amd(row.get("name")):
         return ()
-    spare = _settled_host_spare_mib(files, cancel_event)
-    if spare is None or spare < 0:
-        return ()  # Mapped from disk, as before.
-    dit, vae = (file_mib(getattr(files, f, None)) for f in ("diffusion_model", "vae"))
-    room = min(int(row["free_mib"]) - dit - vae, spare) - SHARED_GPU_KEEP_FREE_MIB
-    tile = sd_cpp_args_mod.gpu_vae_tile_size(
-        room, vae, whole_tiles = sd_cpp_args_mod.whole_vae_tiles(family, "vulkan", binary)
-    )
+    free = int(row["free_mib"])
+    if _user_budget_reserve_mib(free) > 0:
+        return ()
     logger.info(
-        "sd_cpp.placement: the GPU shares 16 GB of RAM, %s MiB stay free; no second copy of the weights",
+        "sd_cpp.placement: the GPU shares the RAM and %s MiB stay free beside all weights; no second copy of them",
         spare,
     )
-    return (
-        *_SHARED_GPU_FLAGS,
-        sd_cpp_args_mod.LEGACY_DIFFUSION_FA,
-        "--vae-tiling",
-        "--vae-tile-size",
-        str(tile or sd_cpp_args_mod.VAE_SMALL_TILE),
-    )
+    tile = _shared_gpu_vae_tile(files, binary, family, None, free)
+    return flags + (sd_cpp_args_mod.LEGACY_DIFFUSION_FA,) + tile
 
 
 def _with_mmap_when_ram_short(
@@ -3892,7 +3894,7 @@ def _with_mmap_when_ram_short(
     if device == "cpu" or "--offload-to-cpu" not in flags or "--mmap" in flags:
         return flags
     if automatic:
-        shared = _small_pc_vulkan_flags(flags, files, binary, device, cancel_event, family)
+        shared = _vulkan_chip_flags(flags, files, binary, device, cancel_event, family)
         if shared:
             return shared
     if not sd_cpp_args_mod.gpu_offload_maps_weights(binary, flags):

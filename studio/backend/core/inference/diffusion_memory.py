@@ -1713,14 +1713,19 @@ def shared_gpu_room_mib(
     resident_mib: int,
     encoder_mib: int,
     ordinal: Optional[int] = None,
+    free: Optional[int] = None,
 ) -> Optional[int]:
-    free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
+    """``free`` is Vulkan's reading, for a GPU that PyTorch does not drive."""
+    vulkan = free is not None
+    if not vulkan:
+        free = _cuda_memory_reading("rocm", ordinal = ordinal)[0]
     ram = _available_system_memory_mib()
     if free is None or ram is None:
         return None
     ram += apu_dedicated_mib() - SHARED_GPU_KEEP_FREE_MIB
     if sys.platform == "win32":
-        free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
+        if not vulkan:
+            free = min(free, (windows_apu_share_mib(ordinal, whole = True) or (free, 0))[0])
         ram -= encoder_mib
     return max(0, min(int(free), int(ram)) - resident_mib)
 
