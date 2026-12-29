@@ -138,7 +138,6 @@ export const usePromptEnhanceRun = create<{ running: boolean }>(() => ({
 
 export class PromptEnhanceError extends Error {}
 
-/** The model that answers this chat: external ids as is; a local one only while it is served. */
 async function enhanceModel(
   signal: AbortSignal,
   threadId?: string | null,

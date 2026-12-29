@@ -583,7 +583,6 @@ test("Enhance prompt and commit messages use the model the composer names in a 1
   }
   const writer = turnOf({ writer: { id: OTHER_CLOUD } }, "writer");
   assert.equal(await rewrittenBy(writer, QWEN), OTHER_CLOUD);
-  // Side chat's composer names the chat's pick.
   assert.equal(await rewrittenBy(writer, QWEN, undefined, null), `${QWEN}:Q4_K_M`);
 
   const hinted = turnOf({ tutor: null }, "tutor", { tutor: { preferredModel: GEMMA } });
@@ -607,7 +606,6 @@ test("a rewrite loads the character's local model, and stops rather than reach a
   onLoad = () => serveStatus({ [GEMMA]: gemmaOnly }, gemmaOnly);
   assert.equal(await rewrittenBy(diary, QWEN), `${GEMMA}:Q8_0`);
   assert.deepEqual(loads.map((load) => load.model_path), [GEMMA]);
-  // An ordinary chat gets its own local model back.
   onLoad = () => serveStatus({}, onlyQwen);
   assert.equal(await rewrittenBy(null, QWEN), `${QWEN}:Q4_K_M`);
   assert.deepEqual(loads.map((load) => load.model_path), [GEMMA, QWEN]);
