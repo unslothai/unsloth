@@ -33,7 +33,7 @@ export const ja = {
       elapsed: "{time} 経過",
       left: "残り {time}",
       hideLog: "ログを非表示",
-      showLog: "ログを表示 ({count} 行)",
+      showLog: "ログを表示",
     },
     scoreboard: {
       bestScore: "最高スコア",

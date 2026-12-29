@@ -1436,7 +1436,7 @@ export const nl = {
       elapsed: "{time} verstreken",
       left: "Nog {time}",
       hideLog: "Log verbergen",
-      showLog: "Log tonen ({count} regels)",
+      showLog: "Log tonen",
     },
     scoreboard: {
       bestScore: "Beste score",

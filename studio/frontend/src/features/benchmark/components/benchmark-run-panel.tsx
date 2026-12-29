@@ -105,7 +105,8 @@ export function BenchmarkRunPanel({
           {progressDetail && (
             <span className="min-w-0 truncate">
               {t("benchmark.runPanel.progressCount", {
-                current: progressDetail.current,
+                // The bar's last update can come before its last item.
+                current: phase === "success" ? progressDetail.total : progressDetail.current,
                 total: progressDetail.total,
               })}
               {" · "}
@@ -120,7 +121,7 @@ export function BenchmarkRunPanel({
           {lines.length > 0 && (
             <LogPopover
               text={logText}
-              showLabel={t("benchmark.runPanel.showLog", { count: lines.length })}
+              showLabel={t("benchmark.runPanel.showLog")}
               hideLabel={t("benchmark.runPanel.hideLog")}
             />
           )}

@@ -1327,7 +1327,7 @@ export const en = {
       elapsed: "{time} elapsed",
       left: "{time} left",
       hideLog: "Hide log",
-      showLog: "Show log ({count} lines)",
+      showLog: "Show log",
     },
     scoreboard: {
       bestScore: "Best score",

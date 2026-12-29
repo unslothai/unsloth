@@ -1432,7 +1432,7 @@ export const pl = {
       elapsed: "Upłynęło: {time}",
       left: "Pozostało: {time}",
       hideLog: "Ukryj dziennik",
-      showLog: "Pokaż dziennik (wiersze: {count})",
+      showLog: "Pokaż dziennik",
     },
     scoreboard: {
       bestScore: "Najlepszy wynik",

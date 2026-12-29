@@ -32,7 +32,7 @@ export const ar = {
       elapsed: "مضى {time}",
       left: "متبقٍّ {time}",
       hideLog: "إخفاء السجل",
-      showLog: "إظهار السجل ({count} سطر)",
+      showLog: "إظهار السجل",
     },
     scoreboard: {
       bestScore: "أفضل نتيجة",

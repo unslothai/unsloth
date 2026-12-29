@@ -29,7 +29,7 @@ export const sv = {
       elapsed: "{time} har gått",
       left: "{time} kvar",
       hideLog: "Dölj logg",
-      showLog: "Visa logg ({count} rader)",
+      showLog: "Visa logg",
     },
     scoreboard: {
       bestScore: "Bästa poäng",

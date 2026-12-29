@@ -32,7 +32,7 @@ export const fr = {
       elapsed: "{time} écoulé",
       left: "{time} restant",
       hideLog: "Masquer le journal",
-      showLog: "Afficher le journal ({count} lignes)",
+      showLog: "Afficher le journal",
     },
     scoreboard: {
       bestScore: "Meilleur score",

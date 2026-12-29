@@ -32,7 +32,7 @@ export const de = {
       elapsed: "{time} vergangen",
       left: "noch {time}",
       hideLog: "Protokoll ausblenden",
-      showLog: "Protokoll anzeigen ({count} Zeilen)",
+      showLog: "Protokoll anzeigen",
     },
     scoreboard: {
       bestScore: "Beste Punktzahl",

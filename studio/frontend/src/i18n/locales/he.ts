@@ -32,7 +32,7 @@ export const he = {
       elapsed: "עברו {time}",
       left: "נותרו {time}",
       hideLog: "הסתר יומן",
-      showLog: "הצג יומן ({count} שורות)",
+      showLog: "הצג יומן",
     },
     scoreboard: {
       bestScore: "הציון הטוב ביותר",

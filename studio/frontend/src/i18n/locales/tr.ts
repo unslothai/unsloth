@@ -1419,7 +1419,7 @@ export const tr = {
       elapsed: "{time} geçti",
       left: "{time} kaldı",
       hideLog: "Günlüğü gizle",
-      showLog: "Günlüğü göster ({count} satır)",
+      showLog: "Günlüğü göster",
     },
     scoreboard: {
       bestScore: "En iyi puan",

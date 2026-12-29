@@ -571,7 +571,9 @@ def test_a_model_run_twice_on_a_task_keeps_both_runs_in_grouped_charts():
         return {"task": task, "model": model, "metrics": [{"name": "acc", "score": score}]}
 
     runs = [run("m", "a", 0.5), run("m", "a", 0.75), run("m", "b", 0.25), run("n", "c", 1.0)]
-    _, ax = graph._grouped_bar_chart_inner(runs, "acc", 4, 3, "dark")
+    fig, ax = graph._grouped_bar_chart_inner(runs, "acc", 4, 3, "dark")
+    fig.canvas.draw()
+    assert ax.get_legend().get_window_extent().x0 >= ax.bbox.x1  # clear of the bars
     heights = sorted(b.get_height() for b in ax.patches if b.get_height() == b.get_height())
     assert heights == [25.0, 50.0, 75.0, 100.0]
     assert [t.get_text() for t in ax.get_legend().get_texts()] == ["m", "m · run 2", "n"]

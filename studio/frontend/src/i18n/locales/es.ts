@@ -32,7 +32,7 @@ export const es = {
       elapsed: "{time} transcurrido",
       left: "quedan {time}",
       hideLog: "Ocultar registro",
-      showLog: "Mostrar registro ({count} líneas)",
+      showLog: "Mostrar registro",
     },
     scoreboard: {
       bestScore: "Mejor puntuación",

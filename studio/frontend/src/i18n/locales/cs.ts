@@ -1425,7 +1425,7 @@ export const cs = {
       elapsed: "Uplynulo {time}",
       left: "Zbývá {time}",
       hideLog: "Skrýt protokol",
-      showLog: "Zobrazit protokol ({count} řádků)",
+      showLog: "Zobrazit protokol",
     },
     scoreboard: {
       bestScore: "Nejlepší skóre",

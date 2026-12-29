@@ -1424,7 +1424,7 @@ export const vi = {
       elapsed: "Đã trôi qua {time}",
       left: "Còn {time}",
       hideLog: "Ẩn nhật ký",
-      showLog: "Hiện nhật ký ({count} dòng)",
+      showLog: "Hiện nhật ký",
     },
     scoreboard: {
       bestScore: "Điểm cao nhất",

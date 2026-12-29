@@ -1431,7 +1431,7 @@ export const es419 = {
       elapsed: "{time} transcurrido",
       left: "Quedan {time}",
       hideLog: "Ocultar registro",
-      showLog: "Mostrar registro ({count} líneas)",
+      showLog: "Mostrar registro",
     },
     scoreboard: {
       bestScore: "Mejor puntuación",

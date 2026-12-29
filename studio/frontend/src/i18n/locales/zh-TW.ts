@@ -1368,7 +1368,7 @@ export const zhTW = {
       elapsed: "已經過 {time}",
       left: "剩餘 {time}",
       hideLog: "隱藏記錄",
-      showLog: "顯示記錄（{count} 行）",
+      showLog: "顯示記錄",
     },
     scoreboard: {
       bestScore: "最佳分數",

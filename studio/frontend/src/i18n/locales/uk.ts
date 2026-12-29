@@ -1431,7 +1431,7 @@ export const uk = {
       elapsed: "Минуло {time}",
       left: "Залишилось {time}",
       hideLog: "Сховати журнал",
-      showLog: "Показати журнал ({count} рядків)",
+      showLog: "Показати журнал",
     },
     scoreboard: {
       bestScore: "Найкращий результат",

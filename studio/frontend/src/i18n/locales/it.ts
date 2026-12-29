@@ -29,7 +29,7 @@ export const it = {
       elapsed: "{time} trascorso",
       left: "{time} rimanente",
       hideLog: "Nascondi log",
-      showLog: "Mostra log ({count} righe)",
+      showLog: "Mostra log",
     },
     scoreboard: {
       bestScore: "Punteggio migliore",

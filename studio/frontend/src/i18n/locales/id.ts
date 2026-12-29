@@ -1425,7 +1425,7 @@ export const id = {
       elapsed: "{time} berlalu",
       left: "{time} lagi",
       hideLog: "Sembunyikan log",
-      showLog: "Tampilkan log ({count} baris)",
+      showLog: "Tampilkan log",
     },
     scoreboard: {
       bestScore: "Skor terbaik",

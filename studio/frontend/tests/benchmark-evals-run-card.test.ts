@@ -104,3 +104,8 @@ test("picking another model closes a finished run, not one still going", () => {
   const page = read("benchmark-page.tsx");
   assert.match(page, /const before = pickedModelRef\.current;[\s\S]{0,400}if \(before && !going\) reset\(\);/);
 });
+
+test("a finished run counts every item", () => {
+  const panel = read("components/benchmark-run-panel.tsx");
+  assert.match(panel, /current: phase === "success" \? progressDetail\.total : progressDetail\.current/);
+});

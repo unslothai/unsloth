@@ -32,7 +32,7 @@ export const ptBR = {
       elapsed: "{time} decorrido",
       left: "{time} restante",
       hideLog: "Ocultar log",
-      showLog: "Mostrar log ({count} linhas)",
+      showLog: "Mostrar log",
     },
     scoreboard: {
       bestScore: "Melhor pontuação",

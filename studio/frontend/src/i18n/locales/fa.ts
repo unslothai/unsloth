@@ -1417,7 +1417,7 @@ export const fa = {
       elapsed: "{time} گذشته",
       left: "{time} باقی‌مانده",
       hideLog: "پنهان کردن گزارش",
-      showLog: "نمایش گزارش ({count} خط)",
+      showLog: "نمایش گزارش",
     },
     scoreboard: {
       bestScore: "بهترین امتیاز",

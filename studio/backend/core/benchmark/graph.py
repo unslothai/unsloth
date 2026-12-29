@@ -350,7 +350,8 @@ def _grouped_bar_chart_inner(
     ax.set_xticklabels(tasks, fontsize = 8, ha = "center")
     _style_score_axis(ax, percent)
     ax.set_title("Benchmark Comparison: All Metrics", fontsize = 12, fontweight = "bold", pad = 12)
-    ax.legend(fontsize = 7, loc = "upper right", framealpha = 0.8)
+    # Beside the plot: a high score fills the corner a legend would sit in.
+    ax.legend(fontsize = 7, loc = "upper left", bbox_to_anchor = (1.01, 1), framealpha = 0.8)
     fig.tight_layout()
     return fig, ax
 

@@ -32,7 +32,7 @@ export const ru = {
       elapsed: "прошло {time}",
       left: "осталось {time}",
       hideLog: "Скрыть журнал",
-      showLog: "Показать журнал ({count} строк)",
+      showLog: "Показать журнал",
     },
     scoreboard: {
       bestScore: "Лучшая оценка",

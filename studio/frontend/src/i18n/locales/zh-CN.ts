@@ -32,7 +32,7 @@ export const zhCN = {
       elapsed: "已用 {time}",
       left: "剩余 {time}",
       hideLog: "隐藏日志",
-      showLog: "显示日志（{count} 行）",
+      showLog: "显示日志",
     },
     scoreboard: {
       bestScore: "最高分",

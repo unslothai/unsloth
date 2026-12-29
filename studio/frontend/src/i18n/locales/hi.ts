@@ -32,7 +32,7 @@ export const hi = {
       elapsed: "{time} बीते",
       left: "{time} बाकी",
       hideLog: "लॉग छिपाएँ",
-      showLog: "लॉग दिखाएँ ({count} पंक्तियाँ)",
+      showLog: "लॉग दिखाएँ",
     },
     scoreboard: {
       bestScore: "सर्वश्रेष्ठ स्कोर",

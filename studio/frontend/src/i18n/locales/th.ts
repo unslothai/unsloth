@@ -1372,7 +1372,7 @@ export const th = {
       elapsed: "ผ่านไป {time}",
       left: "เหลืออีก {time}",
       hideLog: "ซ่อนบันทึก",
-      showLog: "แสดงบันทึก ({count} บรรทัด)",
+      showLog: "แสดงบันทึก",
     },
     scoreboard: {
       bestScore: "คะแนนดีที่สุด",

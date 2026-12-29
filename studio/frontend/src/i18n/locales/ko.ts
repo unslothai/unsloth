@@ -32,7 +32,7 @@ export const ko = {
       elapsed: "{time} 경과",
       left: "{time} 남음",
       hideLog: "로그 숨기기",
-      showLog: "로그 보기 ({count}줄)",
+      showLog: "로그 보기",
     },
     scoreboard: {
       bestScore: "최고 점수",
