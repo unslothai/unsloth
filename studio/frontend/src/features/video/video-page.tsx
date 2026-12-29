@@ -201,7 +201,7 @@ import {
   saveLastPrompt,
 } from "@/lib/last-prompt";
 
-import { useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
+import { NATIVE_GPU_HINT, useDiffusionGpuChoices } from "@/hooks/use-gpu-info";
 import { useHardwareInfo } from "@/hooks/use-hardware-info";
 import { usePersistedToggle } from "@/hooks/use-persisted-toggle";
 import { usePendingReload } from "@/hooks/use-pending-reload";
@@ -4257,10 +4257,12 @@ function VideoGenerator({
           ["static", "Static skip"],
         ]}
       />
+      </>
+      )}
       {gpuChoices.length > 0 && (
         <PanelSelect
           label="GPU"
-          hint={`Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one clip is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
+          hint={gpuChoices.some((d) => d.nativeOnly) ? NATIVE_GPU_HINT : `Which card this model loads on. Auto takes the card with the most free memory, or a clearly faster one that holds the model, and on a computer with several GPUs may put the text encoder, or a copy of the model for the guidance pass, on a second card. Picking a card keeps the whole model on that card. Multi-GPU means the cards inside this one computer: using two machines (for example two DGX Sparks) for one clip is not part of this release. ${MULTI_GPU_BATCH_NOTE}`}
           value={selectedGpu}
           onChange={setSelectedGpu}
           options={[
@@ -4274,8 +4276,6 @@ function VideoGenerator({
             ),
           ]}
         />
-      )}
-      </>
       )}
     </>
   );
