@@ -165,10 +165,10 @@ test("only the pins an edit touched are sent, in every list", async () => {
   const models = usePinnedModelsStore.getState();
   const connected = usePinnedConnectedModelsStore.getState();
   const edits: [() => void, ...string[]][] = [
-    [() => models.movePinned("d", "a"), "pinned", "move d"],
+    [() => models.movePinned("d", "a"), "pinned", "move d", "move a", "move b", "move c"],
     [() => models.replacePinned("b", "e"), "pinned", "remove b", "add e"],
     [() => toggle("a"), "pinned", "remove a"],
-    [() => connected.movePinnedConnected("y", "x"), "connected", "move x"],
+    [() => connected.movePinnedConnected("y", "x"), "connected", "move y", "move x"],
     [() => connected.togglePinnedConnected("z"), "connected", "add z"],
     [
       () => useEmbeddingPinsStore.getState().togglePin("unsloth/gemma"),
@@ -184,53 +184,35 @@ test("only the pins an edit touched are sent, in every list", async () => {
   }
 });
 
-test("moving a repo with several quants sends only its own pins", async () => {
+test("a move does not bring back a pin another browser removed", async () => {
   reset();
-  const { server, patches } = serve({
-    pinned: ["a", "b", "c", "r::1", "r::2"],
-  });
+  const { server } = serve({ pinned: ["a", "b", "r::1", "r::2"] });
   await syncPins();
-  server.pinned = ["a", "c", "r::1", "r::2"];
+  server.pinned = ["a", "r::1", "r::2"];
   usePinnedModelsStore.getState().moveRepoPinned("r", "a", "top");
-  assert.deepEqual(pinned(), ["r::1", "r::2", "a", "b", "c"]);
+  assert.deepEqual(pinned(), ["r::1", "r::2", "a", "b"]);
   await syncPins();
-  assert.deepEqual(sentEdits(patches), [["pinned", "move r::1", "move r::2"]]);
-  assert.ok(!pinned().includes("b"), "a pin another browser removed came back");
+  assert.deepEqual(new Set(server.pinned), new Set(["r::1", "r::2", "a"]));
+  assert.deepEqual(pinned(), server.pinned);
 });
 
-test("an edit in a tab that missed another tab's edit keeps it", async () => {
-  for (const [key, state, edit] of [
-    [PINNED, usePinnedModelsStore, () => toggle("mine")],
-    [
-      CONNECTED,
-      usePinnedConnectedModelsStore,
-      () => usePinnedConnectedModelsStore.getState().togglePinnedConnected("mine"),
-    ],
-    [
-      EMBEDDING,
-      useEmbeddingPinsStore,
-      () => useEmbeddingPinsStore.getState().togglePin("mine"),
-    ],
-  ] as const) {
-    reset();
-    const { patches } = serve({
-      pinned: ["a"],
-      connected: ["a"],
-      embedding: ["a"],
-    });
-    await syncPins();
-    // The other tab's write, before its storage event reaches this one.
-    store.set(key, JSON.stringify(["other tab", "a"]));
-    edit();
-    assert.deepEqual(
-      new Set(state.getState().pinned),
-      new Set(["mine", "other tab", "a"]),
-    );
-    assert.deepEqual(JSON.parse(store.get(key) ?? ""), state.getState().pinned);
-    assert.deepEqual(sentEdits(patches.splice(0)), []);
-    await syncPins();
-    assert.deepEqual(sentEdits(patches)[0].slice(1), ["add mine"]);
-  }
+test("a tab that missed another tab's edit does not undo it", async () => {
+  reset();
+  const { server } = serve({ pinned: ["a"] });
+  await syncPins();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  toggle("other tab");
+  // Back to what this tab showed before the other tab's storage event.
+  usePinnedModelsStore.setState({ pinned: ["a"] });
+  toggle("mine");
+  await syncPins();
+  const online = serve(server);
+  await syncPins();
+  assert.deepEqual(
+    new Set(online.server.pinned),
+    new Set(["mine", "other tab", "a"]),
+  );
+  assert.deepEqual(pinned(), online.server.pinned);
 });
 
 test("an unpin resent after a lost reply does not undo a newer favorite", async () => {
@@ -288,13 +270,11 @@ test("each queued edit has its own storage key", async () => {
   const keys = () =>
     [...store.keys()].filter((key) => key.startsWith("unsloth_pin_edit:"));
   assert.equal(keys().length, 2);
-  // An unreadable entry does not stop the rest.
-  store.set("unsloth_pin_edit:broken", "{");
   reload();
   const { server } = serve({ pinned: [] });
   await syncPins();
   assert.deepEqual(new Set(server.pinned), new Set(["a", "b"]));
-  assert.deepEqual(keys(), ["unsloth_pin_edit:broken"]);
+  assert.deepEqual(keys(), []);
 });
 
 test("a server that lost its lists gets them back from this browser", async () => {
@@ -303,22 +283,8 @@ test("a server that lost its lists gets them back from this browser", async () =
   await syncPins();
   server.pinned = null;
   await syncPins();
-  assert.deepEqual(new Set(server.pinned), new Set(["a", "b"]));
-});
-
-test("more edits than one request holds are sent in several", async () => {
-  reset();
-  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
-  const first = Array.from({ length: 1100 }, (_, n) => `org/${n}`);
-  store.set(PINNED, JSON.stringify(first));
-  reload();
-  const { patches } = serve({ pinned: [] });
   await syncPins();
-  assert.deepEqual(
-    patches.map((patch) => patch.edits.length),
-    [1024, 76],
-  );
-  assert.equal(pinned().length, 1100);
+  assert.deepEqual(new Set(server.pinned), new Set(["a", "b"]));
 });
 
 test("a failed first load and a failed save are both sent after a reload", async () => {

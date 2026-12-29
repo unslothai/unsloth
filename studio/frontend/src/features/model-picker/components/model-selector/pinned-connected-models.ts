@@ -54,11 +54,7 @@ function writePinned(
   pinned: string[],
   added: string | null = null,
 ): void {
-  storePinned(pinned, added);
   mirrorPins("connected", before, pinned);
-}
-
-function storePinned(pinned: string[], added: string | null): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(pinned));
     storageWritable = true;
@@ -144,12 +140,9 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
         const from = state.pinned.indexOf(fromId);
         const to = state.pinned.indexOf(toId);
         if (from < 0 || to < 0 || from === to) return state;
-        const moved = [...state.pinned];
-        moved.splice(to, 0, ...moved.splice(from, 1));
-        if (dragSnapshot !== null) return { pinned: moved };
-        const base = persistedBase(state.pinned);
-        const next = rebaseOnStored(moved);
-        writePinned(base, next);
+        const next = [...state.pinned];
+        next.splice(to, 0, ...next.splice(from, 1));
+        if (dragSnapshot === null) writePinned(state.pinned, next);
         return { pinned: next };
       }),
     beginPinnedConnectedDrag: () =>
