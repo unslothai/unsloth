@@ -80,7 +80,8 @@ export function ggufVariantsMatch(
   );
 }
 
-const HUB_REPO_ID_RE = /^[^/:\\\s]+\/[^/:\\\s]+$/;
+const HUB_REPO_ID_RE =
+  /^(?:[^/:\\\s]+|audio-cpp\/audio\.cpp-gguf)\/[^/:\\\s]+$/i;
 
 export function withoutNamedQuant(
   id: string,

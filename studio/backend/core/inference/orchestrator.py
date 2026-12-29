@@ -482,7 +482,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "audio_family": model_info.get("audio_family"),
         "audio_options": model_info.get("audio_options"),
         "gguf_variant": model_info.get("gguf_variant"),
-        "audio_file": model_info.get("audio_file"),
+        "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
         "audio_reference_text": model_info.get("audio_reference_text"),
@@ -2437,7 +2437,9 @@ class InferenceOrchestrator:
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
-                sub_config["audio_file"] = config.audio_cpp.exact_file
+                sub_config["gguf_variant"] = (
+                    config.audio_cpp.exact_file or sub_config["gguf_variant"]
+                )
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
@@ -2756,7 +2758,7 @@ class InferenceOrchestrator:
         pc_restart_guard.note_load(
             self,
             config.get("model_name") or "",
-            config.get("audio_file") or config.get("gguf_variant"),
+            config.get("gguf_variant"),
             config.get("max_seq_length") or 0,
         )
 

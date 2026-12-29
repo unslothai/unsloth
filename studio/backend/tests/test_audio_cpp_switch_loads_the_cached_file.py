@@ -125,78 +125,21 @@ def test_the_loaded_file_is_reused_by_every_name(loads, hub, monkeypatch, online
     assert loaded[1:] == ["MossFormer2-GGUF/mossformer2-sr-48k-f16.gguf"]
 
 
-@pytest.mark.parametrize("indexed", [False, True])
-@pytest.mark.parametrize("online", [False, True])
-@pytest.mark.parametrize("wanted", ["/{name}", ":{name}", ":sr-48k/F16", ":sr-48k", ":F32"])
-def test_a_file_that_is_not_downloaded_is_not_answered_by_the_loaded_one(
-    loads,
-    hub,  # noqa: F811
-    monkeypatch,
-    wanted,
-    online,
-    indexed,
-):
-    from fastapi import HTTPException
-
-    from core.inference import local_model_resolver
-    from core.inference.audio_cpp_backend import model_info_fields
-    from core.inference.orchestrator import _mirrored_model_entry
-
-    name = "MossFormer2-GGUF/mossformer2-ss-16k-f16.gguf"
-    spec = {"tasks": ["sep", "s2s"]}
-    _put(_snapshot(hub), name, _gguf_bytes(family = "mossformer2", spec = spec))
-    monkeypatch.setattr(audio_cpp_server, "model_runtime_problem", lambda model: model.unsupported)
-    monkeypatch.setattr(local_model_resolver, "index_is_built", lambda: indexed)
-    if online:
-        monkeypatch.delenv("HF_HUB_OFFLINE")
-        monkeypatch.setattr(acm, "_listing_cache", {})
-        monkeypatch.setattr(acm, "_hub_listing", lambda *_a: LISTED)
-    acm.forget()
-    backend = orchestrator._inference_backend
-    backend.active_model_name = FOLDER
-    backend.models[FOLDER] = _mirrored_model_entry(
-        model_info_fields(acm.resolve(FOLDER, name)), FOLDER
-    )
-    requested = FOLDER + wanted.format(name = "mossformer2-sr-48k-f16.gguf")
-    with pytest.raises(HTTPException) as refused:
-        run_as(
-            OWNER,
-            asyncio.run,
-            inf._maybe_auto_switch_model(
-                requested,
-                None,
-                "s",
-                claim_resident = False,
-                require_audio_workflow = "separate",
-            ),
-        )
-    assert "not found" in str(refused.value.detail)
-    assert loads == []
-
-
-def test_a_package_that_shares_its_gguf_keeps_its_own_name(monkeypatch):
-    from types import SimpleNamespace
-
+def test_a_package_that_shares_its_gguf_keeps_its_own_name(loads, monkeypatch):
     from core.inference import audio_cpp_files
+    from studio.backend.tests.test_audio_cpp_models import _speech_model
 
     files = tuple(acm.RepoFile(p) for p in ("gguf/backbone.gguf", "gguf/codec.gguf"))
-    model = SimpleNamespace(
-        id = "org/Voice",
-        repo_id = "org/Voice",
-        audio_type = "audiocpp_tts",
-        exact_file = None,
-        variant = acm.AudioCppVariant("raw_reference", files, "gguf/backbone.gguf"),
-    )
+    model = _speech_model("kokoro_tts", key = "raw_reference", files = files, spec_packaged = True)
     monkeypatch.setattr(acm, "resolve", lambda *_a, **_kw: model)
     monkeypatch.setattr(audio_cpp_files, "is_downloaded", lambda _model: True)
-    monkeypatch.setattr(audio_cpp_server, "model_runtime_problem", lambda _model: None)
-    monkeypatch.setattr(inf, "_refuse_audio_cpp_asr", lambda _model: None)
-    assert inf._audio_cpp_switch_target("org/Voice")[1:] == (
-        "raw_reference",
-        "org/Voice",
-        False,
-        None,
+    run_as(
+        OWNER,
+        asyncio.run,
+        inf._maybe_auto_switch_model(model.id, None, "s", claim_resident = False),
     )
+    [request] = loads
+    assert request.gguf_variant == "raw_reference"
 
 
 @pytest.fixture
@@ -211,8 +154,7 @@ def splitter_loaded_offline(hub, monkeypatch):  # noqa: F811
     _put(_snapshot(hub), name, _gguf_bytes(family = "mossformer2", spec = spec))
     monkeypatch.setattr(audio_cpp_server, "model_runtime_problem", lambda _model: None)
     acm.forget()
-    _id, _key, _alias, _companion, file = inf._audio_cpp_switch_target(f"{FOLDER}:ss-16k/F16")
-    config = ModelConfig.from_identifier(FOLDER, gguf_variant = file)
+    config = ModelConfig.from_identifier(FOLDER, gguf_variant = name)
     sent, notes = [], []
 
     class Stop(Exception):

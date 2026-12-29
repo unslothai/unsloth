@@ -4833,7 +4833,7 @@ export const en = {
         sectionTitle: "Backup & restore",
         make: "Back up now",
         makeDescription: "Saves chats, uploaded files, document search, your Library and settings in one file.",
-        makeHint: "Models, training outputs, project folders, passwords and sign-ins are not included.",
+        makeHint: "Models, training outputs, project folders, linked skills, installed packages, passwords and sign-ins are not included.",
         makeAction: "Back up",
         running: "Backing up… {percent}%",
         checking: "Checking… {percent}%",
@@ -4855,7 +4855,7 @@ export const en = {
         automatic: "Automatic",
         restore: "Restore",
         restoreTitle: "Restore this backup?",
-        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are.",
+        restoreDescription: "On the next start, Unsloth replaces your chats, files and settings and keeps a copy of the old data. Restored files go into the default folders. Files in custom storage folders stay where they are. Stricter limits set on this computer, such as approvals and website access, stay.",
         pending: "Restart Unsloth to restore {name}.",
         cancelRestore: "Cancel restore",
         restored: "Restored {name}. Earlier data from the default folders is in {folder}. Files in custom storage folders stayed in place.",
@@ -4903,6 +4903,11 @@ export const en = {
         label: "Never run tools on this computer",
         description:
           "If the remote Unsloth can't run a tool, your message isn't sent.",
+      },
+      holdMcpTools: {
+        label: "Keep the MCP tool list fixed",
+        description:
+          "Adds newly matched MCP tools after your message, so the server doesn't re-read the whole chat. Turn this off if the model misses tools or calls the wrong one.",
       },
       firstTokenWait: {
         useSettings: "Settings limit",
@@ -8383,6 +8388,7 @@ export const en = {
         "Only text prompts and ready attachments can be queued while a response is running or the prompt queue is active.",
       modelLoading: "A model is loading",
       modelLoadingDescription: "Wait for it to finish or cancel it first.",
+      changesKept: "Your changes for {model} are kept and come back when you load it.",
       finishDictatingBeforeList: "Finish dictating before running a list",
       waitForTranscriptionBeforeList: "Wait for the transcription to finish before running a list",
       removeAttachmentBeforeList: "Remove the staged attachment before running a list",
@@ -9607,6 +9613,7 @@ export const en = {
         saved: "Saved for this model",
         unsaved: "Unsaved changes",
         willForget: "Saved settings will be forgotten",
+        afterLoad: "Will be saved when the model is loaded",
       },
     },
     browserUse: {

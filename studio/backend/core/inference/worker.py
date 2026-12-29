@@ -332,7 +332,7 @@ def _build_model_config(config: dict):
         mc = ModelConfig.from_identifier(
             model_id = model_name,
             hf_token = _config_hf_token(config),
-            gguf_variant = config.get("audio_file") or config.get("gguf_variant"),
+            gguf_variant = config.get("gguf_variant"),
         )
     if not mc:
         raise ValueError(f"Invalid model identifier: {model_name}")
@@ -937,7 +937,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "audio_family",
                         "audio_options",
                         "gguf_variant",
-                        "audio_file",
+                        "gguf_file",
                         "precision_folder",
                         "audio_workflows",
                         "counts_prompts",

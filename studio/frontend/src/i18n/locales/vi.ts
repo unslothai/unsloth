@@ -5088,7 +5088,7 @@ export const vi = {
         sectionTitle: "Sao lưu và khôi phục",
         make: "Sao lưu ngay",
         makeDescription: "Lưu các cuộc trò chuyện, tệp đã tải lên, tìm kiếm tài liệu, Thư viện và cài đặt vào một tệp.",
-        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, mật khẩu và phiên đăng nhập.",
+        makeHint: "Không bao gồm mô hình, kết quả huấn luyện, thư mục dự án, kỹ năng là liên kết, gói đã cài đặt, mật khẩu và phiên đăng nhập.",
         makeAction: "Sao lưu",
         running: "Đang sao lưu… {percent}%",
         checking: "Đang kiểm tra… {percent}%",
@@ -5110,7 +5110,7 @@ export const vi = {
         automatic: "Tự động",
         restore: "Khôi phục",
         restoreTitle: "Khôi phục bản sao lưu này?",
-        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
+        restoreDescription: "Các cuộc trò chuyện, tệp và cài đặt của bạn sẽ được thay thế trong lần khởi động Unsloth tiếp theo. Tệp được khôi phục vào các thư mục mặc định. Tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí. Các giới hạn chặt hơn trên máy tính này, như phê duyệt và truy cập trang web, vẫn được giữ nguyên.",
         pending: "Khởi động lại Unsloth để khôi phục {name}.",
         cancelRestore: "Hủy khôi phục",
         restored: "Đã khôi phục {name}. Dữ liệu trước đó của bạn nằm trong {folder}. Các tệp trong thư mục lưu trữ tùy chỉnh vẫn ở nguyên vị trí.",
@@ -5158,6 +5158,11 @@ export const vi = {
         label: "Không bao giờ chạy công cụ trên máy tính này",
         description:
           "Nếu Unsloth từ xa không thể chạy công cụ, tin nhắn của bạn sẽ không được gửi.",
+      },
+      holdMcpTools: {
+        label: "Giữ nguyên danh sách công cụ MCP",
+        description:
+          "Thêm các công cụ MCP mới khớp vào sau tin nhắn của bạn, để máy chủ không phải đọc lại toàn bộ cuộc trò chuyện. Hãy tắt nếu mô hình bỏ sót công cụ hoặc gọi sai công cụ.",
       },
       firstTokenWait: {
         useSettings: "Giới hạn trong Cài đặt",
@@ -8709,6 +8714,7 @@ export const vi = {
         "Chỉ có thể đưa lời nhắc dạng văn bản và tệp đính kèm đã sẵn sàng vào hàng đợi khi phản hồi đang chạy hoặc hàng đợi lời nhắc đang hoạt động.",
       modelLoading: "Một mô hình đang được nạp",
       modelLoadingDescription: "Hãy chờ nạp xong hoặc hủy trước.",
+      changesKept: "Các thay đổi của bạn cho {model} vẫn được giữ và sẽ trở lại khi bạn nạp mô hình này.",
       finishDictatingBeforeList: "Hãy đọc chính tả xong trước khi chạy danh sách",
       waitForTranscriptionBeforeList: "Hãy chờ chép lời xong trước khi chạy danh sách",
       removeAttachmentBeforeList: "Hãy xóa tệp đính kèm đang chờ trước khi chạy danh sách",
@@ -10350,6 +10356,7 @@ export const vi = {
         saved: "Đã lưu cho mô hình này",
         unsaved: "Thay đổi chưa lưu",
         willForget: "Cài đặt đã lưu sẽ bị quên",
+        afterLoad: "Sẽ được lưu khi mô hình nạp xong",
       },
     },
     browserUse: {

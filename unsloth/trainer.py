@@ -106,7 +106,14 @@ patch_length_grouped_samplers()
 class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
     """Checks local video paths on every batch: missing files would train on empty video tensors (issue #5085)."""
 
-    __slots__ = ("_checked_video_paths", "_padding_free", "_deferring_check", "_mm_rope_index")
+    __slots__ = (
+        "_checked_video_paths",
+        "_padding_free",
+        "_deferring_check",
+        "_mm_rope_index",
+        "_own_max_seq_length",
+        "_config_max_length",
+    )
 
     def __init__(
         self,
@@ -115,6 +122,9 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
+        given = args[2] if len(args) > 2 else kwargs.get("max_seq_length")
+        self._own_max_seq_length = given is not None
+        self._config_max_length = None
         self._checked_video_paths = set()
         self._padding_free = bool(padding_free)
         self._mm_rope_index = None
@@ -149,13 +159,65 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
             )
         return self._collate_unpacked(examples)
 
+    def _collate(self, examples):
+        batch = super()._collate(examples)
+        limit = getattr(self, "_config_max_length", None)
+        return batch if limit is None else self._shorten_rows(batch, limit)
+
+    def _shorten_rows(self, batch, limit):
+        """Runs before the response mask, as the collator's own limit does."""
+        import torch
+
+        ids, mask = batch["input_ids"], batch.get("attention_mask")
+        if ids.shape[1] <= limit or not torch.is_tensor(mask) or mask.shape != ids.shape:
+            return batch
+        lengths = mask.ne(0).sum(-1).tolist()
+        starts = mask.ne(0).int().argmax(-1).tolist()
+        if max(lengths) <= limit or _has_other_token_inputs(batch, ids.shape):
+            return batch
+        pad_id = self._pad_token_id_or_fail()
+        for row, length in enumerate(lengths):
+            if length <= limit:
+                continue
+            whole = ids[row, starts[row] : starts[row] + length]
+            try:
+                self._raise_if_truncation_cut_media(whole, whole[:limit], pad_id)
+            except ValueError:
+                continue
+            lengths[row] = limit
+        width, multiple = max(lengths), self.pad_to_multiple_of
+        if multiple:
+            width = min(-(-width // multiple) * multiple, ids.shape[1])
+        left = self._tokenizer_padding_side() == "left"
+        fill = {"input_ids": pad_id, "labels": self.ignore_index}
+        for key in _TOKEN_KEYS:
+            old = batch.get(key)
+            if not torch.is_tensor(old) or old.shape[:2] != ids.shape:
+                continue
+            new = old.new_full((old.shape[0], width, *old.shape[2:]), fill.get(key, 0))
+            for row, (start, length) in enumerate(zip(starts, lengths)):
+                at = width - length if left else 0
+                new[row, at : at + length] = old[row, start : start + length]
+            batch[key] = new
+        return batch
+
     def _check_supervised(
         self,
         labels,
         attention_mask = None,
     ):
-        if not getattr(self, "_deferring_check", False):
+        if getattr(self, "_deferring_check", False):
+            return
+        limit = getattr(self, "_config_max_length", None)
+        if limit is None:
             return super()._check_supervised(labels, attention_mask)
+        own = self.max_seq_length
+        try:
+            # The base check compares lengths to max_seq_length, so swap in the SFTConfig limit.
+            self.max_seq_length = limit
+            super()._check_supervised(labels, attention_mask)
+        finally:
+            self.max_seq_length = own
 
     def _collate_unpacked(self, examples):
         formatting_func = self.formatting_func
@@ -175,6 +237,51 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         view = copy.copy(self)
         view.formatting_func = None
         return super(UnslothVisionDataCollator, view).__call__(examples)
+
+
+_TOKEN_KEYS = (
+    "input_ids",
+    "attention_mask",
+    "labels",
+    "token_type_ids",
+    "mm_token_type_ids",
+    "moe_mm_token_type_ids",
+    "cross_attention_mask",
+)
+
+
+def _has_other_token_inputs(batch, shape):
+    """Per-token inputs not in _TOKEN_KEYS (remote code) would no longer match the cut rows."""
+    import torch
+    return any(
+        torch.is_tensor(value)
+        and not value.is_floating_point()
+        and shape in (value.shape[:2], value.shape[-2:])
+        for key, value in batch.items()
+        if key not in _TOKEN_KEYS
+    )
+
+
+def _collator_within(collator, limit):
+    """Subclasses are left alone: they may cut or count rows themselves."""
+    if (
+        type(limit) is not int
+        or limit <= 0
+        or type(collator) is not UnslothVisionDataCollator
+        or getattr(collator, "_own_max_seq_length", True)
+        or not collator.max_seq_length
+        or collator.max_seq_length <= limit
+        or not hasattr(_UnslothVisionDataCollatorBase, "_raise_if_truncation_cut_media")
+    ):
+        return collator
+    print(
+        f"Unsloth: Training rows are cut to the {limit} tokens of SFTConfig, not to the model's "
+        f"{collator.max_seq_length}. A row whose image or video would be cut keeps its length. To use another "
+        "length, pass UnslothVisionDataCollator(model, processor, max_seq_length = ...)."
+    )
+    collator = copy.copy(collator)
+    collator._config_max_length = limit
+    return collator
 
 
 def _stack_rows(docs):

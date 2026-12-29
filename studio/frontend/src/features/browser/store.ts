@@ -355,7 +355,7 @@ type BrowserState = {
   closePanel: () => void;
   togglePanel: () => void;
   newTab: () => void;
-  openBrowser: () => void;
+  openBrowser: (another?: boolean) => void;
   newTabAfter: (tabId: string) => void;
   duplicateTab: (tabId: string, chat?: string, temporary?: boolean) => void;
   openPinned: (pinnedId: string, url: string, title: string) => void;
@@ -712,9 +712,10 @@ export const useBrowserStore = create<BrowserState>((set, get) => {
       openTab(createTab({ kind: "newtab" }));
       get().focusAddress();
     },
-    openBrowser: () => {
+    openBrowser: (another = false) => {
       const tabs = chatTabs(get());
-      const page = [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
+      const onPage = tabs.some((tab) => tab.id === get().activeTabId && currentEntry(tab).kind === "web");
+      const page = !(another && onPage) && [...tabs].reverse().find((tab) => currentEntry(tab).kind === "web" || isWebStart(currentEntry(tab)));
       if (page) {
         get().activateTab(page.id);
         get().openPanel();
