@@ -1545,10 +1545,12 @@ def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
                 found[key] = read_gguf_string(stream, 1 << 26).decode("utf-8", "replace")
             elif key in _EMBEDDED_KEYS and vtype == 9:
                 _read_embedded(stream, key.rpartition(".")[2], embedded)
-            if len(found) == len(_WANTED_KEYS) and "data" in embedded:
+            if len(found) == len(_WANTED_KEYS) and len(embedded) == len(_EMBEDDED_KEYS):
                 break
+        if "data" in embedded:
+            embedded["config"] = _embedded_config(stream, *embedded["data"], embedded)
     except ValueError:
-        finished = len(found) == len(_WANTED_KEYS)
+        finished = False
     return _header(found, embedded, complete = finished)
 
 
@@ -1563,7 +1565,7 @@ def _read_embedded(stream: BinaryIO, part: str, out: dict[str, Any]) -> None:
         if kind not in (0, 1):
             raise ValueError("embedded files are not bytes")
         start = stream.tell()
-        out["data"] = _embedded_config(stream, start, count, out)
+        out["data"] = (start, count)
         stream.seek(start + count)
         return
     if count > _MAX_EMBEDDED_FILES or kind != (8 if part == "names" else 10):
@@ -1586,12 +1588,14 @@ def _embedded_config(stream: BinaryIO, start: int, total: int, found: dict) -> O
         return None
     end = offsets[index + 1] if index + 1 < len(offsets) else total
     size = end - offsets[index]
-    if not 0 < size <= _MAX_EMBEDDED_CONFIG:
+    if end > total or not 0 < size <= _MAX_EMBEDDED_CONFIG:
         return None
     stream.seek(start + offsets[index])
     raw = stream.read(size)
+    if len(raw) != size:
+        raise ValueError("GGUF header is cut off")
     try:
-        config = json.loads(raw) if len(raw) == size else None
+        config = json.loads(raw)
     except ValueError:
         return None
     return config if isinstance(config, dict) else None
@@ -1616,7 +1620,7 @@ def _header(found: dict[str, str], embedded: dict[str, Any], *, complete: bool) 
         spec = spec,
         complete = complete,
         embedded_files = embedded.get("names") or (),
-        config = embedded.get("data"),
+        config = embedded.get("config"),
     )
 
 
@@ -1670,7 +1674,7 @@ def read_remote_header(
     size: Optional[int] = None,
     sha256: str = "",
 ) -> Optional[AudioCppHeader]:
-    """A first prefix with no family is read further, past embedded sidecars."""
+    """Read past embedded sidecars when the first prefix is incomplete."""
 
     def compute():
         from core.inference.diffusion_compat import _read_gguf_header
@@ -1685,7 +1689,7 @@ def read_remote_header(
             if not data:
                 return header
             header = parse_header(io.BytesIO(data))
-            if header is None or not header.is_audio_cpp or header.family or header.complete:
+            if header is None or not header.is_audio_cpp or header.complete:
                 return header
         return header
 

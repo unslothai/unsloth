@@ -2207,7 +2207,11 @@ def _in_active_cache(repo_id: str, local_path: str) -> bool:
     except (OSError, RuntimeError, ValueError):
         return False
     folder = next((p for p in (local, *local.parents) if p.name.lower() == name), None)
-    return folder is not None and os.path.normcase(folder.parent) in roots
+    return (
+        folder is not None
+        and os.path.normcase(folder.parent) in roots
+        and local.parent.name != "snapshots"
+    )
 
 
 async def get_gguf_variants_answer(
