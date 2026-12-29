@@ -12,6 +12,7 @@ from typing import Optional, Tuple, List, Union
 from ._accelerate_onload import (
     install_accelerate_onload,
     onload_offloaded,
+    refuse_training_offloaded_weights,
     release_offloaded,
 )
 from ._utils import *
@@ -144,6 +145,8 @@ from ..utils.attention_dispatch import (
     select_attention_backend,
     resolve_prefix_seg_info,
     applies_prefix_seg_info,
+    ignore_config_dropout,
+    training_dropout,
 )
 from torch.nn.functional import scaled_dot_product_attention as _torch_sdpa
 from transformers import __version__ as transformers_version
@@ -197,7 +200,7 @@ from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
-from ..kernels.rope_embedding import decode_rope_inplace
+from ..kernels.rope_embedding import decode_rope_inplace, sequence_rope_tables
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
@@ -1403,7 +1406,14 @@ def LlamaAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    rope_position_ids = position_ids
+    if rope_position_ids is None and seq_info is not None:
+        rope_position_ids = kwargs.get("position_ids")
+
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
@@ -1411,10 +1421,6 @@ def LlamaAttention_fast_forward(
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
         cos = cos.to(device = Q.device, dtype = Q.dtype)
         sin = sin.to(device = Q.device, dtype = Q.dtype)
-
-    rope_position_ids = position_ids
-    if rope_position_ids is None and seq_info is not None:
-        rope_position_ids = kwargs.get("position_ids")
 
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
@@ -1426,8 +1432,11 @@ def LlamaAttention_fast_forward(
     past_key_value = (K, V) if use_cache else None
 
     use_varlen = seq_info is not None and not had_cache
+    dropout_p = training_dropout(self)
     backend = (
-        SDPA if attention_mask is not None or Q.is_cpu else select_attention_backend(use_varlen)
+        SDPA
+        if attention_mask is not None or Q.is_cpu
+        else select_attention_backend(use_varlen, dropout_p)
     )
 
     config = AttentionConfig(
@@ -1436,7 +1445,7 @@ def LlamaAttention_fast_forward(
         n_groups = n_groups,
         flash_dense_kwargs = {"causal": True},
         flash_varlen_kwargs = {"dropout_p": 0.0, "causal": True},
-    )
+    ).with_dropout(dropout_p)
     # Raises when a PrefixGrouper seg table is combined with a KV cache or padding mask.
     _pg_seg = resolve_prefix_seg_info(kwargs, past_key_value, attention_mask)
     context = AttentionContext(
@@ -1445,7 +1454,7 @@ def LlamaAttention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,
@@ -2055,7 +2064,9 @@ def LlamaModel_fast_forward(
                 attention_mask,
                 position_ids,
                 use_reentrant = True,
-                preserve_rng_state = False,
+                preserve_rng_state = bool(
+                    getattr(decoder_layer.self_attn, "attention_dropout", None)
+                ),
             )
             hidden_states = layer_outputs[0]
 
@@ -3592,7 +3603,7 @@ def unsloth_fast_generate(self, *args, **kwargs):
 
     # Decided once per call so the prefill and every decode step agree.
     # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
-    with _decode_graphs.generate_scope(), _allow_overlength(self):
+    with _decode_graphs.generate_scope(self), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
@@ -4437,6 +4448,7 @@ class FastLlamaModel:
 
         # Pop a user config so HF does not receive it twice, via **kwargs and our config=.
         user_config = kwargs.pop("config", None)
+        _dropout_requested = user_config is not None or "attention_dropout" in kwargs
         offload_layers = legacy_offload_layers(kwargs, kwargs.pop("offload_layers", None))
         _offload_layers_requested = offload_layers
         _quantization_config_requested = kwargs.get("quantization_config")
@@ -5023,6 +5035,8 @@ class FastLlamaModel:
                     _rope_scaling = kwargs.pop("rope_scaling", None)
                     if _rope_scaling is not None:
                         assign_rope_scaling(model_config, _rope_scaling)
+                    if "attention_dropout" in kwargs:
+                        model_config.attention_dropout = kwargs.pop("attention_dropout")
                     if (
                         _modelopt_rewritten or _fp8_to_nf4 or _fp8_backfilled
                     ) and user_config is None:
@@ -5183,6 +5197,8 @@ class FastLlamaModel:
                     config = model_config,
                     load_in_fp8 = load_in_fp8,
                 )
+                if "attention_dropout" in kwargs:
+                    model_config.attention_dropout = kwargs["attention_dropout"]
                 model = convert_vllm_to_huggingface(
                     quant_state_dict, model_config, dtype, bnb_config
                 )
@@ -5309,6 +5325,8 @@ class FastLlamaModel:
         for idx, layer in enumerate(model.model.layers):
             layer.self_attn.apply_qkv = original_apply_qkv
             layer.self_attn.apply_o = original_apply_o
+        if not _dropout_requested:
+            ignore_config_dropout(model)
 
         from transformers.trainer import Trainer
 
@@ -5392,6 +5410,10 @@ class FastLlamaModel:
             "    try:\n"
             "        from unsloth.models._utils import _unsloth_resume_data_guard\n"
             "        _unsloth_resume_data_guard(self, resume_from_checkpoint)\n"
+            "    except Exception: pass\n"
+            "    try:\n"
+            "        from unsloth.utils.attention_dispatch import note_ignored_dropout\n"
+            "        note_ignored_dropout(self)\n"
             "    except Exception: pass",
             1,
         )
@@ -6249,6 +6271,9 @@ class FastLlamaModel:
                 logger.warning_once(
                     f"Unsloth: Failed to ensure weight tying between embeddings and lm_head: {e}"
                 )
+
+        if train_embed_tokens or train_lm_head:
+            refuse_training_offloaded_weights(model)
 
         if train_embed_tokens:
             print("Unsloth: Training embed_tokens in mixed precision to save VRAM")

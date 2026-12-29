@@ -2195,6 +2195,7 @@ _VIDEO_CREATE_FIELDS = (
     "guidance",
     "num_frames",
     "fps",
+    "input_reference_is_first_frame",
     "last_frame",
 )
 _VIDEO_CREATE_LISTS = ("reference_images", "reference_audios")
@@ -3042,7 +3043,8 @@ def _refuse_family_inputs(
         else None
     )
     validate_video_request_shape(fam, width, height, want_frames, fps = body.fps)
-    ref2va = h3_task == H3_TASK_REFERENCES
+    # A picture the clip must start on stays a keyframe, which this load refuses.
+    ref2va = h3_task == H3_TASK_REFERENCES and not body.input_reference_is_first_frame
     validate_video_keyframe_conditioning(
         fam,
         h3_task,
@@ -3238,7 +3240,11 @@ async def _start_openai_video(
                 width = width,
                 height = height,
                 duration_s = seconds,
-                input_reference = reference,
+                **{
+                    "first_frame"
+                    if body.input_reference_is_first_frame
+                    else "input_reference": reference
+                },
                 video_id = video_id,
                 seed = seed,
                 # Headless (API, chat tool, MCP): nothing shows the preview.
