@@ -197,7 +197,7 @@ from transformers.cache_utils import DynamicCache, Cache
 from ..kernels import *
 from ..kernels.utils import has_mxfp4_base, invalidate_lora_casts, is_llm_int8_linear
 from ..kernels.fp8 import _FP8_ADD_MIN_WIDTH
-from ..kernels.rope_embedding import decode_rope_inplace
+from ..kernels.rope_embedding import decode_rope_inplace, sequence_rope_tables
 from ..kernels.fused_add_rms_layernorm import (
     fast_add_rms_layernorm_inference,
     fast_add_rms_layernorm_inference_ok,
@@ -1403,7 +1403,14 @@ def LlamaAttention_fast_forward(
     cp_manager = get_cp_manager()
     rope_seq_len = kv_seq_len * cp_manager.size if cp_manager is not None else kv_seq_len
 
-    if position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
+    rope_position_ids = position_ids
+    if rope_position_ids is None and seq_info is not None:
+        rope_position_ids = kwargs.get("position_ids")
+
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
+    elif position_embeddings and rope_seq_len <= position_embeddings[0].shape[0]:
         cos, sin = position_embeddings
     else:
         rotary_emb = self.rotary_emb
@@ -1411,10 +1418,6 @@ def LlamaAttention_fast_forward(
         cos, sin = rotary_emb.get_cached(rope_seq_len, Q.device.index)
         cos = cos.to(device = Q.device, dtype = Q.dtype)
         sin = sin.to(device = Q.device, dtype = Q.dtype)
-
-    rope_position_ids = position_ids
-    if rope_position_ids is None and seq_info is not None:
-        rope_position_ids = kwargs.get("position_ids")
 
     Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
 
