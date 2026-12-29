@@ -962,3 +962,57 @@ def test_beside_bitsandbytes_the_next_token_takes_the_short_way(stand_in, monkey
         assert long_way == [8, 48, 1, 8]
     finally:
         L._least_rows.cache_clear()
+
+
+@pytest.fixture
+def beside_bitsandbytes(monkeypatch):
+    zoo = pytest.importorskip("unsloth_zoo.temporary_patches.bitsandbytes")
+    monkeypatch.setattr(zoo, "_bnb_4bit_direct", lambda layer, x, state: x @ layer.dense)
+    monkeypatch.setattr(D.K, "_is_rocm_torch", lambda torch: False)
+    monkeypatch.setattr(U, "_USE_NF4_KERNELS", True)
+    monkeypatch.setattr(U, "_SHIM_ROWS", False)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: None)
+    assert D.install_generic_nf4_decode()
+    return zoo
+
+
+def _answered_before(rows, launches):
+    """A CPU layer whose launch for this many rows was kept."""
+    w, state = _nested_layer(128, 128)
+    plain = lambda t: t.as_subclass(torch.Tensor)
+    w, state.absmax, state.code, state.offset = map(
+        plain, (w, state.absmax, state.code, state.offset)
+    )
+    state.state2.code, state.state2.absmax = plain(state.state2.code), plain(state.state2.absmax)
+    of = (w.data_ptr(), None, torch.float32, torch.device("cpu"), state.absmax, state.state2.code,
+          state.state2.absmax, state.offset, state.code, 128, 128, [], torch.Tensor)  # fmt: skip
+    state.__dict__[U._AGAIN] = L._Kept(
+        {"of": of, rows * 128: (lambda *a: launches.append(a), rows, 1)}
+    )
+    layer = SimpleNamespace(weight = w, bias = None, compute_dtype = torch.float32, dense = torch.eye(128))
+    return layer, state
+
+
+def test_a_compiled_forward_never_meets_the_kept_launch(beside_bitsandbytes):
+    launches, x = [], torch.randn(8, 1, 128)
+    layer, state = _answered_before(8, launches)
+
+    def step(x):
+        return beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+
+    with torch.no_grad():
+        out = torch.compile(step, backend = "eager", fullgraph = True)(x)
+        assert torch.equal(out, x) and not launches
+        step(x)
+    assert len(launches) == 1
+
+
+def test_every_layer_of_a_generic_chain_takes_the_kept_launch(beside_bitsandbytes):
+    launches = []
+    layers = [_answered_before(8, launches) for _ in range(12)]
+    with torch.no_grad():
+        for _ in range(4):
+            x = torch.randn(8, 1, 128)
+            for layer, state in layers:
+                x = beside_bitsandbytes._bnb_4bit_direct(layer, x, state)
+    assert len(launches) == 48

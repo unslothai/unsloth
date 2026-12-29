@@ -278,6 +278,7 @@ def install_generic_nf4_decode():
             x.dtype is self.compute_dtype
             and K._AGAIN in getattr(quant_state, "__dict__", K._NOTHING)
             and (x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1))
+            and not K._is_compiling()
         ):
             out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
             if out is not None:
