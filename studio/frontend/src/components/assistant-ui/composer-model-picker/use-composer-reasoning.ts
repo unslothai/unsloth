@@ -84,6 +84,7 @@ export function useComposerReasoning(
   );
   const storedCaps = useCompareReasoningStore((s) => (pane ? s.capsByPane[pane.key] : undefined));
   const setPaneCaps = useCompareReasoningStore((s) => s.setCaps);
+  const setPaneModel = useCompareReasoningStore((s) => s.setModel);
   const supportsReasoning = useChatRuntimeStore((s) => s.supportsReasoning);
   const reasoningAlwaysOn = useChatRuntimeStore((s) => s.reasoningAlwaysOn);
   const reasoningEnabled = useChatRuntimeStore((s) => s.reasoningEnabled);
@@ -115,6 +116,9 @@ export function useComposerReasoning(
   const paneId = pane?.id;
   const paneLoaded =
     paneKey != null && runtimeModelLoaded && runtimeCheckpoint === paneId;
+  useEffect(() => {
+    if (paneKey) setPaneModel(paneKey, paneId ?? "");
+  }, [paneKey, paneId, setPaneModel]);
   useEffect(() => {
     if (!(paneKey && paneId && paneLoaded)) return;
     setPaneCaps(paneKey, {

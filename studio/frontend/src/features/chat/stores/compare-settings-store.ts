@@ -255,24 +255,29 @@ export function withCompareSettings<T extends ChatRuntime>(
       model: run.params.checkpoint,
       recommended: pick(recommendation(run), RECOMMENDED_SAMPLING_KEYS),
       ranSinceSave: true,
-      thought: { ...pick(run, ["reasoningEnabled", "reasoningEffort"]), version: reasoningDefaultVersion() },
+      thought: { choice: thinkingOf(run), version: reasoningDefaultVersion() },
     });
   }
   if (own) noteRun(run, pairId, own);
-  if (pane) keepThinking(run, pairId, pane);
+  if (pane) keepThinking(pairId, pane, thinkingOf(run));
   return ran;
 }
 
 /** Once one side is set, the other keeps what it runs with: the default can change, also on its own. */
-function keepThinking(run: ChatRuntime, pairId: string, pane: ComparePaneKey): void {
+function keepThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
   const { byPair, setChoice } = useCompareReasoningStore.getState();
   const chosen = byPair[pairId];
-  if (!chosen || chosen[pane] || !run.supportsReasoning || run.reasoningAlwaysOn) return;
-  setChoice(pairId, pane, {
-    ...(run.supportsReasoningOff && { enabled: run.reasoningEnabled }),
-    ...(run.reasoningStyle !== "enable_thinking" && { effort: run.reasoningEffort }),
-  });
+  if (!chosen || chosen[pane] || Object.keys(choice).length === 0) return;
+  setChoice(pairId, pane, choice);
   keep(pairId);
+}
+
+function thinkingOf(run: ChatRuntime): ComparePaneChoice {
+  if (!run.supportsReasoning) return {};
+  return {
+    ...(run.supportsReasoningOff && !run.reasoningAlwaysOn && { enabled: run.reasoningEnabled }),
+    ...(run.reasoningStyle !== "enable_thinking" && { effort: run.reasoningEffort }),
+  };
 }
 
 function noteRun(run: ChatRuntime, pairId: string, own: CompareSettings): void {
@@ -303,7 +308,7 @@ interface Row {
   recommended?: Values;
   sent?: string;
   ranSinceSave?: boolean;
-  thought?: Pick<ChatRuntime, "reasoningEnabled" | "reasoningEffort"> & { version: string };
+  thought?: { choice: ComparePaneChoice; version: string };
 }
 
 interface Outgoing {
@@ -523,17 +528,16 @@ function adoptThinking(pairId: string, pane: ComparePaneKey, settings: ThreadSco
 
 /** Kept on that side's own chat, so a fork of it thinks as it did. */
 export function setCompareThinking(pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice): void {
-  const { capsByPane, setChoice } = useCompareReasoningStore.getState();
+  const { modelByPane, setChoice } = useCompareReasoningStore.getState();
   edits += 1;
   setChoice(pairId, pane, choice);
   keep(pairId, true);
   const live = useChatRuntimeStore.getState();
   for (const { pane: side, model, thought } of rows.get(pairId)?.values() ?? []) {
-    const caps = side && capsByPane[side];
-    if (!side || !model || caps?.forId !== model) continue;
+    if (!side || !model || modelByPane[side] !== model) continue;
     // The page holds the thinking of the model loaded last: any other side keeps its own run's, or waits for its next.
-    if (model === live.params.checkpoint) keepThinking({ ...live, ...caps }, pairId, side);
-    else if (thought?.version === reasoningDefaultVersion()) keepThinking({ ...live, ...caps, ...thought }, pairId, side);
+    if (model === live.params.checkpoint) keepThinking(pairId, side, thinkingOf(live));
+    else if (thought?.version === reasoningDefaultVersion()) keepThinking(pairId, side, thought.choice);
   }
 }
 

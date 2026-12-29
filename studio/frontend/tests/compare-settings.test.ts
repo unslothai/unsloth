@@ -1089,10 +1089,6 @@ test("Run settings, a Compare's rows, runs and copies all use its settings", () 
 
 type Side = Parameters<Compare["setCompareThinking"]>[1];
 const SIDES: readonly Side[] = ["model1", "model2"];
-const QWEN35_CAPS = {
-  forId: QWEN35, supportsReasoning: true, reasoningAlwaysOn: false,
-  reasoningStyle: "enable_thinking", supportsReasoningOff: true, reasoningEffortLevels: [],
-} as const;
 const withDefault = (page: Page, reasoningEnabled: boolean) => {
   useCompareReasoningStore.setState({ byPair: {}, capsByPane: {} });
   page.load(QWEN35);
@@ -1158,7 +1154,7 @@ test("once one side is set, the other keeps what it ran with when New chat's Thi
   for (const pairId of ["before", "after", "plain"]) openSides(page, pairId);
   choose(page, "before", "model2", false);
   for (const pairId of ["before", "after", "plain"]) askSides(page, pairId);
-  useCompareReasoningStore.getState().setCaps("model1", QWEN35_CAPS);
+  useCompareReasoningStore.getState().setModel("model1", QWEN35);
   choose(page, "after", "model2", false);
   await settle();
   assert.deepEqual(["before", "after", "plain"].map((pairId) => savedThinking(pairId)), [
@@ -1186,7 +1182,7 @@ test("the side left alone keeps the thinking its own model ran with, not that of
     } as const;
     page.newChat().setCheckpoint(CLOUD[side], null, { pickedInChat: true });
     page.chat.useChatRuntimeStore.setState({ ...caps, reasoningEnabled: side === "model1", reasoningEffort: EFFORT[side] });
-    useCompareReasoningStore.getState().setCaps(side, { ...caps, forId: CLOUD[side] });
+    useCompareReasoningStore.getState().setModel(side, CLOUD[side]);
   };
   const askBoth = (pairId: string) =>
     (["model1", "model2"] as const).forEach((side) => {
@@ -1196,7 +1192,7 @@ test("the side left alone keeps the thinking its own model ran with, not that of
   const editRight = (pairId: string) =>
     page.compare.setCompareThinking(pairId, "model2", { enabled: true, effort: "medium" });
 
-  for (const pairId of ["ran", "moved"]) openSides(page, pairId);
+  for (const pairId of ["ran", "moved", "switched"]) openSides(page, pairId);
   askBoth("ran");
   editRight("ran");
   await settle();
@@ -1219,6 +1215,12 @@ test("the side left alone keeps the thinking its own model ran with, not that of
   editRight("moved");
   await settle();
   assert.deepEqual(savedThinking("moved"), [undefined, true], "New chat's Thinking was changed after it ran");
+
+  askBoth("switched");
+  useCompareReasoningStore.getState().setModel("model1", "external::cloud::other");
+  editRight("switched");
+  await settle();
+  assert.deepEqual(savedThinking("switched", "reasoningEffort"), [undefined, "medium"], "another model was picked");
 });
 
 test("asking in a Compare nobody changed saves nothing, and an old one opens on New chat's Thinking", async () => {
@@ -1251,7 +1253,7 @@ test("a side's thinking level is kept, and a model that always thinks or never d
   asks("always");
   await settle();
   const all = (key: string) => ["levels", "locked", "never", "always"].map((pairId) => savedThinking(pairId, key)[0]);
-  assert.deepEqual(all("reasoningEffort"), ["medium", "medium", undefined, undefined]);
+  assert.deepEqual(all("reasoningEffort"), ["medium", "medium", undefined, "medium"]);
   assert.deepEqual(all("reasoningEnabled"), [true, undefined, undefined, undefined]);
 
   const reloaded = withDefault(await open(), false);

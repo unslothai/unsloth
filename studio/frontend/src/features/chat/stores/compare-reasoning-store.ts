@@ -26,14 +26,18 @@ export type CompareThinking = Partial<Record<ComparePaneKey, ComparePaneChoice>>
 
 interface CompareReasoningState {
   capsByPane: Partial<Record<ComparePaneKey, ComparePaneReasoningCaps>>;
+  /** The model picked in each side's header, loaded or not. */
+  modelByPane: Partial<Record<ComparePaneKey, string>>;
   byPair: Record<string, CompareThinking | undefined>;
   setChoice: (pairId: string, pane: ComparePaneKey, choice: ComparePaneChoice) => void;
   setCaps: (pane: ComparePaneKey, caps: ComparePaneReasoningCaps) => void;
+  setModel: (pane: ComparePaneKey, id: string) => void;
 }
 
 export const useCompareReasoningStore = create<CompareReasoningState>()(
   (set) => ({
     capsByPane: {},
+    modelByPane: {},
     byPair: {},
     setChoice: (pairId, pane, choice) =>
       set((state) => {
@@ -44,6 +48,8 @@ export const useCompareReasoningStore = create<CompareReasoningState>()(
       }),
     setCaps: (pane, caps) =>
       set((state) => ({ capsByPane: { ...state.capsByPane, [pane]: caps } })),
+    setModel: (pane, id) =>
+      set((state) => ({ modelByPane: { ...state.modelByPane, [pane]: id } })),
   }),
 );
 
