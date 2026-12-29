@@ -3126,6 +3126,42 @@ def _unsloth_grpo_vision_inputs(source):
     }
 
 
+def _unsloth_grpo_process_images(trainer, source, input_ids):
+    images = source.get("images", None)
+    if images is None or source.get("pixel_values", None) is not None:
+        return source
+    num_images = [len(row) if row else 0 for row in images]
+    if not any(num_images):
+        # Its old and reference logprobs come from the picture path, whose window the text path misreads.
+        empty = torch.zeros(0, device = input_ids.device)
+        return {**source, "pixel_values": empty, "num_images": num_images}
+    process = getattr(trainer, "_get_image_inputs", None)
+    made = dict(process(images, input_ids)) if process is not None else {}
+    pixel_values = made.get("pixel_values", None)
+    if pixel_values is None:
+        raise RuntimeError(
+            "Unsloth: this TRL version passes pictures to GRPO in a new way, so the model would train without them. "
+            "Use the TRL version that Unsloth installs."
+        )
+    rows = [index for index, count in enumerate(num_images) if count]
+    mask = made.get("pixel_attention_mask", None)
+    if made.get("image_grid_thw", None) is not None:
+        pass
+    elif mask is not None and made.get("spatial_shapes", None) is None and len(mask) == len(rows):
+        # Idefics, SmolVLM: one padded entry per row with pictures, but the chunker counts every row.
+        if len(rows) != len(images):
+            for key in ("pixel_values", "pixel_attention_mask"):
+                padded = made[key].new_zeros(len(images), *made[key].shape[1:])
+                padded[rows] = made[key]
+                made[key] = padded
+    elif len(pixel_values) != sum(num_images):
+        made["num_tiles"] = [
+            len(process([row], input_ids[index : index + 1])["pixel_values"]) if row else 0
+            for index, row in enumerate(images)
+        ]
+    return {**source, **made, "num_images": num_images}
+
+
 def _unsloth_grpo_split_vision_by_sample(batch):
     """TRL before 1.1.0 splits only the image_grid_thw layout, so shuffling separates tiles from their samples."""
 
@@ -3849,9 +3885,17 @@ def rl_trainer_row_tools_prompts(function_name, function):
         r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
         function,
     )
-    return re.sub(
+    function = re.sub(
         r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
         r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        function,
+    )
+    # TRL 1.21: one group of all prompts, or one prompt per group.
+    return re.sub(
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompt_group,",
+        r"_unsloth_grpo_chat_template("
+        r"self, prompts, len(prompt_ids) if len(prompt_group) < len(prompts) else None"
+        r")(\1conversation=prompt_group,",
         function,
     )
 
@@ -4503,7 +4547,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
             "        if _unsloth_video_kwargs is not None:\n"
             "            raise NotImplementedError(\n"
-            "                'Unsloth: video GRPO needs TRL 0.24.0 or newer: pip install -U trl'\n"
+            "                'Unsloth: video GRPO needs TRL 0.24.0 to 1.20.0: pip install trl==1.20.0'\n"
             "            )\n",
         )
 
@@ -4531,13 +4575,15 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
                 output["num_tiles"] = num_tiles""",
         """        if images is not None:
             output["num_images"] = num_images""",
+        """        if images is not None:
+            output["images"] = images""",
     )
     for _anchor in _num_images_anchors:
         if _anchor in function:
             function = function.replace(_anchor, _anchor + _output_extras)
             break
     else:
-        if 'output["num_images"]' in function:
+        if 'output["num_images"]' in function or 'output["images"]' in function:
             _warn_once(
                 "grpo_output_num_images",
                 "Unsloth: the GRPO num_images output block changed shape, so "
@@ -9887,6 +9933,8 @@ RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_record))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_npr_sampler))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_truncation_warn))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_vision_inputs))
+if trl_version >= Version("1.21.0"):
+    RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_process_images))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_vision_by_sample))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_unsplit_vision))
 RL_PRE_ITEMS["grpo_trainer"].append(inspect.getsource(_unsloth_grpo_split_videos_by_sample))
@@ -10520,6 +10568,25 @@ def grpo_trainer_compute_loss(function_name, function):
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_compute_loss)
+
+
+def grpo_trainer_listed_images(function_name, function):
+    input_ids = {
+        "compute_loss": "torch.cat([prompt_ids, completion_ids], dim = 1)",
+        "_get_per_token_logps_and_entropies": "input_ids",
+    }.get(function_name)
+    if input_ids is None or trl_version < Version("1.21.0"):
+        return function
+    return re.sub(
+        r"^( *)((\w+) = _unsloth_grpo_vision_inputs\((\w+)\))$",
+        rf"\1\2\n\1\3 = _unsloth_grpo_vision_inputs(_unsloth_grpo_process_images(self, \4, {input_ids}))",
+        function,
+        flags = re.MULTILINE,
+    )
+
+
+# After the two functions it edits.
+RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer_listed_images)
 
 
 # Unsloth's forward may truncate input_ids but not labels, so logits can be shorter than labels.
