@@ -313,7 +313,6 @@ def test_clip_l_full_clip_export_loads_strictly_and_matches(tmp_path):
 
 
 def test_a_published_clip_l_loads_under_every_transformers(tmp_path):
-    """The published file nests its layers under text_model; newer transformers do not."""
     cfg, ref = _tiny_clip()
     state = {"text_model." + k.removeprefix("text_model."): v for k, v in ref.state_dict().items()}
     path = _save(tmp_path / "clip_l.safetensors", state)
@@ -357,7 +356,6 @@ def _tiny_vision_language(name):
 
 @pytest.mark.parametrize("name, kind", [("Qwen3VL", "qwen3_vl"), ("Qwen3_5", "qwen3_5")])
 def test_a_text_encoder_saved_without_its_outer_model_prefix_loads(tmp_path, name, kind):
-    """unsloth/Krea-2-Turbo-FP8 and unsloth/MOSS-Image-SFT-FP8: language_model.layers.*, visual.*"""
     cls, cfg, state = _tiny_vision_language(name)
     assert any(k.startswith("language_model.layers.") for k in state)
     assert C.classify_text_encoder(state) == kind
@@ -369,7 +367,6 @@ def test_a_text_encoder_saved_without_its_outer_model_prefix_loads(tmp_path, nam
 
 
 def test_qwen35_text_encoder_leaves_out_only_its_next_token_branch(tmp_path):
-    """The published qwen3.5_9b files: the encoder class has no layers for mtp.*, and transformers skips it too."""
     cls, cfg, ref = _tiny_vision_language("Qwen3_5")
     state = {"model." + k: v for k, v in ref.items()}
     said = []
@@ -441,7 +438,6 @@ def _layer_of(key):
 @pytest.mark.parametrize("layers", [30, 33])
 @pytest.mark.parametrize("parts", ["all", "no vision, no norm"])
 def test_a_flux2_dev_text_encoder_file_with_only_the_layers_it_reads(tmp_path, layers, parts):
-    """The published Mistral files stop after layer 30 of 40; the fp8 and fp4 ones also lack vision and norm."""
     cfg, ref, flat = _tiny_mistral3()
     state = {k: v for k, v in flat.items() if _layer_of(k) < layers and k != "lm_head.weight"}
     if parts != "all":
@@ -952,7 +948,6 @@ def test_ldm_ae_vae_loads_strictly_into_autoencoderkl(tmp_path):
 
 
 def test_flux2_vae_with_the_quant_convs_inside_the_halves(tmp_path):
-    """The published flux2-vae.safetensors for FLUX.2 klein: encoder.quant_conv, decoder.post_quant_conv."""
     diffusers = pytest.importorskip("diffusers")
     if not hasattr(diffusers, "AutoencoderKLFlux2"):
         pytest.skip("this diffusers has no FLUX.2 VAE")

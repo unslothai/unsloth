@@ -75,7 +75,6 @@ _DEAD_UNEXPECTED = (
     re.compile(r"^lm_head\.weight$"),  # class without (or a trimmed) lm_head
     re.compile(r"(^|\.)num_batches_tracked$"),
 )
-# Per encoder class, a branch of the published file that the class has no layers for.
 _UNREAD_BRANCH = {
     "Qwen3_5Model": re.compile(
         r"^mtp\."
@@ -248,7 +247,6 @@ def classify_text_encoder(
             for k in keyset
         )
         return "umt5" if umt5 else "t5"
-    # A headless export (Qwen3VLModel, Qwen3_5Model) has no outer "model.".
     lm_prefix = next(
         (p for p in ("model.language_model.", "language_model.") if has(p + "layers.")), "model."
     )
@@ -334,7 +332,6 @@ def _rule_nest_language_model(key: str) -> str:
 
 
 def _rule_strip_text_model(key: str) -> str:
-    # Newer transformers keep CLIPTextModel's layers at the top; every published CLIP file nests them.
     return key.removeprefix("text_model.")
 
 
@@ -367,9 +364,7 @@ def match_keys(
     rules: Sequence[tuple[str, Callable[[str], Optional[str]]]] = KEY_RULES,
     unread: Optional[re.Pattern] = None,
 ) -> KeyMapping:
-    """First rename rule that loads strictly wins; tied_missing tensors must be re-tied after loading.
-
-    unread: names in the file that are left out beside _DEAD_UNEXPECTED."""
+    """tied_missing tensors must be re-tied after loading."""
     tied = set(tied_missing)
     best: Optional[tuple[int, str, list, list, list]] = None
     for name, rule in rules:
@@ -552,7 +547,7 @@ def _strip_meta(module: Any) -> list[str]:
     return stranded
 
 
-# The deepest layer output a pipeline reads: diffusers' Flux2Pipeline stacks those after 10, 20 and 30 layers.
+# Deepest layer output Flux2Pipeline reads: it stacks those after layers 10, 20 and 30.
 _FAMILY_TEXT_LAYERS = {"flux.2-dev": 30}
 _TEXT_LAYER = re.compile(r"^(?:model\.)?(?:language_model\.)?(?:model\.)?layers\.(\d+)\.")
 _TEXT_NORM = re.compile(r"^(?:model\.)?(?:language_model\.)?(?:model\.)?norm\.weight$")
@@ -560,7 +555,6 @@ _VISION_PARTS = ("vision_tower", "multi_modal_projector")
 
 
 def _config_of_short_file(keys: Iterable[str], config: Any, family: Optional[str]) -> Any:
-    """config for the layers a published file kept, when it kept all that the family reads; else None."""
     import copy
 
     text = getattr(config, "text_config", None)
@@ -586,9 +580,8 @@ def _drop_parts_not_read(
         return
     inner = getattr(encoder, "model", encoder)
     if short:
-        # The full model hands out the output of this layer before the norm; as the last layer it would get the norm.
+        # The full model hands out this layer's output pre-norm; as the last layer it would get the norm.
         inner.language_model.norm = nn.Identity()
-    # Prompts are text only here, and the fp8 / fp4 files leave the vision part out.
     if not any(part in key for key in keys for part in _VISION_PARTS):
         for part in _VISION_PARTS:
             if getattr(inner, part, None) is not None:
@@ -930,7 +923,7 @@ def _fit_vae(name: str, raw: dict, kind: str, vae_cls: Any, config: dict) -> tup
         vae = vae_cls.from_config(config)
     expected = _expected_shapes(vae)
     if kind == "ldm_kl":
-        # The published flux2-vae.safetensors nests these; diffusers' converter reads the top-level names only.
+        # Published flux2-vae.safetensors nests these; diffusers' converter reads top-level names only.
         for nested in ("encoder.quant_conv", "decoder.post_quant_conv"):
             for part in ("weight", "bias"):
                 source = f"{nested}.{part}"
