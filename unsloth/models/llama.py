@@ -5007,6 +5007,8 @@ class FastLlamaModel:
                     _rope_scaling = kwargs.pop("rope_scaling", None)
                     if _rope_scaling is not None:
                         assign_rope_scaling(model_config, _rope_scaling)
+                    if "attention_dropout" in kwargs:
+                        model_config.attention_dropout = kwargs.pop("attention_dropout")
                     if (
                         _modelopt_rewritten or _fp8_to_nf4 or _fp8_backfilled
                     ) and user_config is None:
@@ -5167,6 +5169,8 @@ class FastLlamaModel:
                     config = model_config,
                     load_in_fp8 = load_in_fp8,
                 )
+                if "attention_dropout" in kwargs:
+                    model_config.attention_dropout = kwargs["attention_dropout"]
                 model = convert_vllm_to_huggingface(
                     quant_state_dict, model_config, dtype, bnb_config
                 )
