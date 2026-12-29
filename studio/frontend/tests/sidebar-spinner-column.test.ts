@@ -233,7 +233,7 @@ test("the expanded row and the flyout both show a pending tooltip", async () => 
   );
   assert.match(
     appSidebar,
-    /alwaysTooltip=\{\s*rowState\.pending \|\|\s*Boolean\(row\.dimmed\) \|\|\s*\(sidebarRowsLabelled && Boolean\(row\.description\)\)\s*\}/,
+    /alwaysTooltip=\{\s*rowState\.pending \|\|\s*Boolean\(row\.tooltipAction\) \|\|\s*\(sidebarRowsLabelled && Boolean\(row\.description\)\)\s*\}/,
     "the inline rows never ask for the exception",
   );
   assert.match(appSidebar, /^\s*title=\{tooltip\}$/m, "MoreMenuItem drops a pending title");

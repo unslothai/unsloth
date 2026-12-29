@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import sys
@@ -362,6 +363,14 @@ def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
     monkeypatch.setattr(torch, "empty", empty)
     config = json.loads((release / "vae" / "config.json").read_text())
     path = str(_write_hosted(release, tmp_path / "v.safetensors"))
+    dropped = []
+
+    def fadvise(fd, *span):
+        dropped.append((os.path.sameopenfile(fd, vae_file.fileno()), *span))
+
+    vae_file = open(path, "rb")
+    monkeypatch.setattr(os, "posix_fadvise", fadvise, raising = False)
+    monkeypatch.setattr(os, "POSIX_FADV_DONTNEED", 4, raising = False)
     logged = []
     logger = types.SimpleNamespace(
         info = lambda m, *a: logged.append(m % a), warning = lambda m, *a: logged.append(m % a)
@@ -372,6 +381,8 @@ def test_a_small_pc_with_a_radeon_reads_the_vae_straight_into_pinned_ram(
     assert all(inside) if case == "pinned" else not any(inside)
     assert ("straight into pinned RAM" in logged[-1]) == (case == "pinned")
     assert bool(arenas) == (case in ("pinned", "refused"))
+    vae_file.close()
+    assert dropped == ([(True, 0, 0, 4)] if case == "pinned" else [])
     monkeypatch.setattr(hosted, "_pin_while_reading", lambda: False)
     want = hosted.load_h3_hosted_vae(path, config, torch.bfloat16).state_dict()
     for name, tensor in got.state_dict().items():

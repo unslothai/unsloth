@@ -6162,9 +6162,20 @@ def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
     return _wheelhouse_best_version("torchcodec", spec.split("torchcodec", 1)[1])
 
 
+def _install_sqlite_vec_for_x64_python() -> None:
+    """An x64 Python on Windows ARM64 reports the machine, so the requirement skips a wheel that fits it."""
+    if not IS_WINDOWS or _installed_distribution_version("sqlite-vec") is not None:
+        return
+    text = (REQ_ROOT / "studio.txt").read_text(encoding = "utf-8")
+    pin = re.search(r"^sqlite-vec==[^\s;]+", text, re.MULTILINE)
+    if pin and not pip_install_try(f"Installing {pin[0]}", "--no-deps", pin[0], constrain = False):
+        _note("could not install sqlite-vec; searching documents stays off")
+
+
 def _install_wheelhouse_optionals() -> None:
     """--no-deps stops xformers pulling torch off its CUDA build."""
     if not _is_win_arm64_interpreter():
+        _install_sqlite_vec_for_x64_python()
         return
     for name, floor in WINDOWS_ARM64_WHEELHOUSE_OPTIONALS.items():
         version = _wheelhouse_best_version(name, floor)
