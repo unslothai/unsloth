@@ -3885,7 +3885,6 @@ class InferenceOrchestrator:
         frequency_penalty: float = 0.0,
         **kwargs,
     ):
-        """generate_chat_response for a server engine, without a thread per chat."""
         managed = self._managed_engine
         if managed is None:
             yield GenStreamError("Error: Inference subprocess is not running", public = True)

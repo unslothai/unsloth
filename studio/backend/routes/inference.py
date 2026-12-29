@@ -27029,7 +27029,6 @@ async def generate_stream(
     async def stream():
         gen = None
         completed = False
-        # The generator only awaits to_thread(next), so it would not notice a disconnect.
         disconnect_watcher = asyncio.create_task(
             _await_disconnect_then_cancel(fastapi_request, cancel_event)
         )
@@ -44007,7 +44006,6 @@ async def produce_openai_chat_completions(
                 prev_text = ""
                 reasoning_extractor = _new_sf_reasoning_extractor()
                 _sf_thoughts = None
-                # Worker thread: a blocking _gen_lock in compare mode would otherwise freeze the loop.
                 _DONE = object()
                 gen = generate_managed() if _sf_managed else generate()
                 gen_step = stepper(gen)
@@ -44017,7 +44015,6 @@ async def produce_openai_chat_completions(
                         backend.reset_generation_state(cancel_event)
                         mark_current_response_failed()
                         break
-                    # next(gen, _DONE) avoids StopIteration, which can't cross asyncio futures.
                     _next_task = asyncio.create_task(gen_step(_DONE))
                     async for stall_line in _stall_wait_frames(
                         _next_task, _sf_progress, _LOCAL_TOOL_STREAM_STALL_KEEPALIVE_S

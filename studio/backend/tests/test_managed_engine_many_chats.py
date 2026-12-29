@@ -34,8 +34,6 @@ def _delta(finish = None, **delta):
 
 
 class Engine:
-    """A vLLM stand-in on the test's own event loop, so every extra thread is Studio's."""
-
     def __init__(self, reply):
         self.reply, self.chats, self.hung_up = reply, [], asyncio.Event()
 
@@ -111,7 +109,7 @@ async def _chat(**fields):
 
 
 def test_every_whole_reply_is_written_at_once(monkeypatch):
-    # asyncio's own pool stops at 32 threads, so more chats than that used to wait in line.
+    # Exceed asyncio's default pool limit of 32.
     chats = 40
 
     async def reply(engine, body, writer):

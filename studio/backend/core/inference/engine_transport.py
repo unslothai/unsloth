@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Bounded async HTTP bridge for the orchestrator's synchronous generator API."""
-
 import asyncio
 import json
 import queue
@@ -136,7 +134,6 @@ async def chat_events(base_url, headers, payload, cancelled):
                             raise RuntimeError("Engine returned an invalid stream event.")
                         yield event
         except Exception:
-            # The watcher closed the connection under the read.
             if not cancelled():
                 raise
         finally:

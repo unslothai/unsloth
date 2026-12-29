@@ -103,7 +103,6 @@ async def close_generator(gen) -> None:
         await gen.aclose()
         return
     try:
-        # Off the event loop so a disconnect can't stall it.
         await asyncio.to_thread(gen.close)
     except (RuntimeError, ValueError):
         pass
