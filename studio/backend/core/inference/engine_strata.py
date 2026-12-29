@@ -59,7 +59,6 @@ def _cli(env_path: Path) -> list[Path]:
     return [current / "python" / "python.exe", current / "strata.py"]
 
 
-# Strata's catalog sizes for the Hub builds it can launch by repo ID.
 _QWEN4_BUILDS = {
     "UD-Q4_K_XL": 24_719_106_144,
     "UD-IQ4_XS": 20_516_282_464,
