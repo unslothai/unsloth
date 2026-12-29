@@ -103,7 +103,6 @@ def _speech(kind):
 
 @pytest.mark.parametrize("kind", ["whisper", "speech2text"])
 def test_all_linear_reaches_the_feed_forward_layers_of_speech_models(vision, kind):
-    # fc1 / fc2 sit next to the attention, with no MLP parent for the regex to find.
     model = _speech(kind)
     model.max_seq_length = 64
     head = model.get_output_embeddings()

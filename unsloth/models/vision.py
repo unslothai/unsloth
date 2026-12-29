@@ -7547,7 +7547,7 @@ class FastBaseModel:
         # Only a regex generated here may be widened to expert submodules below.
         _target_modules_auto_regex = False
         _target_modules_from_explicit_list = False
-        # Whisper's fc1 / fc2 sit beside the attention without an MLP parent, which the regex needs.
+        # Whisper and Speech2Text fc1 / fc2 have no MLP parent, so get_peft_regex misses them.
         _peft_expands = (
             target_modules == "all-linear"
             and getattr(model.config, "model_type", None) in ("whisper", "speech_to_text")
