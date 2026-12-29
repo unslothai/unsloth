@@ -15,7 +15,7 @@ import { useFolderChoice } from "@/features/chat/components/working-folder-picke
 import { createChatProject, useChatProjects } from "@/features/chat/hooks/use-chat-projects";
 import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 const NONE = "__none__";
 const NEW = "__new__";
@@ -36,9 +36,16 @@ export function AssistantFolderSelect({
   const t = useT();
   const { projects, hasLoaded } = useChatProjects();
   const [creating, setCreating] = useState(false);
+  // Read after the wait: an older onChange would undo edits made during it.
+  const latest = useRef(onChange);
+  useEffect(() => {
+    latest.current = onChange;
+  }, [onChange]);
   const { available, picking, change, browser } = useFolderChoice({
     onChange: async (selection) => {
-      if (selection) onChange((await projectForFolder(selection)).id);
+      if (!selection) return;
+      const { id } = await projectForFolder(selection);
+      latest.current(id);
     },
   });
   const listed = projects.filter((project) => !project.archived || project.id === value);
@@ -47,7 +54,8 @@ export function AssistantFolderSelect({
   async function create() {
     setCreating(true);
     try {
-      onChange((await createChatProject(name.trim() || t("characters.assistants.folder"))).id);
+      const made = await createChatProject(name.trim() || t("characters.assistants.folder"));
+      latest.current(made.id);
     } catch (error) {
       toast.error(t("projectDialog.workingFolder.changeFailed"), {
         description: error instanceof Error ? error.message : String(error),

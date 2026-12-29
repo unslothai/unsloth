@@ -108,12 +108,8 @@ def _sanitize_filename(name: str) -> str:
 
 
 def _folder_label(relative_path: str | None, filename: str) -> str:
-    folders = [
-        _document_label(part)
-        for part in (relative_path or "").split("/")[:-1]
-        if part.strip() not in ("", ".", "..")
-    ]
-    label = "/".join([*folders, filename])
+    parts = (_document_label(part) for part in (relative_path or "").split("/")[:-1] if part)
+    label = "/".join([*(part for part in parts if part not in (".", "..")), filename])
     return label if len(label) <= _MAX_FOLDER_LABEL else filename
 
 

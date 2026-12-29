@@ -41,6 +41,17 @@ export function uploadedFolderName(folderId: string): string | null {
   return folderId.startsWith(UPLOADED) ? folderId.slice(UPLOADED.length) : null;
 }
 
+/** A chat's cards: a file that needs Retry keeps its own, as a folder card has none. */
+export function groupForCards<T extends RagDocument>(docs: T[]) {
+  const needsRetry = (doc: T) =>
+    !isLinkedFolderManaged(doc) &&
+    (doc.status === "failed" || Boolean(doc.unreadPages?.length));
+  const { loose, folders } = groupByLinkedFolder(
+    docs.filter((doc) => !needsRetry(doc)),
+  );
+  return { loose: [...docs.filter(needsRetry), ...loose], folders };
+}
+
 /** A folder is one item: it can hold thousands of files. */
 export function groupByLinkedFolder<T extends RagDocument>(
   docs: T[],

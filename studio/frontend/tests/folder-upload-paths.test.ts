@@ -8,7 +8,7 @@ import * as ragTypes from "../src/features/rag/types/rag.ts";
 import { filesFromDrop, folderFilePath } from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
-const { groupByLinkedFolder, uploadedFolderName } = loadWithStubs<typeof FolderGroups>(
+const { groupByLinkedFolder, groupForCards, uploadedFolderName } = loadWithStubs<typeof FolderGroups>(
   new URL("../src/features/rag/components/linked-folder-groups.ts", import.meta.url),
   { react: {}, "../api/rag-api": {}, "../types/rag": ragTypes },
 );
@@ -66,4 +66,16 @@ test("an uploaded folder groups as one item beside linked folders and loose file
     folders.map(([id, docs]) => [uploadedFolderName(id) ?? id, docs.length]),
     [["Book", 2], ["f1", 1]],
   );
+});
+
+test("a chat keeps a card for a file in a folder that needs a retry", () => {
+  const doc = (filename: string, extra: object = {}) =>
+    ({ id: filename, filename, status: "completed", managed: false, ...extra }) as ragTypes.RagDocument;
+  const { loose, folders } = groupForCards([
+    doc("Book/ok.md"),
+    doc("Book/bad.pdf", { status: "failed" }),
+    doc("Book/scan.pdf", { unreadPages: [1] }),
+  ]);
+  assert.deepEqual(loose.map((d) => d.filename), ["Book/bad.pdf", "Book/scan.pdf"]);
+  assert.equal(folders[0]?.[1].length, 1);
 });

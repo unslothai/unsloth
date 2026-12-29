@@ -242,15 +242,13 @@ export function DocumentList({
         ...docs.filter((doc) => doc.status !== "failed"),
       ].map((doc) => ({ doc }));
     if (wanted) return failedFirst(rows);
-    const { loose, folders } = groupByLinkedFolder(rows);
-    const linked: TrackedDocument[] = [];
+    const { folders } = groupByLinkedFolder(rows);
+    const grouped = new Set<TrackedDocument>();
     const uploaded: ListRow[] = [];
     for (const [id, docs] of folders) {
       const name = uploadedFolderName(id);
-      if (name === null) {
-        linked.push(...docs);
-        continue;
-      }
+      if (name === null) continue;
+      for (const doc of docs) grouped.add(doc);
       uploaded.push({ folder: name, docs });
       if (!openFolders.has(name)) continue;
       const byPath = [...docs].sort((a, b) => a.filename.localeCompare(b.filename));
@@ -258,7 +256,7 @@ export function DocumentList({
         uploaded.push({ doc, path: doc.filename.slice(name.length + 1) });
       }
     }
-    return [...uploaded, ...failedFirst([...loose, ...linked])];
+    return [...uploaded, ...failedFirst(rows.filter((doc) => !grouped.has(doc)))];
   }, [documents, filter, openFolders]);
 
   return (

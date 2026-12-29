@@ -124,7 +124,7 @@ import {
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
 import {
-  groupByLinkedFolder,
+  groupForCards,
   uploadedFolderName,
   useLinkedFolderNames,
 } from "./linked-folder-groups";
@@ -1364,7 +1364,7 @@ export function ThreadDocumentsBar({
   const [removingShared, setRemovingShared] = useState<RagDocument | null>(null);
 
   const projectGroups = useMemo(
-    () => groupByLinkedFolder(projectDocuments),
+    () => groupForCards(projectDocuments),
     [projectDocuments],
   );
   const folderNames = useLinkedFolderNames(
@@ -1386,7 +1386,7 @@ export function ThreadDocumentsBar({
       />
     </div>
   ));
-  const chatGroups = useMemo(() => groupByLinkedFolder(documents), [documents]);
+  const chatGroups = useMemo(() => groupForCards(documents), [documents]);
   const fileCount =
     documents.length + besideDocuments.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
