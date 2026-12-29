@@ -1269,6 +1269,32 @@ def test_a_chat_copy_made_between_two_changes_is_never_missed(
     assert not list(Path(tools.sandbox_root()).glob(f"t-[!w]*/{name}"))
 
 
+@pytest.mark.parametrize("action", ["move", "delete"])
+def test_a_folder_that_stopped_being_the_chats_keeps_its_file(client, monkeypatch, action):
+    import shutil
+
+    from core.inference import image_gallery, tools
+
+    monkeypatch.setattr(library, "_FRESH_SECONDS", 0.0)
+    image = _gallery_image("A red cat")
+    name = library.chat_copy_name("image", image)
+    _sandbox_chat("notes.txt", b"mine", thread = "t-marker")
+    # As after a restart: the marker alone says whose folder it is.
+    tools._workdirs.clear()
+    tools._claimed_here.clear()
+    workdir = Path(tools.managed_workdir("t-marker"))
+    shutil.copyfile(image_gallery.image_path(image), workdir / name)
+    copy_id = f"sandbox:t-marker:{name}"
+    assert copy_id in library.overlay_ids(f"image:{image}")
+
+    (workdir / tools._SANDBOX_MARKER).write_text("another")
+    if action == "move":
+        assert library.overlay_ids(f"image:{image}") == [f"image:{image}"]
+    else:
+        assert _delete(client, f"image:{image}") == 200
+        assert (workdir / name).exists()
+
+
 def test_the_images_page_delete_and_clear_leave_the_chat_copy(client, monkeypatch):
     from core.inference import image_gallery
 

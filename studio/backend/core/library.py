@@ -1301,8 +1301,15 @@ def _chat_copies(
             )
         except FileNotFoundError:
             continue
-        if version is not None:
-            ids = [f"sandbox:{quote(s, safe = '')}:{name}" for s in session_ids]
+        if version is None:
+            continue
+        # The shared answer can predate a rewritten owner marker, so ask again before touching a file.
+        ids = [
+            f"sandbox:{quote(session_id, safe = '')}:{name}"
+            for session_id in session_ids
+            if _session_folder(session_id) == directory
+        ]
+        if ids:
             copies.append(_ChatCopy(path, version, ids))
     return copies
 
