@@ -143,11 +143,9 @@ def test_a_card_other_programs_fill_keeps_its_plan():
         (Q8, ("--spec-type", "none"), 8193, 48, 131072),
         (Q8, ("--spec-type", "none"), 8192, 48, None),
         (Q8, MTP, 8193, 48, 131072),
-        # f16 is almost twice as large, so it steps down.
         ((), MTP, 10239, 48, 98304),
         ((), MTP, 8650, 48, 65536),
         ((), ("--spec-type", "none"), 9600, 48, 131072),
-        # 24 GiB of the 48 are the server's own.
         ((), MTP, 11000, 47, 131072),
         ((), MTP, 11000, 31, None),
         (Q8, MTP, 10239, None, None),
@@ -176,7 +174,6 @@ def test_a_fuller_card_or_less_ram_steps_down(monkeypatch, kv, more, free, ram, 
 
 
 def test_the_step_down_matches_a_growth_that_failed(monkeypatch):
-    # RTX card with 7,704 MiB free, f16, no drafter: grew to 94,208 cells, not to 98,304.
     monkeypatch.setattr(lc, "_x86_64_linux", lambda: True)
     monkeypatch.setattr(lc, "_QWEN4_LEND_STEP_MIN_FREE_MIB", 0)
     monkeypatch.setattr(lc, "_QWEN4_LEND_STEPS", tuple(range(131072, 65536, -4096)))
@@ -249,7 +246,6 @@ def test_an_11gb_card_keeps_a_long_context_when_other_programs_use_it(tmp_path):
             assert floor == ("344" if step else None), quant + name
             if step and quant == iq3:
                 assert env["LLAMA_MOE_LAYER_MAJOR_WHOLE_MAX"] == "0.10", quant + name
-    # The larger reserve timed on this card comes along.
     assert _flag(on[q4 + "busy"][2], "--fit-target") == "768"
     assert _flag(on[iq3 + "busy"][2], "--fit-target") == "1104"
 

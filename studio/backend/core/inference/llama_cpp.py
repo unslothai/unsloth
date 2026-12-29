@@ -16178,18 +16178,15 @@ _QWEN4_LEAN_RAM_CTX = 65536
 _QWEN4_LEAN_RAM_START = 8192
 _QWEN4_LEAN_RAM_MIN_MIB = 27 * 1024
 _QWEN4_LEAN_RAM_MIN_FREE_MIB = 11520
-# Below 10 GiB of free VRAM or 48 GiB of RAM: the longest of these that fits, not 32,768 at once.
 _QWEN4_LEND_STEPS = (131072, 98304, 65536)
 _QWEN4_LEND_STEP_MAX_CARD_MIB = 11 * 1024 + 512  # 12 GB cards have no run
 _QWEN4_LEND_STEP_MIN_FREE_MIB = 8 * 1024
 _QWEN4_LEND_STEP_MIN_RAM_MIB = 32 * 1024
-# Dense weights and the rest beside the KV cache, then the drafter. With 7,704 MiB free, f16 grew to 94,208 cells and
-# not to 98,304.
+# Dense weights and the rest, measured with 7,704 MiB free and no drafter: f16 grew to 94,208 cells, not 98,304.
 _QWEN4_LEND_BASE_MIB = 2624
 _QWEN4_LEND_DRAFT_MIB = 770
 _QWEN4_LEND_LEFT_MIB = 256
 _QWEN4_LEND_RAM_LEFT_MIB = 3 * 1024
-# KV cache: a fixed part, then MiB per 1,024 cells.
 _QWEN4_LEND_KV_MIB = (68, {"q8_0": 13.3, "f16": 25.0})
 
 
@@ -18962,7 +18959,7 @@ class _MeasuredReserve(NamedTuple):
     archs: frozenset
     quant: str
     ctx: tuple
-    ubatch: Optional[str]  # None: llama.cpp's default
+    ubatch: Optional[str]
     mtp: bool  # False: no draft model at all
     lends: bool
     fit_target: int
@@ -18971,8 +18968,7 @@ class _MeasuredReserve(NamedTuple):
 
 
 _MEASURED_RESERVES = (
-    # No drafter, 8 to 12 GB: with the whole context in use 512 left 121 to 135 MiB free and this 303 to 353, for 1.1 to
-    # 1.7% slower writing. A larger reserve alone went to the prompt groups, and a floor alone to 0.7x on prompts.
+    # No drafter, 8 to 12 GB: a larger reserve alone went to the prompt groups, and a floor alone to 0.7x on prompts.
     *(
         _MeasuredReserve(
             (7936, 12288), _QWEN4_ARCHS, quant, (65535, 131072), ubatch, False, lends, 768, 344
@@ -18981,7 +18977,6 @@ _MEASURED_RESERVES = (
         for ubatch in ("1024", None)
         for lends in (True, False)
     ),
-    # A shorter context, 10 to 12 GB: 121 and 139 MiB free without it, 309 and more with it.
     *(
         _MeasuredReserve(
             (8192, 12288), _QWEN4_ARCHS, quant, (32767, 65535), ubatch, False, lends, 768, 344
@@ -19060,9 +19055,7 @@ def _measured_reserve(
     return None
 
 
-# With a drafter the reserve is larger already, but the prompt groups took it: 125 to 255 MiB stayed free. Copy buffers
-# on the card are not counted by llama.cpp's floor, so none are taken (WHOLE_MAX): 341 MiB or more.
-# llama.cpp counts a group of prompt pieces too small; once it counts them right, this floor can go.
+# Copy buffers on the card are not counted by llama.cpp's floor, so none are taken (WHOLE_MAX): 341 MiB or more.
 _QWEN4_SMALL_CARD_FLOOR_MIB = 344
 # The floor alone cut the prompt groups of several chats in two: 0.89x. This much more reserve keeps them whole.
 _QWEN4_SMALL_CARD_RESERVE_MIB = 192
@@ -19077,7 +19070,6 @@ def _qwen4_small_card_room(
     arch: Optional[str],
     total_mib: Optional[Sequence[int]],
 ) -> Optional[tuple[int, int]]:
-    """(floor for the prompt groups, MiB more reserve), or None to leave the launch as it is."""
     low, high = _QWEN4_SMALL_CARD_MIB
     model = os.path.basename(_last_flag_value(cmd, frozenset({"-m", "--model"})) or "").lower()
     t4 = bool(total_mib) and total_mib[0] == _QWEN4_T4_TOTAL_MIB
@@ -19132,7 +19124,6 @@ def _qwen4_small_card_argv(
     arch: Optional[str],
     total_mib: Optional[Sequence[int]],
 ) -> Optional[list[str]]:
-    """Several chats with a drafter: more reserve beside the floor."""
     out = list(cmd)
     at = [i + 1 for i in range(len(out) - 1) if out[i] in ("--fit-target", "-fitt")]
     room = _qwen4_small_card_room(cmd, env, arch, total_mib)
@@ -49365,7 +49356,6 @@ class LlamaCppBackend:
                 )
 
                 def _two_chats_draft() -> bool:
-                    # The drafter fits only with the free memory that _qwen4_small_card_room keeps.
                     low, high = _QWEN4_SMALL_CARD_MIB
                     return bool(
                         n_parallel == 2

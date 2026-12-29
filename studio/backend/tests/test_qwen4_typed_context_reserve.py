@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Qwen4 with a long context typed in by hand on an 8 to 12 GB card keeps 256 MiB free."""
 
 import pytest
 
@@ -21,7 +20,6 @@ def _flag(argv, name):
 
 
 def _more_reserve(argv):
-    """Several chats with a drafter: 192 MiB more, else the floor cuts their prompt groups in two."""
     at = argv.index("--fit-target") + 1
     return [str(int(a) + 192) if i == at else a for i, a in enumerate(argv)]
 
@@ -60,7 +58,6 @@ def test_a_typed_long_context_gets_the_larger_reserve_and_the_floor(tmp_path, qu
             argv = ["512" if i and argv[i - 1] == "--fit-target" else a for i, a in enumerate(argv)]
             env = {k: v for k, v in env.items() if k != FLOOR}
         elif ctx > 32768 and FLOOR in env:
-            # A drafter has its larger reserve already; copy buffers would take what the floor leaves.
             raised += 1
             assert "draft-mtp" in argv and (env[FLOOR], env[WHOLE]) == ("344", "0.10"), cell
             env = {k: v for k, v in env.items() if k not in (FLOOR, WHOLE)}
