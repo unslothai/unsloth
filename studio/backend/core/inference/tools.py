@@ -10660,7 +10660,15 @@ def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
         git_dir, git_ext = _resolve_trusted_windows_git()
         git = os.path.join(git_dir, "git" + git_ext) if git_dir else None
     else:
-        git = shutil.which("git")
+        # Runs outside the sandbox, so never a git the project brings, as in an activated .venv.
+        project = os.path.realpath(workdir)
+        dirs = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        trusted = [
+            d
+            for d in dirs
+            if os.path.isabs(d) and not os_sandbox._is_within(os.path.realpath(d), project)
+        ]
+        git = shutil.which("git", path = os.pathsep.join(trusted))
     if not git:
         return {}
     # The commands do not get these either: they can point at a private file.

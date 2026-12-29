@@ -988,6 +988,14 @@ def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
     path.symlink_to(tmp_path / "victim")
     assert env.tools._git_identity_env("git status", str(env.repo))
     assert (tmp_path / "victim").read_text() == "mine" and not path.is_symlink()
+    planted = env.repo / ".venv" / "bin" / "git"
+    planted.parent.mkdir(parents = True)
+    planted.write_text(f"#!/bin/sh\ntouch {shlex.quote(str(tmp_path / 'ran'))}\n")
+    planted.chmod(0o755)
+    with monkeypatch.context() as patch:
+        patch.setenv("PATH", str(planted.parent), prepend = os.pathsep)
+        assert env.tools._git_identity_env("git status", str(env.repo))
+    assert not (tmp_path / "ran").exists()
     # A folder of its own: what the sandbox may read holds nothing else and no command writes there.
     assert os.listdir(path.parent) == [path.name]
     assert str(path.parent) != env.tools._project_tool_temp_dir(str(env.repo))
