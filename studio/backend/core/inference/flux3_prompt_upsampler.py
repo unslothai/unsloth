@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
+from core.inference import torch_free
 from core.inference.usage_cap import LOCAL, ModelCall, TokenLimitReached
 from utils import gpu_stop
 from utils.windows_power import full_speed_without_window
@@ -1004,9 +1005,11 @@ def _vulkan_pin_possible(binary: str, torch) -> bool:
 
 def _prefetch_vulkan_rows(binary: str, cancel: Optional[threading.Event] = None) -> None:
     """Probe before the render slot, cancellably: its 15 s timeout must not block an unload."""
+    torch = None
     try:
-        import torch
-        if not _vulkan_pin_possible(binary, torch):
+        if not torch_free.torch_absent():
+            import torch
+        if not (_vulkan_pin_possible(binary, torch) if torch else _vulkan_build(binary)):
             return
     except Exception:  # noqa: BLE001
         return
@@ -1017,7 +1020,7 @@ def _prefetch_vulkan_rows(binary: str, cancel: Optional[threading.Event] = None)
                 binary, retry_empty = True, throttle_retry = True
             )
             # One row on one torch card launches unpinned, so it needs no card lookup.
-            if rows and (len(rows) > 1 or torch.cuda.device_count() > 1):
+            if torch and rows and (len(rows) > 1 or torch.cuda.device_count() > 1):
                 ordinal = _resident_cuda_ordinal()
                 if ordinal is not None and ordinal >= 0:
                     _vulkan_card_name(ordinal, torch)
@@ -1049,6 +1052,8 @@ def _wait_for_vulkan_probe(timeout: float = 20.0) -> None:
 
 def _vulkan_rows_came_back_empty(binary: str) -> bool:
     try:
+        if torch_free.torch_absent():
+            return _vulkan_build(binary) and not _vulkan_rows(binary)
         import torch
         return (
             torch.cuda.device_count() > 1
@@ -1162,11 +1167,100 @@ def _vulkan_device_args(
         return None
 
 
+def _vulkan_build(binary: str) -> bool:
+    from core.inference.llama_cpp import LlamaCppBackend
+    return bool(LlamaCppBackend._is_vulkan_backend(binary))
+
+
+def _cards_without_torch() -> Optional[list[tuple[int, Optional[int]]]]:
+    """(free, total) MiB of the cards llama-server spreads over; [] on the processor, None when unreadable."""
+    from core.inference.llama_cpp import LlamaCppBackend, _windows_amd_others_bytes
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    if metal_without_torch():
+        from types import SimpleNamespace
+
+        from core.inference.diffusion_memory import snapshot_device_memory
+
+        snap = snapshot_device_memory(SimpleNamespace(device = "mps", backend = "mps"))
+        return None if snap.free_mib is None else [(snap.free_mib, snap.total_mib)]
+    binary = find_llama_server_binary()
+    if LlamaCppBackend._build_cannot_use_gpu(binary):
+        return []
+    rows = LlamaCppBackend._get_gpu_memory(binary, for_llama_server = True)
+    if not rows:
+        from utils.hardware.hardware import get_physical_gpu_inventory
+        found = get_physical_gpu_inventory()
+        return None if found.get("devices") or found.get("unknown") else []
+    # llama-server leaves a chip that shares the RAM (total 0) alone beside a real card.
+    cards = [(int(free), int(total)) for _index, free, total in rows if total > 0]
+    if not cards:
+        return [(LlamaCppBackend._igpu_backed_usable_mib(int(rows[0][1])), None)]
+    if len(cards) == 1:
+        # Vulkan on Windows leaves out what other processes hold on a Radeon.
+        free, total = cards[0]
+        held = _windows_amd_others_bytes(total << 20)
+        if held:
+            cards = [(max(0, min(free, total - (held >> 20))), total)]
+    return cards
+
+
+def _memory_without_torch() -> tuple[Optional[int], Optional[int], str]:
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    cards = _cards_without_torch()
+    if cards is None:
+        return None, None, "unknown"
+    if not cards:
+        return None, None, "cpu"
+    total = sum(card[1] or 0 for card in cards)
+    return sum(card[0] for card in cards), total or None, "mps" if metal_without_torch() else "cuda"
+
+
+# RTX 5090, FLUX.2 klein 4B through sd.cpp: 12000 MiB above the weights at 2048x2048.
+_LARGE_PICTURE_MIB = 12000
+
+
+def _picture_need_mib(pixels: Optional[int] = None) -> int:
+    """What sd.cpp still puts on the card for a picture: its weights wait in RAM or on disk until then."""
+    if not torch_free.torch_absent():
+        return 0
+    try:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+        from core.inference.gpu_arbiter import DIFFUSION
+        from core.inference.gpu_residency import _weights_place
+        from core.inference.sd_cpp_multigpu import (
+            CARD_RESERVE_MIB,
+            DENOISE_HEADROOM_MIB,
+            TEXT_ENCODER_FIELDS,
+            file_mib,
+        )
+
+        place = _weights_place(DIFFUSION)
+        if place == "card":
+            return 0
+        files = getattr(getattr(get_active_diffusion_engine(), "_state", None), "files", None)
+        # From RAM the parts take turns, so only the largest step counts.
+        parts = (
+            ("diffusion_model",)
+            if place == "ram"
+            else ("diffusion_model", "vae", *TEXT_ENCODER_FIELDS)
+        )
+        weights = sum(file_mib(getattr(files, part, None)) for part in parts)
+        beyond = min(1.0, max(0.0, (pixels or 0) / 1024**2 - 1) / 3)
+        steps = DENOISE_HEADROOM_MIB + int(beyond * (_LARGE_PICTURE_MIB - DENOISE_HEADROOM_MIB))
+        return weights + steps + CARD_RESERVE_MIB
+    except Exception:  # noqa: BLE001 -- the floor of vram_is_tight still holds
+        return 0
+
+
 def _accelerator_memory_mib(
     ordinal: Optional[int] = None,
 ) -> tuple[Optional[int], Optional[int], str]:
     """free and total are in MiB; free is None when unknown."""
     try:
+        if torch_free.torch_absent():
+            return _memory_without_torch()
         import torch
         from types import SimpleNamespace
 
@@ -1212,10 +1306,14 @@ def plan_gpu_layers(
     return layers if layers >= _MIN_GPU_LAYERS else 0
 
 
-def vram_is_tight(free_mib: Optional[int], total_mib: Optional[int]) -> bool:
+def vram_is_tight(
+    free_mib: Optional[int],
+    total_mib: Optional[int],
+    need_mib: int = 0,
+) -> bool:
     if free_mib is None:
         return False
-    floor = _TIGHT_FREE_MIB
+    floor = max(_TIGHT_FREE_MIB, need_mib)
     if total_mib:
         floor = max(floor, int(total_mib * _TIGHT_FREE_FRACTION))
     return free_mib < floor
@@ -1389,7 +1487,10 @@ class PromptUpsamplerSidecar:
 
         if _training_active() or _gpu_unowned():
             return None
-        if _accelerator_memory_mib(_resident_cuda_ordinal())[2] == "cpu":
+        if (
+            not torch_free.torch_absent()
+            and _accelerator_memory_mib(_resident_cuda_ordinal())[2] == "cpu"
+        ):
             return None
         try:
             from core.inference.diffusion_engine_router import get_active_diffusion_engine
@@ -1639,12 +1740,23 @@ class PromptUpsamplerSidecar:
     def cancel_warm_start(self) -> bool:
         return self._warming and self.cancel_pending_load()
 
-    def release_if_tight(self) -> bool:
+    def release_if_tight(self, pixels: Optional[int] = None) -> bool:
         if not self.holds_vram():
             return False
-        free_mib, total_mib, _device = _accelerator_memory_mib(self._gpu_ordinal)
-        if not vram_is_tight(free_mib, total_mib):
-            return False
+        if torch_free.torch_absent():
+            try:
+                cards = _cards_without_torch()
+            except Exception:  # noqa: BLE001
+                cards = None
+            need_mib = _picture_need_mib(pixels)
+            # The picture may be drawn on any of them, and an unreadable card counts as full.
+            free_mib, total_mib = min(cards or [(None, None)], key = lambda card: card[0] or 0)
+            if cards is not None and not any(vram_is_tight(*card, need_mib) for card in cards):
+                return False
+        else:
+            free_mib, total_mib, _device = _accelerator_memory_mib(self._gpu_ordinal)
+            if not vram_is_tight(free_mib, total_mib):
+                return False
         logger.info(
             "flux3.prompt_upsampler: unloading after the call (free %s of %s MiB)",
             free_mib,
@@ -1783,7 +1895,9 @@ class PromptUpsamplerSidecar:
                     context_tokens = self._context_tokens,
                 )
             # The same floor release_if_tight applies after a call.
-            if vram_is_tight(int(free_mib + reclaim_mib - need_mib), total_mib):
+            if vram_is_tight(
+                int(free_mib + reclaim_mib - need_mib), total_mib, _picture_need_mib()
+            ):
                 return "tight"
             with self._lock:
                 if self._load_cancel.is_set() or self._stopping or epoch != self._stop_epoch:
@@ -1832,6 +1946,8 @@ def _footprint_mib(
 
 def _cuda_device_count() -> int:
     try:
+        if torch_free.torch_absent():
+            return len(_cards_without_torch() or ())
         import torch
         return torch.cuda.device_count() if torch.cuda.is_available() else 0
     except Exception:  # noqa: BLE001
@@ -2198,6 +2314,7 @@ def enhance_for_generation(
     enhance_prompt: Optional[bool],
     reference_images: Optional[list] = None,
     cancel_event: Optional[threading.Event] = None,
+    pixels: Optional[int] = None,
 ) -> EnhanceOutcome:
     """Raises only on cancel; a failed prompt stays as typed with a status."""
     if not supports_family(family_name):
@@ -2281,7 +2398,7 @@ def enhance_for_generation(
     finally:
         _GENERATE_NEEDS_FULL_OFFLOAD.reset(full_offload)
         with suppress(Exception):
-            sidecar.release_if_tight()
+            sidecar.release_if_tight(pixels)
     if outcome.statuses and not outcome.captions:
         outcome.status = next(iter(outcome.statuses.values()))
     return outcome

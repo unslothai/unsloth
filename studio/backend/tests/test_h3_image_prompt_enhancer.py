@@ -211,7 +211,7 @@ class _FakeSidecar:
             raise self.error
         return self.reply(payload) if callable(self.reply) else self.reply
 
-    def release_if_tight(self):
+    def release_if_tight(self, pixels = None):
         return False
 
 

@@ -60645,6 +60645,7 @@ async def _enhance_generate_prompts(
                 family_name = family,
                 enhance_prompt = request.enhance_prompt,
                 reference_images = references or None,
+                pixels = request.width * request.height,
             )
     except pup.UpsamplerCancelledError:
         raise HTTPException(status_code = 409, detail = DIFFUSION_CANCELLED_MSG)
