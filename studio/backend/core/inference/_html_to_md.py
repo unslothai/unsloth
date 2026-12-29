@@ -114,13 +114,11 @@ class _NumberLabel:
         self.read: set[str] = set()
         self.hidden: list[str] = []
 
-    def says_hidden_number(self) -> bool:
-        # joined too, as £12 and .50 can be two elements
-        for text in (*self.hidden, "".join(self.hidden)):
-            numbers = _numbers(text)
-            if numbers <= self.numbers and not numbers <= self.read:
-                return True
-        return False
+    def hidden_numbers(self) -> set[str]:
+        # £12 and .50 can be two elements
+        parts = [_numbers(text) for text in self.hidden]
+        joined = _numbers("".join(self.hidden)).difference(*parts) & self.numbers
+        return joined.union(*(numbers for numbers in parts if numbers <= self.numbers))
 
 
 _MATH_INVISIBLE = {0x2061: " ", 0x2062: None, 0x2063: None, 0x2064: None}
@@ -1191,6 +1189,8 @@ class _MarkdownRenderer(HTMLParser):
         self._drawn: bool = False
         self._labels: list[_NumberLabel] = []
         self._label_beside: _NumberLabel | None = None
+        self._hidden_parts: list[str] = []
+        self._cell_hidden: list[tuple[int, _NumberLabel, str]] = []
 
         self._strip_header = strip_header
         self._header_stack: list[_HeaderFrame] = []
@@ -1477,6 +1477,7 @@ class _MarkdownRenderer(HTMLParser):
     def _finish_cell(self) -> None:
         if not self._in_cell:
             return
+        self._read_cell_hidden()
         self._in_cell = False
         cell_text = "".join(self._cell_parts).strip().replace("\n", " ")
         named_by_button = None in self._cell_icons
@@ -1627,11 +1628,14 @@ class _MarkdownRenderer(HTMLParser):
             self._seg_heading_texts.append(heading_text)
 
     def _truncate_open_tags(self, index: int) -> None:
+        if self._hidden_parts and self._hidden_marks[0] >= index:
+            self._read_hidden_parts()
         while self._labels and self._labels[-1].at >= index:
             self._label_beside = self._labels.pop()
-            if self._label_beside.says_hidden_number():
+            if self._label_beside.hidden_numbers() - self._label_beside.read:
                 self._emit(f" {self._label_beside.text} ")
                 self._label_beside.read |= self._label_beside.numbers
+            self._label_beside.hidden = []
         # One wrapper may close first: <div><a aria-label="Pan, $9"></a></div><div aria-hidden="true">$9</div>
         if self._label_beside is not None and (
             self._label_beside.at > index + 1
@@ -2577,24 +2581,54 @@ class _MarkdownRenderer(HTMLParser):
         return self._scope_tags is not None and self._scope_depth == 0
 
     def _match_labels(self, data: str) -> None:
-        beside, around = self._label_beside, self._labels[-1] if self._labels else None
+        if self._hidden_marks:
+            if self._drawn and len(self._hidden_marks) == 1 and not self._in_pre:
+                self._hidden_parts.append(data)
+            return
+        if self._cell_hidden and data.strip():
+            self._read_cell_hidden()
         numbers = _numbers(data)
-        if not self._hidden_marks:
-            for label in (beside, around):
-                if label is not None:
-                    label.read |= numbers
-            return
-        if not self._drawn or len(self._hidden_marks) > 1 or self._in_pre:
-            return
-        label = beside if beside is not None and numbers and numbers <= beside.numbers else around
-        if label is None:
+        for label in (self._label_beside, self._labels[-1] if self._labels else None):
+            if label is not None:
+                label.read |= numbers
+
+    def _read_hidden_parts(self) -> None:
+        parts, self._hidden_parts = self._hidden_parts, []
+        beside, around = self._label_beside, self._labels[-1] if self._labels else None
+        if beside is not None:
+            beside.hidden += parts
+            drawn = " ".join("".join(beside.hidden).split())
+            found = beside.hidden_numbers()
+            if found or len(drawn) > 40:
+                beside.hidden = []
+            if found:
+                if found - beside.read:
+                    whole = _numbers(drawn) == beside.numbers and drawn in beside.text
+                    self._emit(f" {drawn if whole else beside.text} ")
+                    beside.read |= beside.numbers
+                return
+        if around is None:
             return
         # A label outside this cell would land outside the table, so the number stands for it.
-        if label is around and label.cell == (self._cell_seq if self._in_cell else -1):
-            label.hidden.append(data)
-        elif numbers <= label.numbers and not numbers <= label.read:
-            self._emit(f" {' '.join(data.split())} ")
-            label.read |= numbers
+        if self._in_cell and around.cell != self._cell_seq:
+            self._cell_hidden += [(self._cell_seq, around, part) for part in parts]
+        else:
+            around.hidden += parts
+
+    def _read_cell_hidden(self) -> None:
+        parts: list[str] = []
+        while self._cell_hidden and self._cell_hidden[-1][0] == self._cell_seq:
+            _, label, part = self._cell_hidden.pop()
+            parts.append(part)
+        parts.reverse()
+        joined = "".join(parts)
+        split = _numbers(joined) != set().union(*map(_numbers, parts))
+        for part in [joined] if split else parts:
+            numbers = _numbers(part)
+            if numbers <= label.numbers and not numbers <= label.read:
+                text = " ".join(part.split())
+                self._emit(f" {label.text if split and text not in label.text else text} ")
+                label.read |= numbers
 
     def handle_data(self, data: str) -> None:
         if self._record is not None:
@@ -2657,6 +2691,8 @@ class _MarkdownRenderer(HTMLParser):
             if self._math_tex_at >= 0:
                 self._math[self._math_tex_at].clear()
             self._close_math(0)
+        if self._open_tags:
+            self._truncate_open_tags(0)
         # Headers first: a frame emits into the enclosing link or cell, which must still be open.
         self._flush_header_frames()
 

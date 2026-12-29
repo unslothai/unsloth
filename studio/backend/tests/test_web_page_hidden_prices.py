@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import re
 import sys
 import time
 from pathlib import Path
@@ -57,6 +58,24 @@ def test_a_price_beside_its_label_is_read_once(wrap):
         assert out.count("$32.95") == 1 and "$40" not in out
 
 
+@pytest.mark.parametrize(
+    "label,price,read",
+    [
+        ("Pans, £12.50", "<b>£12<sup>.50</sup></b>", "£12.50"),
+        ("Pans, £12.50", "<b>£</b><b>12.50</b>", "£12.50"),
+        ("Pans, £12.50", "<b>£12<sup>50</sup></b>", "Pans, £12.50"),
+        ("Pans, £12.50", "<s>£20<sup>.00</sup></s><b>£12<sup>.50</sup></b>", "Pans, £12.50"),
+        ("12 pans, £12.50", "<b>£12<sup>.50</sup></b>", "12 pans, £12.50"),
+        ("Was £20.99, now £12.50", "<s>£20.99</s><b>£12.50</b>", "Was £20.99, now £12.50"),
+    ],
+)
+def test_a_price_in_pieces_beside_its_label_is_read_whole(label, price, read):
+    link = f'<a aria-label="{label}" href="/p">Pans</a>'
+    apart = re.sub(r"<(b|s)>", r'<\1 aria-hidden="true">', price)
+    for drawn in (f'<div aria-hidden="true">{price}</div>', apart):
+        assert _read(f"<div>{link}{drawn}</div>").split("](/p)")[1].strip() == read
+
+
 def test_a_label_does_not_reach_the_next_card():
     card = '<li><a aria-label="{0}, 5 stars" href="/{0}">{0}</a></li>'
     assert "5" not in _read(f"<ul>{card.format('Pan')}<li>Lid {_drawn('5')}</li></ul>")
@@ -69,6 +88,29 @@ def test_prices_in_a_table_stay_in_their_cell():
         f'<tr><td>M</td><td aria-label="Was £8, now £6">{_drawn("£8", "£6")}</td></tr></table>'
     )
     assert out.splitlines()[2:] == ["| S | £5 |", "| M | Was £8, now £6 |"]
+
+
+def test_a_row_label_does_not_leave_half_a_price_in_a_cell():
+    for drawn in (_drawn("£12<sup>.50</sup>"), _drawn("£", "12", ".50")):
+        row = f'<tr aria-label="12 for £12.50"><td>S</td><td>{drawn} each</td></tr>'
+        out = _read(f"<table><tr><th>Size</th><th>Price</th></tr>{row}</table>")
+        assert " ".join(out.splitlines()[2].split()) == "| S | £12.50 each |"
+
+
+@pytest.mark.parametrize(
+    "html",
+    [
+        "<p {0}>{1}",
+        "<blockquote><p {0}>{1}",
+        "<table><tr><th>Price</th></tr><tr><td {0}>{1}",
+        '<a href="/p" {0}>Boots {1}',
+        '<a href="/p" {0}>Boots</a><div>{1}',
+        '<p {0}><span aria-hidden="true">£49<sup>.99',
+    ],
+)
+def test_a_price_still_open_at_the_end_of_the_page_is_read(html):
+    page = html.format('aria-label="Now £49.99"', _drawn("£49<sup>.99</sup>"))
+    assert html_to_markdown(f"<p>Was £74.99</p>{page}").count("£49.99") == 1
 
 
 @pytest.mark.parametrize("html", ["<p {0}>{1}<p>Next", "<ul><li {0}>{1}<li>Next</ul>"])
