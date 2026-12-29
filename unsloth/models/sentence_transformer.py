@@ -1602,6 +1602,7 @@ class FastSentenceTransformer(FastModel):
         revision = None,
         module_subfolder = "",
         transformer_class = None,
+        local_files_only = False,
     ):
         from sentence_transformers.models import Transformer
 
@@ -1718,6 +1719,15 @@ class FastSentenceTransformer(FastModel):
                             load_kwargs = {k: v for k, v in load_kwargs.items() if k in load_params}
                         transformer_module = Transformer.load(model_name, **load_kwargs)
                 if transformer_module is None:
+                    lookups = (
+                        transformer_kwargs.get("config_kwargs") or transformer_kwargs["config_args"]
+                    )
+                    if local_files_only:
+                        lookups["local_files_only"] = True
+                    if cache_dir is not None:
+                        # sentence-transformers >= 5.4 has no cache_dir of its own and looks up the config only.
+                        own = "cache_dir" in transformer_init_params
+                        (transformer_kwargs if own else lookups)["cache_dir"] = cache_dir
                     transformer_module = Transformer(model_name, **transformer_kwargs)
             finally:
                 AutoModel.from_pretrained = original_model_from_pretrained
@@ -2521,6 +2531,7 @@ class FastSentenceTransformer(FastModel):
         trust_remote_code = False,
         cache_dir = None,
         revision = None,
+        local_files_only = False,
     ) -> tuple[OrderedDict, bool]:
         """Load modules from modules.json, else hard-coded ones; returns (modules, no_modules_json)."""
         from sentence_transformers.util import load_dir_path
@@ -2627,6 +2638,7 @@ class FastSentenceTransformer(FastModel):
             token,
             cache_dir,
             revision,
+            local_files_only = local_files_only,
         )
         modules["0"] = transformer_module
 
@@ -3259,8 +3271,10 @@ class FastSentenceTransformer(FastModel):
             load_in_16bit = True
 
         # FastModel reads HF cache_dir, not ST's cache_folder or SENTENCE_TRANSFORMERS_HOME.
-        _st_cache_dir = kwargs.get("cache_folder") or os.environ.get("SENTENCE_TRANSFORMERS_HOME")
-        if _st_cache_dir is not None and "cache_dir" not in kwargs:
+        _st_cache_dir = kwargs.pop("cache_folder", None) or os.environ.get(
+            "SENTENCE_TRANSFORMERS_HOME"
+        )
+        if _st_cache_dir is not None and kwargs.get("cache_dir") is None:
             kwargs["cache_dir"] = _st_cache_dir
 
         # Strip the marker, or FastModel re-upgrades the device map under UNSLOTH_AUTO_DEVICE_MAP.
@@ -3312,6 +3326,7 @@ class FastSentenceTransformer(FastModel):
             or kwargs.get("cache_folder")
             or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
             revision = revision,
+            local_files_only = bool(kwargs.get("local_files_only")),
         )
 
         st_device = device_map

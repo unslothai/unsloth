@@ -3,7 +3,7 @@
 
 from ..device_type import DEVICE_TYPE_TORCH, clean_gpu_cache
 from .. import _fp8_copies
-from .._no_network import asked_for_offline
+from .._no_network import asked_for_offline, default_cache_is, is_another_cache, lacks_a_file
 from .._no_network import force_hf_offline as _force_hf_offline
 from .._no_network import reset_hf_sessions as _reset_hf_sessions  # noqa: F401  (re-exported)
 from .._rope_buffers import keep_rope_out_of_ddp
@@ -7812,11 +7812,12 @@ def _note_offline_retry(error, retry_error):
         error._unsloth_offline_retry_error = retry_error
     except Exception:
         pass
-    add_note = getattr(error, "add_note", None)
-    if add_note is None:
-        return
+    _add_note(error, text)
+
+
+def _add_note(error, text):
     try:
-        add_note(text)
+        error.add_note(text)
     except Exception:
         pass
 
@@ -7866,6 +7867,41 @@ def _restore_load_scoped_env(fn):
     return _wrapper
 
 
+def _load_from_disk(fn, args, kwargs):
+    """Some lookups ignore `cache_dir`, so the retry makes it the default cache."""
+    cache_dir = kwargs.get("cache_dir")
+    try:
+        return fn(*args, **kwargs)
+    except Exception as error:
+        if (
+            getattr(error, "_unsloth_tried_cache_dir", False)
+            or not lacks_a_file(error)
+            or not is_another_cache(cache_dir)
+        ):
+            raise
+        first_error = error
+        _release_traceback_locals(error)
+    # Outside the except, which would keep the failed attempt's model alive.
+    gc.collect()
+    clean_gpu_cache()
+    try:
+        with default_cache_is(cache_dir):
+            result = fn(*args, **kwargs)
+    except Exception as error:
+        if not lacks_a_file(error):
+            raise
+        _release_traceback_locals(error)
+        _add_note(
+            first_error,
+            f"Unsloth: Searching only `cache_dir = {str(cache_dir)!r}` also failed: {type(error).__name__}: {error}",
+        )
+    else:
+        print(f"Unsloth: Offline, so every file was read from `cache_dir = {str(cache_dir)!r}`.")
+        return result
+    first_error._unsloth_tried_cache_dir = True
+    raise first_error
+
+
 def _offline_aware_load(fn):
     """Decide offline once and force it around the whole load; an online network error retries once offline."""
 
@@ -7880,7 +7916,7 @@ def _offline_aware_load(fn):
             asked = asked_for_offline(kwargs)
             kwargs["local_files_only"] = True
             with _force_hf_offline():
-                result = fn(*args, **kwargs)
+                result = _load_from_disk(fn, args, kwargs)
                 # Stamp the objects: the env vars are restored on exit, so saving could not see the offline request.
                 if asked:
                     _mark_loaded_local_files_only(result, kwargs.get("cache_dir"))
@@ -7905,7 +7941,7 @@ def _offline_aware_load(fn):
         kwargs["local_files_only"] = True
         try:
             with _force_hf_offline():
-                return finish(fn(*args, **kwargs))
+                return finish(_load_from_disk(fn, args, kwargs))
         except Exception as e:
             # A real retry failure (corrupt checkpoint, OOM) goes out as itself; only the empty-cache artifact is replaced.
             if not _empty_cache_artifact(e):
