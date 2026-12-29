@@ -9346,6 +9346,9 @@ def tp_trainer_setup(
         copies = _tp_rollout_copies(data_size, data_rank)
         trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
         _tp_share_grpo_rollout(trainer, tp_mesh, copies)
+    if pipeline:
+        trainer.accelerator.__dict__["_unsloth_tp_reward_group"] = tp_mesh.get_group()
+        _tp_share_grpo_rollout(trainer, tp_mesh, tp_mesh.size())
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world (tp-fold): fix only the new increment, not restored counts.
