@@ -4160,7 +4160,7 @@ def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Opti
         tiled = limits["preproc_tiles"] * limits.get("image_size", 0) ** 2
         return max(_MIN_TILED_IMAGE_PIXELS, tiled) if tiled else None
     if limits.get("image_max_pixels"):
-        # Twice what it keeps: it resizes once more, and small text blurs when the sizes are close.
+        # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
         return 2 * limits["image_max_pixels"]
     return None
 
