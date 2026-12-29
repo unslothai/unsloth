@@ -138,7 +138,7 @@ _skills_home_counter = itertools.count()
 
 @pytest.fixture(params = [True])
 def readable_pagemap(request):
-    """tools.py clears PR_SET_DUMPABLE for the whole process, and /proc/self/pagemap is unreadable from then on."""
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
     if not sys.platform.startswith("linux"):
         yield request.param
         return
