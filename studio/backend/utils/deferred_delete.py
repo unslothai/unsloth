@@ -19,6 +19,9 @@ logger = get_logger(__name__)
 _HOLDING_NAME = ".deleting"
 _BATCH_RE = re.compile(r"[0-9a-f]{16}")
 _purge_lock = threading.Lock()
+# Batches of running deletes, which a sweep leaves alone. The lock is only ever held for a moment.
+_active: set[Path] = set()
+_active_lock = threading.RLock()
 
 
 def _remove(path: Path) -> None:
@@ -41,13 +44,17 @@ class DeferredDelete:
         try:
             if self._holding.resolve() != self._holding:
                 raise OSError(f"{self._holding} leads out of the model folder")
-            self._batch.mkdir(parents = True, exist_ok = True)
+            with _active_lock:
+                _active.add(self._batch)
+                self._batch.mkdir(parents = True, exist_ok = True)
             path.rename(held)
         except OSError as e:
             logger.debug("Deleting %s in place: %s", path, e)
             for folder in (self._batch, self._holding):
                 with contextlib.suppress(OSError):
                     folder.rmdir()
+            if not self._taken:
+                _active.discard(self._batch)
             _remove(path)
             return
         self._taken.append((path, held))
@@ -62,6 +69,7 @@ class DeferredDelete:
                 self._restore()
                 raise
             finally:
+                _active.discard(self._batch)
                 self._sweep()
 
     def _restore(self) -> None:
@@ -82,9 +90,12 @@ class DeferredDelete:
             if self._holding.resolve() != self._holding:
                 return
             for batch in list(self._holding.iterdir()):
-                if _BATCH_RE.fullmatch(batch.name) and not batch.is_symlink():
+                if batch in _active or batch.is_symlink():
+                    continue
+                if _BATCH_RE.fullmatch(batch.name):
                     shutil.rmtree(batch, ignore_errors = True)
-            self._holding.rmdir()
+            with _active_lock:
+                self._holding.rmdir()
         except OSError:
             pass
 

@@ -280,6 +280,7 @@ def _crash_during(monkeypatch, *deletes):
         killed.setattr(deferred_delete.DeferredDelete, "purge", lambda self: None)
         for delete in deletes:
             asyncio.run(delete)
+    deferred_delete._active.clear()
 
 
 def test_what_a_crash_left_is_no_model_and_the_next_start_frees_it(roots, monkeypatch):
@@ -381,3 +382,28 @@ def test_a_new_file_at_the_old_place_is_not_overwritten(tmp_path, monkeypatch):
         doomed.purge()
     assert first.read_text(encoding = "utf-8") == "new"
     assert second.read_text(encoding = "utf-8") == "old"
+
+
+@pytest.mark.parametrize("step", ["mkdir", "rename"])
+def test_a_sweep_beside_a_delete_leaves_its_batch_alone(roots, monkeypatch, step):
+    outputs, _ = roots
+    run = _run_folder(outputs)
+    real = getattr(Path, step)
+    removed = []
+
+    def beside(self, *args, **kwargs):
+        if step == "rename":
+            deferred_delete.DeferredDelete(outputs).purge()
+        result = real(self, *args, **kwargs)
+        if step == "mkdir" and self.parent.name == ".deleting":
+            deferred_delete.DeferredDelete(outputs)._sweep()
+        return result
+
+    monkeypatch.setattr(Path, step, beside)
+    monkeypatch.setattr(deferred_delete, "_remove", removed.append)
+    doomed = deferred_delete.DeferredDelete(outputs)
+    doomed.take(run)
+    assert removed == [] and not run.exists()
+    monkeypatch.undo()
+    doomed.purge()
+    assert not (outputs / ".deleting").exists()
