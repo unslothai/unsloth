@@ -6,6 +6,8 @@
 import contextlib
 import functools
 import os
+import threading
+import weakref
 
 import torch
 
@@ -21,6 +23,13 @@ _WHOLE_BATCH = (
     "output_scores", "output_logits", "output_attentions", "output_hidden_states", "return_dict_in_generate",
     "synced_gpus", "prompt_lookup_num_tokens", "max_time", "stop_strings",
 )  # fmt: skip
+_LOCKS, _NEW_LOCK = weakref.WeakKeyDictionary(), threading.Lock()
+
+
+def _switching(tuner):
+    """One call at a time switches a model's adapters, else two overlapping ones put back each other's."""
+    with _NEW_LOCK:
+        return _LOCKS.setdefault(tuner, threading.RLock())
 
 
 def _uncompiled():
@@ -69,6 +78,12 @@ def _mixed_batch(model, hooks, names):
             check.remove()
         # PEFT removes its hooks only on exit; after an error they would route every later batch.
         hooks.__exit__(None, None, None)
+
+
+@contextlib.contextmanager
+def _one_mixed_batch(model, hooks, names):
+    with _switching(model), _mixed_batch(model, hooks, names):
+        yield
 
 
 def _settings(kwargs, model, name):
@@ -231,11 +246,12 @@ def _generate_per_adapter(generate):
     def wrapped(self, *args, **kwargs):
         if kwargs.get("adapter_names") is None:
             return generate(self, *args, **kwargs)
-        rows = _rows_per_adapter(self, args, kwargs)
-        STATS["mixed" if rows is None else "split"] += 1
-        if rows is None:
-            return generate(self, *args, **kwargs)
-        return _generate_split(generate, self, rows, args, kwargs)
+        with _switching(self.base_model):
+            rows = _rows_per_adapter(self, args, kwargs)
+            STATS["mixed" if rows is None else "split"] += 1
+            if rows is None:
+                return generate(self, *args, **kwargs)
+            return _generate_split(generate, self, rows, args, kwargs)
 
     return wrapped
 
@@ -251,7 +267,7 @@ def patch_peft_mixed_batches():
     def enable_hooks(self, *args, **kwargs):
         hooks = original(self, *args, **kwargs)
         names = kwargs.get("adapter_names")
-        return hooks if names is None else _mixed_batch(self, hooks, names)
+        return hooks if names is None else _one_mixed_batch(self, hooks, names)
 
     enable_hooks._unsloth_mixed_batches = True
     LoraModel._enable_peft_forward_hooks = enable_hooks

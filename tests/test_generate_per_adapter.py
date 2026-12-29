@@ -3,6 +3,7 @@
 
 """generate(adapter_names = [...]) answers with one call per adapter: same rows, and nothing left behind."""
 
+import threading
 import types
 
 import unsloth  # noqa: F401
@@ -174,6 +175,54 @@ def test_peft_still_refuses_a_wrong_call(model, split):
     with pytest.raises(ValueError, match = "training mode"):
         model.generate(**batch(4), adapter_names = ["second"] * 4, **settings())
     assert split() == {"split": 0, "mixed": 3}
+
+
+@pytest.mark.parametrize("kind", ["split", "mixed", "forward"])
+def test_two_threads_leave_the_adapters_as_they_were(model, split, monkeypatch, kind):
+    """The first call would end while the second still runs, and the second then puts back the first one's adapters."""
+    if kind == "mixed":
+        monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+    calls = {"first": ["second"] * 3, "last": ["third", "third", "__base__"]}
+    inputs, forward, before = batch(3), model.base_model.model.forward, state(model)
+
+    def ask(names):
+        if kind == "forward":
+            with torch.no_grad():
+                return model(**inputs, adapter_names = names).logits
+        return model.generate(**inputs, adapter_names = names, **settings(max_new_tokens = 4))
+
+    alone = {name: ask(names) for name, names in calls.items()}
+    inside, other_inside, first_done = (threading.Event() for _ in range(3))
+    out, errors = {}, []
+
+    def meeting(*args, **kwargs):
+        if threading.current_thread().name == "first":
+            inside.set()
+            other_inside.wait(1)  # with a lock the other thread never comes this far
+        else:
+            other_inside.set()
+            first_done.wait(1)
+        return forward(*args, **kwargs)
+
+    def run(name):
+        try:
+            out[name] = ask(calls[name])
+        except Exception as error:
+            errors.append(error)
+        finally:
+            if name == "first":
+                first_done.set()
+
+    monkeypatch.setattr(model.base_model.model, "forward", meeting)
+    first, last = (threading.Thread(target = run, args = (name,), name = name) for name in calls)
+    first.start()
+    assert inside.wait(60)
+    last.start()
+    first.join(120)
+    last.join(120)
+    assert not first.is_alive() and not last.is_alive() and not errors
+    assert state(model) == before
+    assert all(torch.equal(out[name], alone[name]) for name in calls)
 
 
 def test_split_only_where_it_is_faster(model):
