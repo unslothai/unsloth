@@ -400,6 +400,102 @@ def test_qwen35_text_encoder_leaves_out_only_its_next_token_branch(tmp_path):
         load(mtp, transformers.Qwen3Model, qwen3, qwen3_ref.state_dict())
 
 
+def _tiny_mistral3():
+    cfg = transformers.Mistral3Config(
+        text_config = dict(
+            model_type = "mistral",
+            vocab_size = 32,
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 40,
+            num_attention_heads = 2,
+            num_key_value_heads = 1,
+            head_dim = 8,
+        ),
+        vision_config = dict(
+            model_type = "pixtral",
+            hidden_size = 16,
+            intermediate_size = 32,
+            num_hidden_layers = 1,
+            num_attention_heads = 2,
+            image_size = 28,
+            patch_size = 14,
+        ),
+        tie_word_embeddings = False,
+    )
+    torch.manual_seed(0)
+    model = transformers.Mistral3ForConditionalGeneration(cfg).eval()
+    flat = {}
+    for key, value in model.state_dict().items():
+        key = key.removeprefix("model.").removeprefix("language_model.")
+        if not key.startswith(("vision_tower.", "multi_modal_projector.", "lm_head.")):
+            key = "model." + key
+        flat[key] = value
+    return cfg, model, flat
+
+
+def _layer_of(key):
+    return int(key.split(".")[2]) if key.startswith("model.layers.") else -1
+
+
+@pytest.mark.parametrize("layers", [30, 33])
+@pytest.mark.parametrize("parts", ["all", "no vision, no norm"])
+def test_a_flux2_dev_text_encoder_file_with_only_the_layers_it_reads(tmp_path, layers, parts):
+    """The published Mistral files stop after layer 30 of 40; the fp8 and fp4 ones also lack vision and norm."""
+    cfg, ref, flat = _tiny_mistral3()
+    state = {k: v for k, v in flat.items() if _layer_of(k) < layers and k != "lm_head.weight"}
+    if parts != "all":
+        state = {
+            k: v for k, v in state.items() if k.startswith("model.") and k != "model.norm.weight"
+        }
+    path = _save(tmp_path / "mistral_3_small_flux2.safetensors", state)
+    said = []
+    logger = types.SimpleNamespace(info = lambda text, *args: said.append(text % args))
+    encoder = C.build_text_encoder(
+        path,
+        encoder_cls = transformers.Mistral3ForConditionalGeneration,
+        config = cfg,
+        dtype = torch.float32,
+        trim_lm_head = True,
+        family = "flux.2-dev",
+        logger = logger,
+    )
+    assert cfg.text_config.num_hidden_layers == 40
+    ids = torch.tensor([[1, 5, 9, 2, 0, 0]])
+    asked = dict(input_ids = ids, attention_mask = (ids > 0).long())
+    with torch.no_grad():
+        got = encoder(**asked, output_hidden_states = True, use_cache = False).hidden_states
+        want = ref(**asked, output_hidden_states = True, use_cache = False).hidden_states
+    for layer in (10, 20, 30):
+        assert torch.equal(got[layer], want[layer]), layer
+    assert any(f"first {layers} of 40 text layers" in line for line in said)
+
+
+@pytest.mark.parametrize(
+    "fault", ["29 layers", "a gap", "one layer weight", "half a vision part", "family"]
+)
+def test_a_text_encoder_file_cut_elsewhere_is_refused(tmp_path, fault):
+    cfg, _, flat = _tiny_mistral3()
+    last = 29 if fault == "29 layers" else 30
+    state = {k: v for k, v in flat.items() if _layer_of(k) < last and k != "lm_head.weight"}
+    if fault == "a gap":
+        state = {k: v for k, v in state.items() if _layer_of(k) != 7}
+    elif fault == "one layer weight":
+        del state["model.layers.29.mlp.up_proj.weight"]
+    elif fault == "half a vision part":
+        del state[next(k for k in state if k.startswith("vision_tower."))]
+    path = _save(tmp_path / "mistral.safetensors", state)
+    with pytest.raises(C.ComponentFileError, match = "missing"):
+        C.build_text_encoder(
+            path,
+            encoder_cls = transformers.Mistral3ForConditionalGeneration,
+            config = cfg,
+            dtype = torch.float32,
+            trim_lm_head = True,
+            family = None if fault == "family" else "flux.2-dev",
+        )
+
+
 def _tiny_t5():
     cfg = transformers.T5Config(
         vocab_size = 64,
