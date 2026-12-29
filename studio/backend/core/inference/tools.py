@@ -19943,6 +19943,8 @@ def _fetch_url_raw(
                 raw_bytes, current_url
             )
             if not refresh_url:
+                if meta_out is not None:
+                    meta_out["host"] = current_host
                 break
             current_url = refresh_url
             pending_post = None
@@ -20695,7 +20697,11 @@ def _fetch_page_text(
     page_out: dict | None = None,
 ) -> str:
     page = _download_page(
-        url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
+        url,
+        timeout = timeout,
+        cancel_event = cancel_event,
+        website_policy = website_policy,
+        page_out = page_out,
     )
     if page_out is not None:
         # The text of a page can itself start like an error.
@@ -20708,6 +20714,7 @@ def _download_page(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    page_out: dict | None = None,
 ):
     from .web_access_policy import check_url_access
 
@@ -20724,6 +20731,8 @@ def _download_page(
         return reason
     if refused := _page_refusal(_hostname):
         return refused
+    if page_out is not None:
+        page_out["host"] = _hostname
     deadline = None if timeout is None else time.monotonic() + timeout
     policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     if blocked_sites:
@@ -20778,7 +20787,7 @@ def _download_page(
     if transcript:
         return ("text", url, transcript)
 
-    meta: dict = {}
+    meta = page_out if page_out is not None else {}
     err, body, content_type = fetch(
         url,
         timeout = timeout,

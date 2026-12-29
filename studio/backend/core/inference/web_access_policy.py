@@ -22,7 +22,7 @@ _MAX_DOMAINS_PER_LIST = 100
 _MAX_CACHEABLE_DOMAIN_LEN = 253
 # Most search engines stop honouring site: past a handful of OR terms.
 _SITE_FILTER_LIMIT = 8
-_SITE_SEPARATOR = re.compile(r"""[\s<>“”‘’"'`(){}\[\],;，、：！？]+""")
+_SITE_SEPARATOR = re.compile(r"""[\s<>"`(){}\[\]]+""")
 
 
 def named_sites(text: str) -> set[str]:
@@ -30,7 +30,7 @@ def named_sites(text: str) -> set[str]:
         return set()
     sites = set()
     for token in _SITE_SEPARATOR.split(text):
-        token = token.rstrip(".!?。")
+        token = token.strip("“”‘’',;，、：！？").rstrip(".!?。")
         while len(token) > 2 and token[0] in "*_~" and token[-1] == token[0]:
             token = token[1:-1]
         if not any(dot in token for dot in ".。．｡"):

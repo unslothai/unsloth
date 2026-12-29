@@ -2051,6 +2051,7 @@ class ResearchSupervisor:
         unread: dict[str, tuple[int, int]] | None = None,
         agreed_site: Callable[[list[str], str], bool] | None = None,
         not_opened: list[str] | None = None,
+        opened: list[str] | None = None,
     ) -> tuple[str, list[str]]:
         cap = max(0, min(limit, _AUTO_SCRAPE_TOP_K))
         if cap <= 0:
@@ -2089,6 +2090,8 @@ class ResearchSupervisor:
         for source, result, page_out, refused in zip(targets, results, page_outs, refusals):
             if isinstance(result, BaseException) or not isinstance(result, str):
                 continue
+            if opened is not None and page_out.get("read") and page_out.get("host"):
+                opened.append(page_out["host"])
             body = strip_result_for_model(result, "web_search")
             if is_tool_error(body) and not page_out.get("read"):
                 if not_opened is not None:
@@ -3308,6 +3311,7 @@ class ResearchSupervisor:
         )
         agreed_site = partial(_agreed_site, current_account_id(), run)
         not_opened: list[str] = []
+        opened: set[str] = set()
         changed: dict[tuple[str, str], str] = {}
         made: dict[str, str] = {}
         if not _external_provider_run(_run_inference_request(run)):
@@ -3363,6 +3367,7 @@ class ResearchSupervisor:
                 fetched.add((url, 0))
                 _mark_page_read(unread, url, read_to, total)
             not_opened.extend(result.get("notOpened") or ())
+            opened.update(result.get("opened") or ())
             if step.get("status") != "completed":
                 step_error = _preferred_step_error(step_error, str(result.get("error") or ""))
                 continue
@@ -3643,6 +3648,7 @@ class ResearchSupervisor:
             page_part: dict[str, Any] = {}
             page_out: dict[str, Any] = {}
             refused: list[str] = []
+            read_hosts: list[str] = []
             if action["action"] == "fetch":
                 fetched.add((argument, start))
                 page_part = {"start": start} if start else {}
@@ -3659,6 +3665,8 @@ class ResearchSupervisor:
                 )
                 if page_out.get("read"):
                     refused.clear()
+                    if page_out.get("host"):
+                        read_hosts.append(page_out["host"])
                 rag_result = ""
             else:
                 used_queries.add(argument)
@@ -3821,6 +3829,7 @@ class ResearchSupervisor:
                     unread = unread,
                     agreed_site = agreed_site,
                     not_opened = refused,
+                    opened = read_hosts,
                 )
                 fetched.update((url, 0) for url in scraped_urls)
                 partly_read = {url: unread[url] for url in scraped_urls if url in unread}
@@ -3870,11 +3879,13 @@ class ResearchSupervisor:
                 ),
                 **page_part,
                 **({"notOpened": refused} if refused else {}),
+                **({"opened": read_hosts} if read_hosts else {}),
                 **({"researchState": research_state} if research_state else {}),
                 # tool_failed too: a tool error that RAG rescued still records why.
                 **({"error": clean_result[:500]} if tool_failed or step_failed else {}),
             }
             not_opened.extend(refused)
+            opened.update(read_hosts)
             await self._check_active(run["id"])
             written = await asyncio.to_thread(
                 db.upsert_execution_step,
@@ -4435,7 +4446,8 @@ class ResearchSupervisor:
             )
             return _with_partly_read_note(
                 _with_not_opened_note(
-                    _validate_report(draft, sources, [*document_sources, *read_whole]), not_opened
+                    _validate_report(draft, sources, [*document_sources, *read_whole]),
+                    [site for site in not_opened if site not in opened],
                 ),
                 sources,
                 unread,

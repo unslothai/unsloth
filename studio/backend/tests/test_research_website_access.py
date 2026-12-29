@@ -314,6 +314,31 @@ def test_other_sites_stay_closed_and_the_report_names_them(web, monkeypatch):
     )
 
 
+@pytest.mark.parametrize("resume", [False, True])
+def test_a_site_read_after_approval_is_not_listed_as_unopened(web, monkeypatch, resume):
+    _say(ASKED)
+    _start(budgets = {"maxAutoScrape": 1})
+
+    def decisions():
+        yield from FOUND
+        firewall.set_network_firewall(allowed_sites = ["other.test"])
+        yield READ_OTHER[-1]
+
+    if resume:
+        done = _work(monkeypatch, FOUND)
+        assert "Not opened" in done["report"]
+        conn = research_db.get_connection()
+        conn.execute(
+            "UPDATE research_runs SET status='running', lease_owner=NULL, lease_expires_at=0"
+        )
+        conn.commit()
+        conn.close()
+        firewall.set_network_firewall(allowed_sites = ["other.test"])
+    done = _work(monkeypatch, READ_OTHER[-1:] if resume else decisions())
+    assert web.opened == ["other.test"]
+    assert "Not opened" not in done["report"]
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -479,6 +504,8 @@ def test_a_run_remembers_that_a_script_started_it(web, script, retried):
         ("fetch https://notiana.org/", False),
         ("fetch https://data.iana.org/", False),
         ("fetch https://éiana.org/", False),
+        ("fetch https://foo’iana.org/", False),
+        ("fetch ‘iana.org’", True),
         ("fetch https://data。iana.org/", False),
         ("fetch https://iana.org．test/", False),
         ("请阅读 https://iana.org/ 的内容", True),
