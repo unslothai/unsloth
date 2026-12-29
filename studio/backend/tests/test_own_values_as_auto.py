@@ -1342,7 +1342,7 @@ def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
         _cancel_event = threading.Event(),
         _serial_load_lock = threading.RLock(),
     )
-    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None)
+    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None, extra_args = None)
     assert L._plan_again_as_auto(plan)(backend, intent) == "started"
     assert notes == [{0: 1}, 0.0, True, {0: 9000}, {0: 9000}]
     assert seen == [9000, 9000] and asked == [True, True, False]
