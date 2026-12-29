@@ -60,10 +60,11 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
     rows = x.shape[0]
     one_launch = _base_in_one_launch(x)
     least_rows, least_elements = _own_from(x.device)
-    if not one_launch and (
-        not least_rows <= rows <= K._gemv_rows_cap(x.device)
-        or _elements(quant_state) < least_elements
-    ):
+    few_rows = (
+        least_rows <= rows <= K._gemv_rows_cap(x.device)
+        and _elements(quant_state) >= least_elements
+    )
+    if not one_launch and not few_rows:
         return None
     weight, bias = module.weight, module.bias
     if (
@@ -80,9 +81,8 @@ def _own_kernel(module, x, quant_state, plain_eager, on_current_cuda):
         return None
     if flat:
         x = x.unsqueeze(1)
-    if one_launch:
-        out = K._nf4_lora_linear(x, weight, quant_state, None, None, None, bias)
-    else:
+    out = K.base_in_one_launch(x, weight, quant_state, bias) if one_launch else None
+    if out is None and few_rows:
         out = K._gemv_rows(x, weight, quant_state, None)
         if out is not None and bias is not None:
             out += bias
@@ -274,6 +274,16 @@ def install_generic_nf4_decode():
             else:
                 out = _in_fp16(self, x, quant_state)
             return direct(self, x, quant_state) if out is None else out
+        if (
+            x.dtype is self.compute_dtype
+            and K._AGAIN in getattr(quant_state, "__dict__", K._NOTHING)
+            and (x.dim() == 2 or (x.dim() == 3 and x.shape[1] == 1))
+            and not K._is_compiling()
+        ):
+            out = K.shim_one_launch_again(x, self.weight, quant_state, self.bias)
+            if out is not None:
+                GENERIC_NF4_DECODE_STATS["own"] += 1
+                return out
         out = _own_kernel(self, x, quant_state, plain_eager, on_current_cuda)
         return direct(self, x, quant_state) if out is None else out
 
