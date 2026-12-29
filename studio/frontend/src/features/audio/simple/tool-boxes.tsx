@@ -882,7 +882,6 @@ export function StartChips({
           <span>{label}</span>
         </button>
       ))}
-      {/* A narrow box has room for one of them. */}
       <DropdownMenu>
         <DropdownMenuTrigger asChild={true}>
           <button
