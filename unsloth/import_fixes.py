@@ -14439,7 +14439,7 @@ def fix_transformers_torchao_checkpoint_message():
 
 
 def fix_peft_seq2seq_generation_hook():
-    """Transformers 5 renamed a method that PEFT < 0.22 saves and restores, so LoRA on T5 / BART raised."""
+    """Transformers 5.18 renamed a method (same arguments) that PEFT < 0.22 saves and restores, so T5 / BART adapters raised."""
     try:
         from transformers.generation.utils import GenerationMixin
         renamed = GenerationMixin._maybe_prepare_encoder_kwargs_for_generation
