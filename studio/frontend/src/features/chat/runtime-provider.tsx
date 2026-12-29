@@ -360,7 +360,7 @@ import {
   createRunCheckpointScheduler,
 } from "./utils/run-checkpoint-scheduler";
 import { NEW_CHAT_DRAFT_ID, composerDraftKey, isQueryDraftId } from "./utils/composer-draft";
-import { keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
+import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-files";
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
@@ -571,6 +571,8 @@ class VisionImageAdapter implements AttachmentAdapter {
       toast.error(unavailableReason, { id: unavailableReason });
       throw new ImageInputUnavailableError(unavailableReason);
     }
+    // A background edit can start or finish while a draft waits for the MCP lookup.
+    picked = draftFileNow(picked) ?? picked;
     if (
       mcpToolOnly &&
       (picked.size > 10 * 1024 * 1024 ||
@@ -593,6 +595,12 @@ class VisionImageAdapter implements AttachmentAdapter {
     if (sizeError) {
       toast.error(sizeError);
       throw new Error(sizeError);
+    }
+    const pending = photoEditOf(picked);
+    if (pending) {
+      pending.toolOnly = mcpToolOnly;
+      yield* this.replace(picked, pending);
+      return;
     }
     const attachment = {
       id: crypto.randomUUID(),

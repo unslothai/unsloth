@@ -684,6 +684,37 @@ test("a crop that ends after its chat was left and opened again is in the messag
   assert.deepEqual(sent(), ["image/png:cropped"]);
 });
 
+for (const early of [false, true]) {
+  test(`a crop finishing ${early ? "before" : "after"} the restore lookup replaces the original`, async (t) => {
+    let resume = () => {};
+    let lookup = Promise.resolve();
+    const { box, open, canvas, edit, send, sent } = page(t, { mcpToolOnlyEnabled: async () => (await lookup, false) });
+    const photo = png("address");
+    await box.addAttachment(photo);
+    await drafts.keepDraftFiles("chat-draft:restoring", [photo]);
+    open();
+    await box.getAttachmentByIndex(0).remove();
+    await settled();
+    lookup = new Promise((resolve) => (resume = resolve));
+    const restored = box.addAttachment(photo);
+    await settled();
+    let finish = () => {};
+    canvas.encode = (image, type) => new Promise((resolve) => (finish = () => resolve(new Blob([image], { type }))));
+    const crop = edit(0, "cropped");
+    await settled();
+    if (!early) resume();
+    await settled();
+    const status = box.getState().attachments[0]?.status.type;
+    finish();
+    await crop;
+    resume();
+    await restored;
+    await send();
+    assert.deepEqual(sent(), ["image/png:cropped"]);
+    if (!early) assert.equal(status, "running");
+  });
+}
+
 test("a crop goes on in an unsent chat that was left and opened again, though the first try is cleaned up after that", async (t) => {
   let visit = 1;
   const { box, open, canvas, edit, holds, send, sent } = page(t, {}, () => {
