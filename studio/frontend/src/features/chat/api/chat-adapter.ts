@@ -3048,6 +3048,9 @@ function watchLocalRuntime() {
   return { unsubscribe, forPick: (pick: LocalPick) => loaded?.localPick === pick ? loaded : null };
 }
 
+// Retry reuses the user message, but New chat can restore its connected default.
+const refusedMessageIntents = new Map<string, number>();
+
 function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
   const { activeThreadId, activeThreadEpoch, clearCheckpoint, params } = useChatRuntimeStore.getState();
   // Otherwise Retry would send it to the connected model.
@@ -5791,7 +5794,11 @@ export function createOpenAIStreamAdapter(
                 liveRuntime,
               );
       runtime = withChatFullAccess(runtime, liveRuntime.chatFullAccessGrants, resolvedThreadId);
-      const connectedPicked = mayUseConnected || connectedPickedSince();
+      const userId = rawMessages.at(-1)?.id;
+      const refusedAt = userId ? refusedMessageIntents.get(userId) : undefined;
+      const connectedPicked = refusedAt === undefined
+        ? mayUseConnected || connectedPickedSince()
+        : chatIds.some((id) => id && persistChatModelSelection.supersededBy(id, refusedAt)?.modelId === runtime.params.checkpoint);
       const isUnpicked = ({ params: { checkpoint } }: ChatRuntimeState) =>
         !connectedPicked && !bringsItsModel && isExternalModelId(checkpoint);
       const found = queuedEmptyModelRuntime;
@@ -5848,8 +5855,10 @@ export function createOpenAIStreamAdapter(
       }
       if (!speakerChatModel && (isUnpicked(runtime) || (pickMissed && !bringsItsModel))) {
         clearSelectedImageEditReference();
+        if (userId) refusedMessageIntents.set(userId, runModelIntentAtStart);
         refuseToSend(chatIds, pick);
       }
+      if (userId && refusedAt !== undefined) refusedMessageIntents.delete(userId);
       const { params } = runtime;
       if (
         options.pairId &&

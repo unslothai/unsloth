@@ -50,7 +50,7 @@ const js = ts.transpileModule(
   `${cut("async function resolveSandboxSessionId(", "const MAX_AUTO_LOAD_ATTEMPTS = 3;")}
 return async function send(send = {}) {
   const { options = {}, queuedRunSettings = null, resolvedThreadId = "chat-a", chat = { modelId: "unsloth/old-GGUF", createdAt: 1 } } = send;
-  const abortSignal = new AbortController().signal, rawMessages = [], runConfig = {};
+  const abortSignal = new AbortController().signal, rawMessages = send.messages ?? [], runConfig = {};
   const readThreadRecord = async () => chat;
   const { pickAtSend = useChatRuntimeStore.getState().localPick, creationClaim, startsChat = false } = send;
   const { shownThreadId = useChatRuntimeStore.getState().activeThreadId } = send;
@@ -459,6 +459,30 @@ test("a second question queued while the pick is still being checked is for that
   assert.equal(forLocal(store.getState(), parseExternalModelId), true);
   store.setState(pick("failed"));
   assert.equal(forLocal(store.getState(), parseExternalModelId), false);
+});
+
+test("Retry beside New chat ignores its restored default until an explicit pick", async () => {
+  const side = { options: { side: {} }, resolvedThreadId: "side-retry", chat: null,
+    messages: [{ role: "user", id: "held-question" }] };
+  store.setState({ ...pick("loading", { threadId: null }), activeThreadId: null });
+  later(() => failed({ threadId: null }));
+  await assert.rejects(send(side), /Not sent/);
+  assert.equal(checkpoint(), "");
+  store.getState().setCheckpoint(CLOUD);
+  await assert.rejects(send(side), /Not sent/);
+  store.getState().setCheckpoint(CLOUD);
+  persistChatModelSelection.noteUnsent(store.getState().activeThreadEpoch as number, CLOUD);
+  assert.equal(await send(side), CLOUD);
+});
+
+test("a second click on the same model belongs to the second chat", async () => {
+  const { trackLocalPick } = picks as typeof import("../src/features/chat/utils/local-pick.ts");
+  store.setState({ activeThreadId: "chat-b", modelLoading: false });
+  await trackLocalPick({ id: NEW }, async () => {
+    assert.equal((store.getState().localPick as { threadId: string }).threadId, "chat-b");
+    later(() => failed({ threadId: "chat-b" }));
+    await assert.rejects(send({ resolvedThreadId: "chat-b", chat: { modelId: CLOUD, createdAt: 1 } }), /Not sent/);
+  }, true);
 });
 
 test("a pick counts from the click on, and every way out of the click's own checks ends it", async () => {

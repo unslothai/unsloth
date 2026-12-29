@@ -20,13 +20,14 @@ export type LocalPick = {
 export async function trackLocalPick(
   { id, ggufVariant, adoptOnly }: { id: string; ggufVariant?: string; adoptOnly?: boolean },
   load: () => Promise<void>,
+  freshClick = false,
 ): Promise<void> {
   if (!id || adoptOnly) return load();
   const before = useChatRuntimeStore.getState();
   const modelId = withoutNamedQuant(id, ggufVariant);
   const clicked = before.localPick;
   const sameClick =
-    clicked?.state === "loading" && clicked.id === modelId && clicked.ggufVariant === (ggufVariant ?? null);
+    !freshClick && clicked?.state === "loading" && clicked.id === modelId && clicked.ggufVariant === (ggufVariant ?? null);
   const pick: LocalPick = {
     id: modelId,
     ggufVariant: ggufVariant ?? null,

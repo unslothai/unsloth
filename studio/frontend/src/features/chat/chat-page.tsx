@@ -4736,7 +4736,11 @@ export function ChatPage({
       let endPick = () => {};
       const downloadsFirst = wantsDownloadManagerStaging({ ...meta, id: value, isDownloaded: meta?.isDownloaded || isSameLoadedModel });
       if (userPick && !downloadsFirst) {
-        void trackLocalPick({ id: value, ggufVariant: meta?.ggufVariant }, () => new Promise((resolve) => (endPick = resolve)));
+        void trackLocalPick(
+          { id: value, ggufVariant: meta?.ggufVariant },
+          () => new Promise((resolve) => (endPick = resolve)),
+          true,
+        );
       }
       const pickConfig =
         meta?.config || meta?.adoptOnly
