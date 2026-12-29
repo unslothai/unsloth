@@ -73,7 +73,7 @@ export function useStripReorder(
 
   const stripProps = {
     onDragOver: (event: React.DragEvent<HTMLElement>) => {
-      if (!dragIdRef.current) return;
+      if (!dragIdRef.current || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = "move";
       const next = resolve(event.currentTarget, vertical ? event.clientY : event.clientX)?.cue ?? null;
@@ -88,7 +88,7 @@ export function useStripReorder(
     },
     onDrop: (event: React.DragEvent<HTMLElement>) => {
       const dragged = dragIdRef.current;
-      if (!dragged) return;
+      if (!dragged || !event.dataTransfer.types.includes(GALLERY_ITEM_DRAG_TYPE)) return;
       event.preventDefault();
       const drop = resolve(event.currentTarget, vertical ? event.clientY : event.clientX);
       end();

@@ -61,6 +61,7 @@ test("a strip tile dropped on an image picker hands over the gallery file id", (
   assert.match(readSrc("features/create/picture-thumbs.tsx"), /"data-drag-id": version.id/);
   assert.match(hook, /dataset.dragId \?\? id/);
   assert.match(hook, /setData\(GALLERY_ITEM_DRAG_TYPE, dragData\(source\)\)/);
+  assert.equal(hook.match(/!event\.dataTransfer\.types\.includes\(GALLERY_ITEM_DRAG_TYPE\)/g)?.length, 2);
   assert.match(hook, /dragData = \(id\) => id/);
 });
 
