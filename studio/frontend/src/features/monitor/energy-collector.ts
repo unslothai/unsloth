@@ -401,6 +401,7 @@ export function guardArchive(archive: ArchiveSummary): asserts archive is Archiv
 // archive revision independently, including while a CSV export is running.
 export async function readArchive(
   archive: ArchiveSummary, range: ArchiveDates, offset: number, signal: AbortSignal,
+  detail = true,
 ) {
   if (!validDates(range) || !Number.isSafeInteger(offset) || offset < 0) throw Error("invalid");
   const epoch = getAuthSessionEpoch();
@@ -411,6 +412,7 @@ export async function readArchive(
   };
   guard();
   const query = new URLSearchParams({ ...range, offset: String(offset), limit: String(pageSize) });
+  if (!detail) query.set("detail", "false");
   const response = await authFetch("/api/energy/archive/" + archive.id + "?" + query, {
     cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
   }, {retryNetworkErrors:false, beforeRetry:guard});
@@ -422,7 +424,7 @@ export async function readArchive(
   const page: ArchivePage = await response.json();
   guard();
   checkPage(page, archive, range, offset);
-  if (usePower.getState().ownerOnly || !isAccountOwner()) {
+  if (!detail || usePower.getState().ownerOnly || !isAccountOwner()) {
     for (const day of page.days) {
       delete day.rows;
       delete day.incomplete;

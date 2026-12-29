@@ -39,6 +39,7 @@ from utils.energy_store import (
     validate_plan,
     validate_timezone,
 )
+from utils.gpu_power import device_identity
 
 _log = logging.getLogger(__name__)
 _DEFAULT = dict(
@@ -147,15 +148,7 @@ def hardware_sample(
         _log.debug("Electricity CPU sample unavailable", exc_info = True)
     devices = gpu.get("devices") or [] if gpu.get("available") else []
     draws = [_watts(device.get("power_draw_w")) for device in devices]
-    keys = sorted(
-        json.dumps(
-            [
-                dev.get(k)
-                for k in ("index_kind", "index", "visible_ordinal", "name", "memory_total_gb")
-            ]
-        )
-        for dev in devices
-    )
+    keys = sorted(json.dumps(device_identity(dev)) for dev in devices)
     stamp = cpu.get("sampled_at_ms")
     wall_ms = time.time_ns() / 1_000_000
     mono_ns = time.monotonic_ns()
@@ -636,6 +629,7 @@ class EnergyService:
                     end = end if done else sample["t"],
                     opened = row["started_at"] * 1000,
                     completed = row["finished_at"] * 1000 if done else None,
+                    finished_monotonic = row.get("finished_monotonic") if done else None,
                     done = done,
                     tokens = (row["completion_tokens"] or 0) if done else 0,
                     partial = done
@@ -955,7 +949,8 @@ class EnergyService:
             if dates:
                 at = point.get("cutoff", point["t"]) if old["enabled"] else self.now()
                 tz = get_timezone(disk["timezone"])
-                erase(disk["history"], *dates, at = at, tz = tz)
+                mono = point.get("monoCutoff", point["mono"]) if old["enabled"] else None
+                erase(disk["history"], *dates, at = at, tz = tz, mono = mono)
                 if dates[0] <= _day(at, tz) <= dates[1]:
                     meter.waiting = bool(meter.future)
                 meter.dirty.update(disk["history"]["_dirty"])
@@ -1081,10 +1076,16 @@ class EnergyService:
 
     def delete_archive(self, scope, archive_id, first, last, expected):
         scope = self._identity(scope)
+        if self.closed.is_set():
+            raise RuntimeError("Electricity service stopped")
+        # A cold archive scan can take longer than a sampling interval. Hold
+        # neither the sampler lock nor the SQLite writer during that scan.
+        commit = self.store.prepare_archive_delete(scope[0], archive_id, first, last, expected)
         with self.lock:
             if self.closed.is_set():
                 raise RuntimeError("Electricity service stopped")
-            self.store.delete_archive(scope[0], archive_id, first, last, expected)
+            with self.store.batch() as db:
+                commit(db)
             self._get(scope).archives = None
         return self._after_write(scope)
 

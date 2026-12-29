@@ -132,22 +132,17 @@ class _Reader:
 _reader = _Reader()
 
 
+def device_identity(card):
+    """Keep the NVML ring and the meter on the same physical device."""
+    return tuple(
+        card.get(k)
+        for k in ("uuid", "index_kind", "index", "visible_ordinal", "name", "memory_total_gb")
+    )
+
+
 def history(gpu):
     if gpu.get("available") and gpu.get("backend") == "cuda" and len(gpu.get("devices") or []) == 1:
         card = gpu["devices"][0]
-        device = (
-            gpu.get("backend_cuda_visible_devices"),
-            *(
-                card.get(k)
-                for k in (
-                    "uuid",
-                    "index_kind",
-                    "index",
-                    "visible_ordinal",
-                    "name",
-                    "memory_total_gb",
-                )
-            ),
-        )
+        device = (gpu.get("backend_cuda_visible_devices"), *device_identity(card))
         return _reader.snapshot(device)
     return []

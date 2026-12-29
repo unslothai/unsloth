@@ -50,13 +50,17 @@ Settings and date-range deletions carry the revision seen by the editor. After a
 
 Open the archives section under Electricity cost. Select a ledger and optionally set both date bounds. The table loads 100 days per page, newest first. Open **User activity** on a recorded day to see its per-user totals as the owner. Export CSV covers the full selected range and includes daily totals, CPU and GPU kWh, prices, output tokens, unpriced energy and missing seconds. This archive export omits account names and the per-user activity table. The separate activity CSV is available for the current ledger only. Each archive has its own revision. A concurrent change invalidates a stale deletion or export.
 
-An unreadable summary is marked unavailable. An archive with a damaged day still shows its readable dates. When a selected day cannot be read, the CSV adds a `damaged` column and leaves the unavailable measurements empty. Healthy exports keep the existing columns. If the archive's identifier, revision or source is invalid, the server logs a warning and omits that archive. The stored data remains in place. Keep a backup before attempting repairs.
+The daily list and CSV request only totals. Opening a day's activity loads names and usage for that day alone. Names refresh while the day is open. Closing it cancels any pending activity request. An older server may still send the full report, in which case Studio discards the activity rows from the daily list and export.
+
+An unreadable summary is marked unavailable. An archive with a damaged day still shows its readable dates. If only recovery or session metadata is damaged, the archive shows the verified daily totals with a warning. The CSV adds a `damaged` column and leaves unavailable measurements empty. Healthy exports keep the existing columns. If the archive's identifier, revision or source is invalid, the server logs a warning and omits that archive. The stored data remains in place. Keep a backup before attempting repairs.
 
 Archive deletion permanently removes the selected days after confirmation. Export the range first if you need a copy of the daily meter totals. Old per-name SQLite records are registered in place on first startup. Deleting dates from those archives also removes those dates from the original rows.
 
 ## Hardware and coverage
 
 Detailed Monitor integrates the visible graph window. The electricity card measures the period selected in the card, including time away from the page. A backend session and a graph window can start at different times.
+
+After a missed CPU read, a matching sensor history can restore measured points on the graph. Gaps without evidence of coverage remain visible. A continuous driver history can also cover a missing instantaneous GPU reading. Where a GPU UUID is available, a change starts a new series even if the replacement has the same model and index.
 
 On Windows the optional LibreHardwareMonitor bridge provides timestamped CPU temperature and package power through an existing local V3 or V4 mapping. Readings older than eight seconds expire. Where only temperature is available, choose GPU for electricity estimates. CPU watts are measured package power. They do not represent a thermal rating or a power limit.
 
@@ -108,6 +112,8 @@ A warning in Monitor means a previous session stopped unexpectedly and some meas
 
 The owner and user reports share the same shutdown boundary. The meter uses elapsed time for durations and the meter calendar for tariff boundaries and the day of completion. Reports flag ambiguous days when a clock correction prevents a reliable split. The server caches up to four recent date ranges separately from account names.
 
+If a clock correction crosses a tariff boundary twice between polls, request timestamps can establish the rate for a short generation. Where the exact transition is unknown, the meter estimates it between observations. Deletion uses an elapsed-time cutoff within the current session so a backward clock adjustment cannot discard new requests. A clock change on the viewing device alone does not change server billing.
+
 Studio saves pending per-user corrections as daily token and time totals in the same checkpoint as the meter. If a completion arrived just after the sensor timestamp, reopening that checkpoint applies the correction once. Each active account's overlapping requests share elapsed time. The server uses monotonic timestamps when available and the local calendar for assigning totals to dates.
 
 A gap in GPU history cannot be fixed by moving the boundary of a chat request. The meter retains the valid portions of each sensor curve. If an established history source temporarily falls back to endpoint readings, the meter marks those estimates until the history returns or the device changes.
@@ -117,6 +123,8 @@ An estimated energy total and an estimated generation price have separate indica
 Server collection continues when no reports are open. After the initial check, a visible meter card or its settings panel requests fresh snapshots. Closing the last view stops those reads. Only a missing endpoint on the initial check enables the older browser sampler. Temporary errors never switch billing to a second meter.
 
 ## Verification
+
+The Python test `tests/test_energy_shared_windows.py` and the frontend test `tests/monitor-recovered-power.test.ts` read the same sensor windows from `studio/backend/tests/fixtures/energy_windows.json`. Run both when changing recovery or integration rules.
 
 From `studio/frontend` run `node --test tests/monitor-energy-health.test.ts tests/monitor-electricity.test.ts tests/monitor-energy-collector.test.ts tests/monitor-energy-server.test.ts tests/monitor-live-history.test.ts tests/monitor-sensor-energy.test.ts`. These cover calculations, graph windows, the legacy sampler and the authenticated snapshot and migration contract using isolated storage and simulated responses.
 

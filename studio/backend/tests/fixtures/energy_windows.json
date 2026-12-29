@@ -1,0 +1,30 @@
+[
+  {
+    "name": "A missed package read confirmed by the next complete sensor ring",
+    "polls": [0, 1000, 2000],
+    "package": [[0, 100], [1000, 300], [2000, 100]],
+    "gpuWatts": 40,
+    "missingPackageAt": 1000,
+    "missingDrawAt": null,
+    "cpuJ": 400,
+    "gpuJ": 80
+  },
+  {
+    "name": "CPU peak after a missing publication",
+    "polls": [0, 5000, 10000],
+    "package": [[0, 100], [2000, 100], [4000, null], [6000, 300], [8000, 100], [10000, 100]],
+    "gpuWatts": 40,
+    "missingDrawAt": null,
+    "cpuJ": 800,
+    "gpuJ": 400
+  },
+  {
+    "name": "Continuous NVML across a missing instantaneous GPU sample",
+    "polls": [0, 3000, 6000],
+    "package": [[0, 100], [2000, 100], [4000, 100], [6000, 100]],
+    "gpuWatts": 40,
+    "missingDrawAt": 3000,
+    "cpuJ": 600,
+    "gpuJ": 240
+  }
+]

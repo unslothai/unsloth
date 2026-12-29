@@ -119,6 +119,11 @@ test("polling drops late results and never bridges failures or hidden time", asy
   assert.ok(requested);
   assert.ok(Math.abs(windowEnergy(state().samples, 0).energyTotals["0"]-0.2)<1e-10);
   const {historyKey} = await import("../src/features/monitor/use-live-monitor.ts");
+  await t.test("identical adapters with different UUIDs have independent history", () => {
+    const card = { index: 0, visible_ordinal: 0, name: "same", memory_total_gb: 12 };
+    assert.notEqual(historyKey("0", {...card,uuid:"A"}),historyKey("0",{...card,uuid:"B"}));
+    assert.equal(historyKey("0",card),historyKey("0",{...card,uuid:undefined}));
+  });
   await t.test("different physical GPUs do not share an ordinal history",()=>{
     assert.notEqual(historyKey("0",{visible_ordinal:0,index:0,name:"A"}),historyKey("0",{visible_ordinal:0,index:1,name:"B"}));
   });

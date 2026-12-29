@@ -4,12 +4,13 @@ import { getLocale, useT } from "@/i18n";
 import { downloadBlobStreaming, isDownloadCancelled } from "@/lib/native-files";
 import { useEffect, useRef, useState } from "react";
 import {
+  type Archive,
   type ArchiveDates,
   type HostUsage,
   allDates,
   validDates,
 } from "./energy-archive.ts";
-import { guardUsage, readUsage, usePower } from "./energy-collector";
+import { guardUsage, readArchive, readUsage, usePower } from "./energy-collector";
 import { reportReader } from "./energy-reports.ts";
 import { type UsageFilter, sameUsers, usageCsv } from "./energy-usage.ts";
 
@@ -42,7 +43,7 @@ const periods = {
 } as const;
 
 type Props =
-  | (HostUsage & { archived: true })
+  | { archive: Archive; day: string; archived: true }
   | { host: HostUsage; archived?: false };
 
 export function UserActivity(props: Props) {
@@ -60,11 +61,30 @@ export function UserActivity(props: Props) {
       <DisclosureSummary>{t("electricity.host")}</DisclosureSummary>
       {open && (
         <div className="mt-2 space-y-2 text-xs [overflow-wrap:anywhere]">
-          <ActivityTable {...props} />
+          <ArchivedActivity archive={props.archive} day={props.day} />
         </div>
       )}
     </details>
   );
+}
+
+function ArchivedActivity({ archive, day }: { archive: Archive; day: string }) {
+  const t = useT();
+  const [detail, setDetail] = useState<HostUsage | null>();
+  useEffect(() => {
+    setDetail(undefined);
+    const reader = reportReader<string>(async (date, signal) => {
+      const page = await readArchive(archive, {first:date,last:date}, 0, signal).catch(() => undefined);
+      if (signal.aborted) return;
+      const row = page?.days[0];
+      setDetail(row && !row.damaged ? {rows:row.rows ?? [], incomplete:row.incomplete} : null);
+    }, true);
+    void reader.update(day);
+    return reader.dispose;
+  }, [archive, day]);
+  if (detail === undefined) return <p role="status">{t("common.loading")}</p>;
+  if (detail === null) return <p role="alert">{t("electricity.serverError")}</p>;
+  return <ActivityTable {...detail} archived />;
 }
 
 function LiveActivity({ host }: { host: HostUsage }) {

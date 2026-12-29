@@ -105,6 +105,18 @@ test("an unreadable day exports no placeholder numbers and leaves other dates us
   await assert.rejects(archiveCsv(archive, allDates, async () => page), /server/);
 });
 
+test("a damaged auxiliary record preserves validated energy and prices in CSV", async () => {
+  const page = rows(0, 2);
+  Object.assign(page.days[0], {damaged:true,knownTotals:true});
+  Object.assign(page.days[1], {damaged:true});
+  const csv = await archiveCsv(archive, allDates, async () => page);
+  const [,known,unknown] = (await csv.text()).split("\r\n");
+  assert.equal(known,"2026-12-31,RUB,0.3,0.05,0.02,0.03,0,0,0,,true");
+  assert.equal(unknown,"2026-12-30,RUB,,,,,,,,,true");
+  Object.assign(page.days[0], {knownTotals:"true"});
+  assert.throws(() => checkPage(page, archive, allDates, 0),/server/);
+});
+
 test("an unavailable summary is isolated without accepting malformed financial fields", async () => {
   const { validArchive } = await import("../src/features/monitor/energy-archive.ts");
   const unavailable = { id:archive.id, revision:1, source:"currency", damaged:true };

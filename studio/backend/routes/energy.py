@@ -225,10 +225,11 @@ def archive_page(
     offset: int = 0,
     limit: int = 100,
     access = Depends(_access),
+    detail: bool = True,
 ):
     service, scope, owner = access
     try:
-        people = service.directory if owner else None
+        people = service.directory if owner and detail else None
         data = service.store.archive_page(
             scope[0], archive_id, first, last, offset, limit, people = people
         )

@@ -411,6 +411,12 @@ test("the server owns accounting, migration and revisions", async (t) => {
     const signal=new AbortController().signal;
     const day={day:dates.first,kwh:1,cpu:0.6,gpu:0.4,cost:8,unpriced:0,missing:0,tokens:100,...host};
     respond=()=>Response.json({revision:1,count:1,days:[day]});
+    // Older servers can ignore detail=false. Never keep personal rows in list/CSV pages.
+    const summary=await readArchive(archive,dates,0,signal,false);
+    assert.match(calls.at(-1)!.path,/detail=false/);
+    assert.equal(summary.days[0].rows,undefined);
+    assert.equal(summary.days[0].incomplete,undefined);
+    assert.equal(summary.days[0].cost,8);
     const page=await readArchive(archive,dates,0,signal);
     assert.equal(page.days[0].cost,8);
     assert.deepEqual(page.days[0].rows,host.rows);

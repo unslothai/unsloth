@@ -63,9 +63,9 @@ if (typeof window !== "undefined") {
 
 export function historyKey(ordinal: string, device: GpuDevice): string {
   // A backend can assign the same visible slot to a different physical card.
-  if (!device.name && device.index_kind == null && device.memory_total_gb == null &&
+  if (!device.uuid && !device.name && device.index_kind == null && device.memory_total_gb == null &&
       (device.index == null || device.index === Number(ordinal))) return ordinal;
-  return JSON.stringify([ordinal, device.index_kind, device.index, device.name, device.memory_total_gb]);
+  return JSON.stringify([ordinal, device.index_kind, device.index, device.name, device.memory_total_gb, device.uuid]);
 }
 
 let lastIntervalMs = 0;

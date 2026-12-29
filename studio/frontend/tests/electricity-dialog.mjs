@@ -546,13 +546,22 @@ createRoot(document.querySelector("#root")).render(<RouterProvider router={route
 const page = `<!doctype html><html class="dark"><meta charset=utf-8><meta name="viewport" content="width=device-width,initial-scale=1">CSS<style>*{animation:none!important;transition:none!important}</style><body><div id="root"></div><script>
 // Include a real lock and a usable first sensor value. An absent sensor
 // intentionally stays in warmup longer than the fixture timeout.
+const archiveReads=[];
 window.fetch=async input=>{
  const path=new URL(input.url??input,location.href).pathname;
  if(path==="/api/energy")return new Response("",{status:404});
  if(path==="/api/auth/account")return Response.json({account_id:"fixture",role:"owner",via_api_key:false});
- if(path==="/api/energy/archive/"+"b".repeat(32))return Response.json({
-   revision:1,count:1,days:[{day:"2026-01-03",kwh:0.7,cpu:0.2,gpu:0.5,cost:6.16,tokens:19,missing:4,unpriced:0.03,
-     estimated:true,incomplete:true,rows:[{kind:"user",label:window.archiveName||"history_test_user",tokens:161,seconds:5.25}]}]});
+ if(path==="/api/energy/archive/"+"b".repeat(32)){
+   const params=new URL(input.url??input,location.href).searchParams;
+   const summary=params.get("detail")==="false";
+   const day={day:"2026-01-03",kwh:0.7,cpu:0.2,gpu:0.5,cost:6.16,tokens:19,missing:4,unpriced:0.03,estimated:true};
+   archiveReads.push(summary?"summary":params.get("first")+":"+params.get("last"));
+   if(!summary){
+     day.incomplete=true;
+     day.rows=[{kind:"user",label:window.archiveName||"history_test_user",tokens:161,seconds:5.25}];
+   }
+   return Response.json({revision:1,count:1,days:[day]});
+ }
  if(location.search.includes("sampler")){
    if(path==="/api/system")return Response.json({gpu:{available:true,devices:[{power_draw_w:75}]}});
    if(path==="/api/inference/monitor/energy")return Response.json({
@@ -620,11 +629,13 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
  for(let i=0;i<60&&!archive.querySelector("button");i++)await frame();
  archive.querySelector("button").click();
  for(let i=0;i<60&&!archive.querySelector("time");i++)await frame();
+ if(archiveReads.join()!=="summary")throw Error("archive prefetched account details");
  // Restrict the click to the nested day. A plain "details summary" also
  // matches the summary of the outer archive disclosure itself.
  const dayActivity=archive.querySelector(":scope > div details");
  dayActivity?.querySelector("summary")?.click();
  for(let i=0;i<60&&!archive.innerText.includes("history_test_user");i++)await frame();
+ if(archiveReads.join()!=="summary,2026-01-03:2026-01-03")throw Error("wrong activity date range");
  const activity=dayActivity?.querySelector("table");
  if(!activity?.innerText.includes("history_test_user")||!activity.innerText.includes("161")||
     !activity.innerText.replaceAll(",",".").includes("5.25")||/EUR|Wh/.test(activity.innerText)||
@@ -641,6 +652,26 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
    for(let i=0;i<60&&!archive.innerText.includes(window.archiveName);i++)await frame();
    if(archive.innerText.includes("history_test_user")||!archive.innerText.includes(window.archiveName))
      throw Error("archive retained an old label after tab activation");
+   dayActivity.open=false;
+   for(let i=0;i<60&&dayActivity.querySelector("table");i++)await frame();
+   if(dayActivity.querySelector("table"))throw Error("closed day retained user details");
+   let file;
+   const createUrl=URL.createObjectURL;
+   const preventDownload=event=>{if(event.target instanceof HTMLAnchorElement)event.preventDefault()};
+   document.addEventListener("click",preventDownload,true);
+   URL.createObjectURL=blob=>{file=blob;return createUrl.call(URL,blob)};
+   const before=archiveReads.length;
+   try {
+     [...archive.querySelectorAll("button")].find(b=>b.textContent.includes("CSV")).click();
+     for(let i=0;i<60&&!file;i++)await frame();
+     const csv=await file?.text();
+     if(archiveReads.slice(before).join()!=="summary"||
+        !csv?.includes("2026-01-03,EUR,6.16,0.7,0.2,0.5,0.03,4,19,true")||csv.includes("test_user"))
+       throw Error("archive CSV unexpectedly fetched activity or lost totals");
+   } finally {
+     URL.createObjectURL=createUrl;
+     document.removeEventListener("click",preventDownload,true);
+   }
  }
  const rows=[...form.querySelectorAll(".energy-row")], rect=x=>x.getBoundingClientRect();
  const box=rect(form),pane=rect(scroll),dialog=rect(document.querySelector('[role=dialog]'));

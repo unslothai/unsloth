@@ -23,9 +23,9 @@ from utils import energy_archives
 from utils.energy_math import (
     _MAX_EPISODES,
     _Curve,
+    _Cutoffs,
     _credit,
     _dated_rows,
-    _deleted,
     _gap,
     _lost_time,
     _settle,
@@ -33,6 +33,7 @@ from utils.energy_math import (
     empty_sum,
     new_book,
 )
+from utils.energy_math import _day as _calendar_day
 
 LIVE = "\x01live"
 _log = logging.getLogger(__name__)
@@ -252,7 +253,7 @@ def _private_days(
 ):
     # Only the internal sampler may supply diagnostics, never a browser import.
     # Preserve old allocations verbatim without interpreting them as request data.
-    fields = ("usage", "usageIncomplete", "split", "_damaged")
+    fields = ("usage", "usageIncomplete", "split", "_damaged", "_knownTotals")
     if live:
         fields += _DIAGNOSTICS
     for day, row in days.items():
@@ -384,13 +385,14 @@ def _checkpoint(source, checked, delete_range):
         # A completion can follow the cutoff on the very date being cleared.
         # Apply the cutoff to events, not to the aggregate date afterwards.
         book["_deleted"] = [*book.get("_deleted", ()), (*delete_range, right)]
+    cutoffs = _Cutoffs(book)
     # A callback between the sample and cursor read may bridge several other
     # requests. Include the overlap now, but credit its tokens only once below.
     later = []
     for row in future:
         completed = row["finished_at"] * 1000
         end = row.get("projectedEnd", completed)
-        if end > right and not _deleted(book, completed, tz, completion = True):
+        if end > right and not cutoffs.deleted(completed, tz, row.get("finished_monotonic")):
             later.append(
                 dict(
                     id = row["id"],
@@ -407,7 +409,7 @@ def _checkpoint(source, checked, delete_range):
             q
             for q in tail["requests"]
             if q["end"] > left
-            and not _deleted(book, q.get("completed", q["end"]), tz, completion = True)
+            and not cutoffs.deleted(q.get("completed", q["end"]), tz, q.get("finished_monotonic"))
         ]
         weights = [(at, scale, True) for at, scale, _ in tail["weights"]]
         _settle(
@@ -524,6 +526,48 @@ def _recover_usage(row, pending):
             continue
         pair[0] += tokens
         pair[1] += seconds
+
+
+def _validate_recovery(history, recovery):
+    """Validate the entire delta before adding even the first day's values."""
+    _check(_uint(_dict(recovery).get("through"), _LAST_MS) >= history["last"])
+    days = _dict(recovery.get("days"))
+    _check(0 < len(days) <= 36600)
+    for day, pair in days.items():
+        existing = history["days"].get(_day(day), {})
+        _check(isinstance(pair, list) and len(pair) == 2)
+        seconds, tokens = _number(pair[0]), _uint(pair[1])
+        for field in ("sum", "run"):
+            total = existing.get(field, {})
+            _uint(tokens + total.get("tokens", 0))
+            _number(seconds + total.get("missing", 0))
+    if "generation" in recovery:
+        _check(_uint(recovery.get("start"), _LAST_MS) <= _uint(recovery.get("end"), _LAST_MS))
+        recovery["generation"] = _summary(recovery["generation"])
+
+
+def _quarantine_recovery(history, marker, zone):
+    # Keep the rejected delta private. Its lifetime follows the date of the
+    # checkpoint, including when that was the very first write for this day.
+    stamp = history.get("_savedAt", history["last"])
+    day = _calendar_day(stamp, get_timezone(zone))
+    history.setdefault("session", "")
+    history["_dirty"] = set()
+    settled = day in history["days"]
+    _dated_rows(history, day)
+    row = history["days"][day]
+    original = {"_recovery": marker}
+    if "_damaged" in row:
+        original["_damaged"] = row["_damaged"]
+    else:
+        history.setdefault("_damaged", []).append(day)
+        if settled:
+            # Only the pending delta failed validation. The saved day itself
+            # was present and valid, so its confirmed subtotal can be shown.
+            row["_knownTotals"] = True
+    row["_damaged"] = json.dumps(original).encode().hex()
+    row["usageIncomplete"] = True
+    _log.warning("Invalid electricity recovery marker retained for inspection")
 
 
 def _recover(history, recovery):
@@ -718,16 +762,18 @@ class EnergyStore:
                         plan = plan,
                         history = entry["history"],
                     )
+                    originals = None
                     for date_key, day in disk["history"]["days"].items():
                         day.pop("_details", None)
                         _restore_usage(day)
                         if "_damaged" in day:
-                            raw = self._raw_day(conn, scope, date_key)
-                            try:
-                                original = json.loads(raw).get("_damaged")
-                            except (ValueError, AttributeError, RecursionError):
-                                original = None
-                            day["_damaged"] = original if isinstance(original, str) else raw.hex()
+                            # A rejected delta may have no day row yet. Rebuild
+                            # it from the verified base only on damaged replay.
+                            if originals is None:
+                                originals = self.load(scope, recover = True, lazy = True)["history"][
+                                    "days"
+                                ]
+                            day["_damaged"] = originals[date_key]["_damaged"]
                     self.save(
                         scope,
                         disk,
@@ -822,9 +868,14 @@ class EnergyStore:
                 item["rows"] = public_rows(usage, directory)
         return data
 
+    def prepare_archive_delete(self, account, *args):
+        with self._transaction() as db:
+            return energy_archives.prepare_delete(db, account, *args)
+
     def delete_archive(self, account, *args):
+        commit = self.prepare_archive_delete(account, *args)
         with self.batch() as db:
-            energy_archives.delete(db, account, *args)
+            commit(db)
 
     def active(self) -> list[tuple[str, str]]:
         with self._transaction() as db:
@@ -919,9 +970,16 @@ class EnergyStore:
                 history["days"][key] = day
         # A retry starts from the same unmodified base. The next successful
         # save atomically writes the recovered dates and replaces the marker.
-        recovery = history.pop("_recovery", None)
-        if recover and recovery:
-            _recover(history, recovery)
+        if recover and "_recovery" in history:
+            recovery = history.pop("_recovery")
+            try:
+                _validate_recovery(history, recovery)
+            except (ValueError, TypeError, RecursionError, OverflowError):
+                _quarantine_recovery(history, recovery, row[1])
+            else:
+                _recover(history, recovery)
+        else:
+            history.pop("_recovery", None)
         return {
             "revision": row[0],
             "timezone": row[1],

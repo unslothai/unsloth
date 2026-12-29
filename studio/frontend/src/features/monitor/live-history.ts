@@ -109,12 +109,85 @@ export interface MonitorSample {
 
 export { MONITOR_WINDOWS_MS } from "./monitor-windows.ts";
 
+// A correction on the viewing device moves the whole display clock. Shift
+// previous display coordinates together, keeping server knots and durations
+// unchanged. This runs only on a confirmed client clock step, never on jitter.
+function moveDisplay(row: MonitorSample, delta: number): MonitorSample {
+  const cached = row.gpuEnergy;
+  const moved = { ...row, t: row.t + delta };
+  if (row.cpuTime != null) moved.cpuTime = row.cpuTime + delta;
+  if (row.cpuOffset != null) moved.cpuOffset = row.cpuOffset + delta;
+  if (row.gpuTime != null) moved.gpuTime = row.gpuTime + delta;
+  if (row.gpuOffset != null) moved.gpuOffset = row.gpuOffset + delta;
+  if (cached) {
+    moved.gpuEnergy = { ...cached, previous: cached.previous + delta };
+    if (!cached.serverTime) {
+      moved.gpuEnergy.from += delta;
+      moved.gpuEnergy.through += delta;
+      if (cached.estimatedUntil != null) moved.gpuEnergy.estimatedUntil = cached.estimatedUntil + delta;
+      moved.gpuEnergy.points = cached.points.map((v, i) => i % 2 ? v : v + delta);
+    }
+  }
+  return moved;
+}
+
+// Like the meter, allow one failed mapping read to be filled by the next
+// hardware ring. Only restore real publications, never an interpolated poll.
+function recoverMissedRead(anchor: MonitorSample, missed: MonitorSample, next: MonitorSample) {
+  const trace = next.cpuTrace;
+  const shift = next.cpuOffset ?? 0;
+  const start = anchor.cpuTime, end = next.cpuTime;
+  if (missed.breakBefore || missed.cpuOffset != null || next.breakBefore ||
+      anchor.cpuPowerW == null || next.cpuPowerW == null || start == null || end == null ||
+      end <= missed.t || start >= missed.t || end - start > 15000 ||
+      (anchor.cpuOffset != null && shift !== anchor.cpuOffset) ||
+      !Array.isArray(trace) || trace.length > 32) return;
+  let last = -Infinity, first = -1, cut = -1;
+  for (let i = 0; i < trace.length; i++) {
+    const pair = trace[i];
+    if (!Array.isArray(pair) || pair.length !== 2) return;
+    const at = pair[0] + shift, watts = pair[1];
+    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0 ||
+        at <= last || at > end || (first >= 0 && at - last > 3000)) return;
+    if (at === start && watts === anchor.cpuPowerW) first = i;
+    if (at === end && watts !== next.cpuPowerW) return;
+    if (at <= missed.t) cut = i;
+    last = at;
+  }
+  if (first < 0 || cut < first || end - last > 3000) return;
+  return {
+    ...missed, cpuTime: trace[cut][0] + shift, cpuOffset: next.cpuOffset,
+    cpuPowerW: trace[cut][1], cpuTrace: cut > first + 1 ? trace.slice(first+1, cut) : undefined,
+  };
+}
+
 export function appendSample(
   samples: readonly MonitorSample[],
   sample: MonitorSample,
   retainMs: number = RETAIN_MS,
   trace?: [number, number][],
 ): MonitorSample[] {
+  const last = samples.at(-1);
+  if (!sample.breakBefore && sample.sync && last?.sync && last.mono != null && sample.mono != null) {
+    const elapsed = sample.mono - last.mono;
+    const step = Math.round(sample.t - last.t - elapsed);
+    const observed = sample.sync.observedOffset;
+    const before = last.sync.observedOffset;
+    if (elapsed > 0 && Math.abs(step) > 2 && Math.abs(step) <= 1000 &&
+        before != null && observed != null &&
+        Math.abs(observed - before - step) < Math.abs(step) / 2) {
+      samples = samples.map(r => moveDisplay(r, step));
+    }
+    // The latency filter can still be holding the old epoch. Correct the
+    // translated trace until a better clock observation replaces that anchor.
+    const offset = samples.at(-1)?.gpuOffset;
+    if (offset != null && sample.sync.offset === last.sync.offset && sample.gpuOffset != null &&
+        offset !== sample.gpuOffset) {
+      const shift = offset - sample.gpuOffset;
+      sample = { ...moveDisplay(sample, shift), t:sample.t };
+      if (trace) trace = trace.map(([t, watts]) => [t + shift, watts]);
+    }
+  }
   const cutoff = sample.t - retainMs;
   const end = samples.length && samples[samples.length-1].t >= sample.t
     ? firstIndex(samples, sample.t) : samples.length;
@@ -139,6 +212,13 @@ export function appendSample(
     previous = kept.at(-1);
   }
   if (sample.cpuTrace) {
+    if (kept.length >= 2 && previous && previous.cpuPowerW == null) {
+      const restored = recoverMissedRead(kept[kept.length - 2], previous, sample);
+      if (restored) {
+        kept[kept.length - 1] = restored;
+        previous = restored;
+      }
+    }
     // The full ring overlaps consecutive polls. Keep only the knots that
     // are not already represented by the two dashboard observations.
     const lo = previous?.cpuTime, hi = sample.cpuTime;
@@ -189,8 +269,10 @@ function primaryGpu(sample: MonitorSample): GpuSample | undefined {
 function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number][]): GpuEnergy | null {
   if (b.breakBefore || b.t <= a.t || b.t - a.t > 15000) return null;
   const x = primaryGpu(a), y = primaryGpu(b);
-  if (!x || !y || x.key !== y.key || x.powerW == null || y.powerW == null ||
-      !Number.isFinite(x.powerW) || !Number.isFinite(y.powerW) || x.powerW < 0 || y.powerW < 0) return null;
+  if (!x || !y || x.key !== y.key ||
+      (x.powerW != null && (!Number.isFinite(x.powerW) || x.powerW < 0)) ||
+      (y.powerW != null && (!Number.isFinite(y.powerW) || y.powerW < 0))) return null;
+  if ((x.powerW == null || y.powerW == null) && !trace) return null;
   // Never splice a translated ring into an older, provisional client epoch.
   // Hardware knots and the retained tail share the server clock. A later
   // clock sync only moves the display window, never a measured interval.
@@ -225,6 +307,21 @@ function measureGpu(a: MonitorSample, b: MonitorSample, trace?: [number, number]
 
 // Keep the package chart on the same timeline as its integral. Only expand
 // the CPU series, so a package publication never creates a GPU or RAM sample.
+function recoveredPackage(row: MonitorSample, after: number, end: number): Point[] {
+  const points: Point[] = [];
+  if (!row.cpuTrace || row.cpuTrace.length > 32 || end <= after || end - after > 15000) return points;
+  for (const pair of row.cpuTrace) {
+    if (!Array.isArray(pair) || pair.length !== 2) return [];
+    const at = pair[0] + (row.cpuOffset ?? 0), watts = pair[1];
+    if (!Number.isFinite(at) || !Number.isFinite(watts) || watts < 0) return [];
+    if (at <= after || at >= end) continue;
+    if (points.length && at <= points[points.length - 1].at) return [];
+    points.push({at, watts});
+  }
+  if (row.cpuPowerW != null) points.push({at:end, watts:row.cpuPowerW});
+  return points;
+}
+
 export function packageChart(samples: readonly MonitorSample[]): MonitorSample[] {
   const points: MonitorSample[] = [];
   const noDevices: GpuSample[] = [];
@@ -241,7 +338,14 @@ export function packageChart(samples: readonly MonitorSample[]): MonitorSample[]
     }
     if (!seriesBreak && row.cpuTrace?.length) {
       const prior = previous ? { at: previous.t, watts: previous.cpuPowerW ?? null } : edge?.prior;
-      if (prior?.watts != null && at > prior.at && at - prior.at <= 15000) {
+      if (prior && prior.watts == null) {
+        const curve = recoveredPackage(row, prior.at, at);
+        for (let i = 0; i < curve.length; i++) {
+          points.push({ ...row, gpus: noDevices, t: curve[i].at, cpuPowerW: curve[i].watts,
+            breakBefore: !i || curve[i].at - curve[i-1].at > 3000 });
+        }
+        if (curve.length && row.cpuPowerW != null) continue;
+      } else if (prior && at > prior.at && at - prior.at <= 15000) {
         const curve = packagePoints(prior, { at, watts: row.cpuPowerW ?? null }, row.cpuTrace, row.cpuOffset);
         for (let i = 1; i < curve.length - 1; i++) {
           points.push({ ...row, gpus: noDevices, t: curve[i].at, cpuPowerW: curve[i].watts });
@@ -266,8 +370,11 @@ export function samplesInWindow(
   if (first && (first.cpuTrace?.length || (first.cpuTime ?? first.t) < start)) {
     // Do not feed pre-window samples to other charts. Only the CPU curve
     // needs a left endpoint to recover real knots within the first interval.
-    const prior = previous?.cpuPowerW != null && first.t - previous.t <= 15000
-      ? { at: previous.cpuTime ?? previous.t, watts: previous.cpuPowerW }
+    // A clipped gap has no sensor anchor unless both readings use the same epoch.
+    const prior = previous && first.t - previous.t <= 15000 &&
+      (previous.cpuPowerW != null || previous.cpuOffset === first.cpuOffset)
+      ? { at: previous.cpuPowerW == null ? previous.t : previous.cpuTime ?? previous.t,
+          watts: previous.cpuPowerW ?? null }
       : undefined;
     rows[0] = { ...first, cpuWindow: { start, prior } };
   }
@@ -909,15 +1016,24 @@ export function windowEnergy(raw: readonly MonitorSample[], start: number) {
     }
     const at = b.cpuTime ?? b.t, pt = prior.cpuTime ?? prior.t;
     if (b.cpuPowerW == null || prior.cpuPowerW == null) {
-      if (prior.cpuPowerW != null && b.cpuTrace?.length && at > pt && at - pt <= 15000) {
+      if (prior.cpuPowerW == null && b.cpuTrace?.length) {
+        // Only integrate adjacent measured points after the failed poll.
+        const curve = recoveredPackage(b, prior.t, b.cpuPowerW == null ? b.t : at);
+        for (let k = 1; k < curve.length; k++) {
+          const x = curve[k-1], y = curve[k];
+          if (y.at - x.at > 3000) continue;
+          const wh = clippedWh(x.at,y.at,x.watts,y.watts,floor,end);
+          if (wh != null) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
+        }
+      } else if (prior.cpuPowerW != null && b.cpuTrace?.length && at > pt && at - pt <= 15000) {
         const points = packagePoints({at:pt, watts:prior.cpuPowerW}, {at, watts:null},
           b.cpuTrace, b.cpuOffset);
         const left = Math.max(pt, floor), right = Math.min(points[points.length - 2].at, end);
         const wh = left < right ? integral(points, left, right) : null;
         if (wh != null) cpuWh = (cpuWh ?? 0) + wh * timeScale(prior,b);
       }
+      floor = Math.max(floor, b.cpuPowerW == null || at <= prior.t ? b.t : at);
       prior = b;
-      floor = Math.max(start, b.t);
     } else if (at > pt) {
       const wh = b.cpuTrace?.length && at - pt <= 15000
         ? integral(packagePoints({at:pt, watts:prior.cpuPowerW}, {at, watts:b.cpuPowerW},

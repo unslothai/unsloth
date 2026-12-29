@@ -43,15 +43,15 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
     setError("");
     setConfirm(false);
     if (list.current) list.current.scrollTop = 0;
-    // Account labels can change without altering an archive revision. Refresh
-    // the visible page, including historical users absent from the live meter.
+    // Closed totals follow the archive revision. Only an expanded day needs
+    // periodic name refreshes.
     const reader = reportReader<number>(async (start, signal) => {
-      const result = await readArchive(archive, range, start, signal).catch(() => undefined);
+      const result = await readArchive(archive, range, start, signal, false).catch(() => undefined);
       if (signal.aborted) return;
       setPage(result);
       setUnavailable(!result);
       if (!result) setConfirm(false);
-    }, true);
+    });
     void reader.update(offset);
     return reader.dispose;
   }, [archive, range, offset]);
@@ -63,7 +63,7 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
     setError("");
     try {
       const file = await archiveCsv(archive, range,
-        start => readArchive(archive, range, start, controller.signal));
+        start => readArchive(archive, range, start, controller.signal, false));
       controller.signal.throwIfAborted();
       guardArchive(archive);
       await downloadBlobStreaming(file, "unsloth-energy-" + archive.currency + "-" + archive.id.slice(0, 8) + ".csv");
@@ -115,7 +115,7 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
       {page && page.count > 0 && !changed && (
         <>
           <div className="max-h-56 divide-y overflow-y-auto" ref={list} tabIndex={0}>
-            {page.days.map(row => row.damaged ? (
+            {page.days.map(row => row.damaged && !row.knownTotals ? (
               <div key={row.day} className="space-y-1 py-2">
                 <time className="font-medium tabular-nums">{row.day}</time>
                 <p>{t("electricity.archiveDamaged")}</p>
@@ -132,9 +132,8 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
                 </p>
                 {row.unpriced > 0 && <p>{t("electricity.unpriced")} · {kwh(row.unpriced)}</p>}
                 {row.missing > 0 && <p>{t("electricity.missing")} · {fmt(row.missing)} s</p>}
-                {(row.rows || row.incomplete) && (
-                  <UserActivity rows={row.rows ?? []} incomplete={row.incomplete} archived />
-                )}
+                {row.damaged ? <p>{t("electricity.archiveDamaged")}</p> :
+                  <UserActivity archived archive={archive} day={row.day} />}
               </div>
             ))}
           </div>

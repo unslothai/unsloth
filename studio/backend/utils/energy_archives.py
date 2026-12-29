@@ -71,12 +71,22 @@ def refresh_estimates(db):
 def _read_day(raw):
     """Quarantine corrupt data in memory. Never replace the original archived bytes."""
     from utils.energy_store import _dict, _summary as validate_sum
+
     try:
         row = _dict(json.loads(raw))
         validate_sum(row.get("sum"))
-        return row
     except (ValueError, TypeError, RecursionError, OverflowError):
         return dict(sum = empty_sum(), _damaged = True, usageIncomplete = True)
+    try:
+        validate_sum(row.get("run"))
+    except (ValueError, TypeError, RecursionError, OverflowError):
+        # The settled total remains readable. Never rewrite a damaged peer
+        # while detaching the other half of a midnight crossing.
+        if "_damaged" not in row:
+            row["_knownTotals"] = True
+        row["_damaged"] = True
+        row.pop("run", None)
+    return row
 
 
 def register_legacy(db, scope):
@@ -270,6 +280,8 @@ def page(
         item["estimated"] = bool(values.get("estimated"))
         if "_damaged" in row:
             item["damaged"] = True
+            if row.get("_knownTotals") is True:
+                item["knownTotals"] = True
         if people is not None or labels is not None:
             _restore_usage(row)
             pending = disk["history"].get("_recovery", {}).get("usage", {})
@@ -287,6 +299,11 @@ def page(
 
 def delete(db, account, archive_id, first, last, expected):
     """Remove days, crossing prices and the matching part of any interrupted checkpoint."""
+    prepare_delete(db, account, archive_id, first, last, expected)(db)
+
+
+def prepare_delete(db, account, archive_id, first, last, expected):
+    """Read immutable closed days on a snapshot, then recheck before committing."""
     from utils.energy_store import Conflict, _pack, _uint, get_timezone
 
     _uint(expected)
@@ -329,9 +346,13 @@ def delete(db, account, archive_id, first, last, expected):
                     found = True
                 continue
             row = _read_day(raw)
-            if day > last and any(
-                isinstance(part, dict) and ("crossing" in part or "carriedTokens" in part)
-                for part in (row["sum"], row.get("run"))
+            if (
+                day > last
+                and "run" in row
+                and any(
+                    isinstance(part, dict) and ("crossing" in part or "carriedTokens" in part)
+                    for part in (row["sum"], row.get("run"))
+                )
             ):
                 days[day] = row
             yield day, row
@@ -343,35 +364,48 @@ def delete(db, account, archive_id, first, last, expected):
     changes = [(day, _pack(days[day])) for day in history["_dirty"] if day in days]
     for field in ("days", "_dirty", "_deleted", "_tail", "running", "pending"):
         history.pop(field, None)
-    if subject is None:
-        db.execute(
-            "DELETE FROM energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?",
-            (*params, first, last),
-        )
-        db.executemany(
-            "UPDATE energy_archive_days SET totals=? WHERE archive=? AND day=?",
-            ((raw, archive_id, day) for day, raw in changes),
-        )
-        if updated is None:
-            db.execute(
-                "DELETE FROM energy_archives WHERE account=? AND id=?", (account, archive_id)
+    snapshot = _pack(disk) if subject is None else None
+    legacy = _pack(history if updated else new_book()) if subject is not None else None
+
+    def commit(connection):
+        current = connection.execute(
+            "SELECT revision,legacy_subject FROM energy_archives WHERE account=? AND id=? "
+            "AND summary IS NOT NULL",
+            (account, archive_id),
+        ).fetchone()
+        if current != (expected, subject):
+            raise Conflict("Archive changed")
+        if subject is None:
+            connection.execute(
+                "DELETE FROM energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?",
+                (*params, first, last),
             )
-            return
-    else:
-        db.execute(
-            "DELETE FROM energy_days WHERE account=? AND subject=? AND day BETWEEN ? AND ?",
-            (*params, first, last),
+            connection.executemany(
+                "UPDATE energy_archive_days SET totals=? WHERE archive=? AND day=?",
+                ((raw, archive_id, day) for day, raw in changes),
+            )
+            if updated is None:
+                connection.execute(
+                    "DELETE FROM energy_archives WHERE account=? AND id=?", (account, archive_id)
+                )
+                return
+        else:
+            connection.execute(
+                "DELETE FROM energy_days WHERE account=? AND subject=? AND day BETWEEN ? AND ?",
+                (*params, first, last),
+            )
+            connection.executemany(
+                "UPDATE energy_days SET totals=? WHERE account=? AND subject=? AND day=?",
+                ((raw, account, subject, day) for day, raw in changes),
+            )
+            connection.execute(
+                "UPDATE energy_meters SET history=? WHERE account=? AND subject=?",
+                (legacy, *params),
+            )
+        connection.execute(
+            "UPDATE energy_archives SET revision=revision+1,summary=?,snapshot=? "
+            "WHERE account=? AND id=?",
+            (updated, snapshot, account, archive_id),
         )
-        db.executemany(
-            "UPDATE energy_days SET totals=? WHERE account=? AND subject=? AND day=?",
-            ((raw, account, subject, day) for day, raw in changes),
-        )
-        db.execute(
-            "UPDATE energy_meters SET history=? WHERE account=? AND subject=?",
-            (_pack(history if updated else new_book()), *params),
-        )
-    db.execute(
-        "UPDATE energy_archives SET revision=revision+1,summary=?,snapshot=? "
-        "WHERE account=? AND id=?",
-        (updated, _pack(disk) if subject is None else None, account, archive_id),
-    )
+
+    return commit

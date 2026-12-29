@@ -16,6 +16,7 @@ import {
 import type { RepairRecommendation } from "@/features/settings/components/repair-recommendation";
 
 export interface GpuDevice {
+  uuid?: string | null;
   index?: number;
   index_kind?: string;
   visible_ordinal?: number;

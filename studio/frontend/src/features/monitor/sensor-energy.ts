@@ -72,8 +72,8 @@ export function gpuInterval(sequence: GpuReading[], from: number, carry?: Point[
 function gpuHistory(sequence: GpuReading[], from: number, carry: Point[] | undefined, hadHistory: boolean) {
   const end = sequence[sequence.length - 1];
   const trace = end.gpuTrace;
-  if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
-      sequence.some(v => v.gpu == null)) return null;
+  if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512) return null;
+  const recovering = sequence.some(v => v.gpu == null);
   let previous = -Infinity;
   let retained = 0;
   // The previous poll is also a measured point when a gap straddles the
@@ -90,6 +90,9 @@ function gpuHistory(sequence: GpuReading[], from: number, carry: Point[] | undef
       previous = at;
       continue;
     }
+    // An absent point-in-time reading is recoverable only from the same
+    // device's uninterrupted driver ring. Never extrapolate across a hole.
+    if (recovering && at > from && at - previous > 500) return null;
     if (at <= from) points.length = 0;
     else if (!points.length) {
       // The NVML ring may have rolled past the previous boundary.
@@ -125,6 +128,7 @@ function gpuHistory(sequence: GpuReading[], from: number, carry: Point[] | undef
   // replay must never replace their measured suffix.
   if (previous <= (hadHistory ? from : sequence[0].t)) return null;
   const endpoint = end.sampledAt ?? end.t;
+  if (recovering && (endpoint - previous > 500 || !points.length || points[0].at > from)) return null;
   // An old last knot still measures the prefix. Estimate just the trailing
   // hole from the last driver sample to the current measured power.
   if (endpoint - previous > 500) {
@@ -172,15 +176,16 @@ export function joinPoints(prev: Point[] | undefined, points: Point[]) {
 
 // Prefer a lower-latency time anchor. A slow metadata request must never
 // permanently shift sensor history outside its freshness tolerance.
-export type ClockSync = { offset: number; latency: number };
+export type ClockSync = { offset: number; latency: number; observedOffset?: number };
 export function syncClock(prior: ClockSync | undefined, received: number, latency: number, server: number) {
   const offset = received - latency / 2 - server;
   const delta = prior ? Math.abs(offset - prior.offset) : 0;
   const jump = delta > 2000 && latency < 1000 && (prior?.latency ?? 0) < 1000;
   if (!prior || jump || (latency < prior.latency && delta > 10)) {
-    return { offset, latency, jump };
+    return { offset, latency, jump, observedOffset: offset };
   }
-  return { offset: prior.offset, latency: Math.min(prior.latency, latency), jump: false };
+  return { offset: prior.offset, latency: Math.min(prior.latency, latency), jump: false,
+    observedOffset: latency < 500 ? offset : undefined };
 }
 
 // Keep the published endpoints, inserting only real intermediate package readings.

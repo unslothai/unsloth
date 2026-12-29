@@ -73,6 +73,41 @@ def _deletion_limit(book):
     return max((until for _, _, until in book.get("_deleted", ())), default = -math.inf)
 
 
+class _Cutoffs:
+    """Calendar dates select the range. Live events use the sampler's elapsed clock."""
+
+    def __init__(self, book):
+        self.ranges = book.get("_deleted", ())
+        self.latest = _deletion_limit(book)
+        self.elapsed = book.get("_deletedMono", ())
+        self.latest_mono = max((at for _, _, at in self.elapsed), default = -math.inf)
+        self.days = {}
+
+    def on(
+        self,
+        day,
+        timed = False,
+    ):
+        key = (day, timed)
+        if key not in self.days:
+            ranges = self.elapsed if timed else self.ranges
+            self.days[key] = max(
+                (at for first, last, at in ranges if first <= day <= last), default = -math.inf
+            )
+        return self.days[key]
+
+    def deleted(
+        self,
+        at,
+        tz,
+        monotonic_seconds = None,
+    ):
+        if monotonic_seconds is not None and self.elapsed:
+            mono = monotonic_seconds * 1000
+            return mono <= self.latest_mono and mono <= self.on(_day(at, tz), timed = True)
+        return at <= self.latest and at <= self.on(_day(at, tz))
+
+
 def _deleted(
     book,
     at,
@@ -110,6 +145,7 @@ def erase(
     last,
     at = None,
     tz = None,
+    mono = None,
 ):
     """Remove an inclusive range, including any price group that overlaps it."""
     if not first or not last or first > last:
@@ -123,6 +159,12 @@ def erase(
         item for item in removed if not (first <= item[0] and last >= item[1] and at >= item[2])
     ]
     removed.append((first, last, at))
+    if mono is not None:
+        # A monotonic timestamp has meaning only for the current feed. Like
+        # the request cursor this barrier never goes into a database row.
+        elapsed = book.setdefault("_deletedMono", [])
+        elapsed[:] = [r for r in elapsed if not (first <= r[0] and last >= r[1])]
+        elapsed.append((first, last, mono))
     days = book["days"]
     dirty = book["_dirty"] = {date for date in days if first <= date <= last}
     if "_quotes" in book:
@@ -324,9 +366,14 @@ def _resume_package(points, estimates, trace, start, end, watts, polled):
                 points.extend(((t, None), (t, x)))
             points.append((u, y))
             covered = True
-        if covered:
-            if points[-1][0] == end:
-                return _Curve(points, estimates), int(end), False
+        if covered and points[-1][0] == end:
+            return _Curve(points, estimates), int(end), False
+        if watts is not None and trace[-1] == (end, watts) and points[-1][0] < end:
+            # A lone recovered publication cannot prove any earlier power.
+            # Close the gap at its stamp and let the next valid point settle
+            # the tail. A final read still closes all unproved time as missing.
+            points.extend(((end, None), (end, watts)))
+            return _Curve(points, estimates), int(end), False
     points.append((polled, None))
     return _Curve(points, estimates), polled, False
 
@@ -819,14 +866,13 @@ def _requests(book, events, tz, until, interrupted):
     # previous cursor without ever crediting the same completion twice.
     seen = book.setdefault("_seen", {})
     by_id = {}
-    limit = _deletion_limit(book)
+    cutoffs = _Cutoffs(book)
     for i, q in enumerate(events):
         name = q.get("id") or i
         if (
             name in seen
             or q["done"]
-            and q.get("completed", q["end"]) <= limit
-            and _deleted(book, q.get("completed", q["end"]), tz, completion = True)
+            and cutoffs.deleted(q.get("completed", q["end"]), tz, q.get("finished_monotonic"))
         ):
             continue
         by_id[name] = q
@@ -918,61 +964,100 @@ def _number(x):
     return str(int(x)) if int(x) == x else str(x)
 
 
-def _minute_edge(a, z, events, host, edges):
-    """Project a tariff/date boundary once for the entire machine.
+class _CalendarSpan(NamedTuple):
+    start: float
+    end: float
+    minute: int
+    alternative: int | None
 
-    Between two polls a small clock correction can put wall and elapsed time
-    on different sides of a minute. Bracket the boundary with the closest
-    actual observations across all accounts. Keep only the cut, never IDs.
+
+def _minute_edges(a, z, events, host, edges):
+    """Keep the host's observed calendar, including a minute crossed twice.
+
+    Sensor and request durations stay on the projected axis. Only the day
+    and price need a correction, shared by every account and sensor.
     """
     t, u = a["t"], z["t"]
-    minute = (t // 60000 + 1) * 60000
-    if minute > u or z.get("mono") is None or a.get("mono") is None:
+    if z.get("mono") is None or a.get("mono") is None:
         return
-    if z["mono"] - a["mono"] == u - t:
+    elapsed = z["mono"] - a["mono"]
+    # Larger discontinuities already take the gap path in record().
+    if elapsed == u - t or (t - 1000) // 60000 == (u + 1000) // 60000:
         return
-    before, after = (t, t), (u, u)
+    anchors = {}
 
-    def anchor(projected, wall):
-        nonlocal before, after
-        if wall is None or projected is None or not t < projected < u:
+    def anchor(projected, wall, *, opening):
+        if wall is None or projected is None or abs(projected - wall) > 1001:
             return
-        if wall < minute:
-            before = max(before, (projected, wall))
-        else:
-            after = min(after, (projected, wall))
+        # A request can end in the exact millisecond of the poll. Use that
+        # observation for the interval on its left, not the next clock step.
+        inside = t <= projected < u if opening else t < projected <= u
+        if inside:
+            anchors[projected] = wall
 
     if host:
         for row in host:
             if row.get("started_monotonic") is None:
                 continue
             start, end = request_window(row, a, z)
-            anchor(start, row["started_at"] * 1000)
+            anchor(start, row["started_at"] * 1000, opening = True)
             if end is not None:
-                anchor(end, row["finished_at"] * 1000)
+                anchor(end, row["finished_at"] * 1000, opening = False)
     else:
         # Single-account collectors can lack a shared activity feed.
         for q in events:
-            anchor(q["start"], q.get("opened"))
+            anchor(q["start"], q.get("opened"), opening = True)
             if q["done"]:
-                anchor(q["end"], q.get("completed"))
-    l, lo = before
-    r, hi = after
-    if l < r:
-        cut = l + (minute - lo) * (r - l) / (hi - lo)
-        if cut != minute:
-            edges[minute] = cut
+                anchor(q["end"], q.get("completed"), opening = False)
+
+    def span(
+        start,
+        end,
+        minute,
+        alternative = None,
+    ):
+        if end <= start or (alternative is None and minute <= start and end <= minute + 60000):
+            return
+        if (
+            edges
+            and edges[-1].end == start
+            and edges[-1].minute == minute
+            and edges[-1].alternative == alternative
+        ):
+            edges[-1] = edges[-1]._replace(end = end)
+        else:
+            edges.append(_CalendarSpan(start, end, minute, alternative))
+
+    l, lo = t, anchors.pop(t, t)
+    anchors.setdefault(u, u)
+    for r in sorted(anchors):
+        hi = anchors[r]
+        before = int(lo // 60000) * 60000
+        after = int(hi // 60000) * 60000
+        if before == after:
+            span(l, r, before)
+        elif before < after:
+            cut = l + (after - lo) * (r - l) / (hi - lo)
+            ambiguous = abs(hi - lo - (r - l) * elapsed / (u - t)) > 2
+            span(l, cut, before, after if ambiguous else None)
+            span(cut, r, after, before if ambiguous else None)
+        else:
+            # A backward step can happen anywhere between the observations.
+            # Split the unobserved bracket evenly and mark only affected
+            # calendar totals as estimates, never a completed earlier reply.
+            cut = (l + r) / 2
+            span(l, cut, before, after)
+            span(cut, r, after, before)
+        l, lo = r, hi
 
 
 def _calendar(at, edges):
-    # Sensor curves stay on their original axis. Resolve the local day and
-    # the price together, including delayed observations on a later poll.
-    for minute, cut in edges.items():
-        if cut <= at < minute:
-            return minute
-        if minute <= at < cut:
-            return minute - 1
-    return at
+    # Ordered, non-overlapping spans. Only look up exceptions when present.
+    i = bisect_right(edges, (at, math.inf)) if edges else 0
+    if i and at < edges[i - 1].end:
+        edge = edges[i - 1]
+        return edge.minute, edge.alternative, edge.end
+    return at, None, edges[i].start if i < len(edges) else math.inf
 
 
 def _supplement(
@@ -986,7 +1071,7 @@ def _supplement(
     edges = None,
 ):
     if edges is None:
-        edges = {}
+        edges = []
     # In single-device mode the other sensor's diagnostics can lag billing.
     # Revisit only that component; never add billed kWh or seconds twice.
     start_at, end_at = _span(book)
@@ -995,10 +1080,8 @@ def _supplement(
         while index + 1 < len(weights) and weights[index][0] <= left:
             index += 1
         through, scale, _ = weights[index]
-        right = min(end, through, (left // 60000 + 1) * 60000)
-        for cut in edges.values():
-            if left < cut < right:
-                right = cut
+        calendar, _, cut = _calendar(left, edges)
+        right = min(end, through, (left // 60000 + 1) * 60000, cut)
         stop = bisect_right(curve.stops, left)
         if stop < len(curve.stops):
             right = min(right, curve.stops[stop])
@@ -1009,7 +1092,7 @@ def _supplement(
         left = _after_deletion(book, left, right, tz)
         amount = curve.energy(left, right)
         if amount is not None:
-            for s in _rows(book, _calendar(left, edges), tz):
+            for s in _rows(book, calendar, tz):
                 s[field] += amount * scale
             if start_at <= left and right <= end_at:
                 book["generation"][field] += amount * scale
@@ -1027,7 +1110,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
     cuts.update(edit["at"] for edit in edits if left < edit["at"] < right)
     cuts.update(at for at, _, _ in weights if left < at < right)
     cuts.update(at for at in boundaries if left < at < right)
-    cuts.update(at for at in edges.values() if left < at < right)
+    cuts.update(at for edge in edges for at in (edge.start, edge.end) if left < at < right)
     cuts.update(at for at in cpu.stops if left < at < right)
     cuts.update(at for at in gpu.stops if left < at < right)
     limit = _deletion_limit(book)
@@ -1060,7 +1143,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
         while pos < len(edits) and edits[pos]["at"] <= l:
             pos += 1
         current = edits[pos]["before"] if pos < len(edits) else plan
-        calendar = _calendar(l, edges) if edges else l
+        calendar, alternative, _ = _calendar(l, edges) if edges else (l, None, None)
         if minute != (calendar // 60000, pos):
             minute = (calendar // 60000, pos)
             # All the request edges in this minute share the same daily
@@ -1112,6 +1195,10 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             estimated = (cpu.estimated and current["mode"] != "gpu") or (
                 gpu.estimated and current["mode"] != "cpu"
             )
+            if alternative is not None and (
+                current_date != _day(alternative, tz) or rate != _tariff(current, alternative, tz)
+            ):
+                estimated = True
             no_cpu = cpu_part is None and current["mode"] != "gpu"
             no_gpu = gpu_part is None and current["mode"] != "cpu"
             missing = no_cpu or no_gpu
@@ -1204,6 +1291,8 @@ def record(
     if elapsed <= 0 and not finalize:
         return
     if book.get("session") != session or book.get("paused"):
+        if book.get("session") != session:
+            book.pop("_deletedMono", None)
         if t < book["last"] and book.get("_deleted"):
             # Resume on a new cursor after a backward clock correction.
             # Keep rejecting pre-resume callbacks and previously seen IDs.
@@ -1284,8 +1373,8 @@ def record(
         return
     edits = [*tail.get("edits", ()), *edits]
     weights = [*tail.get("weights", ()), (u, elapsed / dt, uncertain)]
-    edges = dict(tail.get("edges", {}))
-    _minute_edge(a, z, requests, host_observations, edges)
+    edges = list(tail.get("edges", ()))
+    _minute_edges(a, z, requests, host_observations, edges)
     cpu, cpu_end, cpu_wait = _package(book, a, z, tail, finalize)
     gpu, gpu_end = _device(book, a, z, tail)
     for field, curve, through in (("cpu", cpu, cpu_end), ("gpu", gpu, gpu_end)):
@@ -1342,7 +1431,7 @@ def record(
             "gpuStart": min(end, gpu_end),
             "edits": [e for e in edits if e["at"] > end],
             "weights": [row for row in weights if row[0] > start],
-            "edges": {m: cut for m, cut in edges.items() if max(m, cut) > start},
+            "edges": [edge for edge in edges if edge.end > start],
             "requests": [q for q in events if q["done"] and q["end"] > end],
             "diagnostics": {},
         }

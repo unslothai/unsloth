@@ -35,6 +35,7 @@ export type Archive = {
 export type ArchiveSummary = Archive | (Pick<Archive, "id" | "source" | "revision"> & { damaged: true });
 export type ArchiveDay = Pick<Archive, "damaged" | "kwh" | "cost" | "estimated" | "unpriced" | "missing" | "tokens"> & Partial<HostUsage> & {
   day: string;
+  knownTotals?: boolean;
   cpu: number;
   gpu: number;
 };
@@ -80,6 +81,7 @@ export function checkPage(
       !page.days.every(d => d && dateOnly(d.day) && d.day >= range.first && d.day <= range.last &&
         validUsage(d.rows === undefined ? [] : d.rows, d.incomplete) &&
         (d.damaged === undefined || typeof d.damaged === "boolean") &&
+        (d.knownTotals === undefined || (d.damaged === true && d.knownTotals === true)) &&
         (d.estimated === undefined || typeof d.estimated === "boolean") &&
         Number.isSafeInteger(d.tokens) && d.tokens >= 0 &&
         [d.kwh, d.cpu, d.gpu, d.cost, d.unpriced, d.missing].every(n => Number.isFinite(n) && n >= 0)))
@@ -111,11 +113,14 @@ export async function archiveCsv(
           for (let i = 1; i < chunks.length; i++) chunks[i] += ",false";
           damaged = true;
         }
-        chunks.push([d.day, archive.currency, "", "", "", "", "", "", "", "", "true"].join(","));
-      } else {
-        chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
-          d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") + (damaged ? ",false" : ""));
+        if (!d.knownTotals) {
+          chunks.push([d.day, archive.currency, "", "", "", "", "", "", "", "", "true"].join(","));
+          continue;
+        }
       }
+      chunks.push([d.day, archive.currency, d.cost, d.kwh, d.cpu, d.gpu,
+        d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") +
+        (damaged ? "," + Boolean(d.damaged) : ""));
     }
     if (days.size === total) return new Blob([chunks.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" });
   }
