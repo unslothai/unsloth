@@ -144,7 +144,7 @@ from core.inference.audio_errors import (
 )
 from core.inference.audio_cpp_outputs import NO_STEMS
 from core.inference import chat_swap_kv, context_refusal, hub_replay, usage_cap
-from core.inference.gen_stepper import ThreadStepper
+from core.inference.gen_stepper import ThreadStepper, close_generator, stepper
 from core.inference.checkpoint import earlier_thoughts_fit
 from core.inference.context_window import (
     _counted_overflow,
@@ -27029,7 +27029,12 @@ async def generate_stream(
         _tracker = _TrackedCancel(cancel_event, model = backend.active_model_name)
         _tracker.__enter__()
         try:
-            gen = backend.generate_chat_response(
+            generate = (
+                backend.generate_chat_response
+                if getattr(backend, "_managed_engine", None) is None
+                else backend.stream_managed_chat
+            )
+            gen = generate(
                 messages = request.messages,
                 system_prompt = request.system_prompt,
                 image = image,
@@ -27042,7 +27047,7 @@ async def generate_stream(
                 presence_penalty = request.presence_penalty,
                 cancel_event = cancel_event,
             )
-            gen_step = ThreadStepper(gen).next
+            gen_step = stepper(gen)
             _DONE = object()
             while True:
                 if cancel_event.is_set():
@@ -27087,10 +27092,7 @@ async def generate_stream(
                     cancel_event.set()
                     backend.reset_generation_state(cancel_event)
                 if gen is not None:
-                    try:
-                        await asyncio.to_thread(gen.close)
-                    except (RuntimeError, ValueError):
-                        pass
+                    await close_generator(gen)
             finally:
                 _tracker.__exit__(None, None, None)
 
@@ -43824,6 +43826,7 @@ async def produce_openai_chat_completions(
     stats_holder: dict = {}
     _sf_context_truncation_holder: dict = {"value": None}
     _sf_ui_events = _ui_stream_events_enabled(request)
+    _sf_managed = is_managed_engine(_sf_model_info.get("engine"))
     _sf_frame_kwargs = (
         {"diffusion_frames": True}
         if payload.stream
@@ -43943,20 +43946,35 @@ async def produce_openai_chat_completions(
         _sf_fit_cache["kwargs"] = fitted_kwargs
         return fitted_kwargs, events
 
+    def _sf_choice_kwargs(kwargs, choice_index):
+        if not choice_index:
+            return kwargs
+        return {**kwargs, "seed": _choice_seed(payload.seed, choice_index)}
+
     def generate(messages_override = None, choice_index = 0):
         def _run():
             generation_kwargs, events = _sf_fit_request()
             yield from events
             if messages_override is not None:
                 generation_kwargs = {**generation_kwargs, "messages": messages_override}
-            if choice_index:
-                generation_kwargs = {
-                    **generation_kwargs,
-                    "seed": _choice_seed(payload.seed, choice_index),
-                }
-            yield from _sf_raw_generate(generation_kwargs)
+            yield from _sf_raw_generate(_sf_choice_kwargs(generation_kwargs, choice_index))
 
         return _run()
+
+    async def generate_managed(choice_index = 0):
+        generation_kwargs, events = await asyncio.to_thread(_sf_fit_request)
+        for event in events:
+            yield event
+        async with aclosing(
+            backend.stream_managed_chat(
+                cancel_event = cancel_event,
+                stats_holder = stats_holder,
+                **_sf_progress_kwargs,
+                **_sf_choice_kwargs(generation_kwargs, choice_index),
+            )
+        ) as replies:
+            async for reply in replies:
+                yield reply
 
     if payload.stream:
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
@@ -43986,8 +44004,8 @@ async def produce_openai_chat_completions(
                 _sf_thoughts = None
                 # Worker thread: a blocking _gen_lock in compare mode would otherwise freeze the loop.
                 _DONE = object()
-                gen = generate()
-                gen_step = ThreadStepper(gen).next
+                gen = generate_managed() if _sf_managed else generate()
+                gen_step = stepper(gen)
                 client_left = _disconnect_poll(request)
                 while True:
                     if cancel_event.is_set():
@@ -44200,11 +44218,7 @@ async def produce_openai_chat_completions(
                 # Drain before close: closing mid-next raises "already executing" and skips cleanup.
                 await _drain_pending_worker(_next_task, cancel_event)
                 if gen is not None:
-                    try:
-                        # Close off the event loop so a disconnect can't stall it.
-                        await asyncio.to_thread(gen.close)
-                    except (RuntimeError, ValueError):
-                        pass
+                    await close_generator(gen)
                 _tracker.__exit__(None, None, None)
 
         return _sse_streaming_response(
@@ -44246,6 +44260,18 @@ async def produce_openai_chat_completions(
                     if isinstance(token, GenStreamError):
                         return token
                     final = token
+                return final
+
+            async def _drain_managed(choice_index):
+                final = ""
+                async with aclosing(generate_managed(choice_index)) as tokens:
+                    async for token in tokens:
+                        if isinstance(token, dict):
+                            _note_fit(token)
+                            continue
+                        if isinstance(token, GenStreamError):
+                            return token
+                        final = token
                 return final
 
             _produced: dict = {}
@@ -44310,10 +44336,14 @@ async def produce_openai_chat_completions(
                 if choice_index in _produced:
                     full_text, stats_holder["stats"] = _produced[choice_index]
                 else:
-                    full_text = await _run_blocking_generation(
-                        lambda: _drain_generate(choice_index = choice_index),
-                        cancel_event,
-                        name = "openai-chat-nonstream",
+                    full_text = await (
+                        _drain_managed(choice_index)
+                        if _sf_managed
+                        else _run_blocking_generation(
+                            lambda: _drain_generate(choice_index = choice_index),
+                            cancel_event,
+                            name = "openai-chat-nonstream",
+                        )
                     )
                 if isinstance(full_text, GenStreamError):
                     backend.reset_generation_state(cancel_event)
