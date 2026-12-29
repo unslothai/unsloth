@@ -12633,6 +12633,23 @@ def _format_available_models(ids: list[str]) -> str:
     return f"{shown} and {extra} more" if extra > 0 else shown
 
 
+def _withheld_without_torch(model_id: str, catalog) -> bool:
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        return False
+    from core.inference.local_model_resolver import chat_weights_need_a_backend
+
+    return any(
+        chat_weights_need_a_backend(info)
+        for info in catalog
+        if (
+            getattr(info, "model_id", None) or public_model_id(getattr(info, "id", None)) or ""
+        ).casefold()
+        == model_id
+    )
+
+
 async def _unavailable_model_message(requested_model: str) -> str:
     """A named model usually fails because it is not downloaded here, which POST /models/load cannot fix."""
     from core.inference.local_model_resolver import (
@@ -12666,6 +12683,14 @@ async def _unavailable_model_message(requested_model: str) -> str:
     withheld = next((c for c in candidates if c in downloaded and c not in servable), None)
     if withheld is not None:
         named = requested if withheld == requested.casefold() else base.strip()
+        if await asyncio.to_thread(
+            _withheld_without_torch, withheld, await _cached_local_catalog()
+        ):
+            message = (
+                f"The model '{named}' is downloaded, but it needs PyTorch, which this install does not have. "
+                "Use a GGUF version, or upgrade to the full install."
+            )
+            return f"{message} Available models: {available}." if available else message
         # No 'load it in Studio' hint: model_file checkpoints bypass the consent gate.
         message = (
             f"The model '{named}' is downloaded, but this server cannot serve it here: it is not a "
@@ -22754,6 +22779,34 @@ def _require_resolved_base_access(config) -> None:
             account_access.require_model_access(meta_base)
 
 
+def _needs_absent_torch(config, engine: Optional[str]) -> bool:
+    """True when the Default engine would load this through Unsloth, which this install cannot import."""
+    from core.inference.torch_free import torch_absent
+
+    if (
+        engine not in (None, "auto")
+        or config.is_gguf
+        or getattr(config, "audio_cpp", None) is not None
+        or not torch_absent()
+    ):
+        return False
+    from utils.hardware import hardware
+
+    if not hardware.is_apple_silicon():
+        return True
+    from core.inference.native_audio import is_native_audio_model
+
+    # MLX serves chat without PyTorch; the native speech and music models have no MLX path.
+    return hardware.ensure_hardware_detected() != hardware.DeviceType.MLX or is_native_audio_model(
+        config.identifier
+    )
+
+
+def _raise_torch_required() -> None:
+    from core.inference.torch_free import TORCH_REQUIRED_MSG
+    raise HTTPException(status_code = 400, detail = TORCH_REQUIRED_MSG)
+
+
 def _refuse_missing_adapter_base(config) -> None:
     from utils.models.model_config import local_model_label
     from utils.paths import local_path_is_missing
@@ -23617,6 +23670,8 @@ async def _load_model_impl(
                 detail = f"Invalid model identifier: {model_log_label}",
             )
         await asyncio.to_thread(_require_resolved_base_access, config)
+        if await asyncio.to_thread(_needs_absent_torch, config, request.engine):
+            _raise_torch_required()
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
 
         extra_llama_args = _resolve_inherited_extra_args(
@@ -24845,6 +24900,11 @@ async def validate_model(
             )
         # Access check first: a managed account must not learn which paths exist.
         await asyncio.to_thread(_require_resolved_base_access, config)
+        # The picker unloads the resident once this passes. A model vLLM or SGLang can take keeps that offer.
+        if await asyncio.to_thread(
+            _needs_absent_torch, config, request.engine
+        ) and not await asyncio.to_thread(_managed_engine_offer_for, config, request.hf_token):
+            _raise_torch_required()
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
         if request.engine != "auto":
             # The picker unloads the resident once this passes, so run /load's engine checks here.
@@ -30338,6 +30398,15 @@ def _default_stt_engine(model: Optional[str]) -> str:
     if engine is not None:
         return engine
     from core.inference import stt_ggml_sidecar, stt_sidecar
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # whisper.cpp takes every curated size; other ids may be MLX, and Transformers names PyTorch if not.
+        try:
+            stt_ggml_sidecar.resolve_ggml_model_id(model)
+        except stt_sidecar.SttModelIdError:
+            return "transformers"
+        return "gguf"
 
     def usable(name: str, module) -> bool:
         return module.is_model_downloaded(model) and account_access.model_visible(
@@ -30376,10 +30445,22 @@ def _resolve_serving_stt_engine(engine: Optional[str]) -> str:
     resolved = _resolve_stt_engine(engine)
     if resolved == "gguf":
         from core.inference import stt_ggml_sidecar
-        if not stt_ggml_sidecar.is_available():
+        from core.inference.torch_free import torch_absent
+
+        # Without PyTorch there is nothing to fall back to: whisper.cpp then says what is wrong with it.
+        if not stt_ggml_sidecar.is_available() and not torch_absent():
             return "transformers"
     # mtmd models exist in no other engine, so there is no fallback.
     return resolved
+
+
+async def _stt_download_engine(payload: Optional[SttLoadRequest]) -> str:
+    from core.inference.torch_free import torch_absent
+
+    engine = payload.engine if payload else None
+    if not engine and torch_absent():
+        engine = await asyncio.to_thread(_default_stt_engine, payload.model if payload else None)
+    return _resolve_serving_stt_engine(engine)
 
 
 def _log_stt_engine_fallback(requested_engine: Optional[str], serving_engine: str) -> None:
@@ -30877,12 +30958,15 @@ async def stt_download(
     from core.inference.stt_sidecar import (
         SttModelCompatibilityError,
         SttModelIdError,
+        SttUnavailableError,
         validate_remote_model,
     )
 
-    engine = _resolve_serving_stt_engine(payload.engine)
+    engine = await _stt_download_engine(payload)
     module = _stt_download_module(engine)
     try:
+        if engine == "transformers":
+            await asyncio.to_thread(stt_sidecar.refuse_download_without_torch, payload.model)
         # Confirm a custom repo is Whisper before downloading into the shared cache.
         if engine == "transformers":
             validated = await asyncio.to_thread(validate_remote_model, payload.model, hf_token)
@@ -30900,6 +30984,8 @@ async def stt_download(
             download_id = await asyncio.to_thread(
                 _start_account_stt_download, module, engine, payload.model, hf_token
             )
+    except SttUnavailableError as e:
+        raise HTTPException(status_code = e.http_status, detail = str(e))
     except SttModelIdError as e:
         raise HTTPException(status_code = 422, detail = str(e))
     except SttModelCompatibilityError as e:
@@ -30918,7 +31004,7 @@ async def stt_download_cancel(
     """
     from core.inference import stt_ggml_sidecar, stt_sidecar
 
-    engine = _resolve_serving_stt_engine(payload.engine if payload else None)
+    engine = await _stt_download_engine(payload)
     module = _stt_download_module(engine)
     status = await asyncio.to_thread(
         _cancel_account_stt_download,
@@ -30983,7 +31069,7 @@ async def stt_load(
     except SttModelNotDownloadedError as e:
         raise HTTPException(status_code = 409, detail = str(e))
     except SttUnavailableError as e:
-        raise HTTPException(status_code = 501, detail = str(e))
+        raise HTTPException(status_code = e.http_status, detail = str(e))
     except (SttLoadCancelledError, SttTranscriptionCancelledError) as e:
         raise HTTPException(status_code = 409, detail = str(e))
     except SttModelBusyError as e:
@@ -31268,7 +31354,7 @@ async def _transcribe_audio_result(
     except SttTranscriptionCancelledError as e:
         raise HTTPException(status_code = 499, detail = str(e))
     except SttUnavailableError as e:
-        raise HTTPException(status_code = 501, detail = str(e))
+        raise HTTPException(status_code = e.http_status, detail = str(e))
     except SttLoadCancelledError as e:
         raise HTTPException(status_code = 409, detail = str(e))
     except SttModelNotDownloadedError as e:
