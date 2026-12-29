@@ -210,12 +210,9 @@ def _address(t):
 
 
 class _Launch:
-    """The kernel for one weight and one number of rows: only X and out change between calls."""
-
     __slots__ = ("slots", "pointers", "before", "launch")
 
     def __init__(self, index, bf16, M, N, K, W, absmax, code2, absmax2, offset, levels, bias):
-        """W to bias: addresses."""
         gfx = 12 if H.arch(index).startswith("gfx12") else 11
         config = _config(M, N, K, gfx, bf16)
         defines = {"BF16": bf16, **dict(zip(("WM", "WN", "SPLIT"), config))}
@@ -270,7 +267,6 @@ def nf4_rows(
 
 
 def base_plan(M, quant_state, device, dtype, address, bias_address, tensors):
-    """What utils.shim_one_launch_again keeps after nf4_linear took this weight with M rows."""
     N, K = (int(n) for n in quant_state.shape)
     addresses = map(_address, tensors)
     launch = _Launch(

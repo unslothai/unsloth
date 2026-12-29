@@ -1227,8 +1227,7 @@ torch_nn_functional_silu = torch.nn.functional.silu
 
 
 def narrow_scratch(scratch, width):
-    """The start of a used up [rows, 1, K] tensor as [rows, 1, width], its rows without gaps: the next
-    layers read it, and most 4-bit kernels copy an input whose rows lie apart."""
+    """Used up contiguous scratch as [rows, 1, width], rows packed: most 4-bit kernels copy inputs with gaps."""
     if scratch.shape[1] == 1 and scratch.shape[0] > 1 and scratch.is_contiguous():
         return scratch.as_strided((scratch.shape[0], 1, width), (width, width, 1))
     return scratch[:, :, :width]

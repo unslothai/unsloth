@@ -2264,7 +2264,6 @@ _SHIM_ROWS = (
     and bool(getattr(bnb, "__unsloth_shim__", False))
     and os.environ.get("UNSLOTH_SHIM_ROWS", "1") != "0"
 )
-# Repeats a launch without asking everything again; on Radeon the stand-in's launch is nf4_rows_hip.py.
 _SHIM_AGAIN = _SHIM_ROWS or (
     _is_rocm_torch(torch)
     and bool(getattr(bnb, "__unsloth_shim__", False))
