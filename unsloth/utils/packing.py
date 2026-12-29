@@ -2872,7 +2872,6 @@ def patch_hybrid_linear_attention_varlen(model) -> bool:
                 setattr(forward_with_varlen, attribute, getattr(forward_orig, attribute))
             except Exception:
                 pass
-        # Read by apply_accepts_loss_kwargs_fix, which must see whether the model's own loss takes the token count.
         forward_with_varlen._unsloth_wrapped_forward = forward_orig
         if forward_sig is not None:
             # Bound below, so callers see forward_orig's parameters once `self` is dropped.

@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Hybrid packing wraps the model's forward: the trainer must still see that its loss takes num_items_in_batch."""
 
 import copy
 import functools
@@ -67,7 +66,6 @@ class _Hybrid(nn.Module):
 
 
 class HybridForConditionalGeneration(_Hybrid):
-    # As Transformers declares it on Qwen3.5 and Qwen4, whose forwards pass **kwargs to the loss.
     accepts_loss_kwargs = False
     loss_function = staticmethod(ForCausalLMLoss)
 
@@ -86,7 +84,6 @@ class HybridForConditionalGeneration(_Hybrid):
 
 
 class MeanLossForCausalLM(_Hybrid):
-    # Hub code: takes **kwargs, returns its own mean.
     def forward(
         self,
         input_ids = None,
@@ -135,7 +132,6 @@ def _packing(model):
 
 
 def _class_wraps(model):
-    # As TRL's fused head: __wrapped__ is the class forward, whatever the instance had.
     inner = model.forward
 
     @functools.wraps(type(model).forward)
@@ -204,7 +200,7 @@ def _train(
     takes_count = True,
     lengths = (30, 3, 24, 2, 4, 28, 3, 26),
 ):
-    patch_gradient_accumulation_fix(Trainer)  # as from_pretrained does
+    patch_gradient_accumulation_fix(Trainer)
     grads = {}
 
     class Keep(TrainerCallback):
@@ -253,7 +249,7 @@ def test_accumulated_steps_weight_every_token_the_same(monkeypatch, tmp_path, st
 
 @pytest.mark.parametrize("steps", [2, 4])
 def test_a_loss_that_ignores_the_count_is_divided_by_the_steps(monkeypatch, tmp_path, steps):
-    rows = dict(takes_count = False, lengths = (9,) * 8)  # equal rows: a mean of means is the mean
+    rows = dict(takes_count = False, lengths = (9,) * 8)
     loss, grads = _train(_wrapped(MeanLossForCausalLM, monkeypatch), 1, tmp_path, **rows)
     cut_loss, cut_grads = _train(
         _wrapped(MeanLossForCausalLM, monkeypatch), steps, tmp_path, **rows
