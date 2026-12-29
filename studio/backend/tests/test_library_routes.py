@@ -4005,7 +4005,9 @@ def test_a_long_audio_item_gets_its_bars_from_the_server(client):
     def peaks(item_id):
         return client.get("/api/library/items/peaks", params = {"id": item_id})
 
-    bars = peaks(song).json()["peaks"]
+    answer = peaks(song).json()
+    assert answer["seconds"] == 3.0
+    bars = answer["peaks"]
     assert len(bars) == 240
     assert bars[120] == 1.0 and set(bars[:120] + bars[121:]) == {0.25}
     assert peaks(note).status_code == 404

@@ -544,14 +544,15 @@ async def get_item_peaks(
 
     id = _from_caller(id)
 
-    def _read() -> list[float]:
+    def _read() -> tuple[list[float], float]:
         if not (_stream_type(id) or "").startswith("audio/"):
             raise LookupError(id)
         with library.open_item(id) as item:
-            return audio_peaks.file_peaks(item.handle)
+            return audio_peaks.file_outline(item.handle)
 
     try:
-        return {"peaks": await audio_peaks.limited(_read)}
+        peaks, seconds = await audio_peaks.limited(_read)
+        return {"peaks": peaks, "seconds": seconds}
     except audio_inputs.AudioInputError as exc:
         raise HTTPException(status_code = exc.status, detail = exc.detail) from None
     except (LookupError, ValueError):
