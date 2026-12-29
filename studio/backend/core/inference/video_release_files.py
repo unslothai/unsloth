@@ -21,7 +21,8 @@ def _folder_above(folder: Path) -> Optional[Path]:
     """Only inside a folder the user added to Studio: what lies above that is not ours to read."""
     from utils.models.model_config import _registered_custom_model_root
 
-    above = Path(os.path.abspath(folder)).parent
+    # The real path: a link or '..' can lead out of the added folder.
+    above = Path(os.path.realpath(folder.parent))
     return above if _registered_custom_model_root(str(above)) else None
 
 

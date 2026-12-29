@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.inference import same_media_load, torch_free, video as v, video_sd_cpp as native
+from core.inference.video_release_files import companion_folder, local_partner
 
 # File names as published in QuantStack/Wan2.2-T2V-A14B-GGUF, unsloth/LTX-2.5-GGUF, unsloth/LTX-2.3-GGUF and
 # unsloth/MiniMax-H3-GGUF.
@@ -172,10 +173,29 @@ def test_a_link_that_leaves_the_release_is_not_followed(tmp_path, added):
     try:
         (root / LOW).symlink_to(outside)
     except OSError:
-        pytest.skip("symlinks unavailable")
+        pytest.skip("this account may not create symlinks")
     for pick in _picks(root, HIGH):
         with pytest.raises(FileNotFoundError, match = "LowNoise"):
             v.VideoBackend._resolve_moe_partner_path(*pick, None)
+
+
+@pytest.mark.parametrize("pick", ["linked/HighNoise", "inner/../release/HighNoise"])
+def test_a_folder_above_that_is_really_elsewhere_is_not_read(tmp_path, added, pick):
+    """The second pick is deep/release for the system, but models/release when read as text."""
+    outside = _put(tmp_path.resolve() / "elsewhere", HIGH, LOW)
+    root = added(_put(tmp_path / "models", "deep/inner/x.gguf", f"deep/release/{HIGH}"))
+    try:
+        (root / "linked").symlink_to(outside, target_is_directory = True)
+        (root / "release").symlink_to(outside, target_is_directory = True)
+        (root / "inner").symlink_to(root / "deep" / "inner", target_is_directory = True)
+    except OSError:
+        pytest.skip("this account may not create symlinks")
+    name = Path(HIGH).name
+    for picked in (f"{root}/{pick}", f"{root}/{pick}/{name}"):
+        if not Path(picked).exists():
+            pytest.skip("Windows drops '..' before it follows the link")
+        assert local_partner(picked, name) is None
+        assert companion_folder(picked, LOW) is None
 
 
 def test_the_release_folder_and_hub_picks_are_unchanged(tmp_path, added, monkeypatch):
