@@ -8208,6 +8208,8 @@ def _adapter_tokenizer_for_vllm(
     except Exception as error:
         folder, reason = None, f"could not be read ({type(error).__name__})"
     if folder is None:
+        if hub_adapter is None:
+            return name
         print(f"Unsloth: the tokenizer of {name} {reason} for vLLM. {keep}")
         return None
     text = getattr(config, "text_config", None) or config

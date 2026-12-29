@@ -160,6 +160,20 @@ def test_an_older_unsloth_zoo_and_a_local_adapter(for_vllm):
     assert name == folder and not kwargs
 
 
+@pytest.mark.parametrize("from_hub", [True, False])
+def test_a_tokenizer_that_the_engine_cannot_read(for_vllm, monkeypatch, from_hub, capsys):
+    from transformers import AutoTokenizer
+
+    def refuse(*args, **kwargs):
+        raise ValueError("needs trust_remote_code")
+
+    monkeypatch.setattr(L, "_hub_adapter_tokenizer_name", lambda name, *args, **kwargs: name)
+    monkeypatch.setattr(AutoTokenizer, "from_pretrained", refuse)
+    name, kwargs, folder = for_vllm(from_hub = from_hub)
+    assert name == (None if from_hub else folder) and not kwargs
+    assert ("could not be read (ValueError) for vLLM" in capsys.readouterr().out) == from_hub
+
+
 def test_an_explicit_tokenizer_name_wins_for_vllm_too(for_vllm):
     name, kwargs, _ = for_vllm(tokenizer_name = "other/repo")
     assert name == "other/repo" and not kwargs
