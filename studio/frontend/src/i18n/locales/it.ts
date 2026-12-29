@@ -9,6 +9,7 @@ export const it = {
     hostHint: "Il tempo di sovrapposizione delle richieste dello stesso utente si conta una sola volta.",
     activeTime: "Durata delle richieste attive",
     lastSaved: "Ultimo salvataggio",
+    unclean: "La sessione precedente si è interrotta. Alcune misurazioni potrebbero mancare.",
     saveDelayed: "Salvataggio in ritardo",
     compare: "Confronto periodi",
     compareHint: "La giornata e il mese sono in corso. I periodi precedenti coprono l’intero giorno o mese di calendario.",

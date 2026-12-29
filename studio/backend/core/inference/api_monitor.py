@@ -105,10 +105,9 @@ def _energy_row(entry: ApiMonitorEntry, *, host: bool) -> dict[str, Any]:
     }
     if host:
         row["account_id"] = entry.account_id
-        # A local clock correction must not alter a user's active request time.
-        # These process-local timestamps never enter the public API or SQLite.
-        row["started_monotonic"] = entry.started_monotonic
-        row["finished_monotonic"] = entry.finished_monotonic
+    # Both active time and generation price use the process-local clock.
+    row["started_monotonic"] = entry.started_monotonic
+    row["finished_monotonic"] = entry.finished_monotonic
     return row
 
 
@@ -1115,7 +1114,12 @@ class ApiMonitor:
         after: Optional[str] = None,
     ) -> dict:
         """Return completions since the last poll and all still-active requests."""
-        return self._energy_snapshot(_energy_key(subject), after, notify_edits = True)
+        snapshot = self._energy_snapshot(_energy_key(subject), after, notify_edits = True)
+        # Completions are shared with the internal collector. Copy only the
+        # public fields, outside the lock, without mutating retained events.
+        fields = ("id", "started_at", "finished_at", "status", "completion_tokens")
+        snapshot["entries"] = [{k: row[k] for k in fields} for row in snapshot["entries"]]
+        return snapshot
 
     def account_energy_snapshot(
         self,

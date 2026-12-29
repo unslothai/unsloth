@@ -888,3 +888,49 @@ test("models beside the primary are listed, and stay loaded without it", () => {
   assert.equal(modelNow(alone)?.name, "B-GGUF");
   assert.equal(modelPhase(alone).kind, "ready");
 });
+
+test("dashboard closes a cached GPU interval once per publication on each card", () => {
+  function row(t: number, gpuTime: number, watts: number) {
+    const s = sample(t, watts);
+    return { ...s, gpuTime, gpus: [...s.gpus, { ...s.gpus[0], key:"1", powerW:50 }] };
+  }
+  const a = row(0,0,100), cached = row(1000,0,100), b = row(2000,2000,300);
+  const rows = appendSample(appendSample([a],cached),b);
+  assert.deepEqual(windowEnergy(rows.slice(0,2),0).energyTotals,{});
+  assert.deepEqual(windowEnergy(rows,0).energyTotals,{"0":400/3600,"1":100/3600});
+  assert.equal(windowEnergy(rows,1000).energyTotals["0"],250/3600);
+  assert.equal(windowEnergy([{...cached,breakBefore:true},b],0).energyTotals["0"],250/3600);
+  assert.equal(windowEnergy([sample(0,100),sample(2000,300)],0).energyTotals["0"],400/3600);
+});
+
+test("only a GPU that lost its driver history has an estimated fallback", () => {
+  const ring = Array.from({length:31},(_,i):[number,number] => [i*100,100]);
+  const first = appendSample([sample(0,100)],sample(3000,100),60000,ring);
+  const rows = appendSample(first,sample(6000,100));
+  const later = appendSample(rows,sample(9000,100));
+  assert.ok(windowEnergy(rows,0).estimatedGpus?.has("0"));
+  assert.ok(windowEnergy(later,6000).estimatedGpus?.has("0"));
+  assert.equal(windowEnergy(later,9000).estimatedGpus,undefined);
+  assert.equal(windowEnergy(appendSample(rows,sample(9000,100),60000,
+    ring.map(([x,v])=>[x+6000,v])),6000).estimatedGpus,undefined);
+  assert.equal(windowEnergy(appendSample([sample(0,100)],sample(3000,100)),0).estimatedGpus,undefined);
+  assert.equal(windowEnergy(appendSample(first,{...sample(6000,100),breakBefore:true}),0).estimatedGpus,undefined);
+});
+
+test("a late NVML pulse before the last poll closes the pending interval", () => {
+  const ring = Array.from({length:31},(_,i):[number,number] => [i*100,i===29 ? 320 : 20]);
+  const a = appendSample([sample(0,20)],sample(3000,20),60000,ring.slice(0,29));
+  const b = appendSample(a,sample(6000,20),60000,ring);
+  assert.ok(Math.abs(windowEnergy(b,0).energyTotals["0"] * 3600 - 150) < 1e-8);
+  assert.ok(windowEnergy(b,3000).estimatedGpus?.has("0"));
+});
+
+test("repeated cached GPU power cannot settle an unmeasured NVML tail", () => {
+  const ring = Array.from({length:29},(_,i):[number,number] => [i*100,100]);
+  const a = appendSample([sample(0,100)],{...sample(3000,100),gpuTime:2700},60000,ring);
+  const b = appendSample(a,{...sample(4000,100),gpuTime:2700});
+  const c = appendSample(b,{...sample(5000,100),gpuTime:5000});
+  assert.ok(Math.abs(windowEnergy(b,0).energyTotals["0"] * 3600 - 280) < 1e-8);
+  assert.ok(Math.abs(windowEnergy(c,0).energyTotals["0"] * 3600 - 500) < 1e-8);
+  assert.ok(windowEnergy(c,2900).estimatedGpus?.has("0"));
+});

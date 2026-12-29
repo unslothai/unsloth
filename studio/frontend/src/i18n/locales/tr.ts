@@ -12,6 +12,7 @@ export const tr = {
     hostHint: "Aynı kullanıcının eşzamanlı isteklerinde çakışan süre yalnızca bir kez sayılır.",
     activeTime: "Etkin istek süresi",
     lastSaved: "Son kayıt",
+    unclean: "Önceki oturum beklenmedik şekilde sona erdi. Bazı ölçümler eksik olabilir.",
     saveDelayed: "Kaydetme gecikti",
     compare: "Dönem karşılaştırması",
     compareHint: "Bugün ve bu ay henüz bitmedi. Önceki dönemler takvim gününün veya ayının tamamını kapsar.",

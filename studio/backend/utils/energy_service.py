@@ -28,6 +28,7 @@ from utils.energy_math import (
     erase,
     new_book,
     record,
+    request_window,
 )
 from utils.energy_store import (
     Conflict,
@@ -155,9 +156,11 @@ def hardware_sample(
         for dev in devices
     )
     stamp = cpu.get("sampled_at_ms")
+    wall_ms = time.time_ns() / 1_000_000 if settle else None
+    mono_ns = time.monotonic_ns()
     point = dict(
         t = _now(),
-        mono = time.monotonic_ns() // 1_000_000,
+        mono = mono_ns // 1_000_000,
         cpu = _watts(cpu.get("power_draw_w")),
         cpuStamp = stamp,
         cpuTrace = cpu.get("power_history", []),
@@ -168,8 +171,36 @@ def hardware_sample(
     )
 
     if settle:
+        # Capture the exact boundary before waiting for a later driver publication.
+        # Integer milliseconds are still used by the power curves and persisted book.
+        point["monoCutoff"] = mono_ns / 1_000_000
+        point["cutoff"] = wall_ms if int(wall_ms) == point["t"] else point["t"]
         _finish_sample(point, read_cpu, lambda: read_trace(gpu))
     return point
+
+
+def _final_rows(rows, sample):
+    """Apply one cutoff to both feeds, including completions deferred by the last poll."""
+    for row in rows:
+        timed = row.get("started_monotonic") is not None and (
+            row.get("finished_monotonic") is not None or row["finished_at"] is None
+        )
+        left, right = (
+            ("started_monotonic", "finished_monotonic") if timed else ("started_at", "finished_at")
+        )
+        limit = sample["mono" if timed else "t"]
+        cutoff = sample.get("monoCutoff" if timed else "cutoff", limit)
+        if row[left] * 1000 > cutoff:
+            continue
+        end = row[right]
+        if end is not None and end * 1000 > cutoff:
+            # Only the active prefix was observed. Never recover tokens after shutdown.
+            row = dict(row, finished_at = None, finished_monotonic = None, completion_tokens = None)
+        elif end is not None and end * 1000 > limit:
+            row = dict(row, **{right: limit / 1000})
+        if row[left] * 1000 > limit:
+            row = dict(row, **{left: limit / 1000})
+        yield row
 
 
 def _buffered(point, mode):
@@ -227,8 +258,8 @@ def _waiting_for_group(book, events, future):
     if not held and not future:
         return False
     windows = [(q["start"], q["end"]) for q in held]
-    finishes = {row["id"]: row["finished_at"] * 1000 for row in future}
-    windows.extend((row["started_at"] * 1000, finishes[row["id"]]) for row in future)
+    finishes = {row["id"]: row["projectedEnd"] for row in future}
+    windows.extend((row["projectedStart"], finishes[row["id"]]) for row in future)
     windows.extend(
         (q["start"], math.inf) for q in events if not q["done"] and q["id"] not in finishes
     )
@@ -256,9 +287,10 @@ class _Meter:
     quiet: int = 0
     last_commit: float = 0.0
 
-    def committed(self, saved_at, monotonic):
+    def committed(self, saved_at, commit, monotonic):
         # Expose an attempt only after the outer SQLite transaction succeeded.
         self.disk["history"]["_savedAt"] = saved_at
+        self.disk["history"]["_commit"] = commit
         self.last_commit = monotonic
         self.dirty.clear()
         self.error = False
@@ -327,6 +359,8 @@ class EnergyService:
         self.wakeup = threading.Event()
         self.thread = threading.Thread(target = self._run, name = "studio-energy", daemon = True)
         self.lease = None
+        self.unclean = False
+        self.unsettled_at_stop = set()
         self.loop = loop
         self.active = set(store.active())
         self.settling = set()
@@ -357,12 +391,18 @@ class EnergyService:
             with self.lock:
                 # Another writer may have changed settings between construction
                 # and the handover. Never start from a pre-lease snapshot.
+                interrupted = self.store.recover_session()
                 self.active = set(self.store.active())
                 self.meters.clear()
                 if self.directory:
                     self.people = self.directory()
                     self.active = self.store.open_ledgers(self.people)
                     self.active.intersection_update({(OWNER_ACCOUNT_ID, LIVE)})
+                self.unclean = interrupted and bool(self.active)
+                if self.active:
+                    self.store.mark_session()
+                else:
+                    self.store.pending.unlink(missing_ok = True)
                 self.lease = handle
                 self.thread.start()
         except BaseException:
@@ -426,6 +466,21 @@ class EnergyService:
                 if extend and not self.closed.is_set():
                     self.wakeup.wait(max(0, self.interval * 2 - (time.monotonic() - start)))
             self.tick(finalize = True)
+            # Retry a database failure only after final settlement. If observation
+            # failed, keep the last committed recovery delta for that ledger intact.
+            failed = [
+                (scope, meter.disk, meter.dirty, meter.retiring)
+                for scope, meter in self.meters.items()
+                if scope in self.active and meter.error and scope not in self.unsettled_at_stop
+            ]
+            try:
+                if failed:
+                    self.store.defer(failed, int(self.now()), bool(self.unsettled_at_stop))
+                elif not self.unsettled_at_stop:
+                    self.store.pending.unlink(missing_ok = True)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
+                # The existing marker remains armed even when the disk is full.
+                _log.warning("Final electricity checkpoint unavailable (%s)", type(exc).__name__)
         finally:
             self.closed.set()
             if watching:
@@ -504,17 +559,21 @@ class EnergyService:
         uncertain = snapshot["partial"] or not snapshot["logging_enabled"] or meter.cursor is None
         events, future = [], []
         busy = False
-        for row in [*meter.future, *snapshot["entries"]]:
-            end = row["finished_at"]
-            start = row["started_at"] * 1000
+        rows = [*meter.future, *snapshot["entries"]]
+        if finalize and not continuing:
+            rows = _final_rows(rows, sample)
+            if host_snapshot is not None:
+                host_rows = [*meter.host.future, *host_snapshot["entries"]]
+                meter.host.future = []
+                host_snapshot = dict(host_snapshot, entries = list(_final_rows(host_rows, sample)))
+        for row in rows:
+            start, end = request_window(row, previous, sample)
             done = end is not None
-            if (
-                done
-                and end * 1000 > sample["t"]
-                and end * 1000 <= max(sample["t"] + 1000, self.now())
-            ):
+            if done and end > sample["t"] and end <= max(sample["t"] + 1000, self.now()):
                 # The terminal callback arrived between reading the sensor and taking the cursor.
-                future.append(row)
+                # Recovery also needs the projected edges if the wall clock moved
+                # between the sample and cursor. Neither timestamp is persisted.
+                future.append(dict(row, projectedStart = start, projectedEnd = end))
                 done = False
             if start > sample["t"] and not done:
                 continue
@@ -523,7 +582,9 @@ class EnergyService:
                 dict(
                     id = row["id"],
                     start = start,
-                    end = end * 1000 if done else sample["t"],
+                    end = end if done else sample["t"],
+                    opened = row["started_at"] * 1000,
+                    completed = row["finished_at"] * 1000 if done else None,
                     done = done,
                     tokens = (row["completion_tokens"] or 0) if done else 0,
                     partial = done
@@ -594,6 +655,7 @@ class EnergyService:
             )
             disk = {**disk, "history": {**disk["history"], "_host_pending": usage}}
         saved_at = int(self.now())
+        commit = uuid.uuid4().hex
         self.store.save(
             scope,
             disk,
@@ -603,10 +665,11 @@ class EnergyService:
             connection = connection,
             archive = archive,
             saved_at = saved_at,
+            commit = commit,
         )
         if connection is None:
-            meter.committed(saved_at, self.monotonic())
-        return saved_at
+            meter.committed(saved_at, commit, self.monotonic())
+        return saved_at, commit
 
     def _sample(self, finalize = False):
         try:
@@ -624,17 +687,17 @@ class EnergyService:
                 conn.execute("SAVEPOINT meter")
                 try:
                     expected = meter.disk["revision"] - int(meter.retiring)
-                    saved_at = self._save(scope, meter, expected, connection = conn)
+                    saved_at, commit = self._save(scope, meter, expected, connection = conn)
                 except (ValueError, TypeError, Conflict, sqlite3.IntegrityError) as exc:
                     conn.execute("ROLLBACK TO meter")
                     meter.error = True
                     _log.warning("Invalid electricity checkpoint (%s)", type(exc).__name__)
                 else:
-                    successful.append((scope, meter, saved_at))
+                    successful.append((scope, meter, saved_at, commit))
                 finally:
                     conn.execute("RELEASE meter")
-        for scope, meter, saved_at in successful:
-            meter.committed(saved_at, self.monotonic())
+        for scope, meter, saved_at, commit in successful:
+            meter.committed(saved_at, commit, self.monotonic())
             if meter.retiring:
                 self.active.discard(scope)
                 meter.retiring = False
@@ -712,6 +775,8 @@ class EnergyService:
                         ):
                             batch.append((scope, meter))
                     except Exception as exc:
+                        if finalize:
+                            self.unsettled_at_stop.add(scope)
                         meter = self.meters.get(scope)
                         if meter:
                             meter.error = True
@@ -772,11 +837,8 @@ class EnergyService:
             # checkpoint and cursor intact if committing the proposed change fails.
             if imported:
                 meter = _Meter(imported)
-            elif dates:
-                # Erasure also revises subsequent midnight groups in place.
-                meter = deepcopy(prev)
             else:
-                # Rate edits touch only the unsettled days and late completions.
+                # Erasure also detaches affected midnight groups in erase().
                 # Leave the live rows intact until the transaction commits.
                 days = prev.disk["history"]["days"]
                 meter = deepcopy(prev, {id(days): days.copy(), id(prev.cache): {}})
@@ -843,6 +905,8 @@ class EnergyService:
                 meter.busy = meter.waiting = False
                 meter.host = None
             disk["revision"] = expected + 1
+            if self.lease and not self.active and disk["plan"]["enabled"]:
+                self.store.mark_session()
             self._save(
                 scope, meter, expected, replace = imported is not None, dates = dates, archive = previous
             )
@@ -1023,6 +1087,8 @@ class EnergyService:
                     dayBefore = book["days"].get(yesterday, {}).get("sum"),
                     monthBefore = meter.cache["monthBefore"],
                 )
+                if self.unclean:
+                    host["health"]["unclean"] = True
                 # Polling stops when the meter is disabled. A rename or deletion
                 # must still take effect before displaying any historical labels.
                 try:

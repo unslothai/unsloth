@@ -12,6 +12,7 @@ export const id = {
     hostHint: "Waktu yang tumpang tindih untuk permintaan dari pengguna yang sama hanya dihitung sekali.",
     activeTime: "Waktu permintaan aktif",
     lastSaved: "Terakhir disimpan",
+    unclean: "Sesi sebelumnya berakhir tiba-tiba. Sebagian pengukuran mungkin hilang.",
     saveDelayed: "Penyimpanan tertunda",
     compare: "Perbandingan periode",
     compareHint: "Hari ini dan bulan ini masih berjalan. Periode sebelumnya mencakup satu hari atau satu bulan kalender penuh.",

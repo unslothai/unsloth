@@ -225,6 +225,8 @@ def test_backend_credits_surviving_completions_once_after_restart(tmp_path, monk
     store = EnergyStore(tmp_path / "events.db")
     now = [hardware.t / 1000]
     monkeypatch.setattr(time, "time", lambda: now[0])
+    epoch = hardware.t / 1000 - hardware.mono / 1000
+    monkeypatch.setattr(time, "monotonic", lambda: now[0] - epoch)
 
     def complete(offset, count):
         now[0] = hardware.t / 1000 + offset

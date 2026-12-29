@@ -12,6 +12,7 @@ export const cs = {
     hostHint: "Doba souběžných požadavků stejného uživatele se započítává jen jednou.",
     activeTime: "Doba aktivních požadavků",
     lastSaved: "Poslední uložení",
+    unclean: "Předchozí relace skončila neočekávaně. Některá měření mohou chybět.",
     saveDelayed: "Ukládání se zpožďuje",
     compare: "Porovnání období",
     compareHint: "Dnešek a tento měsíc zatím probíhají. Předchozí období zahrnují celý kalendářní den či měsíc.",

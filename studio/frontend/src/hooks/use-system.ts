@@ -52,6 +52,7 @@ export interface GpuDropout {
 }
 
 export interface SystemGpuInfo {
+  power_sampled_at_ms?: number;
   available: boolean;
   backend?: string;
   vram_used_gb_aggregate?: number | null;

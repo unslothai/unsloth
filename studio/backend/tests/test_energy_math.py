@@ -795,9 +795,14 @@ def test_cpu_wait_is_bounded_and_never_fills_an_unproven_break(source):
         trace = []
     end = point(6000, cpu = None) if source == "missing" else point(6000, 6000, cpuTrace = trace)
     tick(h, mid, end)
-    assert today(h)["missing"] == 6
+    # A broken anchor cannot restore the first request. The independent
+    # 4-6 s pair after the failed poll still proves those two seconds.
+    recovered = 2 if source in ("different", "sparse") else 0
+    assert today(h)["missing"] == 6 - recovered
     assert today(h)["tokens"] == 50
-    assert today(h)["pricedTokens"] == today(h)["seconds"] == 0
+    assert today(h)["pricedTokens"] == 0
+    assert today(h)["seconds"] == recovered
+    assert today(h)["kwh"] * J == pytest.approx(recovered * 140)
     assert not h.get("_tail")
 
 

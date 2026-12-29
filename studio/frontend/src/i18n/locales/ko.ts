@@ -12,6 +12,7 @@ export const ko = {
     hostHint: "같은 사용자의 여러 요청이 겹치는 시간은 한 번만 계산합니다.",
     activeTime: "요청 활성 시간",
     lastSaved: "마지막 저장",
+    unclean: "이전 세션이 예기치 않게 종료되어 일부 측정값이 누락되었을 수 있습니다.",
     saveDelayed: "저장이 지연되고 있습니다",
     compare: "기간 비교",
     compareHint: "오늘과 이번 달은 현재까지의 값입니다. 어제와 지난달은 해당 날짜와 달 전체를 포함합니다.",

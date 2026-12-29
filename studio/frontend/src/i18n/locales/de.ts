@@ -12,6 +12,7 @@ export const de = {
     hostHint: "Bei gleichzeitigen Anfragen derselben Person zählt die gemeinsame Zeit nur einmal.",
     activeTime: "Aktive Anfragezeit",
     lastSaved: "Zuletzt gespeichert",
+    unclean: "Die letzte Sitzung endete unerwartet. Messwerte können fehlen.",
     saveDelayed: "Speicherung verzögert",
     compare: "Zeitraumvergleich",
     compareHint: "Der heutige Tag und der laufende Monat sind noch nicht abgeschlossen. Die vorherigen Zeiträume umfassen den gesamten Kalendertag bzw. -monat.",

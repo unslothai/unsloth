@@ -101,7 +101,7 @@ export function EnergyCard({ compact = false }: { compact?: boolean }) {
           </button>
         )}
         {s.health &&
-          (s.health.savedAt !== null ||
+          (s.health.unclean || s.health.savedAt !== null ||
             !!s.totals?.["All time"].missing ||
             !!s.totals?.["All time"].seconds) && <EnergyHealth />}
         {s.host && <UserActivity host={s.host} />}

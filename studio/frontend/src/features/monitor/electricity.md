@@ -98,6 +98,12 @@ Browser collection scopes its keys and locks to the account ID when available. W
 
 ## Recovery and report freshness
 
+When tracking starts, the writer creates a small file named `electricity.pending` beside its SQLite database. A clean shutdown removes it. If the last write still fails after a retry, Studio tries to save the affected daily rows in that file. On restart the writer checks the meter revision and the last committed sample before applying the rows once. A later edit or deletion takes precedence. Keep this file with the database and protect both as local usage data. Older versions do not replay pending rows. Let this version recover and shut down cleanly before rolling back.
+
+A warning in Monitor means a previous session stopped unexpectedly and some measurements may be missing. A power cut, a full disk or a failed sensor can still leave gaps. An unreadable recovery file is set aside for diagnosis. If the dashboard loses a previously available driver history, it marks estimates with ≈. Cached GPU readings share one timestamp. CPU readings after an outage resume billing only where the sensor history proves coverage.
+
+The owner and user reports share the same shutdown boundary. The meter uses elapsed time for durations and the meter calendar for tariff boundaries and the day of completion. Reports flag ambiguous days when a clock correction prevents a reliable split. The server caches up to four recent date ranges separately from account names.
+
 Studio saves pending per-user corrections as daily token and time totals in the same checkpoint as the meter. If a completion arrived just after the sensor timestamp, reopening that checkpoint applies the correction once. Each active account's overlapping requests share elapsed time. The server uses monotonic timestamps when available and the local calendar for assigning totals to dates.
 
 A gap in GPU history cannot be fixed by moving the boundary of a chat request. The meter retains the valid portions of each sensor curve. If an established history source temporarily falls back to endpoint readings, the meter marks those estimates until the history returns or the device changes.

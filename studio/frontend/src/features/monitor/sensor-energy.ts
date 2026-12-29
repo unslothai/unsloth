@@ -35,7 +35,7 @@ export function sensorClock(now: number, stamp: number | null | undefined, age: 
 // estimated describes only the preceding edge, so a nearby measured burst
 // can still be priced normally even if the poll contains a driver outage.
 export type Point = { at: number; watts: number | null; estimated?: true };
-type GpuReading = { t: number; gpu: number | null; gpuTrace?: [number, number][] };
+type GpuReading = { t: number; sampledAt?: number; gpu: number | null; gpuTrace?: [number, number][] };
 
 // The server already converts NVML timestamps to milliseconds. Shift the epoch once.
 export function translateGpuTrace(history: unknown, offset?: number): [number, number][] | undefined {
@@ -53,16 +53,23 @@ export function translateGpuTrace(history: unknown, offset?: number): [number, n
 
 // The driver may stop between the last timestamp and the poll. In that case
 // the previous tail plus the next measured endpoint still cover the interval.
-export function gpuInterval(sequence: GpuReading[], from: number, carry?: Point[]) {
-  return gpuHistory(sequence, from, carry) ?? {
-    through: sequence[sequence.length - 1].t,
-    points: joinPoints(carry, sequence.map(v => ({ at: v.t, watts: v.gpu }))),
-  };
+export function gpuInterval(sequence: GpuReading[], from: number, carry?: Point[], hadHistory = false) {
+  const measured = gpuHistory(sequence, from, carry, hadHistory);
+  if (measured) return measured;
+  const points = joinPoints(carry, sequence.map(v => ({ at: v.sampledAt ?? v.t, watts: v.gpu })));
+  const end = sequence[sequence.length - 1];
+  if (hadHistory) {
+    for (let i = 1; i < points.length; i++) {
+      if (points[i].at > from && points[i].at - points[i-1].at > 500)
+        points[i] = { ...points[i], estimated:true };
+    }
+  }
+  return { through: Math.max(from, end.sampledAt ?? end.t), points };
 }
 
 // Driver timestamps are translated once in the collector. Only replace a
 // complete interval, including any tail left by the slower CPU clock.
-function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
+function gpuHistory(sequence: GpuReading[], from: number, carry: Point[] | undefined, hadHistory: boolean) {
   const end = sequence[sequence.length - 1];
   const trace = end.gpuTrace;
   if (!Array.isArray(trace) || trace.length < 2 || trace.length > 512 ||
@@ -71,7 +78,7 @@ function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
   let retained = 0;
   // The previous poll is also a measured point when a gap straddles the
   // left edge. The backend uses that endpoint if no older tail was held.
-  const prefix = carry?.length ? carry : [{ at: sequence[0].t, watts: sequence[0].gpu }];
+  const prefix = carry?.length ? carry : [{ at: sequence[0].sampledAt ?? sequence[0].t, watts: sequence[0].gpu }];
   const points: Point[] = [];
   for (const pair of trace) {
     if (!Array.isArray(pair) || pair.length !== 2) return null;
@@ -112,19 +119,24 @@ function gpuHistory(sequence: GpuReading[], from: number, carry?: Point[]) {
     points.push(at > from && at - previous > 500 ? { at, watts, estimated: true } : { at, watts });
     previous = at;
   }
-  if (previous <= sequence[0].t) return null;
+  // A delayed ring can close a pending interval without advancing
+  // beyond the previous HTTP response.
+  // The legacy browser meter also holds full CPU-delayed curves. A shorter
+  // replay must never replace their measured suffix.
+  if (previous <= (hadHistory ? from : sequence[0].t)) return null;
+  const endpoint = end.sampledAt ?? end.t;
   // An old last knot still measures the prefix. Estimate just the trailing
   // hole from the last driver sample to the current measured power.
-  if (end.t - previous > 500) {
-    points.push({ at: end.t, watts: end.gpu, estimated: true });
-    return { points, through: end.t };
+  if (endpoint - previous > 500) {
+    points.push({ at: endpoint, watts: end.gpu, estimated: true });
+    return { points, through: endpoint };
   }
   // Retain a fallback for the unsettled tail if the driver disappears.
   // Durable request boundaries use integer milliseconds. A fractional cut
   // would disagree with the rounded group end and reopen a running request.
   const through = Math.floor(Math.min(previous, end.t));
   if (through <= from) return null;
-  if (previous < end.t) points.push({at:end.t, watts:end.gpu});
+  if (previous < endpoint) points.push({at:endpoint, watts:end.gpu});
   return {points, through};
 }
 

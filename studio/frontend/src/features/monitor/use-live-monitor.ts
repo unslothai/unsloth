@@ -168,10 +168,16 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
     const jump = observation?.jump ?? false;
     const sync = observation ?? prior;
     const gpuOffset = sync?.offset;
+    // The backend may share the same cached inventory with the meter and
+    // other views. Keep its publication time even without driver history.
+    const gpuStamp = finite(system?.gpu?.power_sampled_at_ms ?? system?.inference_gpu?.power_sampled_at_ms);
+    const gpuTime = gpuStamp == null ? undefined
+      : previous?.gpuStamp === gpuStamp && !reset && !jump ? previous.gpuTime
+      : Math.min(measured, gpuStamp + (gpuOffset ?? measured - gpuStamp));
     const offset = sensorOffset(sync) ?? (reset || jump ? undefined : previous?.cpuOffset);
     const clock = sensorClock(measured, stamp, fresh ? age : 0, offset);
     const sample: MonitorSample = {
-      gpuOffset, mono, sync,
+      gpuOffset, gpuStamp, gpuTime, mono, sync,
       cpuTrace: stamp != null ? system?.cpu?.power_history : undefined,
       t: measured,
       cpuTime: clock.time,

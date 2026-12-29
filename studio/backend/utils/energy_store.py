@@ -10,6 +10,8 @@ import logging
 import math
 import os
 import re
+import tempfile
+import uuid
 from contextlib import closing, contextmanager, nullcontext
 from datetime import date, timedelta, timezone, tzinfo
 from pathlib import Path
@@ -371,12 +373,15 @@ def _checkpoint(source, checked, delete_range):
     # requests. Include the overlap now, but credit its tokens only once below.
     later = []
     for row in future:
-        end = row["finished_at"] * 1000
-        if end > right and not _deleted(book, end, tz, completion = True):
+        completed = row["finished_at"] * 1000
+        end = row.get("projectedEnd", completed)
+        if end > right and not _deleted(book, completed, tz, completion = True):
             later.append(
                 dict(
                     id = row["id"],
-                    start = row["started_at"] * 1000,
+                    start = row.get("projectedStart", row["started_at"] * 1000),
+                    opened = row["started_at"] * 1000,
+                    completed = completed,
                     end = end,
                     tokens = row["completion_tokens"],
                     done = True,
@@ -386,7 +391,8 @@ def _checkpoint(source, checked, delete_range):
         events = [
             q
             for q in tail["requests"]
-            if q["end"] > left and not _deleted(book, q["end"], tz, completion = True)
+            if q["end"] > left
+            and not _deleted(book, q.get("completed", q["end"]), tz, completion = True)
         ]
         weights = [(at, scale, True) for at, scale, _ in tail["weights"]]
         _settle(
@@ -459,25 +465,49 @@ def _recover_inputs(row, seconds, raw):
             _lost_time(row, mode, duration)
 
 
-def _recover_usage(row, pending):
-    """Keep billing available even if a private usage delta is damaged."""
-    try:
-        counts = _dict(_dict(pending).get("usage", {}))
-        if _boolean(pending.get("usageIncomplete", False)):
-            row["usageIncomplete"] = True
-        for account, amounts in counts.items():
+def _restore_usage(row):
+    """Keep valid accounts and energy when one private daily pair is unreadable."""
+    if type(row.get("usageIncomplete", False)) is not bool:
+        row["usageIncomplete"] = True
+    counts = row.get("usage", {})
+    if not isinstance(counts, dict):
+        row.pop("usage", None)
+        row["usageIncomplete"] = True
+        return
+    invalid = []
+    for account, amounts in counts.items():
+        try:
             _check(
                 isinstance(account, str)
                 and account
                 and isinstance(amounts, list)
                 and len(amounts) == 2
             )
-            tokens, seconds = _uint(amounts[0]), _number(amounts[1])
-            pair = row.setdefault("usage", {}).setdefault(account, [0, 0.0])
-            pair[0] += tokens
-            pair[1] += seconds
-    except ValueError:
+            _uint(amounts[0])
+            _number(amounts[1])
+        except ValueError:
+            invalid.append(account)
+    if invalid:
+        for account in invalid:
+            del counts[account]
         row["usageIncomplete"] = True
+
+
+def _recover_usage(row, pending):
+    """Keep billing available even if a private usage delta is damaged."""
+    if not isinstance(pending, dict):
+        row["usageIncomplete"] = True
+        return
+    _restore_usage(pending)
+    if pending.get("usageIncomplete"):
+        row["usageIncomplete"] = True
+    for account, (tokens, seconds) in pending.get("usage", {}).items():
+        pair = row.setdefault("usage", {}).setdefault(account, [0, 0.0])
+        if tokens + pair[0] > _MAX_SAFE or seconds + pair[1] > 1e30:
+            row["usageIncomplete"] = True
+            continue
+        pair[0] += tokens
+        pair[1] += seconds
 
 
 def _recover(history, recovery):
@@ -515,6 +545,7 @@ class EnergyStore:
 
     def __init__(self, path: Path):
         self.path = Path(path)
+        self.pending = self.path.with_suffix(".pending")
         self.path.parent.mkdir(parents = True, exist_ok = True, mode = 0o700)
         # New files should be private even with a permissive process umask.
         if not self.path.exists():
@@ -550,6 +581,105 @@ class EnergyStore:
 
     def batch(self):
         return self._transaction(write = True)
+
+    def mark_session(
+        self,
+        entries = None,
+        interrupted = False,
+    ):
+        """Only the lease owner may arm or replace the interrupted-session marker."""
+        body = _pack(dict(entries = entries, interrupted = interrupted) if entries else {})
+        fd, scratch = tempfile.mkstemp(dir = self.path.parent, prefix = self.pending.name + ".")
+        try:
+            with os.fdopen(fd, "w", encoding = "utf-8") as out:
+                out.write(body)
+                out.flush()
+                os.fsync(out.fileno())
+            os.replace(scratch, self.pending)
+        finally:
+            Path(scratch).unlink(missing_ok = True)
+
+    def defer(self, failed, saved_at, interrupted):
+        """Keep only validated replacement rows. No request IDs, sensor buffers or prompts."""
+        entries = []
+        for scope, disk, dirty, retiring in failed:
+            book = disk["history"]
+            rows = {k: book["days"][k] for k in dirty if k in book["days"]}
+            history = _history(dict(book, days = rows))
+            _private_days(rows, history["days"], live = True)
+            entries.append(
+                dict(
+                    scope = scope,
+                    revision = disk["revision"] - int(retiring),
+                    base = book.get("_commit"),
+                    previous = book.get("_savedAt"),
+                    retiring = retiring,
+                    history = history,
+                    savedAt = saved_at,
+                )
+            )
+        self.mark_session(entries, interrupted)
+
+    def recover_session(self):
+        """Replay a failed final batch under the writer lease before sampling resumes."""
+        try:
+            raw = self.pending.read_bytes()
+        except FileNotFoundError:
+            return False
+        try:
+            pending = _dict(json.loads(raw))
+            if not pending:
+                return True
+            entries = pending["entries"]
+            interrupted = _boolean(pending.get("interrupted", False))
+            _check(isinstance(entries, list) and bool(entries))
+            with self.batch() as conn:
+                for entry in entries:
+                    scope = tuple(entry["scope"])
+                    _scope(scope)
+                    row = conn.execute(
+                        "SELECT revision, timezone, plan, history FROM energy_meters "
+                        "WHERE account = ? AND subject = ?",
+                        scope,
+                    ).fetchone()
+                    if not row or row[0] != _uint(entry["revision"]):
+                        continue
+                    prior = json.loads(row[3])
+                    # Check both the settings revision and the last committed sample.
+                    # The time alone is insufficient during a clock correction or replay.
+                    if (
+                        prior.get("_commit") != entry["base"]
+                        or prior.get("_savedAt") != entry["previous"]
+                    ):
+                        continue
+                    retiring = _boolean(entry["retiring"])
+                    plan = json.loads(row[2])
+                    if retiring:
+                        plan["enabled"] = False
+                    disk = dict(
+                        revision = row[0] + int(retiring),
+                        timezone = row[1],
+                        plan = plan,
+                        history = entry["history"],
+                    )
+                    for day in disk["history"]["days"].values():
+                        _restore_usage(day)
+                    self.save(
+                        scope,
+                        disk,
+                        row[0],
+                        saved_at = entry["savedAt"],
+                        commit = uuid.uuid4().hex,
+                        connection = conn,
+                    )
+        except (ValueError, KeyError, TypeError, AttributeError, OverflowError):
+            # Keep malformed data for a local diagnostic. Never retry it every launch.
+            self.pending.replace(
+                self.pending.with_name(self.pending.name + ".invalid-" + uuid.uuid4().hex)
+            )
+            _log.warning("Invalid final electricity checkpoint retained for inspection")
+            return True
+        return interrupted
 
     def open_ledgers(self, people):
         """Leave pre-upgrade days in place. Only copy settings to the ID-based ledger."""
@@ -653,6 +783,7 @@ class EnergyStore:
             history.pop("_savedAt", None)
         history["days"] = {key: json.loads(value) for key, value in days}
         for day in history["days"].values():
+            _restore_usage(day)
             _restore_quality(day)
             if not isinstance(day.get("gapsTruncated", False), bool):
                 day["gapsTruncated"] = True
@@ -681,6 +812,7 @@ class EnergyStore:
         connection = None,
         archive = None,
         saved_at: int | None = None,
+        commit: str | None = None,
     ) -> None:
         """Commit a delta, with an optional bounded deletion, or replace the archive on import."""
         _scope(scope)
@@ -694,6 +826,8 @@ class EnergyStore:
         d = validate_import(disk)
         if saved_at is not None:
             d["history"]["_savedAt"] = _uint(saved_at, _LAST_MS)
+        if commit is not None:
+            d["history"]["_commit"] = _text(commit, _SESSION)
         revision = d["revision"]
         _check(revision > 0)
         rows = d["history"].pop("days")

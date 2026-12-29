@@ -177,7 +177,7 @@ def page(
     people = None,
 ):
     from utils.energy_usage import public_rows
-    from utils.energy_store import _uint
+    from utils.energy_store import _recover_usage, _restore_usage, _uint
 
     _uint(offset)
     if not _uint(limit, 500):
@@ -215,15 +215,13 @@ def page(
         item = dict(day = day, **{key: values[key] for key in _FIELDS})
         item["estimated"] = bool(values.get("estimated"))
         if people is not None:
-            restored = disk["history"].get("_recovery", {}).get("usage", {}).get(day, {})
+            _restore_usage(row)
+            pending = disk["history"].get("_recovery", {}).get("usage", {})
+            _recover_usage(row, pending.get(day, {}) if isinstance(pending, dict) else None)
             usage = row.get("usage", {})
-            for uid, (tokens, seconds) in restored.get("usage", {}).items():
-                pair = usage.setdefault(uid, [0, 0])
-                pair[0] += tokens
-                pair[1] += seconds
             if usage:
                 item["rows"] = public_rows(usage, people)
-            if row.get("usageIncomplete") or row.get("split") or restored.get("usageIncomplete"):
+            if row.get("usageIncomplete") or row.get("split"):
                 item["incomplete"] = True
         days.append(item)
     return dict(revision = revision, count = count, days = days)

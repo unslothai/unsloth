@@ -12,6 +12,7 @@ export const fr = {
     hostHint: "Si des requêtes d’un même utilisateur se chevauchent, la durée commune compte une seule fois.",
     activeTime: "Durée des requêtes actives",
     lastSaved: "Dernier enregistrement",
+    unclean: "La session précédente s’est arrêtée de façon inattendue. Certaines mesures peuvent manquer.",
     saveDelayed: "Enregistrement en retard",
     compare: "Comparaison des périodes",
     compareHint: "La journée et le mois en cours sont incomplets. Les périodes précédentes couvrent la journée ou le mois civil entier.",

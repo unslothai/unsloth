@@ -9,6 +9,7 @@ export const en = {
     hostHint: "Overlapping requests from the same user count once toward active time.",
     activeTime: "Active request time",
     lastSaved: "Last saved",
+    unclean: "The previous session ended unexpectedly. Some readings may be missing.",
     saveDelayed: "Saving is delayed",
     compare: "Period comparison",
     compareHint: "Today and this month are in progress. Previous periods cover the full calendar day or month.",

@@ -259,7 +259,9 @@ def test_real_monitor_request_burst(rig, monkeypatch):
     srv = EnergyService(store, mon, hw.sample, now = lambda: hw.t)
     srv.tick()
     clock = [hw.t / 1000 + 0.1]
+    offset = hw.t / 1000 - hw.mono / 1000
     monkeypatch.setattr(time, "time", lambda: clock[0])
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0] - offset)
 
     def complete():
         for i in range(1000):

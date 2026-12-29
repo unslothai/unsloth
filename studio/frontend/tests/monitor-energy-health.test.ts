@@ -222,3 +222,11 @@ test("quality is optional and sensor coverage uses each meter's own tracking tim
   ])
     assert.throws(() => read(bad), { message: "server" });
 });
+
+test("only a boolean can signal an unclean shutdown, older servers omit it", () => {
+  const health = { savedAt:null, delayed:false, yesterday:"2024-02-29", previousMonth:"2024-02",
+    dayBefore:null, monthBefore:null };
+  for (const value of [health, {...health, unclean:true}, {...health, unclean:false}])
+    assert.ok(validHealth(value, "2024-03-01", () => true));
+  assert.ok(!validHealth({...health, unclean:"false"}, "2024-03-01", () => true));
+});

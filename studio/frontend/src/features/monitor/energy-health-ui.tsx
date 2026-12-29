@@ -57,6 +57,11 @@ export function EnergyHealth() {
         <bdi className="tabular-nums">
           {saved} · {zone}
         </bdi>
+        {health.unclean && (
+          <span role="alert" className={warning}>
+            {t("electricity.unclean")}
+          </span>
+        )}
         {s.plan.enabled && health.delayed && (
           <span role="alert" className={warning}>
             {t("electricity.saveDelayed")}

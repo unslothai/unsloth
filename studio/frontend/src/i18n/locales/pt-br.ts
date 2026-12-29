@@ -12,6 +12,7 @@ export const ptBR = {
     hostHint: "O tempo de sobreposição de solicitações do mesmo usuário é contado uma única vez.",
     activeTime: "Tempo de solicitações ativas",
     lastSaved: "Último salvamento",
+    unclean: "A sessão anterior terminou inesperadamente. Algumas medições podem estar ausentes.",
     saveDelayed: "Salvamento atrasado",
     compare: "Comparação de períodos",
     compareHint: "O dia e o mês atuais ainda estão em andamento. Os períodos anteriores abrangem o dia ou mês civil completo.",

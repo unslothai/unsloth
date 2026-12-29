@@ -12,6 +12,7 @@ export const zhCN = {
     hostHint: "同一用户多个请求的重叠时段只计算一次。",
     activeTime: "请求活跃时间",
     lastSaved: "上次保存",
+    unclean: "上次会话意外结束，部分测量数据可能缺失。",
     saveDelayed: "保存延迟",
     compare: "时段对比",
     compareHint: "今天和本月仅统计到当前时刻。昨天和上月按完整的自然日和自然月统计。",
