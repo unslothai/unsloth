@@ -70,6 +70,12 @@ export function awaitsLocalPick({ localPick, params }: Pick<ChatRuntime, "localP
 
 type Chat = Pick<ThreadRecord, "createdAt" | "modelId"> | null | undefined;
 
+/** A temporary chat has no saved row, so what it used last says whose it is. */
+export function unsavedChat(threadId: ChatId, claim: Chat, besideNewChat: boolean): Chat {
+  const last = threadId ? persistChatModelSelection.supersededBy(threadId, 0) : null;
+  return last ? { modelId: last.modelId, createdAt: besideNewChat ? Number.POSITIVE_INFINITY : 0 } : claim;
+}
+
 /** A pick made in New chat is for the chats started after it. */
 function pickedIn(pick: LocalPick, chatIds: readonly ChatId[], chat: Chat): boolean {
   return pick.threadId === null ? !chat || chat.createdAt >= pick.at : chatIds.includes(pick.threadId);

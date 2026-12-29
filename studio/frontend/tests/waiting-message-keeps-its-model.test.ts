@@ -52,7 +52,8 @@ return async function send(send = {}) {
   const { options = {}, queuedRunSettings = null, resolvedThreadId = "chat-a", chat = { modelId: "unsloth/old-GGUF", createdAt: 1 } } = send;
   const abortSignal = new AbortController().signal, rawMessages = [], runConfig = {};
   const readThreadRecord = async () => chat;
-  const { pickAtSend = useChatRuntimeStore.getState().localPick } = send;
+  const { pickAtSend = useChatRuntimeStore.getState().localPick, creationClaim, startsChat = false } = send;
+  const { shownThreadId = useChatRuntimeStore.getState().activeThreadId } = send;
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
   const clearSelectedImageEditReference = () => {}, queuedEmptyModelSampling = () => ({});
@@ -237,6 +238,57 @@ test("a chat that kept its connected model is not held back by a pick in another
   store.setState({ modelLoading: true });
   later(() => store.setState({ modelLoading: false }));
   assert.equal(await send(), CLOUD, "an earlier failed pick is over");
+});
+
+/** With no wait the message is gone before the other chat's load fails. */
+const sendsAtOnce = async (options: Record<string, unknown>, threadId: string | null) => {
+  const fails = later(() => failed({ threadId }));
+  try {
+    return await send(options);
+  } finally {
+    clearTimeout(fails);
+  }
+};
+
+test("a pick in the chat on screen is not for a message of another chat", async () => {
+  const cloudChat = { modelId: CLOUD, createdAt: 1 };
+  store.setState({ ...pick("loading", { threadId: "chat-b" }), activeThreadId: "chat-b" });
+  assert.equal(await sendsAtOnce({ chat: cloudChat }, "chat-b"), CLOUD);
+  store.setState({ modelLoading: false });
+  later(() => failed({ threadId: "chat-b" }));
+  await assert.rejects(send({ options: { side: {} }, resolvedThreadId: "side" }), /Not sent/, "a side chat shares the picker");
+  assert.equal(checkpoint(), "");
+  pickedByHand("side", CLOUD);
+  intent = persistChatModelSelection.intent();
+  store.getState().setCheckpoint(CLOUD);
+  store.setState({ ...pick("loading", { threadId: null }), activeThreadId: null });
+  later(() => failed({ threadId: null }));
+  await assert.rejects(send({ options: { side: {} }, resolvedThreadId: "side", chat: null }), /Not sent/, "also beside New chat");
+});
+
+test("a temporary chat of a connected model keeps it, though it is not saved", async () => {
+  const other = { ...pick("loading", { threadId: "chat-b" }), modelLoading: true };
+  const claim = (modelId: string) => ({ modelId, createdAt: 200 });
+  const temporary = { chat: null, resolvedThreadId: "temporary" };
+  store.setState(other);
+  assert.equal(await sendsAtOnce({ ...temporary, creationClaim: claim(CLOUD) }, "chat-b"), CLOUD, "its first message");
+  pickedByHand("temporary", CLOUD);
+  assert.equal(await sendsAtOnce(temporary, "chat-b"), CLOUD);
+  store.setState({ ...pick("loading", { threadId: null }), modelLoading: true });
+  assert.equal(await sendsAtOnce({ ...temporary, creationClaim: claim(NEW) }, null), CLOUD, "nor is a pick made in New chat later its own");
+
+  store.setState({ ...pick("loading", { threadId: "temporary" }), modelLoading: true });
+  later(() => failed({ threadId: "temporary" }));
+  intent = persistChatModelSelection.intent();
+  await assert.rejects(send(temporary), /Not sent/, "a pick made in it still counts");
+  store.getState().setCheckpoint(CLOUD);
+  store.setState({ ...pick("loading", { threadId: null }), modelLoading: true });
+  later(() => failed({ threadId: null }));
+  await assert.rejects(send({ chat: null, resolvedThreadId: "new", creationClaim: claim(NEW) }), /Not sent/);
+  store.getState().setCheckpoint(CLOUD);
+  store.setState(other);
+  later(() => failed({ threadId: "chat-b" }));
+  await assert.rejects(send({ chat: null, resolvedThreadId: "local", creationClaim: claim(OLD) }), /Not sent/, "a local one does not go there by itself");
 });
 
 test("a model picked in New chat is for the chat started with it, and that chat is saved with it", async () => {

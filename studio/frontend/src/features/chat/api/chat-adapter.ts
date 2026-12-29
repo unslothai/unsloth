@@ -232,7 +232,7 @@ import {
   snapshotQueuedChatRunSettings,
 } from "../utils/queued-chat-run-settings";
 import { persistChatModelSelection } from "../utils/chat-model-selection-persistence";
-import { afterModelWait, awaitsLocalPick, keepsConnectedModel, type LocalPick } from "../utils/local-pick";
+import { afterModelWait, awaitsLocalPick, keepsConnectedModel, unsavedChat, type LocalPick } from "../utils/local-pick";
 import {
   mergeQueuedModelCapabilities,
   type QueuedModelCapabilities,
@@ -5648,11 +5648,15 @@ export function createOpenAIStreamAdapter(
       };
       watchLocalRuntime();
       const bringsItsModel = Boolean(queuedRunSettings || options.pairId);
-      const chatIds = [runtime.activeThreadId, resolvedThreadId];
+      // A side chat uses its main chat's picker, and a new chat may not be the active one yet.
+      const sharesPicker = Boolean(options.side) || (startsChat && shownThreadId === null);
+      const chatIds = [resolvedThreadId ?? null, ...(sharesPicker ? [shownThreadId] : [])];
+      const besideNewChat = Boolean(options.side) && shownThreadId === null;
+      const readChat = async () => (await readThreadRecord?.()) ?? unsavedChat(resolvedThreadId, creationClaim, besideNewChat);
       const loading = runtime.modelLoading || awaitsLocalPick(runtime);
       const waits =
         loading &&
-        (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readThreadRecord?.()));
+        (bringsItsModel || !keepsConnectedModel(runtime, chatIds, await readChat()));
       // Waits below let the user open another chat, whose settings fill the store.
       const runtimeAtSend = runtime;
       const chatOwnedAtSend = withChatOwnedSettings(runtime);
@@ -5673,7 +5677,7 @@ export function createOpenAIStreamAdapter(
         selectedAtSend: runtime.params.checkpoint,
         waited: waits,
         chatIds,
-        chat: pick && (await readThreadRecord?.()),
+        chat: pick && (await readChat()),
       });
       if (!runtime.params.checkpoint && !(mayUseConnected && isExternalModelId(selectedNow))) {
         let resolution: Awaited<
