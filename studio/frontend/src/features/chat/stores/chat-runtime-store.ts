@@ -4388,6 +4388,8 @@ let loadEdits: {
   policy: Pick<ChatRuntimeStore, "activePresetSource" | "presetEditedKeys">;
 } | null = null;
 
+export let samplingEditVersion = 0;
+
 /** The page already names the model being loaded, so a change is for that one. */
 export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
   const pick = state.loadingModelPick;
@@ -6152,6 +6154,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
       const editsModel = options?.persist !== false && !fromModelDefaults;
+      if (editsModel && !checkpointChanged && (fromPreset || SAVED_SAMPLING_KEYS.some((key) => key in changedParams))) {
+        samplingEditVersion++;
+      }
       const editedModel =
         editsModel && !checkpointChanged && options?.fromThinkingMode !== true
           ? modelForEdits(state)

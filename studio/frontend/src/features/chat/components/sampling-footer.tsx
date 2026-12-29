@@ -47,10 +47,16 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
 };
 
 // Outlives the footer: the panel can be closed and opened again before the load ends.
-let waitingSave: object | null = null;
+let waitingSave: { modelId: string; done: Promise<SavedSampling | void> } | null = null;
 let pendingReset: Promise<void> | undefined;
 
-export default function SamplingFooter({
+export default function SamplingFooter(props: Deps) {
+  const modelId = props.store(props.modelOf);
+  return <ModelSamplingFooter key={modelId} modelId={modelId} {...props} />;
+}
+
+function ModelSamplingFooter({
+  modelId,
   store,
   notify,
   Checkbox,
@@ -60,17 +66,16 @@ export default function SamplingFooter({
   chatHoldsSampling,
   placeOf,
   readsThinking,
-}: Deps) {
+}: Deps & { modelId: string }) {
   const t = useT();
   const params = store((state) => state.params);
-  const modelId = store(modelOf);
   const remembered = store((state) => (state.rememberParamsPerModel ? state.paramsByModel[modelId] : undefined));
   const loading = modelId !== params.checkpoint;
   const current = samplingPayload(loading ? { ...params, ...remembered } : params);
   const [saved, setSaved] = useState<SavedSampling | null>(null);
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
-  const [saveAfterLoad, setSaveAfterLoad] = useState(false);
+  const [saveAfterLoad, setSaveAfterLoad] = useState(waitingSave?.modelId === modelId);
   // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
@@ -78,12 +83,22 @@ export default function SamplingFooter({
 
   useEffect(() => {
     const controller = new AbortController();
-    setSaved(null);
-    setRemember(false);
-    setSaveAfterLoad(false);
-    setLoaded(false);
+    const waiting = waitingSave;
+    if (waiting?.modelId === modelId) {
+      void waiting.done.then((result) => {
+        if (controller.signal.aborted || (waitingSave?.modelId === modelId && waitingSave !== waiting)) return;
+        setSaveAfterLoad(false);
+        if (result) {
+          controller.abort();
+          setLoaded(true);
+          setSaved(result);
+          setRemember(true);
+        }
+      });
+    }
     readSavedSampling(modelId, controller.signal)
       .then((value) => {
+        if (controller.signal.aborted) return;
         setSaved(value);
         setRemember(value !== null);
       })
@@ -138,6 +153,7 @@ export default function SamplingFooter({
         store.getState().setRememberedParamsForModel(modelId, remembered);
       }
       notify.success(translate("chatExtras.samplingFooter.saved"));
+      return sampling;
     });
 
   const readRecommended = async () => {
@@ -218,38 +234,45 @@ export default function SamplingFooter({
   };
 
   // What the untouched sliders will show is known only once the model is loaded.
-  const saveOnceLoaded = async () => {
-    const waiting = (waitingSave = {});
+  const saveOnceLoaded = () => {
     const clicked = placeOf();
     setSaveAfterLoad(true);
-    await store.whenIdle();
-    await pendingReset;
-    const arrived = await whenLoaded();
-    if (waitingSave !== waiting) return;
-    if (arrived && samePlace(clicked)) await save();
-    else if (arrived) notify.error(translate("chatExtras.samplingFooter.saveFailed"));
-    setSaveAfterLoad(false);
+    const waiting = { modelId, done: finishSave() };
+    waitingSave = waiting;
+    async function finishSave(): Promise<SavedSampling | void> {
+      await store.whenIdle();
+      await pendingReset;
+      const arrived = await whenLoaded();
+      if (waitingSave !== waiting) return;
+      try {
+        if (arrived && samePlace(clicked)) return await save();
+        if (arrived) notify.error(translate("chatExtras.samplingFooter.saveFailed"));
+      } finally {
+        if (waitingSave === waiting) {
+          waitingSave = null;
+          setSaveAfterLoad(false);
+        }
+      }
+    }
   };
 
   const changeRemember = (checked: boolean) => {
     setRemember(checked);
-    waitingSave = null;
+    if (waitingSave?.modelId === modelId) waitingSave = null;
     setSaveAfterLoad(false);
   };
 
   const resetLoadingModel = async () => {
     const clicked = placeOf();
     const set = await run(async () => {
-      const { loadingModelPick, reasoningEnabled, params: before } = store.getState();
+      const { loadingModelPick, reasoningEnabled } = store.getState();
       const recommended = await readUnloadedRecommendedSampling(modelId, defaults, qwenThinking, {
         reasoningEnabled,
         supportsReasoning: await readsThinking(modelId).catch(() => null),
         variant: loadingModelPick?.ggufVariant,
       });
-      if (!(stillOn() && samePlace(clicked))) return null;
+      if (!stillOn() || !samePlace(clicked) || placeOf().version !== clicked.version) return null;
       const state = store.getState();
-      if (state.params.checkpoint === before.checkpoint &&
-          !sameSampling(samplingPayload(before), samplingPayload(state.params))) return null;
       state.setParams({ ...state.params, ...recommended });
       // A slider that already stood there is no edit, but the model may remember another value.
       if (!chatHoldsSampling()) state.setRememberedParamsForModel(modelId, recommended);
@@ -263,7 +286,7 @@ export default function SamplingFooter({
   };
 
   const status = saveAfterLoad ? null : samplingSaveStatus(remember, saved, current);
-  const unchanged = saveAfterLoad || (saved !== null && sameSampling(saved, current));
+  const unchanged = saved !== null && sameSampling(saved, current);
 
   return (
     <div className="flex flex-col gap-3.5 border-t border-[rgb(0_0_0_/_calc(0.13*var(--contrast-edge-gain,1)))] pt-4.75 dark:border-[rgb(255_255_255_/_calc(0.09*var(--contrast-edge-gain,1)))]">
@@ -272,7 +295,7 @@ export default function SamplingFooter({
           <Checkbox
             id={rememberId}
             aria-describedby={statusId}
-            checked={remember}
+            checked={remember || saveAfterLoad}
             disabled={!loaded}
             onCheckedChange={(checked) => changeRemember(checked === true)}
           />
@@ -294,7 +317,7 @@ export default function SamplingFooter({
         </p>
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        {(remember ? !unchanged : saved !== null) && (
+        {!saveAfterLoad && (remember ? !unchanged : saved !== null) && (
           <Button
             type="button"
             variant={remember ? "dark" : "outline"}

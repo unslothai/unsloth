@@ -183,13 +183,13 @@ test("Remember and Save wait for the first read, so its older result cannot over
   );
   assert.match(
     footer,
-    /setLoaded\(false\);\s*readSavedSampling\(modelId, controller\.signal\)/,
+    /<ModelSamplingFooter key=\{modelId\}/,
   );
   assert.match(
     footer,
     /\.finally\(\(\) => \{\s*if \(!controller\.signal\.aborted\) \{\s*setLoaded\(true\);/,
   );
-  assert.match(footer, /checked=\{remember\}\s*disabled=\{!loaded\}/);
+  assert.match(footer, /checked=\{remember \|\| saveAfterLoad\}\s*disabled=\{!loaded\}/);
   assert.match(footer, /disabled=\{!loaded \|\| busy\}/);
   assert.match(footer, /\(remember \? !unchanged : saved !== null\) &&/);
 });
