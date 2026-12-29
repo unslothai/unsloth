@@ -3916,6 +3916,43 @@ def test_repo_level_request_reloads_resident_snapshot_without_companion_roots(
     assert tuple(map(Path, backend._openai_gguf_companion_roots)) == (old, newer)
 
 
+@pytest.mark.parametrize("requested", ["org/Vision-GGUF", "org/Vision-GGUF:Q8_0"])
+def test_repo_request_keeps_a_path_loaded_resident_until_a_companion_arrives(
+    tmp_path, monkeypatch, requested
+):
+    snapshot = tmp_path / "models--org--Vision-GGUF" / "snapshots" / "only"
+    snapshot.mkdir(parents = True)
+    for quant in ("Q4_K_M", "Q8_0"):
+        (snapshot / f"vision-model-{quant}.gguf").write_bytes(b"GGUF weights")
+    assert resolver.local_path_gguf_companion_roots(str(snapshot)) == ()
+    backend = _FakeBackend(str(snapshot), "Q8_0")
+    backend._openai_gguf_companion_roots = ()
+    backend._openai_gguf_companion_state = inference_route._load_companion_state(
+        str(snapshot), (), False
+    )
+    wanted = "Q8_0" if requested.endswith("Q8_0") else "Q4_K_M"
+    _, recorder = _wired(monkeypatch, backend, (str(snapshot), wanted, "org/Vision-GGUF", True))
+
+    _run_hook(requested)
+    # The second request takes the fast path, now that the alias is recorded.
+    assert backend._openai_advertised_id == "org/Vision-GGUF"
+    _run_hook(requested)
+    assert recorder.calls == []
+
+    (snapshot / "mmproj-vision-model-F16.gguf").write_bytes(b"GGUF companion")
+    _run_hook(requested)
+    assert len(recorder.calls) == 1
+
+
+def test_a_native_grant_load_records_no_companion_state(tmp_path):
+    _repo, old, _newer = _vision_gguf_cache_repo(tmp_path)
+    assert inference_route._load_companion_state(str(old), (), True) == ()
+    assert inference_route._load_companion_state(str(tmp_path / "model.gguf"), (), False) == ()
+    # A pinned revision records itself, not its siblings.
+    ((path, *_),) = inference_route._load_companion_state(str(old), (), False)
+    assert Path(path).parent == old
+
+
 @pytest.mark.parametrize("precreated", [False, True])
 def test_resident_repo_reloads_when_companion_finishes_in_existing_snapshot(
     tmp_path, monkeypatch, precreated
@@ -4720,6 +4757,46 @@ def test_named_request_reloads_the_idle_freed_model_with_its_launch_settings(mon
     assert reload.model_path == "/cache/snap/A"
     assert reload.max_seq_length == 8192
     assert reload.cache_type_kv == "q8_0"
+
+
+def _index_quants(monkeypatch, load_path, loader_id, *variants):
+    real = resolver.resolve_local_gguf
+    entry = resolver._LocalGgufEntry(loader_id, load_path, tuple(variants))
+    monkeypatch.setattr(resolver, "_build_index", lambda: {loader_id.lower(): entry})
+    resolver.invalidate_index()
+    return real
+
+
+@pytest.mark.parametrize(
+    "requested, on_disk, expected",
+    [
+        ("org/A-GGUF", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
+        ("org/A-GGUF:latest", ("UD-Q4_K_XL", "Q4_K_M"), "Q4_K_M"),
+        ("org/A-GGUF:UD-Q4_K_XL", ("UD-Q4_K_XL", "Q4_K_M"), "UD-Q4_K_XL"),
+        # The freed quant was deleted meanwhile.
+        ("org/A-GGUF", ("UD-Q4_K_XL",), "UD-Q4_K_XL"),
+    ],
+)
+def test_bare_id_reloads_the_quant_idle_unload_freed(monkeypatch, requested, on_disk, expected):
+    resolve = _index_quants(monkeypatch, "/cache/snap/A", "org/A-GGUF", *on_disk)
+    rec = _idle_unload_a_custom_launch(monkeypatch, enabled = True)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    _run_hook(requested)
+    (reload,) = rec.calls
+    assert (reload.model_path, reload.gguf_variant) == ("/cache/snap/A", expected)
+    kept = expected == "Q4_K_M"
+    assert reload.max_seq_length == (8192 if kept else 0)
+    assert reload.cache_type_kv == ("q8_0" if kept else None)
+
+
+def test_bare_id_of_another_repo_ignores_the_idle_freed_quant(monkeypatch):
+    resolve = _index_quants(monkeypatch, "/cache/snap/B", "org/B-GGUF", "UD-Q4_K_XL", "Q4_K_M")
+    rec = _idle_unload_a_custom_launch(monkeypatch, enabled = True)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", resolve)
+    _run_hook("org/B-GGUF")
+    (reload,) = rec.calls
+    assert (reload.model_path, reload.gguf_variant) == ("/cache/snap/B", "UD-Q4_K_XL")
+    assert reload.max_seq_length == 0
 
 
 def test_named_request_for_another_model_does_not_take_the_freed_launch(monkeypatch):

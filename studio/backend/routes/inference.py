@@ -10716,6 +10716,20 @@ def _path_load_companion_roots(model_identifier: str, native_grant_backed: bool)
     return local_path_gguf_companion_roots(model_identifier)
 
 
+def _load_companion_state(
+    model_identifier: str, roots: tuple[str, ...], native_grant_backed: bool
+) -> tuple:
+    """A load without roots records its own snapshot, so a repo-id request can recognize it."""
+    from core.inference.local_model_resolver import (
+        local_gguf_companion_roots,
+        local_gguf_companion_state,
+    )
+
+    if not roots and model_identifier and not native_grant_backed:
+        roots = local_gguf_companion_roots(model_identifier, repo_level = True)[:1]
+    return local_gguf_companion_state(roots)
+
+
 def _native_mmproj_accept(candidate: str, gguf_path: str) -> bool:
     """Authorize before discovery reads the projector's header."""
     try:
@@ -12993,6 +13007,11 @@ def _loaded_satisfies(requested: str) -> bool:
     return True
 
 
+def _same_companion_roots(loaded: tuple[str, ...], wanted: tuple[str, ...]) -> bool:
+    """A load by path records no roots when its snapshot is the repo's only one."""
+    return loaded == wanted or (not loaded and len(wanted) == 1)
+
+
 def _loaded_identity_satisfies(requested: str) -> bool:
     """Excludes the path-derived public id so an alias reaches the resolver to be recorded."""
     from core.inference.openai_auto_download import split_model_ref
@@ -13009,20 +13028,20 @@ def _loaded_identity_satisfies(requested: str) -> bool:
         if advertised is None and identifier and _looks_like_local_path(identifier):
             return False
         companion_roots = tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
-        if companion_roots:
+        companion_state = getattr(llama_backend, "_openai_gguf_companion_state", ())
+        if companion_roots or (companion_state and not _looks_like_local_path(base)):
             from core.inference.local_model_resolver import (
                 local_gguf_companion_roots,
                 local_gguf_companion_state,
             )
 
             # A revision pin drops repo scope; a repo alias must notice newly cached companions.
-            if _looks_like_local_path(base) or companion_roots != local_gguf_companion_roots(
-                identifier, repo_level = True
-            ):
+            if _looks_like_local_path(base):
                 return False
-            if getattr(
-                llama_backend, "_openai_gguf_companion_state", ()
-            ) != local_gguf_companion_state(companion_roots):
+            repo_roots = local_gguf_companion_roots(identifier, repo_level = True)
+            if not _same_companion_roots(companion_roots, repo_roots):
+                return False
+            if companion_state != local_gguf_companion_state(repo_roots):
                 return False
         return _matches_any(base, (identifier, advertised)) and _loaded_satisfies(requested)
     backend = get_inference_backend()
@@ -13065,6 +13084,42 @@ def _uses_chat_model(request, cancel_id: Optional[str]) -> bool:
     return (
         path == "/v1/chat/completions" and bool(cancel_id) and headers.get(UI_EVENTS_HEADER) == "1"
     )
+
+
+def _names_no_quant(requested: str) -> bool:
+    """True for a bare id or a non-quant tag such as ':latest'."""
+    from core.inference.local_model_resolver import local_gguf_pinned_variant
+    from core.inference.openai_auto_download import looks_like_quant, split_model_ref
+
+    # the index pin also covers directory-qualified keys split_model_ref cannot parse
+    return (
+        not looks_like_quant(split_model_ref(requested)[1])
+        and local_gguf_pinned_variant(requested, allow_scan = False) is None
+    )
+
+
+def _resolve_idle_freed_quant(requested: str, target_id: str, variant: Optional[str], freed):
+    """The freed quant of the repo a bare id names, or None to keep the preferred quant."""
+    from core.inference.local_model_resolver import resolve_local_gguf_for_switch
+    from core.inference.openai_auto_download import split_model_ref
+
+    if (
+        not freed
+        or not variant
+        or not freed[1]
+        or freed[1].casefold() == variant.casefold()
+        or _looks_like_local_path(requested)
+        or not _same_launch_target(freed[0], freed[1], target_id, None)
+        or not _names_no_quant(requested)
+    ):
+        return None
+    resolved = resolve_local_gguf_for_switch(
+        f"{split_model_ref(requested)[0]}:{freed[1]}", include_companion_scope = True
+    )
+    # Deleted since: the resolver may answer with another quant.
+    if not resolved or (resolved[1] or "").casefold() != freed[1].casefold():
+        return None
+    return resolved
 
 
 def _chat_snapshot_variant(
@@ -14118,7 +14173,6 @@ async def _maybe_auto_switch_model(
     )
     from core.inference.local_model_resolver import (
         local_gguf_companion_roots,
-        local_gguf_pinned_variant,
         local_gguf_companion_state,
         local_target_is_gguf,
         resolve_local_gguf_for_switch,
@@ -14356,6 +14410,13 @@ async def _maybe_auto_switch_model(
                 ):
                     return
         else:
+            last = get_last_unloaded_model()
+            resolved = (
+                await asyncio.to_thread(
+                    _resolve_idle_freed_quant, requested_model, resolved[0], resolved[1], last
+                )
+                or resolved
+            )
             # load_path is a concrete local path, so /load cannot trigger a download.
             if len(resolved) >= 4:
                 target_id, variant, override_id, repo_level_companion_resolution = resolved[:4]
@@ -14368,7 +14429,6 @@ async def _maybe_auto_switch_model(
                     (override_id, public_model_id(override_id)),
                 )
             # A request naming the idle-freed model reloads it as it was launched.
-            last = get_last_unloaded_model()
             if not repo_level_companion_resolution and _uses_chat_model(fastapi_request, cancel_id):
                 launch = loaded_identity() or last
                 chat_variant = _chat_snapshot_variant(requested_model, target_id, variant, launch)
@@ -14418,11 +14478,7 @@ async def _maybe_auto_switch_model(
         backend = get_llama_cpp_backend()
         # A bare id or non-quant tag (':latest') is satisfied by any loaded quant of the repo.
         _, _requested_variant = split_model_ref(requested_model)
-        # the index pin also covers directory-qualified keys split_model_ref cannot parse
-        bare = (
-            not looks_like_quant(_requested_variant)
-            and local_gguf_pinned_variant(requested_model, allow_scan = False) is None
-        )
+        bare = _names_no_quant(requested_model)
 
         ollama_target = target_is_gguf and is_ollama_manifest_ref(target_id)
         ollama_source_identity = (
@@ -14565,9 +14621,12 @@ async def _maybe_auto_switch_model(
             loaded_companion_roots = tuple(
                 getattr(backend, "_openai_gguf_companion_roots", ()) or ()
             )
-            if loaded_companion_roots != gguf_companion_roots:
+            if not _same_companion_roots(loaded_companion_roots, gguf_companion_roots):
                 return False
-            if getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state:
+            if (
+                gguf_companion_roots
+                and getattr(backend, "_openai_gguf_companion_state", ()) != gguf_companion_state
+            ):
                 return False
             if bare:
                 return True
@@ -23383,15 +23442,13 @@ async def _load_model_impl(
         multi_model_mode = await asyncio.to_thread(get_multi_model_mode)
 
         _n_parallel = _resolve_parallel_slots(request, fastapi_request)
-        from core.inference.local_model_resolver import local_gguf_companion_state
 
         # Capture before metadata resolution, so a download finishing during launch is noticed next time.
-        gguf_companion_state = (
-            await asyncio.to_thread(
-                local_gguf_companion_state, tuple(request._gguf_companion_roots)
-            )
-            if request._gguf_companion_roots
-            else ()
+        gguf_companion_state = await asyncio.to_thread(
+            _load_companion_state,
+            model_identifier,
+            tuple(request._gguf_companion_roots),
+            native_grant_backed,
         )
 
         def _reuse_loaded_gguf(
@@ -23402,8 +23459,11 @@ async def _load_model_impl(
                 _same_loaded_identifier(llama_backend.model_identifier, public_model_identifier)
                 and tuple(getattr(llama_backend, "_openai_gguf_companion_roots", ()) or ())
                 == tuple(request._gguf_companion_roots)
-                and getattr(llama_backend, "_openai_gguf_companion_state", ())
-                == gguf_companion_state
+                and (
+                    not request._gguf_companion_roots
+                    or getattr(llama_backend, "_openai_gguf_companion_state", ())
+                    == gguf_companion_state
+                )
                 and (
                     llama_backend.adopt_load_intent_if_matched(intent)
                     # Another account's capacity mismatch is its defaults, not a reconfig (#12365).
