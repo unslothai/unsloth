@@ -179,7 +179,6 @@ def test_a_reward_model_reads_whole_rows(trainer_name, module, method_name):
         __getattr__ = score_and_stop
 
     trainer = _Probe.__new__(_Probe)
-    # XPO and Nash-MD keep the one model itself, the others a list that can hold functions too.
     single = module in ("xpo", "nash_md")
     vars(trainer)["reward_funcs"] = reward_model if single else [len, reward_model]
     arguments = {
