@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import contextvars
 import functools
+import importlib
 import os
 from typing import Any, Callable, Iterator, Optional
 
@@ -24,11 +25,43 @@ _SCOPE: contextvars.ContextVar[Optional[_Scope]] = contextvars.ContextVar(
 )
 
 
+_LIBRARY_STEPS = (
+    ("diffusers.models.model_loading_utils", "set_module_tensor_to_device"),
+    ("transformers.core_model_loading", "set_param_for_module"),
+    ("transformers.modeling_utils", "_load_parameter_into_model"),
+)
+
+
+def _stop_in_from_pretrained() -> None:
+    """``from_pretrained`` reads whole shards, so each tensor step checks for a stop; stays installed."""
+    for module_name, name in _LIBRARY_STEPS:
+        try:
+            module = importlib.import_module(module_name)
+            step = getattr(module, name, None)
+            if not callable(step) or getattr(step, "_unsloth_load_stop", False):
+                continue
+
+            @functools.wraps(step)
+            def checked(
+                *args: Any,
+                _step: Callable[..., Any] = step,
+                **kwargs: Any,
+            ) -> Any:
+                raise_if_load_stopped()
+                return _step(*args, **kwargs)
+
+            checked._unsloth_load_stop = True
+            setattr(module, name, checked)
+        except Exception:  # noqa: BLE001 -- other library versions: skip that step
+            continue
+
+
 @contextlib.contextmanager
 def load_stop_scope(check: Callable[[], None]) -> Iterator[None]:
     if (os.environ.get(LOAD_STOP_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         yield
         return
+    _stop_in_from_pretrained()
     scope = _Scope(check)
     token = _SCOPE.set(scope)
     try:

@@ -18395,6 +18395,7 @@ class VideoBackend:
                     vae = load_h3_hosted_vae(_h3_hosted_vae, vae_config, dtype, logger = logger)
                 )
             except Exception as exc:  # noqa: BLE001 -- the released shards are the fallback
+                stop_check()
                 raise_if_host_memory_error(exc, fam.label, "video VAE")
                 logger.warning(
                     "video.h3_hosted_vae: %s; loading the released fp32 VAE instead", exc

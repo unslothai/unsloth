@@ -797,6 +797,18 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_numeric_match_keeps_the_minus_before_an_escaped_dollar():
+    spec = {"type": "numeric_match"}
+    completions = [r"\boxed{-\$5}", r"so it fell by $-\$1,250.50$", r"-\$1/2", "\u2212\\$5"]
+    assert _score(spec, completions, ["-5", "-1250.5", "-0.5", "-5"]) == [1.0, 1.0, 1.0, 1.0]
+    assert _score(spec, ["-5", "5"], [r"-\$5", r"-\$5"]) == [1.0, 0.0]
+    assert _score(spec, ["Answer:\n- \\$5", r"$\$8-\$5$", r"\$5"], ["5", "5", "5"]) == [
+        1.0,
+        1.0,
+        1.0,
+    ]
+
+
 def test_numeric_match_reads_latex_digit_group_commas():
     answers = [
         r"$5! \times 5! = \boxed{14,\!400}$",

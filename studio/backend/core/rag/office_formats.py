@@ -967,6 +967,7 @@ def _shared(strings: list[str], index: int, seen: set[int], budget: _Budget) -> 
 
 
 _ODF_HIDEABLE = frozenset(_q("text", tag) for tag in ("section", "p", "h"))
+_ODF_TEXT_BOX = _q("draw", "text-box")
 
 
 def _odf_hidden_fields(node: ET.Element):
@@ -999,6 +1000,9 @@ def _odf_inline(node: ET.Element, budget: _Budget) -> str:
             parts.append("\t")
         elif tag == _q("text", "line-break"):
             parts.append("\n")
+        elif tag == _ODF_TEXT_BOX:
+            if lines := _odf_blocks(child, budget):
+                parts.extend(("\n", "\n".join(lines), "\n"))
         elif tag == _q("text", "note"):
             body = child.find(_q("text", "note-body"))
             lines = _odf_blocks(body, budget) if body is not None else []
