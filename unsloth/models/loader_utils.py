@@ -4489,7 +4489,9 @@ def _load_compressed_tensors_scale_shape(module, state_dict, prefix, *args):
 
 def _unsloth_compressed_tensors_fp8_forward(self, input):
     from unsloth.kernels.fp8 import can_use_fp8_rowwise_gemv, fp8_linear, fp8_rowwise_gemv
+    from unsloth.kernels.input_rounding import round_input
 
+    input = round_input(self, input)
     if can_use_fp8_rowwise_gemv(input, self.weight, self.weight_scale):
         out = fp8_rowwise_gemv(input, self.weight, self.weight_scale)
     else:

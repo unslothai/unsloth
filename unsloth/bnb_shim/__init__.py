@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Stand-in for missing or unloadable bitsandbytes; always on Windows (except Intel GPUs), where an
-installed one is never imported: Windows can refuse its unsigned libraries, with an error box
-per try. UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the
-stand-in, unset = Windows only. Stdlib only at import: installed before transformers.
+"""Stand-in for missing or unloadable bitsandbytes. Windows never imports an installed one: it can refuse unsigned libraries.
+UNSLOTH_BNB_SHIM: "0" never, "1" always. UNSLOTH_BNB_SHIM_INT8: 8-bit layers on the stand-in, unset = Windows only.
+Stdlib only at import: installed before transformers.
 """
 
 import contextlib
@@ -13,6 +12,7 @@ import importlib.machinery
 import importlib.metadata
 import os
 import sys
+import threading
 
 __all__ = [
     "SHIM_VERSION",
@@ -20,7 +20,9 @@ __all__ = [
     "int8_layers_enabled",
     "is_active",
     "is_shim",
+    "lend",
     "refuse_int8",
+    "replaces_missing",
     "vllm_blocked",
 ]
 
@@ -49,14 +51,53 @@ def int8_layers_enabled():
 
 
 def _windows_default():
-    """Windows with a non-Intel torch. Reads metadata only: Studio asks before it may import torch."""
-    if sys.platform != "win32":
-        return False
+    return sys.platform == "win32" and _torch_not_intel()
+
+
+def _torch_not_intel():
+    """Reads metadata only: Studio asks before it may import torch."""
     try:
         version = importlib.metadata.version("torch")
     except Exception:  # some torch builds carry no metadata
         version = getattr(sys.modules.get("torch"), "__version__", None)
     return version is not None and "xpu" not in str(version).lower()
+
+
+def _mlx_serves():
+    """Same rule as unsloth_zoo.mlx.is_mlx_available."""
+    import importlib.util
+    import platform
+
+    return (
+        sys.platform == "darwin"
+        and platform.machine() == "arm64"
+        and os.environ.get("UNSLOTH_FORCE_GPU_PATH", "0") != "1"
+        and importlib.util.find_spec("mlx") is not None
+    )
+
+
+def _zoo_loads_16bit_first():
+    """True for an unsloth_zoo that loads 16-bit first on a CPU: it ships cpu/without_bitsandbytes.py."""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec("unsloth_zoo")
+    except (ImportError, ValueError):
+        return False
+    return any(
+        os.path.isfile(os.path.join(root, "cpu", "without_bitsandbytes.py"))
+        for root in getattr(spec, "submodule_search_locations", None) or ()
+    )
+
+
+def replaces_missing():
+    return (
+        _mode() == "auto"
+        and not _real_installed()
+        and _torch_not_intel()
+        and not _mlx_serves()
+        and _zoo_loads_16bit_first()
+    )
 
 
 class _ShimDistribution(importlib.metadata.Distribution):
@@ -401,40 +442,92 @@ def _real_unusable():
     return unusable
 
 
-def _refresh_availability_caches():
-    """transformers / PEFT / accelerate imported earlier may have cached 'not installed'."""
-    import_utils = sys.modules.get("transformers.utils.import_utils")
-    if import_utils is not None:
-        try:
-            if getattr(import_utils, "_bitsandbytes_available", None) is False:
-                import_utils._bitsandbytes_available = True
-            for name in ("is_bitsandbytes_available", "is_bitsandbytes_multi_backend_available"):
-                getattr(getattr(import_utils, name, None), "cache_clear", lambda: None)()
-        except Exception:
-            pass
-    integration = sys.modules.get("transformers.integrations.bitsandbytes")
-    if integration is not None and getattr(integration, "bnb", None) is None:
-        # transformers skipped its module-level import: bind the stand-in its functions read.
-        try:
-            import bitsandbytes
-            integration.bnb = bitsandbytes
-        except Exception:
-            pass
-    for module_name, names in (
-        ("peft.import_utils", ("is_bnb_available", "is_bnb_4bit_available")),
-        (
-            "accelerate.utils.imports",
-            ("is_bnb_available", "is_4bit_bnb_available", "is_8bit_bnb_available"),
-        ),
+def _forget_availability():
+    for name in (
+        "transformers.utils.import_utils",
+        "peft.import_utils",
+        "accelerate.utils.imports",
     ):
-        module = sys.modules.get(module_name)
-        if module is None:
-            continue
-        for name in names:
-            try:
-                getattr(getattr(module, name, None), "cache_clear", lambda: None)()
-            except Exception:
-                pass
+        for attr, value in list(vars(sys.modules.get(name, object)).items()):
+            if ("bnb" in attr or "bitsandbytes" in attr) and hasattr(value, "cache_clear"):
+                value.cache_clear()
+
+
+def _bind_integration():
+    """transformers' own module, imported before the stand-in, skipped the imports its functions read."""
+    integration = sys.modules.get("transformers.integrations.bitsandbytes")
+    if integration is None or getattr(integration, "bnb", None) is not None:
+        return
+    import bitsandbytes
+    import torch
+    from transformers.pytorch_utils import Conv1D
+
+    integration.bnb = bitsandbytes
+    for name, value in (("torch", torch), ("nn", torch.nn), ("Conv1D", Conv1D)):
+        vars(integration).setdefault(name, value)
+
+
+def _refresh_availability_caches():
+    import_utils = sys.modules.get("transformers.utils.import_utils")
+    if getattr(import_utils, "_bitsandbytes_available", None) is False:  # transformers 4.x
+        import_utils._bitsandbytes_available = True
+    for refresh in (_forget_availability, _bind_integration):
+        try:
+            refresh()
+        except Exception:
+            pass
+
+
+_LENT = {}  # bitsandbytes modules between two blocks: transformers must meet the same layer classes again
+_LENDING = threading.RLock()
+
+
+@contextlib.contextmanager
+def lend(load_in_8bit = False):
+    """`import bitsandbytes` works in the block, through the stand-in where the package is missing; nothing sees it afterwards, even when the block fails."""
+    with _LENDING:
+        leftover = not _STATE["active"] and _leftover()
+        try:
+            if leftover:
+                raise ImportError("No module named 'bitsandbytes'")
+            import bitsandbytes
+        except ImportError:
+            if _mode() == "off":
+                raise
+            if load_in_8bit and not int8_layers_enabled():
+                raise ImportError(INT8_MESSAGE) from None
+        else:
+            yield bitsandbytes
+            return
+        import_utils = sys.modules.get("transformers.utils.import_utils")
+        flag = getattr(import_utils, "_bitsandbytes_available", None)
+        cache = os.environ.get("UNSLOTH_BNB_SHIM_CPU_CACHE")
+        finder = _ShimFinder()
+        _purge()
+        sys.modules.update(_LENT)
+        sys.meta_path.insert(0 if leftover else len(sys.meta_path), finder)
+        # A block unpacks a model once: kept decoded weights would be a second copy of it.
+        os.environ["UNSLOTH_BNB_SHIM_CPU_CACHE"] = "0"
+        try:
+            _refresh_availability_caches()
+            import bitsandbytes
+            yield bitsandbytes
+        finally:
+            if cache is None:
+                os.environ.pop("UNSLOTH_BNB_SHIM_CPU_CACHE", None)
+            else:
+                os.environ["UNSLOTH_BNB_SHIM_CPU_CACHE"] = cache
+            if finder in sys.meta_path:
+                sys.meta_path.remove(finder)
+            for name in [m for m in sys.modules if m == _NAME or m.startswith(_NAME + ".")]:
+                _LENT[name] = sys.modules.pop(name)
+            integration = sys.modules.get("transformers.integrations.bitsandbytes")
+            if integration is not None:
+                vars(integration).pop("bnb", None)
+            import_utils = sys.modules.get("transformers.utils.import_utils")
+            if hasattr(import_utils, "_bitsandbytes_available"):
+                import_utils._bitsandbytes_available = bool(flag)
+            _forget_availability()
 
 
 def install():
@@ -459,21 +552,19 @@ def install():
         return _register(
             "Unsloth's own kernels serve 4-bit and 8-bit on Windows", first = True, quiet = True
         )
-    real = loaded is not None or _real_installed()
-    if mode == "auto" and not _has_gpu():
-        # Its kernels need a CUDA / ROCm GPU.
-        return False
-    if mode == "auto" and real:
-        if not _real_unusable():
+    if mode == "auto" and not _real_installed():
+        if not (replaces_missing() or _has_gpu()):
+            return False
+        return _register("it is not installed", first = _leftover(), quiet = True)
+    if mode == "auto":
+        if not _has_gpu() or not _real_unusable():
             return False
         reason = "its native library cannot load on this GPU"
         if _STATE.get("probe") == "disk":
             reason += ", remembered from an earlier run; UNSLOTH_BNB_SHIM_CACHE=0 checks again"
-    elif mode == "force":
-        reason = "UNSLOTH_BNB_SHIM=1"
     else:
-        reason = "it is not installed"
-    return _register(reason, first = real or mode == "force")
+        reason = "UNSLOTH_BNB_SHIM=1"
+    return _register(reason, first = True)
 
 
 def _register(
@@ -504,19 +595,29 @@ def _register(
     return True
 
 
-def _real_installed():
+def _spec():
     import importlib.util
     try:
-        return importlib.util.find_spec(_NAME) is not None
+        return importlib.util.find_spec(_NAME)
     except (ImportError, ValueError):
-        return False
+        return None
+
+
+def _leftover():
+    """An uninstall can leave a folder without __init__.py behind. Python finds it before the last finder, so the stand-in goes first."""
+    spec = _spec()
+    return spec is not None and getattr(spec, "origin", _NAME) is None
+
+
+def _real_installed():
+    return _spec() is not None and not _leftover()
 
 
 INT8_MESSAGE = (
-    "Unsloth: 8-bit LLM.int8 (load_in_8bit=True) needs the bitsandbytes package, which is not "
-    "installed or could not load its native library. Use load_in_4bit=True (Unsloth runs NF4 "
-    "without bitsandbytes) or 16-bit. To use the package instead: `pip install bitsandbytes`, then start Python with "
-    "UNSLOTH_BNB_SHIM=0."
+    "Unsloth: 8-bit LLM.int8 (load_in_8bit=True, or a model saved in 8-bit) needs the bitsandbytes package, which is not "
+    "installed or could not load its native library. Start Python with UNSLOTH_BNB_SHIM_INT8=1 to use Unsloth's own 8-bit "
+    "layers instead, or load a model that is not saved in 8-bit with load_in_4bit=True or in 16-bit. To use the package: "
+    "`pip install bitsandbytes`, then start Python with UNSLOTH_BNB_SHIM=0."
 )
 
 

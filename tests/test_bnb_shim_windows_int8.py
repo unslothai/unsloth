@@ -328,8 +328,14 @@ def test_studio_registers_it_alone():
         spec = importlib.util.spec_from_file_location("bnb_stand_in", {helper!r})
         helper = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(helper)
-        real, sys.platform = sys.platform, "linux"
-        elsewhere = helper.install_bnb_stand_in()
+        before = len(sys.meta_path)
+        real, sys.platform = sys.platform, "darwin"
+        elsewhere = [helper.install_bnb_stand_in()]
+        # On Linux an installed package keeps serving, also after Studio asked.
+        sys.platform, find_spec = "linux", importlib.util.find_spec
+        importlib.util.find_spec = lambda name, *a: object() if name == "bitsandbytes" else find_spec(name, *a)
+        elsewhere += [helper.install_bnb_stand_in(), len(sys.meta_path) == before]
+        importlib.util.find_spec = find_spec
         sys.platform = "win32"
         start = time.perf_counter()
         first = helper.install_bnb_stand_in()
@@ -347,7 +353,7 @@ def test_studio_registers_it_alone():
         mode = "auto",
     )
     assert out == {
-        "elsewhere": False,
+        "elsewhere": [False, False, True],
         "first": True,
         "second": True,
         "clean": True,
