@@ -7,6 +7,11 @@ use std::path::{Path, PathBuf};
 
 /// AppRun runs the unbundled binary copy with this to probe the host's WebKitGTK.
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
+/// The app runs itself with this to have GStreamer list its plugins ahead of their first use.
+pub const PLUGIN_LIST_FLAG: &str = "--unsloth-gst-plugin-list";
+/// Set by AppRun to a file whose name changes with the bundled GStreamer and the host's libraries.
+#[cfg(target_os = "linux")]
+const PLUGIN_LIST_ENV: &str = "GST_REGISTRY_1_0";
 /// Set by AppRun to `host` or `bundled`.
 pub const MODE_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_MODE";
 pub const REASON_ENV: &str = "UNSLOTH_APPIMAGE_WEBKIT_REASON";
@@ -130,6 +135,69 @@ pub fn run_probe() -> Option<i32> {
     let (major, minor, micro) = linked_webkit_version();
     println!("webkit={major}.{minor}.{micro}");
     Some(0)
+}
+
+/// Loading some 240 plugins takes 10 to 20 s, on the window's main thread if a page asks for media first.
+#[cfg(target_os = "linux")]
+pub fn run_plugin_list() -> Option<i32> {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().as_deref() != Some(PLUGIN_LIST_FLAG.as_ref()) || args.next().is_some() {
+        return None;
+    }
+    // SAFETY: NUL-terminated names; gst_init accepts null arguments, and nothing else runs yet.
+    unsafe {
+        // The bundle is unmounted once the app is gone.
+        libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
+        libc::setpriority(libc::PRIO_PROCESS, 0, 19);
+        let library = libc::dlopen(
+            b"libgstreamer-1.0.so.0\0".as_ptr().cast(),
+            libc::RTLD_NOW | libc::RTLD_LOCAL,
+        );
+        if library.is_null() {
+            return Some(1);
+        }
+        let init = libc::dlsym(library, b"gst_init\0".as_ptr().cast());
+        if init.is_null() {
+            return Some(1);
+        }
+        let init: extern "C" fn(*mut libc::c_int, *mut *mut *mut libc::c_char) =
+            std::mem::transmute(init);
+        init(std::ptr::null_mut(), std::ptr::null_mut());
+    }
+    Some(0)
+}
+
+#[cfg(target_os = "linux")]
+fn missing_plugin_list(env: impl Fn(&str) -> Option<OsString>) -> bool {
+    bundled_runtime(&env)
+        && env(PLUGIN_LIST_ENV).is_some_and(|list| !Path::new(&list).exists())
+}
+
+/// After an update of the app or of the host's libraries, make the new list in the background.
+#[cfg(target_os = "linux")]
+pub fn list_plugins_in_background() {
+    if !missing_plugin_list(|name| std::env::var_os(name)) {
+        return;
+    }
+    // The thread outlives its child, whose parent-death signal follows this thread.
+    let _ = std::thread::Builder::new()
+        .name("gst-plugin-list".to_string())
+        .spawn(|| {
+            // Reading the plugins would slow the start itself.
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let made = std::env::current_exe().and_then(|exe| {
+                std::process::Command::new(exe)
+                    .arg(PLUGIN_LIST_FLAG)
+                    .stdin(std::process::Stdio::null())
+                    .stdout(std::process::Stdio::null())
+                    .stderr(std::process::Stdio::null())
+                    .status()
+            });
+            match made {
+                Ok(status) if status.success() => log::info!("Listed the bundled GStreamer plugins"),
+                other => log::warn!("Could not list the bundled GStreamer plugins: {other:?}"),
+            }
+        });
 }
 
 #[cfg(target_os = "linux")]
@@ -278,6 +346,23 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| OsString::from(value))
         }
+    }
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn only_a_bundled_launch_without_a_list_makes_one() {
+        let folder = std::env::temp_dir().join(format!("unsloth-gst-list-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let list = folder.join("gstreamer-1.bin");
+        let path = list.to_str().unwrap();
+        let bundled = [(APPIMAGE, "/tmp/Unsloth.AppImage"), (PLUGIN_LIST_ENV, path)];
+        assert!(missing_plugin_list(env(&bundled)));
+        assert!(!missing_plugin_list(env(&bundled[..1])), "AppRun set no list");
+        assert!(!missing_plugin_list(env(&bundled[1..])), "not an AppImage");
+        assert!(!missing_plugin_list(env(&[bundled[0], bundled[1], (MODE_ENV, "host")])));
+        std::fs::write(&list, b"x").unwrap();
+        assert!(!missing_plugin_list(env(&bundled)));
+        std::fs::remove_dir_all(&folder).unwrap();
     }
 
     #[test]

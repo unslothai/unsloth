@@ -14,7 +14,8 @@ export APPDIR PATH
 unsloth_host_env() {
   unset GTK_DATA_PREFIX GTK_EXE_PREFIX GTK_PATH GTK_IM_MODULE_FILE GDK_PIXBUF_MODULE_FILE \
     GSETTINGS_SCHEMA_DIR GIO_MODULE_DIR GIO_EXTRA_MODULES GST_REGISTRY_REUSE_PLUGIN_SCANNER \
-    GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_PATH_1_0 GST_PLUGIN_SCANNER_1_0 GST_PTP_HELPER_1_0
+    GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_PATH_1_0 GST_PLUGIN_SCANNER_1_0 GST_PTP_HELPER_1_0 \
+    GST_REGISTRY_1_0
   # The hook forces GTK_THEME unless APPIMAGE_GTK_THEME is set.
   [ "${APPIMAGE_GTK_THEME+x}" = x ] || unset GTK_THEME
   # A bundled-mode parent's relaunch passes its bundled font config back in.
@@ -161,6 +162,25 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
   fi
   export FONTCONFIG_FILE
   unset unsloth_fonts_appdir unsloth_fonts_template unsloth_fonts_state
+
+  # GStreamer keeps its plugin list by path, and the mount path is new at each launch: it would load
+  # every plugin again, for 10 to 20 s. The app and WebKit's helpers run in $APPDIR/usr (see below).
+  unsloth_gst_state="${XDG_CACHE_HOME:-${HOME:-}/.cache}/unsloth-studio"
+  # A plugin that did not load stays off the list, so look again once the system's libraries change.
+  unsloth_gst_stamp="$(stat -L -c %Y-%s "$APPDIR/usr/lib/libgstreamer-1.0.so.0" /etc/ld.so.cache 2>/dev/null |
+    tr '\n' _)"
+  if [ -d "$APPDIR/usr/lib/gstreamer-1.0" ] && [ -n "$unsloth_gst_stamp" ] &&
+    mkdir -p "$unsloth_gst_state" 2>/dev/null && [ -w "$unsloth_gst_state" ]; then
+    GST_PLUGIN_SYSTEM_PATH_1_0=/proc/self/cwd/lib/gstreamer-1.0
+    GST_PLUGIN_PATH_1_0="$GST_PLUGIN_SYSTEM_PATH_1_0"
+    GST_REGISTRY_1_0="$unsloth_gst_state/gstreamer-$unsloth_gst_stamp.bin"
+    export GST_PLUGIN_SYSTEM_PATH_1_0 GST_PLUGIN_PATH_1_0 GST_REGISTRY_1_0
+    for unsloth_stale in "$unsloth_gst_state"/gstreamer-*; do
+      [ "$unsloth_stale" = "$GST_REGISTRY_1_0" ] || rm -f "$unsloth_stale"
+    done
+    unset unsloth_stale
+  fi
+  unset unsloth_gst_state unsloth_gst_stamp
 fi
 
 # An inherited LD_LIBRARY_PATH would override bundle RUNPATHs; saved for managed children.
