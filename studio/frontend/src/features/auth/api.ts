@@ -30,7 +30,7 @@ let refreshInflight: Promise<RefreshOutcome> | null = null;
 let refreshInflightToken: string | null = null;
 let logoutGeneration = 0;
 
-// Sums past the launcher's 10s HEALTH_PROBE_TIMEOUT; a commands.rs test guards it.
+// Sums past launcher's 10s HEALTH_PROBE_TIMEOUT; commands.rs tests it.
 const TAURI_FETCH_RETRY_DELAYS_MS = [250, 750, 1500, 3000, 5000] as const;
 // Retrying a committed POST duplicates it.
 const TAURI_FETCH_RETRY_DELAYS_UNSAFE_MS = [250, 750, 1500] as const;
@@ -48,7 +48,6 @@ function retryDelaysFor(
       : "GET")
   ).toUpperCase();
   if (!isTauri) {
-    // This POST is a read, so it may be retried.
     const read = method === "GET" || method === "HEAD" || method === "OPTIONS" ||
       (method === "POST" && input === apiUrl("/api/chat/sidebar/rows"));
     return read ? BROWSER_READ_DELAYS_MS : [];
@@ -69,7 +68,7 @@ function addBrowserTimezoneHeaders(headers: Headers): void {
       String(new Date().getTimezoneOffset()),
     );
   } catch {
-    // runtimes without Intl keep the backend-local fallback.
+    // Without Intl, keep backend-local fallback.
   }
 }
 
@@ -146,7 +145,7 @@ async function redirectToAuth(passwordChangeRequired = false): Promise<void> {
         requires_password_change: boolean;
         login_mode?: "single" | "multi";
       };
-      // Public status describes the owner, not a managed session.
+      // Public status describes owner, not managed sessions.
       const requiresChange =
         data.login_mode === "multi"
           ? passwordChangeRequired || mustChangePassword()
@@ -250,7 +249,7 @@ async function asTransportFailure(err: unknown): Promise<unknown> {
       : "The connection to Unsloth was interrupted. Check your connection and try again.";
     return Object.assign(new Error(message), { unslothTransportFailure: true });
   }
-  // A failed webview fetch doesn't prove the backend died, and relaunching would kill its work.
+  // Failed webview fetch doesn't prove backend died; relaunch would kill its work.
   if (await nativeBackendIsAlive()) {
     return Object.assign(new Error(BACKEND_NOT_ANSWERING_MESSAGE), {
       unslothTransportFailure: true,
@@ -273,7 +272,7 @@ async function retryWithCurrentToken(
   addBrowserTimezoneHeaders(retryHeaders);
   const token = getAuthToken();
   if (token) retryHeaders.set("Authorization", `Bearer ${token}`);
-  // Tag retry errors too; an untagged TypeError reads as a rejection.
+  // Tag retry errors too; untagged TypeError reads as rejection.
   try {
     return await fetchWithNetworkRetry(
       input,
@@ -302,7 +301,7 @@ async function retryWithTauriAutoAuth(
 
 export type RefreshOutcome = "ok" | "rejected" | "unavailable";
 
-// Never abort an in-flight POST: the server may already have rotated the pair.
+// Never abort an in-flight POST: the server may have rotated the pair.
 const REFRESH_MAX_ATTEMPTS = 3;
 const REFRESH_BUDGET_MS = 8000;
 const REFRESH_LOCK_WAIT_MS = 8000;
@@ -384,7 +383,7 @@ async function runRefresh(
         return "unavailable";
       }
       const stale = superseded();
-      // The server re-rotates a just-spent token; a peer's pair may land first.
+      // Server re-rotates just-spent tokens; peer's pair may land first.
       if (
         stale === "unavailable" &&
         peerSessionMark !== undefined &&
@@ -471,7 +470,7 @@ export async function authFetch(
   init?: RequestInit,
   options?: AuthFetchOptions,
 ): Promise<Response> {
-  // Mid-switch, a request would mix one account's content with another's token.
+  // Mid-switch, requests would mix one account's content and another's token.
   if (accountTransitionPending())
     throw new Error("Another tab is switching accounts; this tab will reload.");
   const resolvedInput = typeof input === "string" ? apiUrl(input) : input;

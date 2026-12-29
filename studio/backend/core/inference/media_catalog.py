@@ -64,7 +64,7 @@ def media_catalog_payload(device: Optional[str] = None) -> MediaCatalogResponse:
             rows.append(_row("image", fam.name, fam.base_repo, bf16_gb.get(fam.name)))
         if fam.catalog_gguf_repo:
             rows.append(_row("image", fam.name, fam.catalog_gguf_repo, None, low_vram = True))
-    # A pipeline this device refuses drops only its row: the GGUF still loads natively.
+    # A refused pipeline drops only its row: the GGUF still loads natively.
     runnable = {fam.name for fam in pipeline_available_video_families(device = device)}
     for fam in VIDEO_FAMILIES:
         if not family_selectable(fam):

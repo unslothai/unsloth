@@ -1,9 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Overrides embedded GGUF chat templates at llama-server launch (chat_template_override to --chat-
-template-file in LlamaCppBackend.load_model) for known families; currently covers
-unsloth/gemma-4-*-GGUF, whose preserve_thinking flag is OFF by default."""
+"""Overrides embedded GGUF chat templates (--chat-template-file) for known families:
+unsloth/gemma-4-*-GGUF, whose preserve_thinking is OFF by default."""
 
 import re
 from functools import lru_cache
@@ -31,8 +30,7 @@ def _canonical_repo_id(model_identifier: str) -> str:
 
 
 def is_unsloth_gemma4_gguf(model_identifier: Optional[str]) -> bool:
-    """True for canonical ``unsloth/gemma-4-*-GGUF`` repo identifiers (and the
-    owner-less shorthand that resolves to the same Unsloth repo)."""
+    """Also True without the ``unsloth/`` owner."""
     if not model_identifier:
         return False
     return bool(_GEMMA4_GGUF_RE.match(_canonical_repo_id(model_identifier)))

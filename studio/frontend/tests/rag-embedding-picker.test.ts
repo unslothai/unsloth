@@ -272,7 +272,7 @@ test("swapping menu views moves focus into the new view", () => {
 });
 
 test("unpinning a row that leaves the list hands focus to a neighbour row", () => {
-  assert.match(MENU_PICKER, /const leaving =\s*isPinned && model !== current && model !== settings\.defaultEmbeddingModel;/);
+  assert.match(MENU_PICKER, /const leaving =\s*isPinned &&\s*!\[current, settings\.defaultEmbeddingModel, MULTILINGUAL_EMBEDDING_MODEL\]\.includes\(model\);/);
   assert.match(MENU_PICKER, /togglePin\(model\);\s*if \(neighbour\) requestAnimationFrame\(\(\) => neighbour\.focus\(\)\);/);
   assert.match(MENU_PICKER, /function neighbourRowItem\(el: HTMLElement\)/);
 });

@@ -140,7 +140,7 @@ def main() -> int:
         page.wait_for_timeout(int(SETTLE_S * 1000))
         counting = True
 
-        # Dwell long enough for a 5s poll to fire several times.
+        # Dwell long enough for a 5s poll to fire repeatedly.
         dwell = max(int(WATCH_S * 1000 / (len(SECTIONS) + 1)), 20_000)
         for label in SECTIONS:
             try:

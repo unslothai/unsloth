@@ -1218,6 +1218,96 @@ def test_a_blackholed_hub_costs_one_probe_per_process_not_one_per_shard_per_look
     assert "org/sharded" in blackholed_hub[0]
 
 
+@pytest.mark.parametrize("links", [True, False], ids = ["symlinks", "copies"])
+@pytest.mark.parametrize(
+    "main, third, requests, stale",
+    [
+        ("c" * 40, "same", 1, False),
+        ("d" * 40, "same", 4, False),
+        ("d" * 40, "changed", 3, True),
+        (None, "same", 4, False),
+    ],
+)
+def test_an_unmoved_main_is_one_request_for_all_shards(
+    env, tmp_path, monkeypatch, links, main, third, requests, stale
+):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 4)
+    etags = {os.path.basename(s): os.path.basename(os.path.realpath(s)) for s in shards}
+    if not links:
+        for shard in shards:
+            data = Path(shard).read_bytes()
+            os.unlink(shard)
+            Path(shard).write_bytes(data)
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+    asked = []
+
+    def metadata(url, **_k):
+        name = url.rsplit("/", 1)[-1]
+        on_main = "/resolve/main/" in url
+        asked.append(on_main)
+        moved = on_main and third == "changed" and name == os.path.basename(shards[2])
+        return types.SimpleNamespace(
+            etag = "f" * 64 if moved else etags[name],
+            commit_hash = main if on_main else "c" * 40,
+        )
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    assert C._hub_source_stale(shards) is stale
+    assert sum(asked) == requests
+    assert len(asked) == requests * (1 if links or requests == 1 else 2)
+    if requests == 1:
+        assert C._hub_source_stale(shards[1:]) is False and len(asked) == 1
+        now = C.time.monotonic()
+        monkeypatch.setattr(
+            C, "time", types.SimpleNamespace(monotonic = lambda: now + C._REMOTE_TTL_SECONDS + 1)
+        )
+        assert C._hub_source_stale(shards[1:]) is False and len(asked) == 2
+
+
+def test_a_mirror_that_names_a_branch_as_its_commit_is_asked_per_file(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    snapshots = Path(shards[0]).parents[2]
+    (snapshots / ("c" * 40)).rename(snapshots / "main")
+    shards = [s.replace("c" * 40, "main") for s in shards]
+    etags = [os.path.basename(os.path.realpath(shards[0])), "f" * 64]
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+    monkeypatch.setattr(
+        huggingface_hub,
+        "get_hf_file_metadata",
+        lambda url, **_k: types.SimpleNamespace(
+            etag = etags[url.endswith(os.path.basename(shards[1]))], commit_hash = "main"
+        ),
+    )
+    assert C._hub_source_stale(shards) is True
+
+
+def test_a_late_answer_does_not_undo_a_newer_one_about_main(env, tmp_path, monkeypatch):
+    import huggingface_hub
+
+    shards = _sharded_hub_snapshot(tmp_path, 2)
+    slow, changed = (C._hub_coords(s)[1] for s in shards)
+    repo = C._hub_coords(shards[0])[0]
+    blob = os.path.basename(os.path.realpath(shards[0]))
+    monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_OFFLINE", False)
+    C._REMOTE_MEMO.clear()
+
+    def metadata(url, **_k):
+        if url.endswith(changed):
+            return types.SimpleNamespace(etag = "f" * 64, commit_hash = "d" * 40)
+        C._remote_etag(repo, changed)
+        return types.SimpleNamespace(etag = blob, commit_hash = "c" * 40)
+
+    monkeypatch.setattr(huggingface_hub, "get_hf_file_metadata", metadata)
+    assert C._remote_etag(repo, slow) == blob
+    assert C._hub_source_stale(shards) is True
+
+
 def test_an_http_answer_is_not_taken_for_an_unreachable_hub(env, tmp_path, monkeypatch):
     import huggingface_hub
     from huggingface_hub.errors import HfHubHTTPError

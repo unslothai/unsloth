@@ -20,6 +20,7 @@ _RAW_WEIGHT_LEAVES = ("x_proj", "dt_proj", "out_proj")
 # Fused entry points; transformers 5 falls back to its torch path when one returns None.
 _FUSED_FNS = (
     "mamba_inner_fn",
+    "falcon_mamba_inner_fn",  # the name in transformers 5.0 to 5.14
     "mamba_split_conv1d_scan_combined",
     "mamba2_split_conv1d_scan_combined",
 )
@@ -108,18 +109,53 @@ def _has_packed_leaf(mixer):
     return False
 
 
+def runs_as_plain_linear(module):
+    kind = type(module)
+    return isinstance(module, torch.nn.Linear) and (
+        kind.forward is torch.nn.Linear.forward or kind.__name__ == "FalconLinear"
+    )
+
+
+def forward_slot(module):
+    slots = module.__dict__
+    return "_old_forward" if "_hf_hook" in slots and "_old_forward" in slots else "forward"
+
+
+def _forward_in_16_bit(module, forward, *args, **kwargs):
+    packed = module.weight
+    if not _is_torchao(packed):
+        return forward(*args, **kwargs)
+    dense = getattr(packed, "data", packed).dequantize()
+    # Not setattr: the hook's weight can be a bare tensor, which `module.weight = ` refuses.
+    module._parameters["weight"] = torch.nn.Parameter(dense, requires_grad = packed.requires_grad)
+    try:
+        return forward(*args, **kwargs)
+    finally:
+        module._parameters["weight"] = packed
+
+
 def decode_raw_read_leaves(model):
-    """Mamba, Falcon-Mamba and Jamba compute `self.dt_proj.weight @ x`, which torchao FP8 tensors cannot: these small
-    layers go back to 16 bit. Returns how many."""
+    """Layers whose forward torchao tensors cannot compute or train go back to 16 bit."""
     decoded = 0
     for mixer in model.modules():
-        if not _is_mamba_mixer(mixer):
+        if isinstance(mixer, torch.nn.Linear) and not runs_as_plain_linear(mixer):
+            modules = [mixer]
+        elif _is_mamba_mixer(mixer):
+            multiplied = _leaves_multiplied(type(mixer))
+            modules = [
+                mixer._modules.get(leaf) for leaf in _RAW_WEIGHT_LEAVES if leaf in multiplied
+            ]
+        else:
             continue
-        multiplied = _leaves_multiplied(type(mixer))
-        for leaf in _RAW_WEIGHT_LEAVES:
-            module = mixer._modules.get(leaf)
+        for module in modules:
             weight = getattr(module, "weight", None)
-            if leaf not in multiplied or weight is None or not _is_torchao(weight):
+            if weight is None or not _is_torchao(weight):
+                continue
+            if module is mixer and weight.device.type == "meta":
+                # Offloaded: the hook brings the packed weight back for every forward.
+                slot = forward_slot(module)
+                run = functools.partial(_forward_in_16_bit, module, getattr(module, slot))
+                setattr(module, slot, run)
                 continue
             dense = getattr(weight, "data", weight).dequantize()
             module.weight = torch.nn.Parameter(dense, requires_grad = weight.requires_grad)
@@ -306,7 +342,6 @@ def _raw_read_class(cls):
 
 
 def _install_raw_read(mixer, leaf):
-    """Give the adapted leaf the effective-weight `weight`; False when it cannot take one."""
     module = mixer._modules.get(leaf)
     try:
         from peft.tuners.tuners_utils import BaseTunerLayer
@@ -409,8 +444,7 @@ def _leaves_called(fn):
 
 
 def _leaves_multiplied(cls):
-    """Leaves whose matrix one of the mixer's forwards multiplies itself (transformers 4: with mamba_ssm, to answer).
-    Unknown source: dt_proj, as in every release so far."""
+    """Leaves whose matrix a mixer forward multiplies itself; unknown source: dt_proj."""
     found = set()
     for name in ("forward", "slow_forward", "torch_forward", "cuda_kernels_forward"):
         fn = getattr(cls, name, None)
@@ -606,7 +640,6 @@ def _prepare_on_assign(cls):
 
 
 def patch_mamba_fused_lora(model):
-    """Keep LoRA on Mamba mixers whose fused kernels read x_proj / dt_proj / out_proj raw."""
     if not isinstance(model, torch.nn.Module):
         return model
     patched = {}

@@ -16,7 +16,7 @@ const safeStorage = {
     try {
       window.localStorage.setItem(name, value);
     } catch {
-      // Quota exceeded or denied; the preference stays session-only.
+      // Over quota or denied.
     }
   },
   removeItem: (name: string): void => {
@@ -34,6 +34,7 @@ interface ApiMonitorOverlayState {
   autoOpen: boolean;
   focusRequestId: string | null;
   open: () => void;
+  openForTraffic: () => void;
   close: () => void;
   setAutoOpen: (autoOpen: boolean) => void;
   focusRequest: (id: string | null) => void;
@@ -47,8 +48,16 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       autoOpen: true,
       focusRequestId: null,
       open: () => set({ isOpen: true, suppressed: false }),
+      openForTraffic: () =>
+        set((state) =>
+          state.autoOpen && !state.suppressed && !state.isOpen
+            ? { isOpen: true }
+            : state,
+        ),
+      // No timed re-arm: it popped up again mid-batch.
       close: () => set({ isOpen: false, suppressed: true }),
-      setAutoOpen: (autoOpen) => set({ autoOpen }),
+      setAutoOpen: (autoOpen) =>
+        set(autoOpen ? { autoOpen, suppressed: false } : { autoOpen }),
       focusRequest: (focusRequestId) => set({ focusRequestId }),
     }),
     {
@@ -56,9 +65,9 @@ export const useApiMonitorOverlayStore = create<ApiMonitorOverlayState>()(
       version: 1,
       storage: createJSONStorage(() => safeStorage),
       partialize: (state) => ({ autoOpen: state.autoOpen }),
-      // Without this a version bump revives a disabled popup.
+      // Else bumps revive disabled popups.
       migrate: (persisted) => persisted,
-      // Old payloads must not set `isOpen`.
+      // Drop old `isOpen`
       merge: (persisted, current) => ({
         ...current,
         autoOpen:

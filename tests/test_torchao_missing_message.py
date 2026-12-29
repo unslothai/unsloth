@@ -150,7 +150,7 @@ class _Sentinel(type):
     "stand_in", [{"quantize_": _Sentinel("quantize_", (), {})}, {"_unsloth_stub": object()}]
 )
 def test_a_stand_in_counts_as_missing(no_torchao, monkeypatch, stand_in):
-    """Windows ROCm without torchao: imports succeed against a stand-in whose calls fail much later."""
+    """Windows ROCm without torchao imports a stand-in whose calls fail much later."""
     module = types.ModuleType("torchao")
     vars(module).update(stand_in)
     monkeypatch.setitem(sys.modules, "torchao", module)

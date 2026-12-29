@@ -31,6 +31,7 @@ __all__ = [
 ]
 
 _REPLICA = "_unsloth_tp_replica"
+_ROLLOUTS = ("generate", "for_inference")
 _ACTIVE = []  # rank 0 inside a collective save: nested saves write directly
 _GENERATE_DEPTH = [0]
 _COUNTERS = {}
@@ -83,6 +84,35 @@ def _fsdp2_units(model):
     return [m for m in model.modules() if isinstance(m, FSDPModule)]
 
 
+def _native_level(root):
+    """The wrapper level native FSDP2 sharded, or None (torch's own FSDP2, or nothing sharded)."""
+    from .fsdp2_native import is_native_fsdp2
+    return next((level for level in tpn._tp_chain(root) if is_native_fsdp2(level)), None)
+
+
+def _whole_over_dp(root, what):
+    """Collective: gather what native FSDP2 split over dp. Returns the call that splits it again, or None."""
+    level = _native_level(root)
+    if level is None:
+        return None
+    from .fsdp2_native import _unit_gathered_bytes, native_fsdp2_unsharded
+
+    sizes = [_unit_gathered_bytes(unit) for unit in _fsdp2_units(level)]
+    device = _device(root)
+    room = _room(sum(sizes) + max(sizes, default = 0), _free_bytes(device)[0], device)
+    short = _short(room)
+    if short is not None:
+        need, free = room[short]
+        raise RuntimeError(
+            f"Unsloth: tensor parallel `{what}` gathers the weights native FSDP2 split over the data parallel GPUs "
+            f"first, but rank {short} needs {_gib(need)} for it and has {_gib(free)} free. Free memory, or use DDP "
+            "for the data parallel GPUs (UNSLOTH_FSDP2=0, or no fsdp=1 in UNSLOTH_PARALLEL)."
+        )
+    whole = native_fsdp2_unsharded(level)
+    whole.__enter__()
+    return lambda: whole.__exit__(None, None, None)
+
+
 def _refusal(root, what):
     """None when `what` can run on this model, else why not."""
     if _marked(root, "_unsloth_pp"):
@@ -99,6 +129,8 @@ def _refusal(root, what):
             "the adapter (PipelineParallel.save_adapter) and run it on one GPU."
         )
     if _fsdp2_units(root):
+        if what in _ROLLOUTS and _native_level(root) is not None:
+            return None  # _whole_over_dp makes 1-D shards of them first
         return (
             f"Unsloth: `{what}` is not supported on a tensor parallel x native FSDP2 model yet; save the adapter "
             "(model.save_pretrained or save_tp_adapter, on every rank) and run it on one GPU."
@@ -118,7 +150,17 @@ def _refusal(root, what):
 
 
 def collective_applies(model):
-    return _marked(model, tpn._TP_FLAG) and _refusal(tp_root(model), "save") is None
+    """FSDP2 saves its own shards, so a whole model that for_inference left in their place is released first."""
+    if not _marked(model, tpn._TP_FLAG):
+        return False
+    split_for_save(model)
+    return _refusal(tp_root(model), "save") is None
+
+
+def split_for_save(model):
+    replica = tp_root(model).__dict__.get(_REPLICA)
+    if replica is not None and replica.split_over_dp is not None:
+        release_replica(model)
 
 
 def _items(root, select):
@@ -322,6 +364,7 @@ class _Replica:
         self.attrs = []  # (module __dict__, key, previous value or _MISSING)
         self.hooks = []
         self.streamed = None
+        self.split_over_dp = None  # native FSDP2: what splits the shards over dp again
 
     def set(self, obj, key, value):
         d = obj.__dict__
@@ -432,11 +475,13 @@ def gather_replica(
         from . import tp_streamed_replica
         from .layout_offload import bring_back
 
-        if keep and what in ("generate", "for_inference"):
+        if keep and what in _ROLLOUTS:
             replica.streamed = tp_streamed_replica.start(root, group)
         if replica.streamed is None:
             bring_back(root, group, what)
     try:
+        if what in _ROLLOUTS:
+            replica.split_over_dp = _whole_over_dp(root, what)
         return _gather(root, replica, group, tp, keep, what, allow_cpu)
     except BaseException:
         # No room for the replica: the shards return, and offload_layers takes its layers off the GPU again.
@@ -448,7 +493,7 @@ def gather_replica(
 def _gather(root, replica, group, tp, keep, what, allow_cpu):
     select, streamed = replica.select, replica.streamed
     generation_lora = []
-    if select == "all" and not allow_cpu and what in ("generate", "for_inference"):
+    if select == "all" and not allow_cpu and what in _ROLLOUTS:
         generation_lora = [
             p for name, p in root.named_parameters() if "lora_" in name and tpn._is_dtensor(p)
         ]
@@ -535,7 +580,11 @@ def _switch_to_one_gpu(root, replica):
         bound_class = getattr(original, "__func__", None) is getattr(type(level), "forward", None)
         same = getattr(original, "__self__", None) is level
         replica.set(level, "forward", tpn._MISSING if bound_class and same else original)
-    replica.hooks.append(root.register_forward_pre_hook(_release_before_training))
+    # Before FSDP2's own hook, which must find the parameters split over dp again.
+    for module in {id(m): m for m in (root, _native_level(root)) if m is not None}.values():
+        replica.hooks.append(
+            module.register_forward_pre_hook(_release_before_training, prepend = True)
+        )
 
 
 def _release_before_training(module, args):
@@ -566,6 +615,8 @@ def release_replica(model):
     replica.attrs.clear()
     if replica.streamed is not None:
         replica.streamed.stop()
+    if replica.split_over_dp is not None:
+        replica.split_over_dp()
     gc.collect()
     for name in ("cuda", "xpu"):
         backend = getattr(torch, name, None)

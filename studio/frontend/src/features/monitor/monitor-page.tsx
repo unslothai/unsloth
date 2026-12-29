@@ -5,6 +5,7 @@ import {
   formatGiB,
   formatTemperature,
   temperatureLevel,
+  usageLevel,
 } from "@/components/monitor-details";
 import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { SegmentedPill } from "@/components/segmented-control";
@@ -12,21 +13,32 @@ import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
   ApiMonitorEntry,
+  ApiMonitorModel,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { useCopyFeedback } from "@/hooks/use-copy-feedback";
-import type { GpuDevice, SystemInfoResponse } from "@/hooks/use-system";
+import type { GpuDropout, SystemInfoResponse } from "@/hooks/use-system";
 import { useT } from "@/i18n";
+import {
+  type MonitorGpu,
+  monitorGpus,
+  npuCard,
+  shortCardName,
+  unusableGpuNames,
+} from "@/components/monitor-cards";
+import { DismissDropout, GpuDropoutNote, useGpuDropouts } from "@/components/gpu-dropouts";
+import { useNpuStatus } from "@/features/npu";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
+import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
+import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
 import {
-  Copy01Icon,
   CpuIcon,
   Edit03Icon,
   GpuIcon,
@@ -35,6 +47,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { Link } from "@tanstack/react-router";
+import type { LucideIcon } from "lucide-react";
 import {
   type CSSProperties,
   type ReactElement,
@@ -51,9 +64,9 @@ import {
   contextFill,
   formatRate,
   formatTokens,
-  gpuLabel,
   modelPhase,
   modelRows,
+  monitorModels,
   niceCeiling,
   partialRateCoverage,
   recentRequests,
@@ -61,6 +74,7 @@ import {
   requestTotals,
   samplesInWindow,
   thinSamples,
+  totalQueue,
 } from "./live-history";
 import {
   ModelsTable,
@@ -90,12 +104,9 @@ import {
   latest,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
-import { PlayIcon } from "./play-icon";
 import { TimeSeriesChart } from "./time-series";
 import {
   type MonitorView,
-  displayedGpu,
-  gpuKey,
   useLiveMonitorPolling,
   useLiveMonitorStore,
   useMonitorView,
@@ -113,6 +124,11 @@ const VIEW_OPTIONS = [
   { value: "detailed", label: "Detailed" },
 ] as const satisfies readonly { value: MonitorView; label: string }[];
 const MAX_CHART_POINTS = 900;
+const USAGE_TEXT = {
+  ok: undefined,
+  warm: "text-amber-600 dark:text-amber-400",
+  hot: "text-red-600 dark:text-red-400",
+} as const;
 
 type HeaderStatus = {
   label: string;
@@ -335,6 +351,57 @@ function lastFinished(
   );
 }
 
+function modelFacts({
+  context_length: context,
+  queue,
+}: Pick<ApiMonitorModel, "context_length" | "queue">): string {
+  return [
+    context ? `${formatTokens(context)} context` : null,
+    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
+    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function LoadedModelList({
+  models,
+}: { models: readonly ApiMonitorModel[] }): ReactElement {
+  return (
+    <ul
+      aria-label="Loaded models"
+      className="flex flex-col gap-1.5 px-5 pb-3 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2"
+    >
+      {models.map((entry, index) => (
+        <li
+          key={`${entry.model}#${index}`}
+          className="flex min-w-0 items-center justify-between gap-4"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {entry.queue?.active ? (
+              <LiveDot tone="busy" />
+            ) : (
+              <span
+                aria-hidden={true}
+                className="size-2 shrink-0 rounded-full bg-emerald-500"
+              />
+            )}
+            <span
+              className="truncate font-mono text-ui-12 text-foreground"
+              title={entry.model}
+            >
+              {entry.model}
+            </span>
+          </span>
+          <span className="shrink-0 text-ui-11 text-muted-foreground tabular-nums">
+            {modelFacts(entry)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ModelCard({
   api,
   phase,
@@ -366,12 +433,11 @@ function ModelCard({
   const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
-  const queue = api?.queue;
-  const facts = [
-    api?.context_length ? `${formatTokens(api.context_length)} context` : null,
-    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
-    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
-  ].filter(Boolean);
+  const models = monitorModels(api);
+  const several = models.length > 1;
+  const facts = modelFacts(
+    several ? { queue: totalQueue(models) } : (models[0] ?? {}),
+  );
 
   return (
     <section
@@ -381,25 +447,31 @@ function ModelCard({
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3 @max-5xl/monitor:gap-x-4 @max-5xl/monitor:gap-y-1.5 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3 @max-5xl/monitor:pb-2">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex min-w-0 flex-col">
-            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">Model</span>
+            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">
+              {several ? "Models" : "Model"}
+            </span>
             <span
               className={cn(
-                "truncate font-mono text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
-                api?.active_model ? "text-foreground" : "text-muted-foreground",
+                "truncate text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
+                !several && "font-mono",
+                models.length > 0 ? "text-foreground" : "text-muted-foreground",
               )}
-              title={api?.active_model ?? undefined}
+              title={several ? undefined : models[0]?.model}
             >
-              {api?.active_model ?? "No model loaded"}
+              {several
+                ? `${models.length} models loaded`
+                : (models[0]?.model ?? "No model loaded")}
             </span>
-            {facts.length > 0 && (
+            {facts && (
               <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
-                {facts.join(" · ")}
+                {facts}
               </span>
             )}
           </div>
         </div>
         <PhaseReadout phase={phase} finished={finished} />
       </div>
+      {several && <LoadedModelList models={models} />}
 
       <div className="flex flex-col gap-2 px-5 pb-4 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2.5">
         <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
@@ -419,6 +491,7 @@ function ModelCard({
             ariaLabel="Generation tokens per second over time"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
+            gaps={samples.map((sample) => sample.gap)}
             series={[
               { label: "Generation", color: COLORS.primary, values: decode },
             ]}
@@ -432,7 +505,7 @@ function ModelCard({
           />
           {peak === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
-              {api?.active_model
+              {models.length > 0
                 ? "Send a chat or an API request to see tokens per second"
                 : "No tokens yet"}
             </div>
@@ -621,7 +694,13 @@ function MemoryCard({
       testId="monitor-memory"
       icon={RamMemoryIcon}
       title={unified ? "Unified memory" : "Memory"}
-      badge={usedPct != null ? `${Math.round(usedPct)}% used` : undefined}
+      badge={
+        usedPct != null ? (
+          <span className={USAGE_TEXT[usageLevel(usedPct)]}>
+            {`${Math.round(usedPct)}% used`}
+          </span>
+        ) : undefined
+      }
       value={used == null || total === 0 ? "–" : used.toFixed(1)}
       unit={`/ ${formatGiB(total)}`}
       caption={
@@ -703,67 +782,55 @@ function MemoryCard({
 }
 
 function GpuCard({
-  label,
-  device,
-  sampleKey,
-  unified,
+  gpu,
+  energy,
   samples,
   windowMs,
 }: {
-  label?: string;
-  device: GpuDevice;
-  sampleKey: string;
-  unified: boolean;
+  gpu: MonitorGpu;
+  energy: number | null;
   samples: readonly MonitorSample[];
   windowMs: number;
 }): ReactElement {
   const temperatureUnit = useTemperatureUnit();
+  const { device, vramTotalGb } = gpu;
   const load = device.gpu_utilization_pct ?? null;
   const vramUsed = device.vram_used_gb ?? null;
-  const vramTotal = device.memory_total_gb ?? 0;
   const temperature = device.temperature_c ?? null;
   const power = device.power_draw_w ?? null;
-  const energy = useLiveMonitorStore(
-    (state) => state.energyWh[sampleKey] ?? null,
-  );
   const series = (
-    pick: (gpu: MonitorSample["gpus"][number]) => number | null,
+    pick: (reading: MonitorSample["gpus"][number]) => number | null,
   ) =>
     samples.map((sample) => {
-      const gpu = sample.gpus.find((entry) => entry.key === sampleKey);
-      return gpu ? pick(gpu) : null;
+      const reading = sample.gpus.find((entry) => entry.key === gpu.key);
+      return reading ? pick(reading) : null;
     });
   const showsLoad = load != null;
-  const vramPct =
-    vramUsed != null && vramTotal > 0 ? (vramUsed / vramTotal) * 100 : null;
+  const showsVram = !showsLoad && vramTotalGb !== null && vramUsed != null;
   const level = temperature != null ? temperatureLevel(temperature) : "ok";
   const link =
     device.pcie_link_gen && device.pcie_link_width
       ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
       : null;
+  const value = showsLoad ? Math.round(load).toString() : (vramUsed?.toFixed(1) ?? "–");
+  const unit = showsLoad
+    ? "% load"
+    : vramTotalGb !== null
+      ? `/ ${formatGiB(vramTotalGb)}`
+      : "GiB";
   return (
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      title={device.name ?? "GPU"}
-      badge={[label, link].filter(Boolean).join(" · ") || undefined}
-      value={
-        showsLoad
-          ? String(Math.round(load))
-          : vramUsed != null
-            ? vramUsed.toFixed(1)
-            : "–"
-      }
-      unit={showsLoad ? "% load" : `/ ${formatGiB(vramTotal)}`}
+      title={gpu.name}
+      titleHint={[device.name, link].filter(Boolean).join(" · ")}
+      badge={gpu.label ?? (gpu.ggufOnly ? "GGUF" : (link ?? undefined))}
+      value={value}
+      unit={unit}
       caption={[
+        gpu.ggufOnly ? "GGUF models only" : null,
         temperature != null ? (
-          <span
-            key="temp"
-            className={cn(
-              level === "warm" && "text-amber-600 dark:text-amber-400",
-              level === "hot" && "text-red-600 dark:text-red-400",
-            )}
-          >
+          <span key="temp" className={USAGE_TEXT[level]}>
             {formatTemperature(temperature, temperatureUnit)}
           </span>
         ) : null,
@@ -776,46 +843,40 @@ function GpuCard({
       ].filter(Boolean)}
       chart={
         <CardChart
-          label="GPU over time"
+          label={`${gpu.name} over time`}
           samples={samples}
           windowMs={windowMs}
-          max={showsLoad ? 100 : vramTotal || 1}
+          max={showsLoad ? 100 : (vramTotalGb ?? device.memory_total_gb ?? 1)}
           series={[
-            showsLoad
-              ? {
-                  label: "Load",
-                  color: COLORS.warm,
-                  values: series((gpu) => gpu.load),
-                }
-              : {
-                  label: "Memory",
-                  color: COLORS.warm,
-                  values: series((gpu) => gpu.vramUsedGb),
-                },
+            {
+              label: showsLoad ? "Load" : "VRAM",
+              color: COLORS.warm,
+              values: series((reading) => (showsLoad ? reading.load : reading.vramUsedGb)),
+            },
           ]}
-          formatValue={(value) =>
-            value == null
+          formatValue={(reading) =>
+            reading == null
               ? "–"
               : showsLoad
-                ? `${Math.round(value)}%`
-                : formatGiB(value)
+                ? `${Math.round(reading)}%`
+                : formatGiB(reading)
           }
         />
       }
     >
-      {showsLoad && vramTotal > 0 && !unified && (
+      {vramTotalGb !== null && !showsVram && (
         <Meter
           label="VRAM"
           readout={
             vramUsed != null
-              ? `${formatGiB(vramUsed)} / ${formatGiB(vramTotal)}`
-              : `${formatGiB(vramTotal)}`
+              ? `${formatGiB(vramUsed)} / ${formatGiB(vramTotalGb)}`
+              : `– / ${formatGiB(vramTotalGb)}`
           }
-          percent={vramPct}
+          percent={vramUsed != null ? (vramUsed / vramTotalGb) * 100 : null}
           color={COLORS.warm}
         />
       )}
-      {unified && vramUsed != null && (
+      {vramTotalGb === null && showsLoad && vramUsed != null && (
         <div className="flex justify-between text-ui-11 text-muted-foreground">
           <span>GPU memory in use</span>
           <span className="tabular-nums text-foreground">
@@ -830,16 +891,54 @@ function GpuCard({
 function NoGpuCard({
   system,
 }: { system: SystemInfoResponse | null }): ReactElement {
+  const unusable = unusableGpuNames(system);
   return (
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      title="GPU"
+      title={unusable.length > 0 ? unusable.map(shortCardName).join(", ") : "GPU"}
+      titleHint={unusable.join(", ") || undefined}
       value="–"
       caption={
-        system
-          ? "No GPU found. Models run on the CPU."
-          : "Checking this machine..."
+        <span className="whitespace-normal">
+          {system
+            ? unusable.length > 0
+              ? "Detected, but PyTorch cannot use it"
+              : "No GPU found. Models run on the CPU."
+            : "Checking this machine..."}
+        </span>
+      }
+    />
+  );
+}
+
+function GpuDropoutCard({ drop }: { drop: GpuDropout }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-gpu-dropout"
+      icon={GpuIcon}
+      title={shortCardName(drop.name)}
+      titleHint={`${drop.name} · ${drop.pci_id}`}
+      badge={<DismissDropout drop={drop} />}
+      caption={<GpuDropoutNote drop={drop} />}
+    />
+  );
+}
+
+function NpuMetricCard({
+  npu,
+}: { npu: NonNullable<ReturnType<typeof npuCard>> }): ReactElement {
+  return (
+    <MetricCard
+      testId="monitor-npu"
+      icon={CpuIcon}
+      title={npu.name}
+      titleHint={npu.name}
+      badge="NPU"
+      value={npu.loadPercent === null ? "–" : String(Math.round(npu.loadPercent))}
+      unit="% load"
+      caption={
+        npu.driver ? `Driver ${npu.driver}` : undefined
       }
     />
   );
@@ -895,6 +994,7 @@ function IoRow({
         ariaLabel={`${label} over time`}
         className="h-10 w-full @max-5xl/monitor:hidden"
         times={samples.map((sample) => sample.t)}
+        gaps={samples.map((sample) => sample.gap)}
         windowMs={windowMs}
         max={niceCeiling(peak * 1.1, 1024)}
         series={[
@@ -1361,14 +1461,14 @@ function RequestsCard({
 }
 
 function LiveMonitorToggle(): ReactElement {
-  const t = useT();
   const isOpen = useMonitorOverlayStore((state) => state.isOpen);
   const setIsOpen = useMonitorOverlayStore((state) => state.setIsOpen);
-  const label = t("settings.resources.liveMonitor.title");
+  const t = useT();
+  const label = t("settings.resources.floatingWindow");
   return (
     <div
       className="flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground"
-      title="Show the floating Live monitor card on every page"
+      title="Show a small live card on every other page"
     >
       <button
         type="button"
@@ -1398,11 +1498,17 @@ export function IconButton({
   sizePx = 18,
 }: {
   label: string;
-  icon: IconSvgElement;
+  icon: IconSvgElement | LucideIcon;
   onClick: () => void;
   pressed?: boolean;
   sizePx?: number;
 }): ReactElement {
+  const LucideGlyph = icon as LucideIcon;
+  const glyph = {
+    strokeWidth: 1.75,
+    className: "size-[calc(var(--icon-px)*var(--ui-space-scale,1))]",
+    style: { "--icon-px": `${sizePx}px` } as CSSProperties,
+  };
   return (
     <ToolbarTooltip label={label}>
       <button
@@ -1412,12 +1518,11 @@ export function IconButton({
         aria-pressed={pressed}
         className={ICON_BUTTON}
       >
-        <HugeiconsIcon
-          icon={icon}
-          strokeWidth={1.75}
-          className="size-[calc(var(--icon-px)*var(--ui-space-scale,1))]"
-          style={{ "--icon-px": `${sizePx}px` } as CSSProperties}
-        />
+        {Array.isArray(icon) ? (
+          <HugeiconsIcon icon={icon} {...glyph} />
+        ) : (
+          <LucideGlyph {...glyph} />
+        )}
       </button>
     </ToolbarTooltip>
   );
@@ -1432,6 +1537,18 @@ function CopySummaryButton({ build }: { build: () => string }): ReactElement {
       onClick={() => void copy(build())}
     />
   );
+}
+
+/** Another open monitor keeps the store moving while this view is paused. */
+function useLiveReadings(paused: boolean) {
+  const live = useLiveMonitorStore();
+  const [wasPaused, setWasPaused] = useState(false);
+  const [held, setHeld] = useState<typeof live | null>(null);
+  if (paused !== wasPaused) {
+    setWasPaused(paused);
+    setHeld(paused ? live : null);
+  }
+  return held ?? live;
 }
 
 export function useMonitorCards(view: MonitorView, paused: boolean) {
@@ -1458,7 +1575,8 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     counters,
     api,
     failures,
-  } = useLiveMonitorStore();
+    energyWh: energyTotals,
+  } = useLiveReadings(paused);
   const now = latest(allSamples)?.t ?? Date.now();
   const samples = useMemo(
     () =>
@@ -1467,16 +1585,15 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
   );
   const phase = modelPhase(api);
   const status = headerStatus(phase, failures, paused);
-  const gpu = displayedGpu(system);
-  const devices = gpu?.available ? gpu.devices : [];
-  const unified =
-    devices.length > 0 &&
-    devices.every((device) => device.shared_memory || device.unified_memory);
+  const gpus = monitorGpus(system);
+  const unified = gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
+  const [npuStatus] = useNpuStatus();
+  const dropouts = useGpuDropouts(system);
+  const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
   const fill = contextFill(api);
   const stale = failures >= 2;
   const models = detailed ? modelRows(api) : [];
   const totals = requestTotals(recentRequests(api, Number.POSITIVE_INFINITY));
-  const energyTotals = useLiveMonitorStore((state) => state.energyWh);
   const energyValues = Object.values(energyTotals);
   const energy =
     energyValues.length > 0
@@ -1504,6 +1621,45 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       title: "Models",
       span: 4,
       element: <ModelsTable rows={models} />,
+    });
+  }
+  for (const gpu of gpus) {
+    widgets.push({
+      id: `gpu-${gpu.key}`,
+      title: gpu.label ?? gpu.name,
+      span: 1,
+      element: (
+        <GpuCard
+          gpu={gpu}
+          energy={energyTotals[gpu.key] ?? null}
+          samples={samples}
+          windowMs={windowMs}
+        />
+      ),
+    });
+  }
+  for (const drop of dropouts) {
+    widgets.push({
+      id: `gpu-dropout-${drop.pci_id}`,
+      title: shortCardName(drop.name),
+      span: 1,
+      element: <GpuDropoutCard drop={drop} />,
+    });
+  }
+  if (gpus.length === 0 && (dropouts.length === 0 || unusableGpuNames(system).length > 0)) {
+    widgets.push({
+      id: "gpu",
+      title: "GPU",
+      span: 1,
+      element: <NoGpuCard system={system} />,
+    });
+  }
+  if (npu) {
+    widgets.push({
+      id: "npu",
+      title: npu.name,
+      span: 1,
+      element: <NpuMetricCard npu={npu} />,
     });
   }
   widgets.push(
@@ -1534,34 +1690,6 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     },
   );
-  if (devices.length > 0) {
-    devices.forEach((device, position) => {
-      const key = gpuKey(device, position);
-      const label = devices.length > 1 ? gpuLabel(device, position) : undefined;
-      widgets.push({
-        id: `gpu-${key}`,
-        title: label ?? device.name ?? "GPU",
-        span: 1,
-        element: (
-          <GpuCard
-            label={label}
-            device={device}
-            sampleKey={key}
-            unified={unified}
-            samples={samples}
-            windowMs={windowMs}
-          />
-        ),
-      });
-    });
-  } else {
-    widgets.push({
-      id: "gpu",
-      title: "GPU",
-      span: 1,
-      element: <NoGpuCard system={system} />,
-    });
-  }
   widgets.push({
     id: "io",
     title: "Disk and network",
@@ -1579,8 +1707,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     widgets.push(
       ...sensorWidgets({
         energy: energyTotals,
-        devices,
-        unified,
+        gpus,
         counters,
         samples,
         windowMs,
@@ -1638,7 +1765,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
-    summary: () => monitorSummary({ api, system, counters, gpus: devices, at: new Date() }),
+    summary: () => monitorSummary({ api, system, counters, gpus: gpus.map((gpu) => gpu.device), at: new Date() }),
   };
 }
 

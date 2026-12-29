@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ensureAuthSessionMark, getAuthSessionMark } from "@/features/auth";
 import {
   type SegmentRecorder,
   createAudioRecorder,
@@ -9,18 +10,21 @@ import {
   isMissingDeviceError,
   onMicrophoneLost,
 } from "@/features/chat/adapters/studio-web-speech-dictation-adapter";
+import { pausePlayback } from "@/features/library/audio-playback";
 import { loadUploadLimitSettings } from "@/features/settings";
 import { useVoiceSettingsStore } from "@/features/settings/stores/voice-settings-store";
 import { isTauri } from "@/lib/api-base";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
-import { AudioApiError, fetchAudioBlob, uploadAudioInput } from "../api";
+import { AudioApiError, fetchAudioPeaks, uploadAudioInput } from "../api";
+import { AudioPlaybackLinks } from "../audio-playback-links";
 import {
   AUDIO_INPUT_MAX_BYTES,
   type AudioSourceSelection,
   selectionExpired,
-  sourceFileUrl,
 } from "../audio-run-request";
-import { decodePeaks } from "../components/waveform-decode";
+import { type DecodedAudio, decodePeaks } from "../components/waveform-decode";
+import { microphoneOpened } from "../microphone";
+import { openSourceAudio, renewSourceLink } from "../source-audio";
 import {
   INITIAL_AUDIO_SOURCE_STATE,
   audioFileProblem,
@@ -32,32 +36,6 @@ import {
 // A long reference take is still usable: the server keeps its first 30 s.
 const DEFAULT_RECORD_MAX_SECONDS = 5 * 60;
 const RECORDING_CHUNK_MS = 1000;
-
-// Some containers decode in a media element but not in Web Audio.
-async function readSource(
-  blob: Blob,
-): Promise<{ peaks: number[] | null; durationS: number | null }> {
-  const decoded = await decodePeaks(blob);
-  return decoded.durationS === null
-    ? { peaks: null, durationS: await mediaDuration(blob) }
-    : decoded;
-}
-
-function mediaDuration(blob: Blob): Promise<number | null> {
-  return new Promise((resolve) => {
-    const url = URL.createObjectURL(blob);
-    const audio = new Audio();
-    const done = (value: number | null) => {
-      URL.revokeObjectURL(url);
-      resolve(value);
-    };
-    audio.preload = "metadata";
-    audio.onloadedmetadata = () =>
-      done(Number.isFinite(audio.duration) ? audio.duration : null);
-    audio.onerror = () => done(null);
-    audio.src = url;
-  });
-}
 
 function errorText(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
@@ -84,16 +62,22 @@ export function recordingSupported(): boolean {
   );
 }
 
+const awaited = new Map<string, AbortController>();
+
 export function useAudioSource({
   value,
   onChange,
   maxRecordSeconds = DEFAULT_RECORD_MAX_SECONDS,
   active = true,
+  keep = false,
+  box,
 }: {
   value: AudioSourceSelection | null;
   onChange: (next: AudioSourceSelection | null) => void;
   maxRecordSeconds?: number;
   active?: boolean;
+  keep?: boolean;
+  box?: string;
 }) {
   const [state, dispatch] = useReducer(
     audioSourceReducer,
@@ -112,18 +96,17 @@ export function useAudioSource({
   const acquiring = useRef(false);
   const acquisition = useRef(0);
   const objectUrl = useRef<string | null>(null);
-  const setObjectUrl = useCallback((blob: Blob | null) => {
+  const links = useRef(new AudioPlaybackLinks());
+  const setObjectUrl = useCallback((url: string | null) => {
     if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
-    objectUrl.current = blob ? URL.createObjectURL(blob) : null;
-    return objectUrl.current;
+    objectUrl.current = url;
   }, []);
 
-  const drawBlob = useCallback(
-    async (key: string, blob: Blob) => {
-      const url = setObjectUrl(blob);
+  const draw = useCallback(
+    async (key: string, url: string, decode: () => Promise<DecodedAudio>) => {
+      setObjectUrl(url);
       dispatch({ type: "preview", key, peaks: null, durationS: null, url });
-      const { peaks, durationS } = await readSource(blob);
-      dispatch({ type: "preview", key, peaks, durationS, url });
+      dispatch({ type: "preview", key, ...(await decode()), url: null });
     },
     [setObjectUrl],
   );
@@ -131,6 +114,11 @@ export function useAudioSource({
   const valueKey = value ? `${value.kind}:${value.id}` : null;
   const previewKey = state.preview.key;
   const phase = state.status.phase;
+  useEffect(() => {
+    if (!(box && valueKey)) return;
+    awaited.get(box)?.abort();
+    awaited.delete(box);
+  }, [box, valueKey]);
   // A new pick clears an earlier pick's error or expiry.
   const seenKey = useRef(valueKey);
   useEffect(() => {
@@ -159,11 +147,14 @@ export function useAudioSource({
     loadAbort.current = controller;
     // Don't abort in this cleanup: load-start changes deps.
     dispatch({ type: "load-start", key: valueKey });
-    fetchAudioBlob(sourceFileUrl(value), controller.signal)
-      .then(async (blob) => {
-        if (controller.signal.aborted) return;
+    openSourceAudio(value, links.current, controller.signal)
+      .then(async ({ url, decode }) => {
+        if (controller.signal.aborted) {
+          URL.revokeObjectURL(url);
+          return;
+        }
         dispatch({ type: "load-done" });
-        await drawBlob(valueKey, blob);
+        await draw(valueKey, url, decode);
       })
       .catch((error: unknown) => {
         if (controller.signal.aborted) return;
@@ -184,8 +175,26 @@ export function useAudioSource({
         // The server still has the audio, so the run can go ahead.
         dispatch({ type: "load-done" });
       });
-  }, [value, valueKey, previewKey, phase, drawBlob]);
+  }, [value, valueKey, previewKey, phase, draw]);
   useEffect(() => () => loadAbort.current?.abort(), [valueKey]);
+
+  const previewUrl = state.preview.url;
+  const renewLink = useCallback(() => {
+    if (!(value && valueKey && previewUrl)) return;
+    const renewed = renewSourceLink(value, links.current, previewUrl);
+    if (!renewed) return;
+    // Unmount first: a link signed in the same second is the same URL, which would not reload.
+    dispatch({ type: "link", key: valueKey, url: null });
+    renewed.then(
+      (url) => dispatch({ type: "link", key: valueKey, url }),
+      (error: unknown) => {
+        const gone = error instanceof AudioApiError && error.status === 404;
+        if (gone && value.kind === "input" && seenKey.current === valueKey)
+          dispatch({ type: "expire" });
+        else dispatch({ type: "link", key: valueKey, url: previewUrl });
+      },
+    );
+  }, [value, valueKey, previewUrl]);
 
   useEffect(() => {
     if (
@@ -203,8 +212,13 @@ export function useAudioSource({
 
   const pickFile = useCallback(
     async (file: File | Blob, name?: string) => {
+      if (recorderRef.current) {
+        discardRecording.current = true;
+        recorderRef.current.stop();
+      }
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
+      const session = ensureAuthSessionMark();
       // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.
       const maxBytes = await loadUploadLimitSettings().then(
         (settings) =>
@@ -213,6 +227,7 @@ export function useAudioSource({
             : settings.audioInputMaxBytes,
         () => AUDIO_INPUT_MAX_BYTES,
       );
+      if (getAuthSessionMark() !== session) return;
       const problem = audioFileProblem(
         { size: file.size, type: file.type, name: fileName },
         maxBytes,
@@ -225,19 +240,26 @@ export function useAudioSource({
       loadAbort.current?.abort();
       const controller = new AbortController();
       uploadAbort.current = controller;
+      if (box) {
+        awaited.get(box)?.abort();
+        awaited.set(box, controller);
+      }
       // Per-pick key: a slow decode of an earlier file cannot land on this one.
       const localKey = `local:${++pickCount.current}`;
       dispatch({ type: "upload-start", name: fileName, key: localKey });
       // A run must not quietly use the replaced file.
       onChangeRef.current(null);
-      void drawBlob(localKey, file);
+      const upload = uploadAudioInput(file, fileName, {
+        signal: controller.signal,
+        onProgress: (progress) =>
+          dispatch({ type: "upload-progress", progress }),
+      });
+      void draw(localKey, URL.createObjectURL(file), () =>
+        decodePeaks(file, async () => fetchAudioPeaks((await upload).url)),
+      );
       try {
-        const record = await uploadAudioInput(file, fileName, {
-          signal: controller.signal,
-          onProgress: (progress) =>
-            dispatch({ type: "upload-progress", progress }),
-        });
-        if (controller.signal.aborted) return;
+        const record = await upload;
+        if (controller.signal.aborted || getAuthSessionMark() !== session) return;
         dispatch({ type: "upload-done", key: `input:${record.id}` });
         onChangeRef.current({
           kind: "input",
@@ -255,10 +277,11 @@ export function useAudioSource({
           message: errorText(error, "The upload failed. Try another file."),
         });
       } finally {
+        if (box && awaited.get(box) === controller) awaited.delete(box);
         if (uploadAbort.current === controller) uploadAbort.current = null;
       }
     },
-    [drawBlob],
+    [draw, box],
   );
 
   const stopStream = useCallback(() => {
@@ -288,6 +311,8 @@ export function useAudioSource({
       return;
     }
     streamRef.current = stream;
+    microphoneOpened(stream);
+    pausePlayback();
     let recorder: SegmentRecorder;
     try {
       recorder = createAudioRecorder(stream);
@@ -383,11 +408,15 @@ export function useAudioSource({
 
   useEffect(
     () => () => {
-      abortAll();
+      if (keep) {
+        acquisition.current += 1;
+        loadAbort.current?.abort();
+        if (recorderRef.current) return recorderRef.current.stop();
+      } else abortAll();
       for (const track of streamRef.current?.getTracks() ?? []) track.stop();
       if (objectUrl.current) URL.revokeObjectURL(objectUrl.current);
     },
-    [abortAll],
+    [abortAll, keep],
   );
 
   const fail = useCallback(
@@ -398,6 +427,7 @@ export function useAudioSource({
   const expire = useCallback(() => dispatch({ type: "expire" }), []);
 
   return {
+    renewLink,
     status: state.status,
     preview: state.preview,
     elapsed,

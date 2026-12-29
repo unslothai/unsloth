@@ -1880,6 +1880,12 @@ def resident_cuda_cards(module: Any) -> tuple:
     return _split_cards(module)
 
 
+def weights_may_be_replaced(root: Any) -> bool:
+    """False under offload hooks, even with every group resident: they move only the weights they saw at placement."""
+    from .diffusion_cond_blocks import _offloaded
+    return _offloaded(root) is None
+
+
 def run_on_first_call(module: Any, key: str, fn: Any) -> None:
     """Runs after load-time placement, before the regional compile traces and any CUDA-graph capture."""
     hooks = module.__dict__.setdefault("_unsloth_first_call_hooks", {})
@@ -2063,6 +2069,7 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
             arm_rotated(index)
     actq_ok = {index: _act_quant_device_ok(index) for index in indices}
     actq = _act_quant_op() if any(actq_ok.values()) else None
+    replace_weights = weights_may_be_replaced(transformer)
     with _LOCK:
         _OP_HANDLE = _op()
         for index, ok in actq_ok.items():
@@ -2079,7 +2086,7 @@ def _finalize(transformer: Any, logger: Any = None) -> int:
                 continue  # its card failed the kernel probe (or holds no weights of it): stock path
             if _ff_eligible(module):
                 fn = _ff_forward
-            elif _prepare_swiglu(module):
+            elif (replace_weights or _swiglu_spec(module) is not None) and _prepare_swiglu(module):
                 fn = _swiglu_forward
             elif _flux_single_eligible(module):
                 fn = _flux_single_forward

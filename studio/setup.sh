@@ -2015,6 +2015,8 @@ if [ -d "$SCRIPT_DIR/frontend/dist" ]; then
 fi
 [ ! -e "$_FRONTEND_BUILD_MARK" ] || _NEED_FRONTEND_BUILD=true
 fi  # end packaged/Tauri guard
+# A wheel brings the finished pages and no source: a build there can only fail.
+[ -d "$SCRIPT_DIR/frontend/src" ] || [ ! -f "$SCRIPT_DIR/frontend/dist/index.html" ] || _NEED_FRONTEND_BUILD=false
 
 # OXC validator needs node/npm whenever its dir exists, even if dist is current.
 _OXC_DIR="$SCRIPT_DIR/backend/core/data_recipe/oxc-validator"
@@ -2725,7 +2727,7 @@ _setup_persist_uv_path() {
     if mkdir -p "$_supp_fish_dir" 2>/dev/null; then
         _supp_fish="$_supp_fish_dir/unsloth.fish"
         _supp_quoted=$(printf '%s' "$_supp_dir" | sed "s/\\\\/\\\\\\\\/g; s/'/\\\\'/g")
-        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry.
+        # fish_add_path prepends; -a -P makes it a PATH append and -m moves an existing entry: https://fishshell.com/docs/current/cmds/fish_add_path.html
         _supp_fish_line="fish_add_path '$_supp_quoted'"
         if _unsloth_conda_env_active; then
             _supp_fish_line="fish_add_path -a -P -m '$_supp_quoted'"
@@ -3710,8 +3712,7 @@ _setup_rocminfo_gpu_records() {
 # amd-smi lists in discovery order but HIP/ROCR masks index HIP order; map via `amd-smi list -e`
 # (HIP_ID). Keep in sync with install.sh.
 _setup_amd_smi_hip_order() {
-    # POSIX awk forbids a newline in a -v value (fatal under gawk --posix), so records arrive
-    # on stdin before the map, sentinel-separated. Line 1 names the index space.
+    # POSIX awk forbids a newline in a -v value, so records arrive on stdin.
     { printf '%s\n' "$1"; echo "@@hip-map@@"; cat; } | awk '
         function value(line,   v) {
             v = line
@@ -5372,6 +5373,9 @@ else
             : > "$WHISPER_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
         rm -f "$_WHISPER_LOG"
+    elif [ "$_WHISPER_STATUS" -eq 3 ] && [ ! -d "$WHISPER_CPP_DIR" ]; then
+        step "whisper.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
+        rm -f "$_WHISPER_LOG"
     elif [ "$_WHISPER_STATUS" -eq 3 ]; then
         step "whisper.cpp" "install busy; keeping existing runtime" "$C_WARN"
         rm -f "$_WHISPER_LOG"
@@ -5416,6 +5420,7 @@ PY
     fi
 fi
 
+# After llama.cpp: a slim audio.cpp runs on its ggml.
 AUDIO_CPP_DIR="$UNSLOTH_HOME/audio.cpp"
 if [ -n "${AUDIOCPP_SERVER_PATH:-}" ] || [ -n "${UNSLOTH_AUDIO_CPP_PATH:-}" ]; then
     verbose_substep "audio.cpp: using a user-configured binary/dir; skipping managed install"
@@ -5447,13 +5452,21 @@ elif [ -f "$SCRIPT_DIR/install_audio_cpp_prebuilt.py" ]; then
         else
             step "audio.cpp" "prebuilt installed"
         fi
+        _AUDIO_CPP_CPU_NOTE="$(sed -n 's/^audio\.cpp: \(audio runs on the CPU: .*\)$/\1/p' "$_AUDIO_CPP_LOG" | tail -n 1)"
+        if [ -n "$_AUDIO_CPP_CPU_NOTE" ]; then
+            step "audio.cpp" "$_AUDIO_CPP_CPU_NOTE" "$C_WARN"
+        fi
         if [ "$_RUNTIME_ROOT_IS_CUSTOM" = true ] && [ -d "$AUDIO_CPP_DIR" ]; then
             : > "$AUDIO_CPP_DIR/$_STUDIO_OWNED_MARKER" 2>/dev/null || true
         fi
+    elif [ "$_AUDIO_CPP_STATUS" -eq 3 ] && [ ! -d "$AUDIO_CPP_DIR" ]; then
+        step "audio.cpp" "another install is still running; run unsloth studio update once it has ended" "$C_WARN"
     elif [ "$_AUDIO_CPP_STATUS" -eq 3 ]; then
         step "audio.cpp" "install busy; keeping existing runtime" "$C_WARN"
+    elif grep -Fq "keeping the installed runtime" "$_AUDIO_CPP_LOG"; then
+        step "audio.cpp" "update failed, existing runtime kept; run unsloth studio update to try again" "$C_WARN"
     else
-        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; retry setup or inspect verbose output; other audio engines remain available" "$C_WARN"
+        step "audio.cpp" "prebuilt install failed; audio.cpp models are unavailable; run unsloth studio update to try again; other audio engines remain available" "$C_WARN"
     fi
     rm -f "$_AUDIO_CPP_LOG"
 fi
@@ -5487,6 +5500,12 @@ if { [ "${_SETUP_VENV_CHANGED:-false}" = true ] || [ "${UNSLOTH_SETUP_RERUN:-}" 
     && [ -f "$SCRIPT_DIR/precompile_bytecode.py" ] && ! _setup_bytecode_opted_out; then
     step "python" "precompiling bytecode..."
     "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/precompile_bytecode.py" </dev/null || true
+fi
+
+# Versions that this update replaced stay in uv's cache for ever otherwise. Only Studio's own cache.
+if [ "$_LLAMA_ONLY" != "1" ] && [ "${_COLAB_NO_VENV:-false}" != true ] \
+    && [ -x "$VENV_DIR/bin/python" ] && [ -f "$SCRIPT_DIR/clean_uv_cache.py" ]; then
+    "$VENV_DIR/bin/python" -I "$SCRIPT_DIR/clean_uv_cache.py" --studio-home "$STUDIO_HOME" </dev/null || true
 fi
 
 # ── Footer ──

@@ -1,24 +1,15 @@
 #!/usr/bin/env bash
-# End-to-end Docker validation for the unsloth-rocm image.
+# End-to-end test of the unsloth-rocm image.
 #
-# Runs three blocks:
-#   1. Host pre-flight (docker, rocm-smi, /dev/kfd accessible)
-#   2. Build the image (no GPU required at build time)
-#   3a. Smoke test: 5-step LoRA on Llama-3.2-1B (~1-2 min)
-#   3b. Real workload: gpt-oss-20B fine-tuning notebook with max_steps=10
-#       (~10 min, needs ~30GB free for the model cache)
+#   1. Host pre-flight   2. Build   3a. LoRA smoke test   3b. gpt-oss-20B notebook (~30GB free)
 #
 # Usage:
-#   bash docker/test_locally-rocm.sh                   # all blocks
-#   bash docker/test_locally-rocm.sh --skip-notebook   # blocks 1-3a only (fast)
-#   bash docker/test_locally-rocm.sh --skip-build      # assume $TAG already built
-#   TAG=my-image:latest bash docker/test_locally-rocm.sh   # name:tag, built via build.sh
-#   HF_TOKEN=hf_xxx bash docker/test_locally-rocm.sh
+#   bash docker/test_locally-rocm.sh --skip-notebook   # 1-3a only (fast)
+#   bash docker/test_locally-rocm.sh --skip-build      # $TAG already built
+#   TAG=my-image:latest HF_TOKEN=hf_xxx bash docker/test_locally-rocm.sh
+#   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh   # Strix / RDNA4
 #
-# Strix APUs / RDNA4 cards (AMD per-arch wheels, see Dockerfile.rocm):
-#   ROCM_GFX=gfx1151 TAG=unsloth-rocm-strix:test bash docker/test_locally-rocm.sh
-#
-# All output is teed to $LOG_DIR (default ${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/).
+# LOG_DIR=${TMPDIR:-/tmp}/unsloth-rocm-test-<uid>/
 set -uo pipefail
 
 TAG="${TAG:-unsloth-rocm:test}"
@@ -35,7 +26,7 @@ while [[ $# -gt 0 ]]; do
         --skip-notebook) SKIP_NOTEBOOK=1; shift ;;
         --tag)           TAG="$2"; shift 2 ;;
         --log-dir)       LOG_DIR="$2"; shift 2 ;;
-        --help|-h)       sed -n '2,18p' "$0"; exit 0 ;;
+        --help|-h)       sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "Unknown flag: $1" >&2; exit 2 ;;
     esac
 done
@@ -63,9 +54,7 @@ for _grp in video render; do
     [[ -n "$_gid" ]] && AMD_DEVICE_FLAGS+=(--group-add "$_gid")
 done
 
-# ============================================================================
 # Block 1: pre-flight
-# ============================================================================
 banner "Block 1: host pre-flight"
 
 command -v docker >/dev/null 2>&1 || fail "docker not found on PATH"

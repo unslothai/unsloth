@@ -102,15 +102,38 @@ def _run(
 
 
 def test_a_full_card_ends_the_process_before_the_model_is_loaded(tmp_path, monkeypatch, capsys):
+    """Where the export cannot read the files layer by layer and has to load the model."""
     _checkpoint(tmp_path, {f"{i}.weight": (4000, 40000) for i in range(10)})
+    for name in (
+        "llmcompressor",
+        "llmcompressor.modifiers",
+        "llmcompressor.modifiers.quantization",
+    ):
+        module = types.ModuleType(name)
+        module.oneshot = module.QuantizationModifier = None
+        monkeypatch.setitem(sys.modules, name, module)
+
+    def loads():
+        raise KeyError("loads the model")
+
+    monkeypatch.setattr(child, "_use_the_cpu_without_a_card", loads)
+
+    def run(or_cpu):
+        args = types.SimpleNamespace(model = str(tmp_path), scheme = "FP8_DYNAMIC", or_cpu = or_cpu)
+        child._export_loaded(args, None, None)
+
     _card(monkeypatch, GB)
-    assert _run(monkeypatch, tmp_path, "--or-cpu") == ([], child.NO_ROOM_ON_THE_CARD)
+    with pytest.raises(SystemExit) as stop:
+        run(True)
+    assert stop.value.code == child.NO_ROOM_ON_THE_CARD
     said = capsys.readouterr().out
     assert said.count("\n") == 1 and "1.0 GB are free" in said and "on the CPU instead" in said
     # Without the flag the caller cannot use the CPU.
-    assert _run(monkeypatch, tmp_path)[1] == 0
+    with pytest.raises(KeyError):
+        run(False)
     _card(monkeypatch, 16 * GB)
-    assert _run(monkeypatch, tmp_path, "--or-cpu")[1] == 0
+    with pytest.raises(KeyError):
+        run(True)
 
 
 def _memory_error():
@@ -128,9 +151,12 @@ def test_a_card_that_fills_up_later(tmp_path, monkeypatch, capsys):
     error = _memory_error()
     assert _run(monkeypatch, tmp_path, "--or-cpu", error = error)[1] == child.NO_ROOM_ON_THE_CARD
     assert capsys.readouterr().out.count("\n") == 1
+    told = tmp_path / "error.txt"
+    monkeypatch.setenv("UNSLOTH_EXPORT_ERROR_FILE", str(told))
     for flags, text in (((), "too little free RAM"), (("--needs-calibration",), "nvfp4a16")):
         with pytest.raises(ValueError):
             _run(monkeypatch, tmp_path, *flags, error = error)
+        assert "the card ran out of memory" in told.read_text() and text in told.read_text()
         assert text in capsys.readouterr().out
     with pytest.raises(KeyError):
         _run(monkeypatch, tmp_path, "--or-cpu", error = KeyError("weight"))

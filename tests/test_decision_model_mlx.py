@@ -362,13 +362,14 @@ def test_clef_trains_calibrates_saves_and_reloads(
     assert gguf._laya_max_head_tokens(tmp_path, {"head_max_len": 64}) == 256
     assert gguf.effective_temperatures({"temperature": [2.0, 1.0, 1.0]}, "laya")["choice"] == 2.0
     export = lambda folder, method, **kwargs: seen.append(
-        (sorted(os.listdir(folder)), method, kwargs["output_dir"], Path(folder).name)
+        (sorted(os.listdir(folder)), method, kwargs["output_dir"], Path(folder))
     )
     monkeypatch.setattr(gguf, "export_decision_gguf", export)
     monkeypatch.setattr(gguf, "_pid_alive", lambda pid: False)
     (tmp_path / "gguf" / ".unsloth-merged-1-left").mkdir(parents = True)
     model.save_pretrained_gguf(tmp_path / "gguf", tokenizer)
-    assert seen[0][3].startswith(f".unsloth-merged-{os.getpid()}-")
+    assert seen[0][3].name == "gguf"
+    assert seen[0][3].parent.name.startswith(f".unsloth-merged-{os.getpid()}-")
     assert "model.safetensors" in seen[0][0] and "adapter_config.json" not in seen[0][0]
     assert (
         seen[0][1:3] == ("q8_0", tmp_path / "gguf" / "gguf") and os.listdir(tmp_path / "gguf") == []

@@ -18,13 +18,9 @@ export type DownloadTransportSettings = {
 
 type ApiDownloadTransportSettings = {
   mode: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   xet_available: boolean;
-  // biome-ignore lint/style/useNamingConvention: API schema
   xet_unavailable_reason: string | null;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_resolves_to: string;
-  // biome-ignore lint/style/useNamingConvention: API schema
   auto_reason: string | null;
 };
 

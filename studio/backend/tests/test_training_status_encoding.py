@@ -50,11 +50,11 @@ def _app(via_api_key):
     return app
 
 
-def _get(via_api_key = False):
+def _get(via_api_key = False, path = "/api/train/status"):
     async def call():
         transport = httpx.ASGITransport(app = _app(via_api_key))
         async with httpx.AsyncClient(transport = transport, base_url = "http://test") as client:
-            return await client.get("/api/train/status")
+            return await client.get(path)
 
     return asyncio.run(call())
 
@@ -125,3 +125,38 @@ def test_history_is_not_walked_on_the_event_loop(monkeypatch, via_api_key):
     assert response.status_code == 200
     assert len(response.json()["metric_history"]["rl"]) == 2
     assert len(threads) == 1 and threads[0] is not threading.current_thread()
+
+
+HISTORY = "/api/train/status?history_job_id={}&history_from={}"
+
+
+def test_a_poll_gets_only_the_steps_it_does_not_have(monkeypatch):
+    b = _backend(monkeypatch)
+    whole = _get().json()["metric_history"]
+    part = _get(path = HISTORY.format(b.current_job_id, 2)).json()["metric_history"]
+    assert part["steps"] == [2, 3]
+    assert part["loss"] == whole["loss"][1:] and part["lr"] == whole["lr"][1:]
+    assert part["grad_norm_steps"] == [2] and part["grad_norm"] == whole["grad_norm"][1:]
+    # An evaluation adds to the last trained step after that step was sent.
+    assert part["eval_steps"] == [3] and part["eval_loss"] == [3]
+    assert part["rl"] == whole["rl"][1:]
+
+
+@pytest.mark.parametrize("job, first", [("another-job", 2), ("", 2), (None, 4)])
+def test_steps_of_another_history_get_the_whole_one(monkeypatch, job, first):
+    b = _backend(monkeypatch)
+    path = HISTORY.format(b.current_job_id if job is None else job, first)
+    assert _get(path = path).json() == _get().json()
+
+
+def test_metrics_leave_out_the_steps_the_page_has(monkeypatch):
+    b = _backend(monkeypatch)
+    path = f"/api/train/metrics?expected_job_id={b.current_job_id}"
+    whole, part = _get(path = path).json(), _get(path = path + "&history_from=3").json()
+    assert whole["step_history"] == [1, 2, 3] and part["step_history"] == [3]
+    assert part["loss_history"] == whole["loss_history"][2:]
+    assert part["grad_norm_step_history"] == [] and part["grad_norm_history"] == []
+    for key in ("job_id", "current_loss", "current_lr", "current_step"):
+        assert part[key] == whole[key]
+    # Without a job to compare with, the steps of an earlier job could hide some of this one.
+    assert _get(path = "/api/train/metrics?history_from=3").json() == whole

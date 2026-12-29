@@ -260,14 +260,16 @@ def test_lora_load_reads_the_measured_row_and_frees_the_replica_card(two_t4):
         refined_plain.resident_text_encoder_mib or 0
     )
     assert refined.resident_transformer_mib == F2KB_LOADED["transformer"][0]
-    assert refined.resident_text_encoder_mib is None
-    assert dm._resident_dit_fits(
-        refined.device_memory,
-        F2KB_LOADED["transformer"][0],
+    reserve = (
         refined.estimates["measured_runtime_headroom_mib"]
-        + refined.estimates["lora_activation_mib"],
-        F2KB_LOADED["vae"][0],
+        + refined.estimates["lora_activation_mib"]
     )
+    dit, vae = (F2KB_LOADED[name][0] for name in ("transformer", "vae"))
+    # the encoder gets what the transformer, the peak, the adapters and the slack leave
+    assert refined.resident_text_encoder_mib == dm._resident_te_room_mib(
+        refined.device_memory, F2KB_LOADED["text_encoder"][0], dit, reserve, vae
+    )
+    assert dm._resident_dit_fits(refined.device_memory, dit, reserve, vae)
 
 
 def test_unpriced_lora_load_is_unchanged(two_t4):

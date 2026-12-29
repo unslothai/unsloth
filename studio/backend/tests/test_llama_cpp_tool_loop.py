@@ -11,6 +11,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from own_thread_clock import patch_own_clock
 
 _BACKEND_DIR = str(Path(__file__).resolve().parent.parent)
 if _BACKEND_DIR not in sys.path:
@@ -511,7 +512,7 @@ def _patch_monotonic(monkeypatch, values: list[float]) -> None:
             pass
         return last
 
-    monkeypatch.setattr(llama_cpp_mod.time, "monotonic", fake_monotonic)
+    patch_own_clock(monkeypatch, llama_cpp_mod.time, "monotonic", fake_monotonic)
 
 
 def _structured_tool_call(tool_name: str, arguments: dict, call_id: str) -> list[str]:
@@ -4061,13 +4062,16 @@ def _recalling_loop(
         live = None,
         branch = None,
         cancel_check = None,
+        **_kwargs,
     ):
         archived.extend([*evicted, *(live or ()), *(branch or ())])
         return 1
 
     monkeypatch.setattr(conversation_archive, "archive_turns", fake_archive)
     monkeypatch.setattr(
-        conversation_archive, "note_branch", lambda _thread, before, *_args: archived.extend(before)
+        conversation_archive,
+        "note_branch",
+        lambda _thread, before, *_args, **_kwargs: archived.extend(before),
     )
     recalls: list[str] = []
 
@@ -4534,7 +4538,7 @@ def test_a_respawn_refit_archives_what_it_evicts(monkeypatch):
     assert any(batch for batch in archived[1:])
 
 
-def test_the_respawn_retry_keeps_the_thread(monkeypatch):
+def test_the_respawn_retry_keeps_the_thread(monkeypatch, stub_embeddings):
     payloads: list[dict] = []
     backend = _make_backend(
         monkeypatch,
@@ -8486,6 +8490,14 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
         }
 
     monkeypatch.setattr(tools, "build_rag_autoinject", inject)
+    counted = []
+    monkeypatch.setattr(
+        llama_cpp.RagSearchProgress,
+        "count_from",
+        lambda _self, messages: counted.extend(
+            m["content"] for m in messages if m["role"] == "tool"
+        ),
+    )
     audio_part = [{"type": "input_audio", "input_audio": {"data": "", "format": "wav"}}] * audio
     mcp = exchange(tools.MCP_TOOL_SEARCH_NAME, "mcp_auto_", "Matching MCP tools")
     catalog = [
@@ -8521,6 +8533,7 @@ def test_first_context_fit_retries_whole_document_in_prompt_order(
     if not isinstance(tool_choice, dict):
         expected.append("Matching MCP tools")
     assert sent == expected
+    assert counted == ([complete] if expected_passage == complete else [])
     assert payloads[0]["tool_choice"] == ("required" if isinstance(tool_choice, dict) else "auto")
     assert [e["result"] for e in events if e["type"] == "tool_end"] == sent
     truncation = next(e for e in events if e["type"] == "context_truncated")
@@ -9422,7 +9435,8 @@ def test_exact_tool_replay_reaches_back_past_a_later_turn(monkeypatch):
 
     assert payloads[-1]["messages"][: len(live)] == live
     # Only the newest turn holds a whole prompt; older ones keep just their tail.
-    turns = list(llama_cpp._LIVE_TOOL_TURNS["exact-replay-two-turns"].values())
+    (turns,) = llama_cpp._LIVE_TOOL_TURNS.values()
+    turns = list(turns.values())
     assert ["sent" in turn for turn in turns] == [False, True]
 
 
@@ -9483,3 +9497,82 @@ def test_exact_tool_replay_kill_switch(monkeypatch):
     sent = payloads[-1]["messages"]
     assert sent[1]["reasoning_content"] == _EXACT_REPLAY_PLAN
     assert sent[: len(live)] != live
+
+
+def _picture_tools(*names):
+    parameters = {"type": "object", "properties": {}, "required": []}
+    return [
+        {
+            "type": "function",
+            "function": {"name": name, "description": "x", "parameters": parameters},
+        }
+        for name in ("generate_image", "edit_picture", "answer_question", *names)
+    ]
+
+
+def _shown(events):
+    return "".join(e["text"] for e in events if e["type"] == "content")
+
+
+@pytest.mark.parametrize("others", [(), ("web_search",)])
+@pytest.mark.parametrize("structured", [True, False])
+def test_a_question_about_a_photo_is_answered_and_shows_no_call(monkeypatch, others, structured):
+    call = (
+        _tool_call_sse("answer_question", {}, "call_sign")
+        if structured
+        else _sse(
+            {"content": '<tool_call>{"name": "answer_question", "arguments": {}}</tool_call>'}
+        )
+    )
+    answer = [
+        _sse({"content": "There are "}),
+        _sse({"content": "four boats."}),
+        _finish("stop"),
+        _done(),
+    ]
+    backend, payloads = _backend_and_payloads(
+        monkeypatch, [[call, _finish("tool_calls"), _done()], answer]
+    )
+    calls = _record_tool_calls(monkeypatch, "never")
+    asked = [{"role": "user", "content": "how many boats are there?"}]
+    events = _run_tool_loop(backend, asked, _picture_tools(*others), max_tool_iterations = 25)
+    assert calls == [] and _shown(events).endswith("There are four boats.")
+    assert "answer_question" not in json.dumps(events)
+    assert not [e for e in events if e["type"] in ("tool_start", "tool_end", "client_tool_calls")]
+    assert len(payloads) == 2 and payloads[1]["messages"] == payloads[0]["messages"]
+    assert [t["function"]["name"] for t in payloads[1].get("tools") or []] == list(others)
+
+
+@pytest.mark.parametrize(
+    "said, rounds", [("There are four boats in the photo.", 1), ("Let me look at the photo.", 2)]
+)
+def test_words_before_the_sign_stand_when_they_are_the_answer(monkeypatch, said, rounds):
+    first = [
+        _sse({"content": said}),
+        _tool_call_sse("answer_question", {}, "call_sign"),
+        _finish("tool_calls"),
+        _done(),
+    ]
+    second = [_sse({"content": "Four boats."}), _finish("stop"), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [first, second])
+    asked = [{"role": "user", "content": "how many boats are there?"}]
+    events = _run_tool_loop(backend, asked, _picture_tools(), max_tool_iterations = 25)
+    assert len(payloads) == rounds
+    assert _shown(events).startswith(said) and _shown(events).count(said) == 1
+    assert ("\n\nFour boats." in _shown(events)) is (rounds == 2)
+
+
+def test_a_picture_asked_for_beside_a_question_is_made(monkeypatch):
+    first = [
+        _tool_call_sse("answer_question", {}, "call_sign"),
+        _tool_call_sse("generate_image", {"prompt": "a fox"}, "call_fox", index = 1),
+        _finish("tool_calls"),
+        _done(),
+    ]
+    second = [_sse({"content": "Four boats, and here is a fox."}), _finish("stop"), _done()]
+    backend, payloads = _backend_and_payloads(monkeypatch, [first, second])
+    calls = _record_tool_calls(monkeypatch, "Generated a 64x64 image and saved it as a.png. x")
+    asked = [{"role": "user", "content": "how many boats? and draw a fox"}]
+    events = _run_tool_loop(backend, asked, _picture_tools(), max_tool_iterations = 25)
+    assert [name for name, _ in calls] == ["generate_image"]
+    assert "answer_question" not in json.dumps([events, payloads[1]["messages"]])

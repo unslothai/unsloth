@@ -13,6 +13,7 @@ import textwrap
 from pathlib import Path
 
 import pytest
+from tests._flag_blind import ignore_flag
 
 torch = pytest.importorskip("torch")
 trl = pytest.importorskip("trl")
@@ -101,7 +102,7 @@ def test_every_pass_returns_only_what_the_loss_reads(forward, monkeypatch, honou
 
     def wrap(model):
         """Unsloth's forward: the last hidden state as ``.logits`` under UNSLOTH_RETURN_HIDDEN_STATES=1."""
-        original, last = model.forward, []
+        original, last = model.forward if honour else ignore_flag(model.forward), []
         model.model.register_forward_hook(lambda m, a, out: last.append(out[0]))
 
         def run(*args, **kwargs):

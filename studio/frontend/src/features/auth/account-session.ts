@@ -14,7 +14,7 @@ import {
   getAuthToken,
 } from "./session";
 
-/** Display only; the server enforces access. */
+/** Display only; server enforces access. */
 // Reserved: validate_account_username rejects it.
 export const OWNER_USERNAME = "unsloth";
 

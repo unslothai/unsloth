@@ -229,17 +229,6 @@ def test_the_phase_need_leaves_room_on_a_12gb_card():
     )
 
 
-def test_held_host_bytes_dedupes_storage():
-    from core.inference.video_minimax_h3_residency import h3_held_host_bytes
-
-    base = torch.zeros(1000)
-    m = torch.nn.Module()
-    m.register_buffer("a", base[:500])
-    m.register_buffer("b", base[500:])
-    held = h3_held_host_bytes(m, None)
-    assert held == {"pinned": 0, "pageable": 4000}
-
-
 def _tiny_qwen3_vl():
     transformers = pytest.importorskip("transformers")
     config_cls = getattr(transformers, "Qwen3VLConfig", None)

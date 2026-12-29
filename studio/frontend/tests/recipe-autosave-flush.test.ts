@@ -376,6 +376,7 @@ function setup({ payload = { columns: ["a"] } as unknown, updatedAt = 2000 } = {
         setState: () => undefined,
       },
     },
+    "../utils/share-recipe": { recipeForSharing: (payload: unknown) => payload },
     "../utils/import": {
       importRecipePayload: (json: string) => ({
         snapshot: { payload: JSON.parse(json) },

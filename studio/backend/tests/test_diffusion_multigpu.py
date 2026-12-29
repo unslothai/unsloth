@@ -687,7 +687,9 @@ def test_guidance_distilled_model_never_builds_a_replica():
     assert router.stats["replica_calls"] == 0
 
 
-def test_replica_failure_recomputes_on_the_primary():
+def test_replica_failure_recomputes_on_the_primary(monkeypatch):
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     torch.manual_seed(0)
     dit = _Dit()
     latents = torch.randn(2, 4)
@@ -702,7 +704,7 @@ def test_replica_failure_recomputes_on_the_primary():
     out = _cfg_loop(dit, latents.clone(), steps = 4)
     assert torch.equal(out, reference)
     assert "replica call failed" in router.describe()["disabled_reason"]
-    assert router.replica is None
+    assert router.replica is None and forgotten == ["diffusion"]
 
 
 def test_replica_declined_when_a_submodule_hook_captures_the_source():
@@ -1408,8 +1410,10 @@ def test_generate_guard_checks_the_vae_card(monkeypatch):
     def scope(ordinal):
         seen.append(("scope", ordinal))
         yield
+        seen.append("left")
 
     def shortfall(**kw):
+        assert "left" not in seen, "the check reads other programs of the current card"
         seen.append(("guard", kw["device_memory"], kw.get("vae_tile_side")))
         return _types.SimpleNamespace(action = D.ACTIVATION_TILE, overridden = False)
 

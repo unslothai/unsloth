@@ -37,6 +37,7 @@ const { contextUsageMarkers } = await import(
 const { readGenerationProgress } = await import(
   "../src/features/chat/lib/generation-progress.ts"
 );
+const { withClaudeStep } = await import("../src/features/chat/claude-steps.ts");
 
 const start = (id = "call_0") => ({
   type: "tool_start",
@@ -424,6 +425,7 @@ test("the live adapter saves identities for ordinary, approval and provider card
         cancelId: "cancel-1",
         computerUseAsk: () => undefined,
         sandboxPathsFrom: () => undefined,
+        paidPictureFrom: () => undefined,
         runSignal,
         authEpoch: 0,
         getAuthSessionEpoch: () => authEpoch,
@@ -541,6 +543,8 @@ async function recoverRun(
     hidden?: boolean;
     status?: string;
     researchSettings?: Record<string, unknown>;
+    before?: { id: string; content: unknown[] }[];
+    sessionId?: string;
     context?: Record<string, unknown>;
   } = {},
 ) {
@@ -567,6 +571,7 @@ async function recoverRun(
     // The real store has these; a stand-in missing them would make approval recovery look broken.
     setToolConfirmation(_id: string, approval: string) { approvals.push(approval); },
     clearToolConfirmation() {},
+    setToolNetworkRequest() {},
     setLivePrefill() {},
     setLiveDecode() {},
     setLiveCompacting() {},
@@ -588,7 +593,7 @@ async function recoverRun(
       provider_base_url: "https://api.anthropic.com/v1",
       provider_api_type: "chat_completions",
       external_model: "claude-test",
-      session_id: "saved-session",
+      session_id: options.sessionId ?? "saved-session",
     },
     createdAt: 1,
     startedAt: 1,
@@ -599,8 +604,10 @@ async function recoverRun(
     ...parser,
     ...pacing,
     createGenerationToolRecovery,
+    unmarkedFolder: () => undefined,
     contextUsageMarkers,
     readGenerationProgress,
+    withClaudeStep,
     orderBySelectedBranch,
     providerCompactionConnectionKey,
     RUN_CHECKPOINT_INTERVAL_MS,
@@ -661,7 +668,7 @@ async function recoverRun(
   context.scheduleGenerationRecovery(
     "thread",
     stored,
-    [stored],
+    [...(options.before ?? []), stored],
     {
       threadListItem: () => ({
         getState: () => ({ id: "local-thread", remoteId: "thread" }),
@@ -725,6 +732,20 @@ test("the recovery scheduler persists later tool events between reasoning groups
   );
 });
 
+test("an answer picked up after a reload offers the file it changed in another folder", async () => {
+  const row = { type: "tool-call", toolName: "python", result: { text: "ok", images: [], sessionId: "project-p1", files: [{ name: "plan.md", size: 9 }] } };
+  const files = async (unmarked: number) => {
+    const { content } = await recoverRun([], [start(), { ...end(), result: "Edited ./plan.md (1 replacement)\n__FOLDER__:1" }], {
+      before: [{ id: "made", content: [row] }],
+      context: { unmarkedFolder: () => unmarked },
+      sessionId: "project-p1",
+    });
+    return (content[0].result as { files: unknown[] }).files;
+  };
+  assert.deepEqual(await files(0), [{ name: "plan.md", size: null }]);
+  assert.deepEqual(await files(1), []);
+});
+
 test("the recovery scheduler persists provider compaction metadata", async () => {
   const { snapshots } = await recoverRun(
     [],
@@ -758,6 +779,20 @@ test("the recovery scheduler persists provider compaction metadata", async () =>
       "chat_completions",
     ),
   );
+});
+
+test("a Claude tool step that arrives after a reload keeps its signed thinking", async () => {
+  const thinking = { type: "thinking", thinking: "Look first.", signature: "signed" };
+  const call = { type: "tool_use", id: "toolu_1", name: "edit_file", input: { path: "scene.glsl" } };
+  const { snapshots } = await recoverRun([], [
+    { choices: [{ delta: { extra_content: { anthropic: { content: [thinking, call] } } } }] },
+    start("toolu_1"),
+    end("toolu_1"),
+    { choices: [{ delta: { content: "done" } }] },
+  ]);
+  assert.deepEqual(snapshots.at(-1)?.metadata.claudeSteps, {
+    toolu_1: [thinking, { type: "tool_use", id: "toolu_1" }],
+  });
 });
 
 test("a run recovered while another chat is on screen saves without touching that chat", async () => {

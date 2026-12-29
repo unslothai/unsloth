@@ -37,9 +37,11 @@ def _trl_has_assistant_only_loss():
 if not _trl_has_assistant_only_loss():
     pytest.skip("this TRL's SFTConfig has no assistant_only_loss", allow_module_level = True)
 
-# The fake-train harness applies the CUDA spoof at import.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import test_trl_fake_train_cpu as _harness  # noqa: E402
+import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+
+_spoof.apply()
 
 
 @pytest.fixture(scope = "module", autouse = True)
@@ -249,8 +251,30 @@ def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path)
     assert _first_batch(second)["labels"].tolist() == _reference_labels(repo, rows).tolist()
 
 
+def test_a_smaller_max_length_cuts_vision_rows(tmp_path):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[0])
+    rows = _vision_rows()
+    collator = UnslothVisionDataCollator(model, processor)
+    whole = collator(rows)["input_ids"]
+    longest = whole.shape[1]
+    for limit, width in ((longest - 2, longest - 2), (None, longest)):
+        args = _config(tmp_path, False)
+        args.max_length = limit
+        trainer = SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = args,
+            data_collator = collator,
+            train_dataset = rows,
+        )
+        assert trainer.data_collator(rows)["input_ids"].shape[1] == width
+        assert collator(rows)["input_ids"].shape[1] == longest
+
+
 def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
-    """Without a chat template Unsloth changes nothing and TRL fails on its own."""
     import transformers
     from datasets import Dataset
     from packaging.version import Version

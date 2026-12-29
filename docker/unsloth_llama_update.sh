@@ -1,25 +1,11 @@
 #!/usr/bin/env bash
-# Update the baked llama.cpp prebuilt in place, inside a running container,
-# without pulling a new image. Downloads the newest portable llama.cpp bundle
-# (the same target-pinned, sha256-verified bundle the image is built with) and
-# atomically swaps it into $UNSLOTH_LLAMA_CPP_PATH, so the next GGUF export /
-# model load uses it.
+# Swap the newest llama.cpp bundle (sha256-verified) into $UNSLOTH_LLAMA_CPP_PATH.
 #
-#   docker exec <container> unsloth-llama-update            # latest release
 #   docker exec <container> unsloth-llama-update --tag b9773-mix-1f1aaa4
 #   docker exec <container> unsloth-llama-update --check    # report only, no download
 #   docker exec <container> unsloth-llama-update --if-newer # only when --check finds one
 #
-# This reuses the build-time fetcher, which resolves the latest release via the
-# GitHub /releases/latest redirect (no API token, not rate-limited) and installs
-# the portable CUDA bundle that runs on CPU and every supported GPU. That makes
-# it work the same in a CPU-only or a --gpus container, unlike the host-probing
-# installer behind the in-app banner.
-#
-# Persistence: unmounted, the swap lands in the container's writable layer
-# (survives docker restart). To keep it across a full recreate, mount the dir
-# on a named volume (-v unsloth_llama:/opt/unsloth/llama.cpp); the updater
-# detects the mount and swaps the bundle contents inside the volume.
+# To keep the swap across a recreate, mount -v unsloth_llama:/opt/unsloth/llama.cpp.
 set -euo pipefail
 
 INSTALL_DIR="${UNSLOTH_LLAMA_CPP_PATH:-/opt/unsloth/llama.cpp}"
@@ -30,7 +16,7 @@ TAG="latest"
 CHECK_ONLY=0
 IF_NEWER=0
 
-usage() { sed -n '2,22p' "$0"; }
+usage() { sed -n '2,8p' "$0"; }
 
 while [ $# -gt 0 ]; do
     case "$1" in

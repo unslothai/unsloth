@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import ast
 import fnmatch
 import re
 import sys
@@ -519,3 +520,35 @@ class TestASplitShardRunsEveryPartOnce:
     def test_the_conftest_applies_the_split(self):
         text = (_TESTS_DIR / "conftest.py").read_text(encoding = "utf-8")
         assert "from shard_split import select" in text and "select(config, items)" in text
+
+
+def _imports_unsloth_on_load(path: Path) -> bool:
+    names = []
+    for node in ast.parse(path.read_text(encoding = "utf-8")).body:
+        if isinstance(node, ast.Import):
+            names += [alias.name for alias in node.names]
+        elif isinstance(node, ast.ImportFrom):
+            names.append(node.module or "")
+        elif isinstance(node, (ast.Assign, ast.Expr)):
+            names += [
+                call.args[0].value
+                for call in ast.walk(node)
+                if isinstance(call, ast.Call)
+                and getattr(call.func, "attr", "") == "importorskip"
+                and call.args
+                and isinstance(call.args[0], ast.Constant)
+            ]
+    return any(name.split(".")[0] == "unsloth" for name in names)
+
+
+def test_python_tests_that_import_unsloth_have_a_shard():
+    """The installer job runs the rest of tests/python and may not read unsloth/."""
+    named = named_paths()
+    files = {
+        path.relative_to(REPO_ROOT).as_posix()
+        for path in (_TESTS_DIR / "python").rglob("test_*.py")
+        if _imports_unsloth_on_load(path)
+    }
+    assert files, "the scan finds nothing"
+    missing = sorted(files - set(named))
+    assert not missing, f"add to the saving shard of {_CORE_CI.name}: {missing}"

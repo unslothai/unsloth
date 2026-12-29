@@ -18,6 +18,7 @@ from studio.backend.tests.test_external_auto_compaction import _Handler, _proxy,
 @pytest.fixture
 def server(monkeypatch):
     state = {"keeps": True, "status": 200, "asked": [], "models": ["org/m"], "loaded": "org/m"}
+    state["bare"] = False
 
     def handler(request):
         if request.url.path.endswith("/models"):
@@ -33,6 +34,8 @@ def server(monkeypatch):
         else:
             answer = {"input_tokens": count + 5000, "breakdown": {"messages": count}}
             answer["model"] = state["loaded"]
+        if state["bare"]:
+            answer = {}
         return httpx.Response(state["status"], json = answer)
 
     monkeypatch.setattr(ep, "_kept_thoughts", {})
@@ -126,35 +129,22 @@ def test_a_server_that_may_bill_or_serves_two_models_is_not_asked(server):
 
 
 @pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
-def test_a_server_that_fails_is_left_alone_for_a_while(server, kind):
+@pytest.mark.parametrize("fault", [{"status": 503}, {"bare": True}])
+def test_a_server_that_fails_is_left_alone_for_a_while(server, kind, fault):
     def pause_over():
         [(key, (_, pause))] = ep._thought_pauses.items()
         ep._thought_pauses[key] = 0.0, pause
         return pause
 
-    server["status"] = 503
+    server.update(fault)
     for failures, pause in enumerate([60, 120, 240, 480, 900, 900], 1):
-        with pytest.raises(httpx.HTTPStatusError):
+        with pytest.raises((httpx.HTTPStatusError, ValueError)):
             _ask(kind)
         assert _ask(kind) == {} and len(server["asked"]) == failures
         assert pause_over() == pause
-    server["status"] = 200
+    server.update(status = 200, bare = False)
     assert _ask(kind) == {"org/m": True}
     assert not ep._thought_pauses
-
-
-@pytest.mark.parametrize("kind", ["vllm", "unsloth_studio"])
-def test_an_answer_without_a_length_counts_as_a_failure(monkeypatch, server, kind):
-    post = ep._http_client.post
-
-    async def bare(*args, **kwargs):
-        await post(*args, **kwargs)
-        return httpx.Response(200, json = {}, request = httpx.Request("POST", args[0]))
-
-    monkeypatch.setattr(ep._http_client, "post", bare)
-    with pytest.raises(ValueError):
-        _ask(kind)
-    assert _ask(kind) == {} and len(server["asked"]) == 1
 
 
 def _chat(turns, words, thought):

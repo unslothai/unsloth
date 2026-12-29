@@ -3,6 +3,7 @@
 
 import multiprocessing
 import os
+import re
 
 if os.environ.get("UNSLOTH_TEST_RANKS_ON_GPU") != "1" and (
     multiprocessing.parent_process() is not None
@@ -1374,6 +1375,63 @@ def test_block_compile_composes_like_one_process(world, flag, ref_bs, arch):
             single["compile"],
         )
         _close(res, eager, what = (flag, "compiled", rank), state_atol = _STATE_ATOL[arch])
+
+
+_CP_TP_RUNS = {
+    "full": dict(mode = "full"),
+    "pack": dict(packed = "pack"),
+    "padfree": dict(packed = "padfree"),
+    "full-pack": dict(mode = "full", packed = "pack"),
+}
+
+
+@_CP_TP_ARCHES
+@pytest.mark.parametrize(
+    "compile", [False, pytest.param(True, marks = needs_block_compile_torch)], ids = ["eager", "block"]
+)
+@pytest.mark.parametrize("run", list(_CP_TP_RUNS))
+def test_cp_x_tp_packed_rows_and_full_finetuning_match_one_process(run, compile, arch):
+    from unsloth.utils.compile_counters import not_above
+
+    kw = dict(arch = arch, **_CP_TP_RUNS[run])
+    bs = 1 if "packed" in kw else 2
+    ref = _ref(bs, **kw)
+    single = _ref(bs, compile = True, **kw) if compile else None
+    results = _spawn(
+        "train",
+        4,
+        {"UNSLOTH_PARALLEL": "tp=2,cp=2"},
+        bs = bs,
+        cp = 2,
+        sft_cp = False,
+        compile = compile,
+        **kw,
+    )
+    for rank, res in enumerate(results):
+        what = (run, arch, compile, rank)
+        assert "error" not in res, (what, res.get("error"), res.get("trace"))
+        assert res["layout"] == "cp 2 x tp 2" and res["is_tp"], (what, res["layout"])
+        assert res["cp_group"] == [rank % 2, rank % 2 + 2], (what, res["cp_group"])
+        assert res["seen_lengths"] == [SEQ // 2], (what, res["seen_lengths"])
+        if "packed" in kw:
+            micro = len(res["rows_read"])
+            want = [list(_PACKED_DOCS[kw["packed"]][r[0] % 4]) for r in res["rows_read"]]
+            assert res["packed_seen"] == want, (what, res["packed_seen"])
+            assert res["exchanges"] >= 2 * res["n_layers"] * micro, (what, res["exchanges"])
+        elif not compile:
+            assert res["ulysses_calls"] >= res["n_layers"], (what, res["ulysses_calls"])
+        if compile:
+            assert res["compiled_classes"] and res["compile"]["unique_graphs"] > 0, what
+            # On CPU only, packed lengths and their device copy become one tensor, which costs one more guard.
+            same = [r for r in res["compile"]["recompile_reasons"] if "Duplicate tensors" in r]
+            used = {k: v for k, v in res["compile"].items() if isinstance(v, int)}
+            for k in ("unique_graphs", "frames"):
+                used[k] -= len(same)
+            # Such a recompile lists why each earlier graph did not fit: "3/1" is the second reason of frame 3.
+            nth = [re.search(r"\b\d+/(\d+)", r) for r in same]
+            used["recompiles"] -= sum(int(m[1]) + 1 if m else 1 for m in nth)
+            assert not not_above(used, single["compile"]), (what, res["compile"], single["compile"])
+        _close(res, ref, what = what, state_atol = 1e-5)
 
 
 @needs_block_compile_torch

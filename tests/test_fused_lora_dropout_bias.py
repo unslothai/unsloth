@@ -346,3 +346,44 @@ def test_plain_lora_shortcut_matches_general_routing(monkeypatch, state):
     general = fast_lora._lora_dropout_and_bias(projs, X)
     assert fast == general
     assert all(plain) == (state in ("train", "eval", "list_adapter"))
+
+
+@pytest.mark.parametrize("path", ["qkv", "o"])
+def test_a_small_lora_with_dropout_keeps_its_effect(path):
+    """A LoRA of 0.02% of the weight is under half a rounding step of the base product."""
+    model, block = _peft_block("cpu", torch.bfloat16, 0.1)
+    names = ("q_proj", "k_proj", "v_proj") if path == "qkv" else ("o_proj",)
+    g = torch.Generator().manual_seed(0)
+    X = torch.randn(4, 512, H, generator = g).bfloat16()
+    lora_B = {n: block.get_submodule(n).lora_B["default"].weight for n in names}
+    with torch.no_grad():
+        for n in names:
+            layer = block.get_submodule(n)
+            update = (
+                lora_B[n].float()
+                @ layer.lora_A["default"].weight.float()
+                * layer.scaling["default"]
+            )
+            lora_B[n].mul_(2e-4 * layer.base_layer.weight.float().norm() / update.norm())
+
+    def run():
+        torch.manual_seed(1)
+        with torch.no_grad():
+            out = PATHS[path][0](block)(X.clone())
+        return out if isinstance(out, tuple) else (out,)
+
+    with_lora = run()
+    torch.manual_seed(1)
+    want = []
+    for n in names:
+        layer = block.get_submodule(n)
+        A, B = layer.lora_A["default"].weight.float(), lora_B[n].float()
+        want.append(
+            fast_lora._dropout_forward(X, 0.1)[0].float() @ A.t() @ B.t() * layer.scaling["default"]
+        )
+    with torch.no_grad():
+        for n in names:
+            lora_B[n].zero_()
+    for got, base, exact in zip(with_lora, run(), want):
+        share = ((got.float() - base.float()) * exact).sum() / exact.square().sum()
+        assert share.item() == pytest.approx(1, abs = 0.1)

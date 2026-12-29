@@ -6,7 +6,7 @@ import { REFUSAL_HEADER, refusalHeadersOf } from "@/lib/multi-model-refusal";
 /** Mirrors diffusion_memory.UNIFIED_OVERSIZE_REFUSAL_CODE. */
 export const UNIFIED_MEMORY_LOAD_REFUSAL = "unified-memory-load";
 export const ALLOW_OVERSIZED_LOAD_STORAGE_KEY = "unsloth_allow_oversized_load";
-/** The backend refusal text quotes this label; keep them identical. */
+/** Backend refusal text quotes this; keep identical. */
 export const ALLOW_OVERSIZED_LOAD_LABEL = "Allow oversized model loads";
 export const UNIFIED_MEMORY_LOAD_TITLE = "Not enough memory to load this model";
 export const LOAD_ANYWAY_LABEL = "Load anyway";
@@ -65,7 +65,6 @@ export function shouldOfferLoadAnyway(input: {
   return !input.overrideSent && isUnifiedMemoryLoadRefusal(input);
 }
 
-/** A stale toast must not undo a new pick. */
 export function retryWhileCurrent(
   isCurrent: () => boolean,
   retry: () => void,

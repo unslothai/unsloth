@@ -53,7 +53,7 @@ def _assert_matches_reference(results, want):
                 got = results[rank]["grads"][step][i]
                 got = None if got is None else torch.tensor(got)
                 if ref is None:
-                    # Unused by all ranks: keep None, AdamW steps even a zero.
+                    # Unused on all ranks: keep None, AdamW steps a zero.
                     assert got is None, (step, i, rank, got)
                 else:
                     torch.testing.assert_close(got, ref, rtol = 1e-6, atol = 1e-7)

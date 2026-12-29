@@ -9,7 +9,10 @@ import test from "node:test";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Module = {
-  saveStoredChatMessage: (message: Record<string, unknown>) => Promise<unknown>;
+  saveStoredChatMessage: (
+    message: Record<string, unknown>,
+    thread?: Promise<undefined>,
+  ) => Promise<unknown>;
   clearServerOwnedChatMessages: () => void;
   syncStoredChatMessages: (
     threadId: string,
@@ -22,6 +25,7 @@ class FakeProtectedError extends Error {}
 
 function harness(options: { rejectIds?: Set<string>; failWith?: Error } = {}) {
   const attempts: string[] = [];
+  const threadReads: string[] = [];
   const reject = options.rejectIds ?? new Set<string>();
   const module = loadWithStubs<Module>(
     new URL(
@@ -42,12 +46,16 @@ function harness(options: { rejectIds?: Set<string>; failWith?: Error } = {}) {
           _threadId: string,
           messages: unknown[],
         ) => messages,
-        getChatThread: async () => ({ id: "t1" }),
+        getChatThread: async (id: string) => {
+          threadReads.push(id);
+          return { id };
+        },
         saveChatThread: async () => {},
       },
       "../db": { DEXIE_DB_NAME: "test", db: {} },
       "./chat-thread-tombstones": { isChatThreadDeleted: () => false },
       "../stores/fork-boundary-store": { setForkBoundary: () => {} },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: class {
           async settleCurrent() {}
@@ -67,7 +75,7 @@ function harness(options: { rejectIds?: Set<string>; failWith?: Error } = {}) {
       },
     },
   );
-  return { module, attempts };
+  return { module, attempts, threadReads };
 }
 
 const message = (id: string, threadId = "t1") => ({
@@ -96,6 +104,25 @@ test("the rejection resolves rather than throwing, so the stream keeps following
   const { module } = harness({ rejectIds: new Set(["m1"]) });
   const record = message("m1");
   assert.deepEqual(await module.saveStoredChatMessage(record), record);
+});
+
+test("a save waits for the chat it was given instead of asking for it again", async () => {
+  const { module, attempts, threadReads } = harness();
+  let ready = () => {};
+  const saved = module.saveStoredChatMessage(
+    message("m1"),
+    new Promise((resolve) => {
+      ready = () => resolve(undefined);
+    }),
+  );
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.deepEqual(attempts, []);
+  ready();
+  await saved;
+  assert.deepEqual([attempts, threadReads], [["m1"], []]);
+
+  await module.saveStoredChatMessage(message("m2"));
+  assert.deepEqual([attempts, threadReads], [["m1", "m2"], ["t1"]]);
 });
 
 test("only the rejected id is blocked", async () => {

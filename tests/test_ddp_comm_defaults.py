@@ -43,6 +43,7 @@ _HAS_LAZY = (
 if _HAS_LAZY:
     CASES.append(("full_lazy", "full", {"UNSLOTH_DDP_LAZY_BUCKETS": "1"}, {}))
     CASES.append(("peft_lazy", "peft", {"UNSLOTH_DDP_LAZY_BUCKETS": "1"}, {}))
+    CASES.append(("grpo_peft", "peft", {}, {}))
 # Lazy buckets default on only for full finetuning with accumulation >= 2 (torch >= 2.15).
 CASES.append(("full_ga2", "full", {}, {"gradient_accumulation_steps": 2}))
 CASES.append(
@@ -233,3 +234,71 @@ def test_trainer_init_installs_the_defaults():
     calls = [ast.unparse(n.func) for n in ast.walk(init[0]) if isinstance(n, ast.Call)]
     assert "install_unsloth_ddp_comm_defaults" in calls
     assert calls.index("_original_trainer_init") < calls.index("install_unsloth_ddp_comm_defaults")
+
+
+def test_lazy_buckets_grpo_peft(monkeypatch):
+    from types import SimpleNamespace
+
+    defaults = worker.load_defaults()
+    monkeypatch.delenv("UNSLOTH_DDP_LAZY_BUCKETS", raising = False)
+
+    def lazy(grpo):
+        accelerator = SimpleNamespace(
+            distributed_type = SimpleNamespace(value = "MULTI_CPU"),
+            ddp_handler = None,
+            prepare_model = lambda model: model,
+        )
+        step = SimpleNamespace(_unsloth_grpo_ddp_sync_wrapped = grpo)
+        trainer = SimpleNamespace(accelerator = accelerator, training_step = step)
+        assert defaults.install_unsloth_ddp_comm_defaults(trainer)
+        accelerator.prepare_model(worker.build("peft"))
+        handler = accelerator.ddp_handler
+        return bool(handler and handler.to_kwargs().get("lazy_bucket_allocation"))
+
+    assert not lazy(False)
+    assert lazy(True) is _HAS_LAZY
+    monkeypatch.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "0")
+    assert not lazy(True)
+
+
+@pytest.mark.skipif(not _HAS_LAZY, reason = "torch < 2.15: DDP has no lazy_bucket_allocation")
+def test_grpo_peft_builds_lazy_ddp_with_the_same_gradients(ranks):
+    for rank in (0, 1):
+        plain, grpo = ranks[rank]["peft"], ranks[rank]["grpo_peft"]
+        assert grpo["is_ddp"] and grpo["lazy"] and not plain["lazy"]
+        for key in ("losses", "grads", "params"):
+            assert grpo[key] == plain[key]
+
+
+@pytest.mark.skipif(not _HAS_LAZY, reason = "torch < 2.15: DDP has no lazy_bucket_allocation")
+def test_users_ddp_handler_values_win(monkeypatch):
+    from dataclasses import dataclass
+    from types import SimpleNamespace
+
+    from accelerate.utils import DistributedDataParallelKwargs
+
+    defaults = worker.load_defaults()
+    monkeypatch.delenv("UNSLOTH_DDP_LAZY_BUCKETS", raising = False)
+
+    @dataclass
+    class Field(DistributedDataParallelKwargs):
+        lazy_bucket_allocation: bool = False
+
+    class Kwarg(DistributedDataParallelKwargs):
+        def to_kwargs(self):
+            return {**super().to_kwargs(), "lazy_bucket_allocation": False}
+
+    def kwargs(handler):
+        accelerator = SimpleNamespace(ddp_handler = handler)
+        defaults._prepare_ddp_handler(accelerator, worker.build("peft"), grpo_peft = True)
+        return accelerator.ddp_handler.to_kwargs()
+
+    assert not kwargs(Field()).get("lazy_bucket_allocation")
+    assert not kwargs(Kwarg()).get("lazy_bucket_allocation")
+    options = dict(find_unused_parameters = True, static_graph = True, bucket_cap_mb = 7)
+    assert kwargs(DistributedDataParallelKwargs(**options)) == {
+        **options,
+        "lazy_bucket_allocation": True,
+    }
+    monkeypatch.setenv("UNSLOTH_DDP_LAZY_BUCKETS", "1")
+    assert kwargs(Field())["lazy_bucket_allocation"] is True

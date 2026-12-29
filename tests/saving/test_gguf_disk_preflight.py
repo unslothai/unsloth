@@ -4,6 +4,7 @@
 import contextlib
 import math
 import os
+import types
 
 import pytest
 
@@ -595,6 +596,37 @@ class TestTheRecipesIgnoredModulesStay16Bit:
             10 * GB + _sibling_bytes(10 * GB, 2 * GB, 8), 10 * GB
         )
 
+    @pytest.mark.parametrize("save_method, bits, kept", [("nvfp4", 4, 3), ("nvfp4a16", 4, 2)])
+    def test_layers_that_calibration_skips_are_priced_in_16_bits(
+        self, sized, save_method, bits, kept
+    ):
+        embeddings = _embedding(1024**3)
+        attn = _FakeModule(parameters = [_FakeParameter(1024**3 // 2)])
+        layers = _FakeModule(children = {"3": _FakeModule(children = {"cross_attn": attn})})
+        config = _Config(model_type = "mllama")
+        config.text_config = types.SimpleNamespace(cross_attention_layers = [3])
+        model = _ShapedModel(
+            children = {
+                "model": _FakeModule(children = {"embed_tokens": embeddings, "layers": layers}),
+            },
+            config = config,
+            input_embeddings = embeddings,
+        )
+        S._preflight_merge_disk(model, "model", save_method)
+        expected = 10 * GB + _sibling_bytes(10 * GB, kept * GB, bits)
+        assert sized == [_merge_preflight_ask(expected, 10 * GB)]
+
+    def test_a_part_beside_the_text_model_is_priced_in_16_bits(self):
+        import torch
+
+        with torch.device("meta"):
+            model = torch.nn.ModuleDict(
+                {name: torch.nn.Linear(8, 4, bias = False) for name in ("text", "other")}
+            )
+        model.config = types.SimpleNamespace(vision_config = object())
+        model.get_decoder = lambda: model["text"]
+        assert S._unquantized_parameter_bytes(model, S._compressed_ignore_patterns(model)) == 64
+
     def test_the_vision_tower_is_counted_once(self):
         model = self._vlm()
         patterns = S._compressed_ignore_patterns(model)
@@ -647,6 +679,21 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         # 2GB embeddings + 1GB router gate; `gate_proj` (2GB) quantizes.
         assert S._unquantized_parameter_bytes(model, patterns) == 3 * GB
 
+    @pytest.mark.parametrize("model_type, kept", [("gpt_oss", 8), ("qwen3_moe", 2)])
+    def test_the_experts_of_gpt_oss_are_priced_in_16_bits(self, model_type, kept):
+        embeddings = _embedding(1024**3)
+        experts = _FakeModule(parameters = [_FakeParameter(3 * 1024**3)])
+        layer = _FakeModule(children = {"mlp": _FakeModule(children = {"experts": experts})})
+        model = _ShapedModel(
+            children = {
+                "model": _FakeModule(children = {"embed_tokens": embeddings, "layers": layer}),
+            },
+            config = _Config(model_type = model_type, num_local_experts = 32),
+            input_embeddings = embeddings,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == kept * GB
+
     def test_a_dense_model_gets_no_gate_patterns(self):
         model = _ShapedModel(children = {}, config = _Config(model_type = "llama"))
         assert "re:.*\\.gate$" not in S._compressed_ignore_patterns(model)
@@ -688,9 +735,11 @@ class TestTheRecipesIgnoredModulesStay16Bit:
         assert "from unsloth._compressed_quantize import compressed_ignore_patterns" in source
         import unsloth._compressed_quantize as Q
 
-        export_source = inspect.getsource(Q._export)
-        assert "compressed_ignore_patterns(config)" in export_source
-        assert "re:.*mtp.*" not in export_source, "_export() must not rebuild the list"
+        assert "compressed_ignore_patterns(config)" in inspect.getsource(Q._ignored_layers)
+        for export in (Q._export_loaded, Q._export_from_files):
+            source = inspect.getsource(export)
+            assert "_ignored_layers" in source
+            assert "re:.*mtp.*" not in source, "the export must not rebuild the list"
 
 
 class TestTorchaoStagingSharesTheRedirectDestination:
@@ -1885,6 +1934,23 @@ class TestIgnoredModulesAreSizedFromLogicalShapes:
         )
         assert S._unquantized_parameter_bytes(model) == 2 * GB
         assert logical, "the embedding weight was measured without the helper"
+
+    def test_a_head_trained_in_full_is_counted_once(self, logical):
+        trained = _embedding(1 * GB)
+        copies = _NamedModule(children = {"default": _NamedModule([trained.weight])})
+        original = _NamedModule([_FakeParameter(1 * GB)])
+        head = _NamedModule(children = {"original_module": original, "modules_to_save": copies})
+        model = _ShapedModel(
+            children = {
+                "base_model": _NamedModule(
+                    children = {"model": _NamedModule(children = {"lm_head": head})},
+                ),
+            },
+            config = _Config(),
+            output_embeddings = trained,
+        )
+        patterns = S._compressed_ignore_patterns(model)
+        assert S._unquantized_parameter_bytes(model, patterns) == 2 * GB
 
     def test_a_module_that_cannot_name_its_parameters_still_counts(self, logical):
         model = _ShapedModel(

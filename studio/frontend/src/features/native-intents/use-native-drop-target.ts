@@ -8,7 +8,6 @@ import {
   registerNativeDropTarget,
 } from "./native-drop-targets";
 
-/** Without it, dialog drops hit the chat. */
 export function useNativeDropTarget(
   options: NativeDropTargetHandlers & { enabled?: boolean },
 ): (element: HTMLElement | null) => void {

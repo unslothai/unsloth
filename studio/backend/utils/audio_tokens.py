@@ -11,6 +11,8 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Optional
 
+from utils.scan_listing import is_unlisted, scan_stat
+
 NATIVE_OUTPUT_AUDIO_TYPES = frozenset(
     {
         "higgs_tts2",
@@ -96,7 +98,7 @@ def declares_audio_token(tok_config: dict) -> bool:
 def classify_audio_tokens(tok_config: dict) -> Optional[str]:
     added = tok_config.get("added_tokens_decoder") or {}
     token_contents = [value.get("content", "") for value in added.values()]
-    # Count audio_token only beside an image_processor or feature_extractor, i.e. when the model takes input.
+    # Count audio_token only when the model takes input (image_processor or feature_extractor).
     if isinstance(tok_config.get("audio_token"), str) and (
         tok_config.get("image_processor") or tok_config.get("feature_extractor")
     ):
@@ -166,7 +168,9 @@ def detect_local_tts_audio_type(directory) -> Optional[str]:
     for tok_path in AUDIO_TOKENIZER_CONFIG_PATHS:
         tok_file = root / tok_path
         try:
-            st = tok_file.stat()
+            if is_unlisted(tok_file):
+                continue
+            st = scan_stat(tok_file)
             if not stat.S_ISREG(st.st_mode) or st.st_size > _MAX_TOKENIZER_CONFIG_BYTES:
                 continue
         except Exception:

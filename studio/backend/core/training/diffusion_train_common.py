@@ -32,6 +32,7 @@ from core.inference.diffusion_families import (
 from core.inference.diffusion_torchao_patches import install_torchao_int_mm_patch
 from core.inference.video_families import _FAMILIES as _VIDEO_REGISTRY
 from core.inference.video_families import detect_video_family, supported_video_family_names
+from utils.bnb_stand_in import install_bnb_stand_in
 from utils.paths.path_utils import drop_appledouble_metadata, is_appledouble_metadata
 
 from core.training.diffusion_caption_files import (
@@ -47,6 +48,8 @@ hide_xformers_built_for_another_torch()
 install_torchao_windows_rocm_stub()
 alias_torchao_fqn_to_config()
 install_torchao_int_mm_patch()
+# Windows: the nf4 base and a resumed 8-bit optimizer without the bitsandbytes package.
+install_bnb_stand_in()
 
 DEFAULT_LORA_TARGETS: tuple[str, ...] = ("to_k", "to_q", "to_v", "to_out.0")
 

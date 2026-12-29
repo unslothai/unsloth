@@ -306,6 +306,18 @@ def _report_json_text_states(
         )
 
 
+def _turn_upright(image):
+    try:
+        from unsloth_zoo.image_orientation import turn_upright
+    except ImportError:  # an older unsloth_zoo
+        from PIL import ImageOps
+        try:
+            return ImageOps.exif_transpose(image) or image
+        except Exception:
+            return image
+    return turn_upright(image)
+
+
 def _row_images(row: dict) -> list:
     # A row's "images": PIL images, data URLs, or the {"bytes": ..., "path": ...} an undecoded image column holds.
     images = _parsed(row.get("images"))
@@ -331,7 +343,9 @@ def _row_images(row: dict) -> list:
             # A nullable image column holds an empty struct where a row has no image.
             try:
                 image = (
-                    Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    _turn_upright(
+                        Image.open(io.BytesIO(data) if data is not None else image["path"])
+                    )
                     if data is not None or image.get("path")
                     else None
                 )

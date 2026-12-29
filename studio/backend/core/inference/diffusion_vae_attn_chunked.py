@@ -16,7 +16,7 @@ VAE_ATTN_CHUNK_ENV = "UNSLOTH_VAE_ATTN_CHUNKED"
 VAE_ATTN_CHUNK_MB_ENV = "UNSLOTH_VAE_ATTN_CHUNK_MB"
 VAE_ATTN_HALF_MATH_ENV = "UNSLOTH_VAE_ATTN_HALF_MATH"
 _FALSE = ("0", "false", "no", "off")
-# fp32 score bytes per chunk; a full matrix at or under this runs unchunked.
+# fp32 score bytes per chunk; a full matrix up to this size runs unchunked.
 DEFAULT_SCORE_BUDGET_MB = 1024
 MPS_SCORE_BUDGET_MB = 256
 _PATCHED = "_unsloth_vae_attn_chunked"
@@ -36,7 +36,7 @@ def half_math_sdpa(
     v: Any,
     scale: Optional[float] = None,
 ) -> Any:
-    """Math SDPA in the input dtype, without touching the process-global reduction flag."""
+    """Math SDPA in the input dtype, not touching the process-global reduction flag."""
     import torch
 
     s = 1.0 / math.sqrt(q.shape[-1]) if scale is None else scale
@@ -271,7 +271,7 @@ def _mode_class() -> Any:
                                     return chunked_sdpa(half_math_sdpa, q, k, v, self.budget, scale)
                                 return half_math_sdpa(q, k, v, scale)
                         if _rocm_untrusted_head(q, torch):
-                            # The default dispatch would still pick the fused kernels that miscompute this head.
+                            # Default dispatch would still pick the fused kernels that miscompute this head.
                             with torch.autocast(q.device.type, enabled = False):
                                 if _score_bytes(q, k) > self.budget:
                                     self.chunked += 1
@@ -297,7 +297,7 @@ def chunked_attention_mode(budget: Optional[int] = None) -> Any:
 
 def _is_attention_module(module: Any) -> bool:
     name = type(module).__name__
-    # diffusers Attention and the single-head blocks of Wan / Qwen-Image / HunyuanImage VAEs
+    # diffusers Attention and single-head blocks of Wan/Qwen-Image/HunyuanImage VAEs
     return name == "Attention" or name.endswith(("AttentionBlock", "AttnBlock"))
 
 

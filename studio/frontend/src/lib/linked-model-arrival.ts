@@ -16,7 +16,7 @@ function sameModel(raw: string | null, wanted: string): boolean {
   }
 }
 
-/** Any site can set ?model=; this answers only once per page load. */
+/** Any site can set ?model=; this answers once per page load. */
 export function modelLinkedFromOutside(wanted: string): boolean {
   if (checked) return false;
   checked = true;

@@ -134,6 +134,42 @@ def test_a_vouched_repo_studio_cannot_run_stays_llama_cpps(hub, monkeypatch):
     assert acm.resolve(repo, network = False) is None
 
 
+def _gguf_row(hub, repo):
+    from huggingface_hub import scan_cache_dir
+
+    from hub.services.models import cache_inventory
+
+    scan = scan_cache_dir(hub)
+    rows = cache_inventory._scan_cached_gguf(cache_scans = [scan], active_hub_cache = hub)
+    return next(row for row in rows if row["repo_id"] == repo)
+
+
+def test_an_asr_package_with_a_chat_decoder_is_listed_as_speech_recognition(hub, monkeypatch):
+    repo = "Jmica/NVIDIA-Nemotron-3.5-Transcribe-30B-A4B-GGUF"
+    spec = {**_pkg_spec(repo), "family": "nemotron_transcribe", "category": "asr", "tasks": ["asr"]}
+    _use_specs(monkeypatch, {"nemotron_transcribe": spec})
+    snap = _snapshot(hub, repo)
+    _put(snap, "decoder-IQ4_NL.gguf", _gguf_bytes(arch = "nemotron_h_moe"))
+    _put(snap, "mmproj-Encoder-F16.gguf", _gguf_bytes(arch = "pee"))
+
+    row = _gguf_row(hub, repo)
+
+    assert row["task"] == "automatic-speech-recognition"
+    assert (row["capabilities"]["can_chat"], row["capabilities"]["supports_vision"]) == (
+        False,
+        False,
+    )
+
+
+def test_a_vouched_repo_that_is_not_asr_keeps_its_chat_listing(hub, monkeypatch):
+    repo = "LiquidAI/d1-Omni-2B-GGUF"
+    spec = {**_pkg_spec(repo), "family": "lfm_d1_omni", "tasks": ["classify"]}
+    _use_specs(monkeypatch, {"lfm_d1_omni": spec})
+    _put(_snapshot(hub, repo), "model-Q8_0.gguf", _gguf_bytes(arch = "lfm2"))
+
+    assert _gguf_row(hub, repo)["task"] == "text-generation"
+
+
 def test_single_file_packages_are_no_package_variant_set(monkeypatch):
     _use_specs(monkeypatch)
     files = [

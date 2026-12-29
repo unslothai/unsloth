@@ -219,13 +219,17 @@ def test_ep_before_core_supports_it():
 
 
 def test_core_refusal_is_parallel_unsupported_with_alternative():
-    # parallel_capabilities RULES: pipeline parallel trains LoRA adapters only.
     with pytest.raises(pp.ParallelPlanError) as err:
-        pp.plan({"parallel_mode": "pp"}, _host(2), _model(mode = "full"))
+        pp.plan({"parallel_mode": "pp"}, _host(2), _model(mode = "fp8"))
     payload = err.value.payload
     assert payload["code"] == "parallel_unsupported" and payload["mode"] == "pp"
-    assert "pipeline parallel" in payload["message"]
+    assert "pipeline parallel" in payload["message"].lower()
     assert payload["alternative"]
+
+
+def test_pipeline_parallel_plans_full_finetuning():
+    plan = pp.plan({"parallel_mode": "pp"}, _host(2), _model(mode = "full"))
+    assert plan["spec"] == "pp=2" and plan["launcher"] == "multi_process"
 
 
 def test_explicit_modes_build_their_spec():
@@ -324,7 +328,7 @@ def test_capabilities_rows():
 
 
 def test_model_rows_reflect_core_refusals():
-    plan = pp.plan({"parallel_mode": "auto"}, _host(2), _model(mode = "full"))
+    plan = pp.plan({"parallel_mode": "auto"}, _host(2), _model(mode = "fp8"))
     rows = {r["mode"]: r for r in plan["modes"]}
     assert not rows["pp"]["available"]
     assert rows["ddp"]["available"]

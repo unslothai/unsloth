@@ -19,7 +19,7 @@ _ARMED_ATTR = "_unsloth_zimage_cfg_split"
 _SAMPLES_ATTR = "_unsloth_zimage_cfg_samples"
 _STATS_ATTR = "_unsloth_zimage_cfg_split_stats"
 _COMPILED_ONLY_ATTR = "_unsloth_zimage_cfg_split_compiled_only"
-# Eager compiled_only render: the guided call runs batched and splits only once it ran out of memory.
+# Eager compiled_only render: the guided call runs batched and splits only after an OOM.
 _EAGER_ATTR = "_unsloth_zimage_cfg_eager"
 _OOM_ATTR = "_unsloth_zimage_cfg_oom"
 _POLICY_ATTR = "_unsloth_zimage_cfg_policy"
@@ -131,7 +131,6 @@ def _graphs_engaged(pipe: Any, denoiser: Any) -> bool:
     except Exception:  # noqa: BLE001 - unknown: keep the split
         return True
     try:
-        # A capture that failed for good leaves its poisoned handle in the tuple; it replays nothing.
         if any(
             _graph_handle_live(h) for h in tuple(getattr(pipe, "_unsloth_cuda_graphs", None) or ())
         ):

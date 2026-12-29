@@ -204,7 +204,6 @@ const CHAT_UNLOADABLE_AUDIO_TASKS: ReadonlySet<string> = new Set([
   "audio-to-audio",
 ]);
 
-// llama.cpp speech GGUFs can speak in chat without a named family.
 const LLAMA_CPP_GGUF_LIBRARIES: ReadonlySet<string> = new Set([
   "transformers",
   "gguf",

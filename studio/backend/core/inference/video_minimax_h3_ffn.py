@@ -13,7 +13,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 FUSED_SWIGLU_ENV = "UNSLOTH_H3_FUSED_SWIGLU"
 _MARK = "_unsloth_h3_fused_swiglu"
 _FIRST_CALL_KEY = "h3_fused_swiglu"
-# Engagement count of eager calls only: a traced forward counts nothing.
+# Counts eager calls only, not traced forwards.
 _CALLS = [0]
 # Traced gates compare classes, never functions.
 _CLS: dict = {}

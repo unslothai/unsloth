@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""Grad eval must not get xformers' forward-only GQA layout."""
+"""Grad eval must not get xformers' forward-only GQA."""
 
 import pytest
 import torch

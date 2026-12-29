@@ -3,7 +3,6 @@
 
 const MAX_TOKENS = 2048;
 
-// Unset = auto-fit.
 export function enhanceMaxTokens(
   windowSized: boolean,
   baseMaxTokens: number | undefined,

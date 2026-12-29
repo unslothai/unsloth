@@ -35,7 +35,7 @@ test("the live stream routes context_usage off the transcript", () => {
   const src = readSrc("features/chat/api/chat-api.ts");
   assert.match(
     src,
-    /parsed\.type === "context_usage"\) \{\s*yield \{ _contextUsage: parsed \}/,
+    /chunk = normalizeChatGenerationChunkPayload\(parsed\);\s*if \(chunk !== parsed\) \{\s*yield chunk as OpenAIChatChunk;\s*continue;/,
   );
 });
 

@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import { test } from "node:test";
 
+import { open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 register("./store-settings-resolver.mjs", import.meta.url);
@@ -65,4 +66,40 @@ test("a comparison switches the thread it has and the one still to come", async 
   store().setActiveThreadId("another chat");
   assert.deepEqual([[...memory.account.off], store().draftMemoryOff], [["one"], ["p"]]);
   assert.equal((await memory.loadChatMemory({ pairId: "p" }, null)).thread_enabled, false);
+});
+
+test("the control of an unsent chat shows and switches the choice that a send takes", async () => {
+  store().setActiveThreadId(null);
+  store().setDraftMemoryOff(false);
+  const memory = memorySwitch();
+  let answer = Promise.resolve();
+  const { useChatMemorySwitch } = loadWithStubs<typeof import("../src/features/chat/hooks/use-chat-memory-switch.ts")>(
+    new URL("../src/features/chat/hooks/use-chat-memory-switch.ts", import.meta.url),
+    {
+      react,
+      "@/i18n": { useT: () => (key: string) => key },
+      "@/lib/toast": { toast: {} },
+      "../stores/chat-runtime-store": { useChatRuntimeStore: Object.assign((select: (state: object) => unknown) => select(store()), useChatRuntimeStore) },
+      "../utils/chat-memory-switch": { ...memory, loadChatMemory: async (...args: Parameters<typeof memory.loadChatMemory>) => (await answer, memory.loadChatMemory(...args)) },
+    },
+  );
+  const chat: { threadId?: string } = {};
+  let control!: ReturnType<typeof useChatMemorySwitch>;
+  const view = open(() => ((control = useChatMemorySwitch(chat)), null));
+  await view.settle();
+  assert.equal(control.on, true);
+  answer = new Promise(() => {});
+  for (const off of [true, false, true]) {
+    store().setDraftMemoryOff(off);
+    await view.settle();
+    assert.deepEqual([control.on, control.offHere], [!off, off]);
+  }
+  control.toggle();
+  await view.settle();
+  assert.deepEqual([control.on, store().draftMemoryOff.includes("")], [true, false]);
+  answer = Promise.resolve();
+  memory.account.off.add("saved");
+  chat.threadId = "saved";
+  await view.settle();
+  assert.equal(control.on, false, "a saved chat has its own");
 });

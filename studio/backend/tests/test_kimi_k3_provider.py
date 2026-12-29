@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Kimi K3 over the direct Moonshot API (#8735)."""
+"""Kimi K3 over the direct Moonshot API (#8735); requests follow https://platform.kimi.ai/docs/guide/kimi-k3-quickstart."""
 
 import asyncio
 import json

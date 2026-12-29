@@ -316,6 +316,24 @@ async def _refuse_stale_scoped_download(
         raise HTTPException(status_code = 409, detail = str(exc)) from exc
 
 
+def _reject_unrunnable_media_gguf(repo_id: str) -> None:
+    from utils.hardware import hardware as hw
+
+    if not hw.DETECTION_COMPLETE.is_set():
+        return
+    try:
+        from core.inference.diffusion_engine_router import native_gguf_only, native_package_refusal
+        from core.inference.diffusion_families import detect_family_for_pick
+
+        fam = detect_family_for_pick(repo_id)
+        reason = native_package_refusal(fam) if native_gguf_only(fam, "gguf") else None
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("engine package check failed for %s: %s", repo_id, exc)
+        return
+    if reason:
+        raise HTTPException(status_code = 409, detail = reason)
+
+
 async def download_model_response(
     body: DownloadModelRequest,
     hf_token: Optional[str] = None,
@@ -401,6 +419,10 @@ async def download_model_response(
         variant = scope_variant
         if stale_gate:
             await _refuse_stale_scoped_download(repo_id, scoped_files, hf_token, gate_cache)
+    if update_cache_path is None and (
+        body.gguf_variant or any(f.lower().endswith(".gguf") for f in scoped_files)
+    ):
+        await asyncio.to_thread(_reject_unrunnable_media_gguf, repo_id)
     key = _download_job_key(repo_id, variant)
     _reject_if_load_owned(key)
     # Size and Auto resolution may probe the network, so keep both off the event loop.

@@ -75,6 +75,11 @@ from ._windows_hub_refs import install as _let_hub_refs_be_replaced
 _let_hub_refs_be_replaced()
 del _let_hub_refs_be_replaced
 
+from ._windows_full_speed import install as _ask_for_the_fast_cores
+
+_ask_for_the_fast_cores()
+del _ask_for_the_fast_cores
+
 # Opt into ROCm AOTriton kernels torch still gates as experimental; setdefault keeps an explicit "0".
 os.environ.setdefault("TORCH_ROCM_AOTRITON_ENABLE_EXPERIMENTAL", "1")
 
@@ -93,12 +98,10 @@ del _apply_nccl_default_env
 # Before CUDA starts, when NVIDIA's driver reads it.
 from ._cuda_build_threads import (
     build_gpu_code_on_several_threads as _build_gpu_code_on_several_threads,
-    patch_gpu_code_instead_of_rebuilding as _patch_gpu_code_instead_of_rebuilding,
 )
 
 _build_gpu_code_on_several_threads()
-_patch_gpu_code_instead_of_rebuilding()
-del _build_gpu_code_on_several_threads, _patch_gpu_code_instead_of_rebuilding
+del _build_gpu_code_on_several_threads
 
 # UNSLOTH_PARALLEL="dp=..,tp=..,pp=..,cp=.." -> UNSLOTH_TP_SIZE / UNSLOTH_PP_SIZE / UNSLOTH_CP_SIZE / UNSLOTH_FSDP2,
 # before anything below reads those. A conflict with a variable set by hand raises here, on every rank.
@@ -379,6 +382,14 @@ if _IS_MLX:
     except Exception:
         pass
     try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
+    try:
         from .import_fixes import fix_gemma4_string_tool_arguments as _fix_gemma4_tool_args
         _fix_gemma4_tool_args()
         del _fix_gemma4_tool_args
@@ -576,6 +587,10 @@ if _IS_MLX:
             model.load_lora = _types.MethodType(vllm_utils.load_lora, model)
         return model, tokenizer
 
+    from ._no_network import loads_without_network
+
+    _mlx_from_pretrained = loads_without_network(_mlx_from_pretrained)
+
     class FastLanguageModel:
         @staticmethod
         def from_pretrained(*args, **kwargs):
@@ -635,7 +650,8 @@ if _IS_MLX:
             import re
             import mlx.core as mx
 
-            info = mx.device_info() if hasattr(mx, "device_info") else mx.metal.device_info()
+            # Name the GPU: with a CPU default device a bare call describes the CPU.
+            info = mx.device_info(mx.gpu) if hasattr(mx, "device_info") else mx.metal.device_info()
             # Family over name (VMs report "Apple Paravirtual device"); matches zoo's _apple_bf16_supported.
             match = re.fullmatch(r"applegpu_g(\d+)[a-z]", str(info.get("architecture", "") or ""))
             if match:
@@ -667,7 +683,7 @@ if _IS_MLX:
         """Return MLX device stats, peak memory, and total memory in GiB."""
         import mlx.core as mx
 
-        info = mx.device_info()
+        info = mx.device_info(mx.gpu)
         total = info.get("memory_size") or info.get("max_recommended_working_set_size") or 0
         stats = _UnslothDeviceStats(info.get("device_name", "Apple GPU"), total)
         max_memory = _bytes_to_gb(total) or 1.0
@@ -2480,6 +2496,14 @@ else:
             pass
 
     # Both backends: the CPU path never runs _gpu_init.
+    try:
+        from ._tokenizer_conversion import (
+            fix_transformers_repeated_tokenizer_conversion as _fix_tokenizer_conversion,
+        )
+        _fix_tokenizer_conversion()
+        del _fix_tokenizer_conversion
+    except Exception:
+        pass
     try:
         from .import_fixes import fix_transformers_deepseek_v41_native as _fix_dsv41
         _fix_dsv41()

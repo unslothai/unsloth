@@ -28,7 +28,7 @@ export function mergeMessageTrees<A extends MessageTree, B extends MessageTree>(
   return out as A & B;
 }
 
-// Lazy because of import cycles.
+// Lazy: import cycles.
 let current: MessageTree | undefined;
 const pending: MessageTree[] = [];
 const added = new Set<MessageTree>();

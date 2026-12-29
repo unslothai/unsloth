@@ -14,6 +14,8 @@ if not hasattr(torch, "float8_e4m3fn"):
 
 import transformers
 
+from unsloth_zoo.packed_experts import is_new_packed_expert_param
+
 from unsloth.models import packed_expert_loader as loader
 from unsloth.models.loader_utils import check_and_disable_bitsandbytes_loading
 
@@ -105,13 +107,27 @@ def _load(path, **kwargs):
     )
 
 
-def test_the_experts_are_the_checkpoints(checkpoint):
+def _keeps_packed(experts):
+    try:
+        from unsloth_zoo.temporary_patches.moe_experts_interface import runs_packed_ungated_experts
+    except ImportError:
+        return False
+    return runs_packed_ungated_experts(experts)
+
+
+@pytest.mark.parametrize("packed", ("1", "0"))
+def test_the_experts_are_the_checkpoints(checkpoint, monkeypatch, packed):
+    monkeypatch.setenv("UNSLOTH_PACKED_EXPERTS", packed)
     path, want = checkpoint
     model, info = _load(path)
     assert not info["missing_keys"]
     experts = model.model.layers[1].mixer.experts
+    keeps = packed == "1" and _keeps_packed(experts)
     for stack, values in want.items():
-        assert torch.equal(getattr(experts, stack).data, values.to(torch.bfloat16)), stack
+        param = getattr(experts, stack)
+        assert is_new_packed_expert_param(param) is keeps, stack
+        got = param.dequantize(torch.bfloat16) if keeps else param.data
+        assert torch.equal(got, values.to(torch.bfloat16)), stack
     assert torch.isfinite(
         model(input_ids = torch.tensor([[1, 2, 3, 4]]), use_cache = False).logits
     ).all()

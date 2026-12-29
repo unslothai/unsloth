@@ -41,7 +41,7 @@ function settledPickerFit(
   const hit = artifactForRepoId(repoId, catalog);
   const group = hit?.group;
   const media = group?.scope === "image" || group?.scope === "video";
-  // Measured tiers need a minimum GPU footprint that host RAM cannot replace.
+  // Measured tiers need GPU memory that host RAM can't replace.
   const tiered = Boolean(hit?.artifact.offloadFitTiers?.length);
   if (!media || fit.sizeGb == null || budget.gpuGb <= 0) {
     return { ...fit, status: fit.fits ? null : ("exceeds" as const) };
@@ -57,7 +57,7 @@ function settledPickerFit(
     : (!budget.hostPooledMemory && (fit.fits || measuredRamGb != null)) || withinPool;
   const offloads = fits && ramGb > 0 && fit.sizeGb > budget.gpuGb * 0.7;
   const status = !fits ? ("exceeds" as const) : offloads ? ("offload" as const) : null;
-  // A tiered row's size is its bf16 download; offloading needs the tier's free RAM.
+  // Tiered sizes are bf16 downloads; offload needs the tier's free RAM.
   if (tiered) return { ...fit, fits, status, ramGb: status === "offload" ? measuredRamGb : undefined };
   return {
     ...fit,

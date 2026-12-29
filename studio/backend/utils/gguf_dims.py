@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Keep the trim rule in sync with unsloth/_gguf_load.py, which needs torch."""
+"""Keep trim rule in sync with unsloth/_gguf_load.py, which needs torch."""
 
 import functools
 

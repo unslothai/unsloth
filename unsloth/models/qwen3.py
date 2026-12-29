@@ -189,6 +189,7 @@ def Qwen3Attention_fast_forward_inference(
     **kwargs,
 ):
     """Computes only the last row of QK^T, using the KV cache."""
+    # https://github.com/huggingface/transformers/blob/main/src/transformers/models/llama/modeling_llama.py#L406
     Xn = hidden_states
     bsz, _, hd = hidden_states.size()
     K1, V1 = past_key_value

@@ -37,7 +37,7 @@ def test_create_optimizer_is_compatible_with_the_installed_transformers():
 
 
 def test_create_optimizer_does_not_raise_typeerror_on_a_positional_model():
-    """object() suffices: an arity TypeError fires before self is touched."""
+    """An arity TypeError fires before self is touched."""
     try:
         UnslothTrainer.create_optimizer(object(), "prepared-model")
     except TypeError as error:
@@ -148,7 +148,7 @@ def test_embedding_lr_without_embeddings_is_still_fine_off_the_delayed_path():
 
     plain = nn.Linear(8, 8, bias = False)
     optimizer = _create_unsloth_optimizer(plain, torch.optim.AdamW, {"lr": 1e-3}, 5e-5)
-    # Empty groups are dropped, so assert by meaning, not group index.
+    # Empty groups are dropped, so don't assert by group index.
     groups = optimizer.param_groups
     assert [p for group in groups for p in group["params"]] == [plain.weight]
     assert all(group["lr"] == 1e-3 for group in groups), groups

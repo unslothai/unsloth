@@ -618,9 +618,8 @@ def qat_distill_compute_loss(
     loss = (1.0 - coef) * ce + coef * kd if coef < 1.0 else kd
     args = getattr(trainer, "args", None)
     if getattr(args, "average_tokens_across_devices", False) and num_items_in_batch is not None:
-        processes = int(getattr(getattr(trainer, "accelerator", None), "num_processes", 1) or 1)
-        tp_size = trainer.get_tp_size() if callable(getattr(trainer, "get_tp_size", None)) else 1
-        loss = loss * (processes // max(int(tp_size or 1), 1))
+        from ._utils import counted_processes
+        loss = loss * counted_processes(trainer)
     _STATS["steps"] += 1
     # Detached tensors, not floats: reading them here would sync the device every micro batch.
     _STATS["last_ce"], _STATS["last_kd"] = ce.detach(), kd.detach()

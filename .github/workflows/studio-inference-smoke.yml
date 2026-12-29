@@ -1,17 +1,13 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Three phases on one runner sharing one `install.sh --local --no-torch`: SDK chat
-# determinism (18888), tool calling (18889), JSON schema + images (18890).
-# Each phase gates on the shared install, not the previous phase.
+# Three phases share one `install.sh --local --no-torch`; each gates on it, not on the previous phase.
 
 name: Unsloth GGUF CI
 
 on:
   pull_request:
     paths:
-      # The backend's OpenAI/Anthropic surfaces, the installer and the CLI; the install is
-      # --no-torch and the frontend is never served.
       - 'studio/backend/**'
       # Backend unit tests are not part of the running Studio this smoke drives.
       - '!studio/backend/tests/**'
@@ -67,26 +63,19 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
-  # Latest-only on a PR branch. On main, cancel-in-progress is false so a RUNNING run is
-  # never killed, and a newer push replaces only the PENDING one: a merge burst runs the
-  # commit already executing plus the tip. See studio-backend-ci.yml for the trade.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
 
 jobs:
-  # One job, three phases: the three jobs already waited on each other in the queue, so
-  # bundling costs no wall time and saves two runners. Each phase keeps its own cache,
-  # port, log and artifact and gates on the shared preamble.
   inference-smoke:
     name: GGUF inference smoke (API, tools, vision)
     runs-on: ubuntu-latest
     # hf-download-with-retry.sh retries forever, so every blocking step has its own timeout.
     timeout-minutes: 60
     env:
-      # Phase-specific vars go to $GITHUB_ENV per phase, never here: precedence against job env
-      # is not documented.
+      # Phase-specific vars go to $GITHUB_ENV, never here: precedence against job env is not documented.
       PYTHONUNBUFFERED: '1'
       # Keep hf-xet chunk scratch out of the cached HF_HOME trees.
       HF_XET_CACHE: ${{ github.workspace }}/xet-scratch
@@ -97,8 +86,6 @@ jobs:
 
 
       - name: Linux deps for llama.cpp prebuilt
-        # Bounded and retried: a hung apt step is reported as `cancelled` with no reason.
-        # update + install retry as one unit; two long attempts, since slow mirrors are common.
         timeout-minutes: 15
         env:
           RETRY_ATTEMPTS: '2'
@@ -169,8 +156,7 @@ jobs:
           bash .github/scripts/hf-download-with-retry.sh ggml-org/models tinyllamas/stories260K.gguf
 
       - name: Save HF_HOME for ${{ env.GGUF_REPO }}
-        # Save on main only: PR-scoped caches only serve that PR and evict main's shared copies
-        # from the near-full repo cache budget.
+        # Main only: PR-scoped caches serve only that PR and evict main's shared copies.
         if: always() && github.ref == 'refs/heads/main' && steps.prime-hf.outcome == 'success' && hashFiles('hf-cache/**/*.gguf') != ''
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9  # v6.1.0
         with:
@@ -230,8 +216,7 @@ jobs:
         timeout-minutes: 10
         if: ${{ !cancelled() && steps.sdks.outcome == 'success' && steps.rotate-api.outcome == 'success' }}
         run: |
-          # speculative_type=off and n_parallel=1 make the determinism check valid: n-gram drafting
-          # and --kv-unified change batch shapes between runs. Other phases keep the defaults.
+          # speculative_type=off and n_parallel=1 keep it deterministic: n-gram drafting and --kv-unified vary batch shapes.
           curl -fs -X POST "http://127.0.0.1:${STUDIO_PORT}/api/inference/load" \
             -H "Authorization: Bearer $TOKEN" -H 'content-type: application/json' \
             --max-time 600 \
@@ -268,8 +253,6 @@ jobs:
             logs/install.log
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 2 environment (tool calling)
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: |
@@ -315,8 +298,7 @@ jobs:
         id: boot-tools
         timeout-minutes: 5
         if: ${{ !cancelled() && steps.install.outcome == 'success' && steps.download-gguf.outcome != 'failure' }}
-        # API-only mode leaves tool_policy=None so each request's `enable_tools` is honoured;
-        # `unsloth studio run` would force the agentic loop on loopback.
+        # API-only mode honours each request's `enable_tools`; `unsloth studio run` would force the agentic loop on loopback.
         run: |
           bash .github/scripts/boot-studio-api-only.sh --port "$STUDIO_PORT" --log "$STUDIO_LOG"
 
@@ -841,8 +823,6 @@ jobs:
             logs/server-logs/
           retention-days: 7
 
-  # ─────────────────────────────────────────────────────────────────────
-  # ─────────────────────────────────────────────────────────────────────
       - name: Phase 3 environment (JSON, images)
         if: ${{ !cancelled() && steps.sdks.outcome == 'success' }}
         run: |
@@ -852,8 +832,7 @@ jobs:
           echo "MMPROJ_FILE=mmproj-F16.gguf" >> "$GITHUB_ENV"
           echo "STUDIO_PORT=18890" >> "$GITHUB_ENV"
           echo "STUDIO_LOG=logs/studio_vision.log" >> "$GITHUB_ENV"
-          # Own directory: phase 1's hf-cache entry is shared cross-OS, and actions/cache keys on
-          # the path hash too.
+          # Own directory: phase 1's hf-cache entry is shared cross-OS, and actions/cache also keys on the path hash.
           echo "HF_HOME=${{ github.workspace }}/hf-cache-vision" >> "$GITHUB_ENV"
 
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }} (model + mmproj)
@@ -920,8 +899,7 @@ jobs:
             -H 'content-type: application/json' \
             -d "{\"username\":\"unsloth\",\"password\":\"$NEW\"}" | jq -r .access_token)
           echo "API_KEY=$TOKEN" >> "$GITHUB_ENV"
-          # Retry: llama-server startup can race teardown. Keep curl out of a pipe so jq cannot
-          # mask HTTP failures.
+          # Retry: llama-server startup can race teardown.
           LOAD_OK=0
           for attempt in 1 2 3; do
             HTTP=$(curl -s -o /tmp/load.json -w '%{http_code}' \

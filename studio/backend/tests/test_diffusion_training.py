@@ -151,6 +151,10 @@ def test_default_target_activates_native_tls_before_diffusion_trainer(monkeypatc
         assert leases.LEASE_SECRET_ENV not in os.environ
 
     monkeypatch.setattr("utils.native_tls.activate_native_tls", _activate)
+    monkeypatch.setattr(
+        "utils.subprocess_compat.survive_refused_windows_libraries",
+        lambda: calls.append("refused_libraries"),
+    )
 
     trainer = types.ModuleType("core.training.diffusion_lora_trainer")
     trainer.run_diffusion_training_process = lambda **kwargs: calls.append("trainer")
@@ -176,7 +180,7 @@ def test_default_target_activates_native_tls_before_diffusion_trainer(monkeypatc
         event_queue = "events", stop_queue = "stop", config = {"base_model": "example/model"}
     )
 
-    assert calls == ["native_path_secret", "native_tls", "trainer"]
+    assert calls == ["native_path_secret", "native_tls", "refused_libraries", "trainer"]
 
 
 _CFG = {"base_model": "b", "data_dir": "d", "output_dir": "/tmp/out", "train_steps": 2}
@@ -459,6 +463,11 @@ class _FakeService:
         self.calls: list = []
         self.status_extra: dict = {}
 
+    job_id = "job-123"
+
+    def wait_for_stop(self):
+        pass
+
     def reserve(self):
         self._reserved = True
         self.calls.append("reserve")
@@ -487,7 +496,11 @@ class _FakeService:
         self.calls.append("start")
         return "job-123"
 
-    def stop(self, save = True):
+    def stop(
+        self,
+        save = True,
+        job_id = None,
+    ):
         self.stopped_with_save = save
         was = self._running
         self._running = False

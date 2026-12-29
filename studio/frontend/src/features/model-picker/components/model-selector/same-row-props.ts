@@ -16,7 +16,6 @@ function sameValue(a: unknown, b: unknown): boolean {
   return Array.isArray(a) === Array.isArray(b) && sameFields(a, b, Object.is);
 }
 
-/** Props compare equal even when a list builds a row's tags or option attributes afresh. */
 export function sameRowProps(a: object, b: object): boolean {
   return sameFields(a, b, sameValue);
 }

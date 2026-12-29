@@ -33,7 +33,7 @@ def _model(**over):
     return model
 
 
-# The window is 8, the compress ratios are 2 and 1, the indexer keeps 3: lengths on both sides of each boundary.
+# Window 8, compress ratios 2 and 1, indexer keeps 3: lengths straddle each boundary.
 @pytest.mark.parametrize("lengths", [(1,), (2,), (3, 7), (1, 2, 9, 17), (16, 16), (5, 31, 12)])
 def test_every_cached_token_gives_the_logits_of_the_whole_prefix(lengths):
     model = _model(index_n_heads = 16)
@@ -131,7 +131,7 @@ def test_training_and_labels_never_build_a_cache():
             use_cache = True,
         )
         assert right_padded.past_key_values is None
-    assert model(input_ids = ids, use_cache = True).past_key_values is None  # gradients on
+    assert model(input_ids = ids, use_cache = True).past_key_values is None
     model.train()
     with torch.no_grad():
         assert model(input_ids = ids, use_cache = True).past_key_values is None
@@ -184,7 +184,6 @@ def test_new_tokens_build_no_graph_of_their_own(monkeypatch, flag, new_graphs):
 
 
 def _generate_and_count(model, rows = 2):
-    """Newly compiled graphs of one generate call."""
     from torch._dynamo.utils import counters
 
     ids, mask = _batch((9,) * rows)
@@ -214,9 +213,7 @@ def test_prompts_of_generate_compile_once_that_pays(one_compiled_norm, monkeypat
 
     model = one_compiled_norm
     monkeypatch.setattr(decode_cache, "_COMPILE_PROMPTS_AFTER", 2 * 9 * len(model.model.layers) * 2)
-    assert [_generate_and_count(model, rows = 1) for _ in range(5)] == [
-        0
-    ] * 5  # a chat never stops for it
+    assert [_generate_and_count(model, rows = 1) for _ in range(5)] == [0] * 5
     assert [_generate_and_count(model) > 0 for _ in range(3)] == [False, False, True]
     monkeypatch.setenv("UNSLOTH_DSV41_COMPILE_PROMPT", "0")
     torch._dynamo.reset()
@@ -231,7 +228,7 @@ def test_prompts_of_generate_compile_once_that_pays(one_compiled_norm, monkeypat
     ids, mask = _batch((9, 9))
     before = counters["stats"]["unique_graphs"]
     with torch.no_grad():
-        model(input_ids = ids, attention_mask = mask)  # evaluation compiles
+        model(input_ids = ids, attention_mask = mask)
     assert counters["stats"]["unique_graphs"] > before
 
 
@@ -271,7 +268,7 @@ def test_a_prompt_that_does_not_fit_runs_compiled(monkeypatch, flag, lengths):
         assert seen[:2] == [True, True]  # uncompiled, then compiled
         seen.clear()
         assert torch.equal(model.generate(**ask), want)
-        assert seen.count(True) == 1  # the next batch does not try uncompiled again
+        assert seen.count(True) == 1
 
 
 def test_overlapping_steps_restore_the_compile_stance():

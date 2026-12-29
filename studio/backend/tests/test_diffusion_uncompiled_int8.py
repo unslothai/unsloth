@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""INT8 pictures on a PC that cannot compile (no Triton): a fixed INT8 loads, Auto takes it only where the 16-bit model
-is larger than the free RAM. The real planner runs; the card, the RAM and the Hub are faked."""
-
 from __future__ import annotations
 
 import types
@@ -48,7 +45,7 @@ def _target(**changes):
 
 @pytest.fixture
 def pc(monkeypatch):
-    """An NVIDIA PC without a compiler. ``ram`` in GB, ``disk``: which builds are downloaded."""
+    """ram is in GB; disk says which builds are downloaded."""
     state = {"ram": 16, "card": 12_282, "scheme": "int8", "disk": (False, False)}
     for name in (SWITCH, dm.GROUP_OFFLOAD_PIN_ENV, dm.PARTIAL_RESIDENT_ENV):
         monkeypatch.delenv(name, raising = False)
@@ -136,7 +133,7 @@ def _seed(
             None,
         ),  # the encoder stays on the card: 16 bits fits, though it cannot be page-locked
         (KREA, 64, 8_188, None),
-        (KREA, 16, 8_188, None),  # the int8 build does not fit either
+        (KREA, 16, 8_188, None),
         (HUNYUAN, 32, 24_564, "int8"),
         (HUNYUAN, 64, 12_282, None),
         (EDIT, 32, 24_564, None),
@@ -150,11 +147,11 @@ def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram
 @pytest.mark.parametrize(
     "ram, disk, offline, want",
     [
-        (64, (True, False), False, "int8"),  # the only build on disk loads
+        (64, (True, False), False, "int8"),
         (64, (True, True), False, None),
         (16, (True, True), False, "int8"),
         (16, (False, True), False, "int8"),  # the INT8 file is fetched, as on a PC that compiles
-        (16, (False, True), True, None),  # offline there is only 16 bits
+        (16, (False, True), True, None),
         (16, (True, True), True, "int8"),
     ],
 )

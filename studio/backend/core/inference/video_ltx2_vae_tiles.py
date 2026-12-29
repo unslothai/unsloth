@@ -13,6 +13,7 @@ from .diffusion_compiling import is_compiling as _thread_compiling
 from .diffusion_vae_oom import clear_partial_decode
 from .diffusion_vae_oom import free_first as oom_free_first
 from .diffusion_vae_tiling import axis_weights as _axis_weights
+from .video_vae_untiled import TIGHT_TILES_ATTR
 
 WIDE_TILES_ENV = "UNSLOTH_VIDEO_VAE_WIDE_TILES"
 # =0: the full-clip fp32 accumulator stays on the card
@@ -43,6 +44,8 @@ CHUNK_WORKSPACE_BUDGETS = 3.15
 CHUNK_WORKSPACE_FRAMES = 12
 _MARGIN = 1.05
 _MARGIN_BYTES = 512 * 2**20
+# Ryzen AI Max, Linux: OOM once at 9.3 GB free (two tiles, est. 9.1) and once at 8.1 GB (three tiles).
+_MARGIN_TIGHT_POOL = 1.2
 # Smallest batch x frames x tile latents that ran out of Metal memory; that and larger are not retried.
 MPS_OOM_ATTR = "_unsloth_ltx2_mps_oom_work"
 # Measured stock decode peak in MiB above the weights, per output frame x latent pixel.
@@ -146,7 +149,7 @@ def frame_chunked(
 
 
 def _final_stage_chunks(vae: Any, batch: int, frames: int, th: int, tw: int) -> bool:
-    """Whether the full-res stage is split into chunks; False if the budget is raised or the geometry unreadable."""
+    """Whether the full-res stage is split into chunks; False if the budget is raised or geometry unreadable."""
     try:
         from .diffusion_vae_fused import _LTX2_CHUNK_MIB, ltx_chunk_budget_mib
 
@@ -211,7 +214,6 @@ def choose_tiles(
     fits: Any,
     allow_single: bool = True,
 ) -> tuple[int, int]:
-    """Fewest-latent tile that ``fits`` accepts, overlaps counted; else the stock floor."""
     floor = (min(MIN_TILE_LATENTS, height), min(MIN_TILE_LATENTS, width))
     best, best_cost = floor, None
     for nh in range(1, len(tile_starts(height, floor[0])) + 1):
@@ -379,6 +381,8 @@ def _plan_shape(
     accum = 4 * batch * 3 * frames * height * ratio * width * ratio
     banded = _banded_price(vae, batch, latent_frames, height, width, ratio, itemsize, device)
     margin, margin_bytes = _device_margins(device)
+    if getattr(vae, TIGHT_TILES_ATTR, False):
+        margin = max(margin, _MARGIN_TIGHT_POOL)
     oom_work = getattr(vae, MPS_OOM_ATTR, float("inf"))
 
     def fits(th: int, tw: int) -> bool:
@@ -510,8 +514,8 @@ def _host_band_eligible(
         return False
     need = batch * 3 * output_frames(vae, latent_frames) * height * ratio * width * ratio * itemsize
     try:
-        from .diffusion_memory import _available_system_memory_mib
-        avail = _available_system_memory_mib()
+        from .diffusion_memory import _allocatable_host_memory_mib
+        avail = _allocatable_host_memory_mib()
     except Exception:  # noqa: BLE001 - unreadable host RAM: keep the device accumulator
         return False
     return avail is not None and need + _HOST_RESERVE_BYTES <= int(avail) * 2**20
@@ -586,7 +590,7 @@ def _decode_bands(
             del tile
         lo, hi = s * ratio, (s + side) * ratio
         if b + 1 == len(starts):
-            # The last band never leaves the card: no decode follows it, so it cannot raise the peak.
+            # The last band stays on the card: no decode follows to raise the peak.
             dec = torch.empty((*lead, height * ratio, width * ratio), dtype = dtype, device = device)
             dec.narrow(axis, lo, hi - lo).copy_(band)
             del band
@@ -637,7 +641,6 @@ class _DeviceStrips:
 def _blend_columns(
     first: Any, vae: Any, z: Any, temb: Any, causal: Any, tw: int, ws: list, wy: list, wx: list
 ) -> Any:
-    """Columns stay in decoder precision; fp32 blending waits for the last decoder call."""
     import torch
 
     tiles = [first]
@@ -741,7 +744,6 @@ def tiled_decode(
     causal: Any = None,
     return_dict: bool = True,
 ) -> Any:
-    """On OOM, falls back to the stock-size 16-latent tiles."""
     from diffusers.models.autoencoders.vae import DecoderOutput
 
     from .video_vae_untiled import _is_oom  # CPU allocator refusals too: tiles plan from host RAM
@@ -789,7 +791,7 @@ def tiled_decode(
             raise
         failed = True
     if failed and oom_free_first(vae, z):
-        # The OOM retry freed the card: try the same tiles again before the floor tile.
+        # The OOM retry freed the card: retry the same tiles before the floor tile.
         failed = False
         clear_partial_decode(vae, z)  # the failed attempt's causal state goes before any retry
         try:
@@ -799,7 +801,7 @@ def tiled_decode(
                 raise
             failed = True
     if failed:
-        # Retry outside the handler so the failed attempt's tensors, held by the traceback, are gone first.
+        # Retry outside the handler: the traceback would keep the failed attempt's tensors alive.
         import torch
 
         stats["oom_fallback"] += 1

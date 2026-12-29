@@ -17,7 +17,7 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { orderRecommendedRows } from "../src/features/model-picker/components/model-selector/recommended-fit.ts";
 
-const HOSTS: HostClass[] = ["unknown", "gguf-only", "cpu-only", "accelerated", "dense-quant"];
+const HOSTS: HostClass[] = ["unknown", "gguf-only", "cpu-only", "torch-free", "accelerated", "dense-quant"];
 const FP8 = ["fp8"];
 
 type Row = { id: string; isGguf?: boolean };

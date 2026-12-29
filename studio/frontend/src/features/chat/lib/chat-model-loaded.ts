@@ -8,7 +8,6 @@ export type ChatModelLoadedInput = {
   residentCheckpoint: string | null | undefined;
 };
 
-/** Resident, not just picked, as other loads evict chat; undefined (no status yet) counts as loaded. */
 export function chatModelLoaded({
   checkpoint,
   modelLoading = false,

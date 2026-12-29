@@ -68,12 +68,13 @@ export function catalogById(
   return map;
 }
 
-/** Without an ASR tag, More picks load as speech, not speech-to-text. */
+const CHAT_TAGS: readonly string[] = ["text-generation", "image-text-to-text"];
+
 export function withCatalogPipelineTag<
   M extends { pipelineTag?: string | null },
 >(byId: ReadonlyMap<string, { task?: string | null }>, id: string, meta: M): M {
-  if (meta.pipelineTag || byId.get(id.trim().toLowerCase())?.task !== "asr")
-    return meta;
+  if (meta.pipelineTag && !CHAT_TAGS.includes(meta.pipelineTag)) return meta;
+  if (byId.get(id.trim().toLowerCase())?.task !== "asr") return meta;
   return { ...meta, pipelineTag: "automatic-speech-recognition" };
 }
 
@@ -141,12 +142,12 @@ export function catalogModelOption(row: AudioCatalogRow): ModelOption & {
 }
 
 const WORKFLOW_LABELS: Readonly<Record<string, string>> = {
-  speak: "Text to Speech",
-  clone: "Clone",
-  edit: "Edit",
-  convert: "Convert",
+  speak: "Speech",
+  clone: "Copied voice",
+  edit: "Edit words",
+  convert: "Change voice",
   music: "Music",
-  separate: "Separate",
+  separate: "Clean & split",
   transcribe: "Transcribe",
 };
 

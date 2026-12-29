@@ -11,7 +11,7 @@ LOADER_ERROR_MARKERS = (
     "undefined symbol:",
 )
 
-# Above the floor: newer release builds would run the bundled installer.
+# Above the floor, or newer release builds run the bundled installer.
 FIXTURE_BACKEND_VERSION = "9999.12.31"
 
 

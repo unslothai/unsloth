@@ -27,7 +27,7 @@ export function formulaText(formula: Element, mark = ""): string {
     if (/[\p{L}\p{N})]$/u.test(name?.previousElementSibling?.textContent ?? "")) name?.prepend(" ");
   }
   const shown = math.querySelector("semantics")?.firstElementChild;
-  // KaTeX ends a negative space with U+2063.
+  // U+2063 ends KaTeX's negative space.
   return (shown?.textContent ?? "")
     .replaceAll("\u2212", "-")
     .replace(/\s{1,2}\u2063|\u2061(?=\()/g, "")

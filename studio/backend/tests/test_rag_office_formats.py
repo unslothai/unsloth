@@ -677,6 +677,25 @@ def test_pptx_reads_slides_in_order_with_tables_and_notes(tmp_path):
     ]
 
 
+@pytest.mark.parametrize("with_notes", [True, False])
+def test_pptx_identifies_speaker_notes_by_relationship_type(tmp_path, with_notes):
+    with zipfile.ZipFile(build_pptx(tmp_path / "plain.pptx")) as z:
+        members = {name: z.read(name) for name in z.namelist()}
+    kind = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    notes = members.pop("ppt/notesSlides/notesSlide1.xml")
+    members["ppt/media/notesSlide-preview.png"] = b"\x89PNG\r\n\x1a\n"
+    rels = f'<Relationship Id="rId1" Type="{kind}/image" Target="../media/notesSlide-preview.png"/>'
+    if with_notes:
+        members["ppt/remarks/speaker.xml"] = notes
+        rels += (
+            f'<Relationship Id="rId2" Type="{kind}/notesSlide" Target="../remarks/speaker.xml"/>'
+        )
+    members["ppt/slides/_rels/slide1.xml.rels"] = f"<Relationships {REL}>{rels}</Relationships>"
+    text = _text(_zip(tmp_path / "deck.pptx", members))
+    assert "Quarterly review" in text
+    assert ("Speaker notes zebramarker" in text) == with_notes
+
+
 def _equation_deck(path):
     ns = (
         f'{P} xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006" '
@@ -793,13 +812,16 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         tmp_path / "values.ods",
         '<office:spreadsheet><table:table table:name="S"><table:table-row>'
         '<table:table-cell office:value-type="float" office:value="1200"/>'
+        '<table:table-cell office:value-type="float" office:value="1234567890123456789"/>'
         '<table:table-cell office:value-type="date" office:date-value="2026-03-31"/>'
         '<table:table-cell office:value-type="boolean" office:boolean-value="true"/>'
         '<table:table-cell office:value-type="string" office:string-value="zebramarker"/>'
         '<table:table-cell office:value-type="float" office:value="7"><text:p>7.00</text:p></table:table-cell>'
         "</table:table-row></table:table></office:spreadsheet>",
     )
-    assert _text(path) == "Sheet: S\n1200 | 2026-03-31 | TRUE | zebramarker | 7.00"
+    assert _text(path) == (
+        "Sheet: S\n1200 | 1234567890123456800 | 2026-03-31 | TRUE | zebramarker | 7.00"
+    )
 
 
 # Dates, times and durations match what openpyxl reads back from the same cells.
@@ -857,6 +879,24 @@ def test_ods_reads_typed_values_without_text(tmp_path):
         (1234567, '#,##0.0,"K"', "1,234.6K"),
         (123456789, "0.00,,", "123.46"),
         (1234.5, "General", "1234.5"),
+        ("0.30000000000000004", "General", "0.3"),
+        ("110.00000000000001", "General", "110"),
+        ("0.99499999999999988", "0.00", "1.00"),
+        ("0.90499999999999992", "#,##0.00", "0.91"),
+        ("1.2449999999999999", "$#,##0.00", "$1.25"),
+        ("0.66666666666666663", "0.0000000000000000", "0.6666666666666670"),
+        (1234567890123.125, "0.00", "1234567890123.13"),
+        (-1234567890123.125, "General", "-1234567890123.13"),
+        ("999999999999999.875", "General", "1000000000000000"),
+        ("1e15", "General", "1000000000000000"),
+        (1234567890123456, "General", "1234567890123456"),
+        (-123456789012345678, "General", "-123456789012345680"),
+        (9007199254740992, "General", "9007199254740992"),
+        ("999999999999999868928", "General", "999999999999999900000"),
+        pytest.param("1e21", "General", "1e+21", id = "upper-long-number-bound"),
+        ("1e15", "yyyy-mm-dd", "1000000000000000"),
+        (-1234567890123456, "#,##0", "-1,234,567,890,123,456"),
+        (1.7976931348623157e308, "General", "1.7976931348623157e+308"),
         (5, "[>100]0;0.0", "5"),
         pytest.param(1234.5, "0" * 5000, "1234.5", id = "oversized-format-left-as-stored"),
     ],
@@ -1000,10 +1040,16 @@ def test_pptx_reads_chart_titles_and_cached_data(tmp_path, cat, val):
             "</a:graphicData></a:graphic></p:graphicFrame></p:spTree></p:cSld></p:sld>",
             "ppt/slides/_rels/slide1.xml.rels": f'<Relationships {REL}><Relationship Id="rId3" Target="../charts/chart1.xml"/></Relationships>',
             "ppt/charts/chart1.xml": f"<c:chartSpace {C}><c:chart><c:title><c:tx><c:rich><a:p><a:r><a:t>Sales zebramarker</a:t></a:r></a:p></c:rich></c:tx></c:title>"
-            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart></c:plotArea></c:chart></c:chartSpace>",
+            f"<c:plotArea><c:barChart>{series('Q1', (1200, 900))}{series('Q2', (1300, 950))}</c:barChart>"
+            "<c:valAx><c:title><c:tx><c:strRef><c:f>Sheet1!$E$2</c:f>"
+            f"<c:strCache>{pt(0, 'USD thousands')}</c:strCache></c:strRef></c:tx></c:title></c:valAx>"
+            "</c:plotArea></c:chart></c:chartSpace>",
         },
     )
-    assert _text(path) == "Sales zebramarker\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    assert (
+        _text(path)
+        == "Sales zebramarker\nUSD thousands\nQ1 | Q2\nNorth | 1200 | 1300\nSouth | 900 | 950"
+    )
 
 
 @pytest.mark.parametrize(
@@ -1438,6 +1484,15 @@ def test_xls_reads_continued_strings_numbers_formulas_and_dates(tmp_path):
         "Sheet: Revenue\nRegion | 1200.5\nZebramarker€ | -7\n3 | 4\nformula text | TRUE"
         "\n2026-03-31 | 2026-04-01"
     )
+
+
+def test_xls_shows_long_whole_numbers_as_digits(tmp_path):
+    path = build_xls(tmp_path / "book.xls")
+    data = path.read_bytes()
+    path.write_bytes(
+        data.replace(struct.pack("<d", 1200.5), struct.pack("<d", 1234567890123456789.0))
+    )
+    assert "Region | 1234567890123456800\n" in _text(path)
 
 
 def _xls_continued_cell(
@@ -2237,6 +2292,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     [
         (rb"2024\u8211\endash 2026", "2024\u20132026"),
         (rb"\u8364{\b 5000}", "\u20ac5000"),
+        (rb"\u8364\bin3 {x}5000", "\u20ac5000"),
         (rb"Index{\xe apple}{\tc Chapter 1}", "Index"),
         (rb"{\pard\intbl a\nestcell b\nestcell}", "a | b |"),
         (
@@ -2247,6 +2303,7 @@ def test_rtf_lists_footnotes_after_the_text(tmp_path):
     ids = [
         "control-word-fallback",
         "fallback-ends-at-group",
+        "binary-fallback",
         "index-entries",
         "nested-cells",
         "deleted-footnote",

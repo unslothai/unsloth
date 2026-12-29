@@ -159,7 +159,7 @@ async function settleWhenLoadEnds(
   }
 }
 
-/** Older WebKitGTK lacks AbortSignal.timeout. */
+/** Old WebKitGTK lacks AbortSignal.timeout. */
 async function boundedRead(
   readPhase: (signal: AbortSignal) => Promise<LoadPhase>,
   readTimeoutMs: number,

@@ -181,45 +181,6 @@ def batch_cap(
     return cap
 
 
-def row_layout_key(
-    pipe: Any,
-    prompt: str,
-    *,
-    width: Optional[int] = None,
-    height: Optional[int] = None,
-    image: Any = None,
-    num_inference_steps: Optional[int] = None,
-    min_generation_area: Optional[int] = None,
-) -> tuple:
-    """Coalescer key: equal keys share one batched block call."""
-    from . import diffusion_minimax_h3_image as h3
-
-    vae_refs, vision_refs = pipe.prepare_references(image)
-    if not vae_refs:
-        default_w = default_h = h3.H3_IMAGE_DEFAULT_SIZE
-    elif h3.source_resize_enabled():
-        first = image[0] if isinstance(image, (list, tuple)) else image
-        default_w, default_h = h3.reference_edit_size(*h3.upright_size(first))
-    else:
-        default_w, default_h = h3.picture_size(vae_refs[0])
-    width, height = int(width or default_w), int(height or default_h)
-    if min_generation_area is None:
-        canvas = (width, height)
-    else:
-        canvas_h, canvas_w = h3.canvas_size(height, width, min_generation_area)
-        canvas = (canvas_w, canvas_h)
-    tokens = len(pipe.tokenizer(prompt, add_special_tokens = False)["input_ids"]) if prompt else 0
-    steps = h3.H3_IMAGE_STEPS if num_inference_steps is None else int(num_inference_steps)
-    return (
-        canvas,
-        tokens,
-        tuple(h3.picture_size(p) for p in vae_refs),
-        tuple(h3.picture_size(p) for p in vision_refs),
-        steps,
-        (width, height),
-    )
-
-
 def _flat(x: Any) -> Any:
     b, s = int(x.shape[0]), int(x.shape[1])
     return x.reshape(1, b * s, x.shape[-1])

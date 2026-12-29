@@ -42,7 +42,7 @@ def env(monkeypatch):
 def test_first_process_probes_and_persists_then_the_next_reads_it(env):
     store, probes, _ = env
     assert cut.probed_tiles(0) == (0, 2, 3)
-    assert probes == [0, 1, 2, 3, 1]  # the failing tile is asked twice before its verdict persists
+    assert probes == [0, 1, 2, 3, 1]  # a failing tile is asked twice before its verdict persists
     assert store.table[("cuda:0", "tiles|80")] == {"n": 4, "ok": [0, 2, 3]}
     cut._PROBED.clear()
     probes.clear()

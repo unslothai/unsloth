@@ -17,7 +17,13 @@ export type QueuedPrompt = {
   attachmentFiles?: File[];
   /** Files a restart could not restore. */
   lostFiles?: string[];
+  read?: () => Promise<CompleteAttachment[]>;
+  unsent?: (prompt: string, error: unknown) => void;
 };
+
+export function queuedPromptUnread({ attachments }: QueuedPrompt): boolean {
+  return Boolean(attachments?.some(({ content }) => content?.length === 0));
+}
 
 export async function prepareQueuedPromptFiles(
   item: QueuedPrompt,
@@ -81,6 +87,15 @@ export function canQueueTextAttachment(attachment: Attachment): boolean {
     attachment.status.reason === "composer-send" &&
     attachment.file !== undefined &&
     cachedTextAttachment(attachment.file) !== undefined
+  );
+}
+
+export function canQueueReadAttachment(attachment: Attachment): attachment is PendingAttachment {
+  return (
+    (attachment.type === "image" || attachment.type === "document") &&
+    attachment.status.type === "requires-action" &&
+    attachment.status.reason === "composer-send" &&
+    attachment.file !== undefined
   );
 }
 

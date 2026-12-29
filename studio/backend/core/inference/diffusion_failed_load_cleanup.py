@@ -1,14 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ROCm: a failed image load reports its error first and releases its memory after, before the next load plans.
-
-On a short host (RX 7900 XTX, 15 GB) a group offload setup OOM leaves ~12 GB of pinned host memory behind. The inline
-cleanup (gc, device sync, empty_cache) ran before the error was stamped and never freed the pinned host cache: the sync
-waited 2-7 min while that memory swapped back in, and the server kept it after the failure. Here the error is stamped
-first, then gc, the pinned host cache and the device cache are released in that order (the sync then takes seconds),
-and the next load waits for that release before it plans. ``UNSLOTH_DIFFUSION_ROCM_DEFERRED_FAILURE_CLEANUP=0`` keeps
-the inline cleanup."""
+"""ROCm: free before next load plans"""
 
 from __future__ import annotations
 
@@ -66,7 +59,7 @@ def begin() -> None:
 
 
 def release(clear_gpu_cache: Callable[[], None], logger: Any = None) -> None:
-    """The device cache goes last, so its sync does not stall."""
+    """Device cache last: no sync stall"""
     t0 = time.monotonic()
     try:
         gc.collect()
@@ -115,7 +108,7 @@ def clear_exception_frames(exc: BaseException) -> None:
 
 
 def forget_exception_frames(exc: BaseException) -> None:
-    """Drops tracebacks, so log them first."""
+    """Log exc before this."""
     from .diffusion_vae_oom import drop_tracebacks
 
     clear_exception_frames(exc)

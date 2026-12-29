@@ -7,13 +7,14 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import { Input } from "@/components/ui/input";
 import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
+import { useIsAccountOwner } from "@/features/auth";
 import { FOLDER_CARD_CLASS } from "@/features/rag/components/linked-folders-manager";
 import { useT } from "@/i18n";
 import { TrashIcon } from "@/lib/hugeicons-derived";
 import { cn } from "@/lib/utils";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { setChatProjectWorkingFolder, setChatProjectWorkingFolderPath } from "../api/chat-api";
+import { getChatProjectInstructions, setChatProjectWorkingFolder, setChatProjectWorkingFolderPath } from "../api/chat-api";
 import { forgetProjectSkills, holdSendsFor } from "../api/project-skills";
 import { useProjectDraft } from "../hooks/use-project-draft";
 import type { ProjectRecord } from "../types";
@@ -98,6 +99,73 @@ function ProjectInstructions({ value, onSave }: { value: string; onSave: (value:
   );
 }
 
+function InstructionsFile({ project, onSave }: {
+  project: ProjectRecord;
+  onSave: (file: string | null) => void;
+}) {
+  const t = useT();
+  const saved = project.instructionsFile ?? "";
+  const [enabled, setEnabled] = useState(Boolean(saved));
+  const [path, setPath] = useState(saved);
+  const [source, setSource] = useState<"text" | "file" | null>(null);
+  useEffect(() => {
+    if (!saved) return;
+    let active = true;
+    const check = () => {
+      getChatProjectInstructions(project.id).then(
+        (result) => { if (active) setSource(result.source); },
+        () => { if (active) setSource(null); },
+      );
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", check);
+    };
+  }, [project.id, saved]);
+
+  const file = path.trim();
+  const label = t("projectDialog.edit.instructionsFile");
+  return (
+    <div className="flex flex-col gap-2 rounded-xl border px-4 py-3">
+      <label className="flex items-center justify-between gap-3 text-sm">
+        {label}
+        <Switch
+          aria-label={label}
+          checked={enabled}
+          onCheckedChange={(next) => {
+            setEnabled(next || Boolean(saved));
+            if (!next) onSave(null);
+          }}
+        />
+      </label>
+      {enabled && (
+        <>
+          <div className="flex gap-2">
+            <Input
+              aria-label={label}
+              value={path}
+              onChange={(event) => setPath(event.target.value)}
+              placeholder="docs/instructions.md"
+              maxLength={1024}
+              dir="ltr"
+            />
+            <Button type="button" disabled={!file || file === saved} onClick={() => onSave(file)}>
+              {t("common.save")}
+            </Button>
+          </div>
+          <p role="status" className={cn("text-ui-13 text-muted-foreground", file === saved && source === "text" && "text-amber-700 dark:text-amber-400")}>
+            {file !== saved || !source
+              ? t("projectDialog.edit.instructionsPath")
+              : source === "file" ? t("projectDialog.edit.instructionsReady") : t("projectDialog.edit.instructionsFallback")}
+          </p>
+        </>
+      )}
+    </div>
+  );
+}
+
 export function ProjectSettingsPanel({ project, showFolder = false, onDelete, className }: {
   project: ProjectRecord;
   showFolder?: boolean;
@@ -105,6 +173,7 @@ export function ProjectSettingsPanel({ project, showFolder = false, onDelete, cl
   className?: string;
 }) {
   const t = useT();
+  const isOwner = useIsAccountOwner();
   const { draft, change, adopt } = useProjectDraft(project);
   const folder = projectFolderState(draft);
   const folderRef = useRef<HTMLDivElement>(null);
@@ -146,6 +215,18 @@ export function ProjectSettingsPanel({ project, showFolder = false, onDelete, cl
       </ProjectSettingsSection>
       <ProjectSettingsSection title={t("projectDialog.edit.instructions")} hint={t("projectDialog.edit.instructionsHint")}>
         <ProjectInstructions value={draft.instructions ?? ""} onSave={(instructions) => change({ instructions }, recount)} />
+        <div className="flex flex-wrap gap-1.5 text-xs text-muted-foreground" dir="ltr">
+          {["{{project_name}}", ...(isOwner ? ["{{project_dir}}"] : []), "{{$date}}", "{{$time}}", "{{$now}}"].map((variable) => (
+            <code key={variable} className="rounded bg-muted px-1.5 py-0.5">{variable}</code>
+          ))}
+        </div>
+        {isOwner && (
+          <InstructionsFile
+            key={JSON.stringify([project.id, project.instructionsFile, project.workingFolder])}
+            project={project}
+            onSave={(instructionsFile) => change({ instructionsFile, instructionsFileFor: project.workingFolder ?? null }, recount)}
+          />
+        )}
       </ProjectSettingsSection>
       <ProjectMemorySection
         projectId={project.id}

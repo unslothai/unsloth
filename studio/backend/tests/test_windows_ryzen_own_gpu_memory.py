@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A Ryzen AI Max PC with 128 GB whose firmware gives 96 GB to the GPU: Windows shows 31.8 GB of RAM, about 19 of them
-free. Weights that go to the GPU take none of that RAM."""
-
 from __future__ import annotations
 
 import types
@@ -76,8 +73,8 @@ def _weights(monkeypatch, gib):
     "set_aside, used, readable, fast",
     [
         (96, 0.2, True, True),
-        (96, 90, True, False),  # another program's model is there: what is left goes to the RAM
-        (0.5, 0.2, True, False),  # the usual setting: GPU memory is RAM
+        (96, 90, True, False),
+        (0.5, 0.2, True, False),
         (96, 0.2, False, False),
     ],
 )
@@ -96,7 +93,7 @@ def test_weights_for_the_gpus_own_memory_upload_fast(
 def test_a_small_page_file_keeps_the_copy_that_needs_less_at_once(
     pc, monkeypatch, commit, growth, fast
 ):
-    """Windows counts the GPU's own memory against RAM plus page file, beside the weights still held for the PC."""
+    """Windows counts the GPU's own memory against RAM plus page file."""
     calls = pc(96, commit_gib = commit or 0, growth_gib = growth)
     if commit is None:
         monkeypatch.setattr("utils.host_memory.windows_commit_mib", lambda: None)
@@ -143,7 +140,7 @@ def test_the_refused_int8_video_model_names_the_gguf_that_runs_there(monkeypatch
 
 
 def _renders(monkeypatch, policy):
-    """The limit in GiB that PyTorch has during a picture, None without one."""
+    """The GiB limit PyTorch has during a picture, or None."""
     from core.inference import diffusion_memory as dm
     from core.inference import rocm_card_room
 
@@ -164,9 +161,9 @@ def _renders(monkeypatch, policy):
 @pytest.mark.parametrize(
     "set_aside, policy, limit_gib",
     [
-        (96, "none", 95.8),  # more than the RAM: a picture stays inside the GPU's own memory
+        (96, "none", 95.8),
         (96, "group", 95.8),
-        (16, "group", 26.0),  # less than the RAM: its own and 0.64 of the 15.9 that Windows shares
+        (16, "group", 26.0),  # Its own memory plus 0.64 of the 15.9 GiB that Windows shares.
         (0.5, "group", 10.5),
         (16, "none", None),
     ],
@@ -183,7 +180,7 @@ def test_a_picture_stays_inside_the_gpus_own_memory(pc, monkeypatch, set_aside, 
     [
         (96, 0.2, True, 95.8, 96),
         (96, 40, True, 56, 96),
-        (24, 0.2, True, 107.7, 107.9),  # not more than the RAM: HIP's own reading, as before
+        (24, 0.2, True, 107.7, 107.9),
         (0.5, 0.2, True, 107.7, 107.9),
         (96, 0.2, False, 107.7, 107.9),
     ],

@@ -85,7 +85,7 @@ def _make_backend(
     inst = LlamaCppBackend.__new__(LlamaCppBackend)
     inst._port = port
     inst._stdout_lines = []
-    # __new__ skips __init__; _auth_headers reads this for --api-key servers.
+    # _auth_headers reads this for --api-key servers.
     inst._api_key = api_key
     inst._effective_context_length = effective_ctx
     inst._context_length = 262144
@@ -111,9 +111,9 @@ def _stub_props(
         assert url.endswith("/props")
 
         assert trust_env is False
-        # Shared context: httpx otherwise parses the CA bundle on every /props read.
+        # Shared context: else httpx parses the CA bundle on every read.
         assert verify is llama_cpp_mod._local_ssl_context()
-        # /props needs the api-key when set; no key means no header, not 'Bearer None'.
+        # No key means no header, not 'Bearer None'.
         assert headers is None or headers == {"Authorization": "Bearer test-key"}
         if exc is not None:
             raise exc
@@ -179,6 +179,39 @@ def test_props_does_not_multiply_unified_cache_context(monkeypatch):
     inst._reconcile_effective_ctx_with_server()
     assert inst._effective_context_length == 32768
     assert inst._kv_cache_context_total == 32768
+
+
+_CAP = "srv    load_model: capping per-slot context (%d) to --kv-unified-per-slot (%d)"
+_TRAIN = (
+    "0.00.113.123 W srv    load_model: the slot context (%d) exceeds the training context "
+    "of the model (%d) - capping"
+)
+
+
+@pytest.mark.parametrize(
+    "lines, total",
+    [
+        ([_CAP % (32768, 8192)], 32768),
+        ([_CAP % (24576, 8192)], 24576),
+        ([_TRAIN % (32768, 8192)], 32768),
+        ([_CAP % (32768, 16384), _TRAIN % (16384, 8192)], 32768),
+        # A start that was tried before, with another size.
+        ([_CAP % (65536, 8192), _CAP % (32768, 8192)], 32768),
+        # Another size than /props reports, or no line: the window, as before.
+        ([_CAP % (32768, 16384)], 8192),
+        (["llama_context: n_ctx_seq             = 32768"], 8192),
+    ],
+)
+def test_a_capped_slot_keeps_the_whole_shared_cache(monkeypatch, lines, total):
+    for unified in (True, False):
+        inst = _make_backend(effective_ctx = 32768)
+        inst._effective_parallel_slots = 4
+        inst._kv_cache_unified = unified
+        inst._stdout_lines = lines
+        _stub_props(monkeypatch, body = {"default_generation_settings": {"n_ctx": 8192}})
+        inst._reconcile_effective_ctx_with_server()
+        assert inst._effective_context_length == 8192
+        assert inst._kv_cache_context_total == (total if unified else 4 * 8192)
 
 
 def test_matching_ctx_is_left_alone(monkeypatch):
@@ -264,7 +297,7 @@ _CAPS_NONE = {"supports_kv_unified": False, "supports_fit_ctx": False}
 
 
 def test_kv_unified_added_for_multi_slot():
-    """Explicit --parallel N disables the kv-unified default, splitting -c into N windows."""
+    """Explicit --parallel N turns kv-unified off, splitting -c into N windows."""
     flags = LlamaCppBackend._ctx_integrity_flags(4, False, False, 98304, 98304, _CAPS_ALL)
     assert "--kv-unified" in flags
 

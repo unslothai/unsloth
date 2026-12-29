@@ -43,6 +43,7 @@ type AudioSourceAction =
       durationS: number | null;
       url: string | null;
     }
+  | { type: "link"; key: string; url: string | null }
   | { type: "fail"; message: string }
   | { type: "expire" }
   | { type: "reset" };
@@ -66,6 +67,8 @@ export const CONVERT_EXPIRED_MESSAGE = {
 } as const;
 export const REFERENCE_EXPIRED_MESSAGE =
   "This reference expired. Add it again.";
+export const RECORDING_GONE =
+  "That recording is no longer kept here. Add it again.";
 
 export function audioSourceReducer(
   state: AudioSourceState,
@@ -133,6 +136,10 @@ export function audioSourceReducer(
           url: action.url ?? state.preview.url,
         },
       };
+    case "link":
+      return state.preview.key === action.key
+        ? { ...state, preview: { ...state.preview, url: action.url } }
+        : state;
     case "fail":
       return { ...state, status: { phase: "error", message: action.message } };
     case "expire":

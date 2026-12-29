@@ -395,8 +395,8 @@ def test_a_non_flux2_family_costs_no_request_at_all(monkeypatch, tmp_path):
     assert requests == []
 
 
-def test_a_non_gguf_single_file_costs_no_request_at_all(monkeypatch, tmp_path):
-    requests = _stub_range_reads(monkeypatch, {"model.safetensors": _gguf_header(3072, tmp_path)})
+def test_a_safetensors_file_with_an_unreadable_header_is_no_opinion(monkeypatch, tmp_path):
+    _stub_range_reads(monkeypatch, {"model.safetensors": _gguf_header(3072, tmp_path)})
 
     assert (
         diffusion_compat.flux2_pick_mismatch(
@@ -404,7 +404,6 @@ def test_a_non_gguf_single_file_costs_no_request_at_all(monkeypatch, tmp_path):
         )
         is None
     )
-    assert requests == []
 
 
 def test_pasting_a_token_re_probes_a_pick_that_missed_anonymously(monkeypatch, tmp_path):

@@ -45,7 +45,7 @@ def screenshot_images_kwargs(processor: Any) -> dict:
     image_processor = getattr(processor, "image_processor", None)
     if getattr(image_processor, "max_soft_tokens", None) is None:
         return {}
-    # Supported budgets sit beside the base class, which Gemma 4 Unified subclasses elsewhere.
+    # Budgets sit beside the base class, which Gemma 4 Unified subclasses elsewhere.
     modules = (sys.modules.get(cls.__module__) for cls in type(image_processor).__mro__)
     allowed = next(
         (m._SUPPORTED_SOFT_TOKENS for m in modules if hasattr(m, "_SUPPORTED_SOFT_TOKENS")), None
@@ -89,7 +89,6 @@ class ImageBudget:
                 longer = self._count((_CHECK_CELLS + 1) * cell, _CHECK_CELLS * cell)
                 if square is None or longer is None:
                     return None
-                # A resized image or misread cell breaks the one-column step.
                 if longer - square == _CHECK_CELLS:
                     found = (cell, square - _CHECK_CELLS**2)
                     break
@@ -115,7 +114,6 @@ class ImageBudget:
         cell, wrapper = cells
         found = None
         if cell:
-            # Above the ceiling, so the count is the encoder's own cap.
             long_edge = math.ceil(cell * math.sqrt(1.25 * COST_CEILING * max(aspect, 1 / aspect)))
             oversized = (
                 (long_edge, round(long_edge / aspect))

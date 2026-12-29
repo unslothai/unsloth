@@ -27,7 +27,11 @@ CHARACTER_CHAT_SETTINGS = {
 OPENING_TEXT = "[Start a new chat]"
 
 
-def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None) -> dict:
+def assistant_chat_settings(
+    assistant: dict,
+    levels: Optional[list[str]] = None,
+    search_opens_links: bool = False,
+) -> dict:
     settings: dict = {}
     for key in ("temperature", "topP", "topK", "minP", "presencePenalty"):
         if key in assistant:
@@ -43,6 +47,8 @@ def assistant_chat_settings(assistant: dict, levels: Optional[list[str]] = None)
         settings["webFetchToolsEnabled"] = assistant["webFetch"]
     if "deepResearch" in assistant:
         settings["deepResearchEnabled"] = assistant["deepResearch"]
+    if search_opens_links and assistant.get("webFetch"):
+        settings.setdefault("toolsEnabled", True)
     if "codeTools" in assistant:
         settings["codeToolsEnabled"] = assistant["codeTools"]
     if "mcpTools" in assistant:
@@ -196,6 +202,7 @@ def create_character_chat(
     settings: Optional[dict] = None,
     greetings: Optional[dict[str, list[str]]] = None,
     reasoning_levels: Optional[list[str]] = None,
+    search_opens_links: bool = False,
     temporary: bool = False,
 ) -> dict:
     """A temporary chat stores nothing; the client keeps the returned messages, scene and settings."""
@@ -219,7 +226,7 @@ def create_character_chat(
     opened = {"threadId": thread_id, "greetingIds": greeting_ids, "headId": head_id}
     chat_settings = {
         **CHARACTER_CHAT_SETTINGS,
-        **assistant_chat_settings(assistant or {}, reasoning_levels),
+        **assistant_chat_settings(assistant or {}, reasoning_levels, search_opens_links),
     }
     if temporary:
         scene = {

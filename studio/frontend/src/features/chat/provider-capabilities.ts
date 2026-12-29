@@ -42,7 +42,6 @@ export type ExternalReasoningCapabilities = {
   fallbackEffort?: ReasoningEffortLevel | null;
 };
 
-/** A fresh load starts at the model family's own effort default when the model offers it. */
 export function reasoningEffortOnLoad(
   previous: ExternalReasoningCapabilities["reasoningEffortLevels"][number],
   effortLevels: ExternalReasoningCapabilities["reasoningEffortLevels"],
@@ -109,7 +108,6 @@ function hasNoOffSwitch(state: ReasoningState): boolean {
   return state.reasoningStyle === "reasoning_effort" && !state.supportsReasoningOff;
 }
 
-/** With no off switch, saved "off" is ignored: sending no level means the launch line's, not the picker's. */
 export function reasoningIsOn(state: ReasoningState): boolean {
   return state.reasoningEnabled || hasNoOffSwitch(state);
 }
@@ -121,6 +119,19 @@ export function researchReasoningRequested(
     state.reasoningAlwaysOn ||
     hasNoOffSwitch(state) ||
     (state.reasoningEnabled && state.reasoningEffort !== "none")
+  );
+}
+
+export function thinkingIsOff(state: RuntimeReasoningFields): boolean {
+  if (!state.supportsReasoning || state.reasoningAlwaysOn) return false;
+  if (state.supportsReasoningOff && !state.reasoningEnabled) return true;
+  return (
+    state.reasoningStyle === "reasoning_effort" &&
+    clampReasoningEffortToLevels(
+      state.reasoningEffort,
+      state.reasoningEffortLevels,
+      state.reasoningEffortDefault,
+    ) === "none"
   );
 }
 
@@ -248,6 +259,7 @@ const EXTERNAL_MAX_OUTPUT_TOKENS_BY_MODEL: Array<{
     cap: 65536,
   },
   { providerType: "deepseek", prefixes: ["deepseek"], cap: 384000 },
+  // max_completion_tokens up to 1M (https://platform.kimi.ai/docs/guide/kimi-k3-quickstart).
   { providerType: "kimi", prefixes: ["kimi-k3"], cap: 1048576 },
 ];
 
@@ -305,7 +317,6 @@ export function externalMaxOutputTokensAtWindow(
 ): number {
   const override = normalizeProviderMaxOutputTokens(connectionMaxOutputTokens);
   const documented = _documentedMaxOutputTokens(providerType, modelId);
-  // Hosted APIs may cap output below the window.
   const window =
     providerType != null && SERVER_WINDOW_BOUNDED_PROVIDERS.has(providerType)
       ? (servedWindow ?? resolveModelCatalogEntry(providerType, modelId)?.contextLength)
@@ -359,7 +370,6 @@ export function externalRequestMaxTokens(
   );
 }
 
-/** Guesses are unsafe as a budget: null unless published or overridden. */
 export function getGroundedExternalMaxOutputTokens(
   providerType: string | null | undefined,
   modelId: string | null | undefined,
@@ -428,7 +438,7 @@ function _documentedMaxOutputTokens(
   return null;
 }
 
-/** Only lowers and persists; no provider means unknown, not the fallback cap. */
+/** Only lowers, and the result is persisted; no provider means unknown, not the fallback cap. */
 export function resolveExternalMaxTokensClamp(input: {
   settingsHydrated: boolean;
   hasActiveExternalProvider: boolean;
@@ -499,7 +509,7 @@ export function providerSupportsBuiltinWebFetch(
   return providerType === "anthropic";
 }
 
-/** Opus 5 / 4.8 only: Opus 4.7 errors on `speed`; 4.6 accepts it but runs at standard speed. */
+/** Opus 4.7 errors on `speed`; 4.6 accepts it but runs at standard speed. */
 const ANTHROPIC_FAST_MODE_MODEL_PREFIXES = [
   "claude-opus-5",
   "claude-opus-4-8",
@@ -636,7 +646,10 @@ export function providerHostsCodeExecution(
   );
 }
 
+// https://developers.openai.com/api/docs/guides/tools-image-generation/
 const OPENAI_IMAGE_GENERATION_MODEL_PREFIXES = [
+  "chat-latest",
+  "gpt-6",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",
@@ -710,7 +723,6 @@ function geminiImageModelAllowsGoogleSearch(modelId: string): boolean {
   );
 }
 
-/** Kimi thinking needs >= 16000. */
 const EXTERNAL_MIN_OUTPUT_TOKENS_BY_PROVIDER: Record<string, number> = {
   kimi: 16000,
 };
@@ -1263,7 +1275,7 @@ export function effectiveExternalReasoningProviderType(
 
 const OLLAMA_EFFORT_LEVELS = ["low", "medium", "high", "max"] as const;
 
-// Ollama errors on thinking requests for models lacking the "thinking" capability (#9649).
+// Ollama errors on thinking requests for models without that capability (#9649).
 function resolveProviderReasoning(
   normalizedProvider: string,
   modelId: string,
@@ -1442,7 +1454,6 @@ export function getExternalReasoningCapabilities(
   if (normalizedProvider === "openrouter" && !normalizedModel.startsWith("openrouter/")) {
     const catalog = catalogCapabilities(normalizedProvider, normalizedModel);
     if (catalog) return catalog;
-    // A saved dated slug can miss the live catalog, keyed by short id.
     if (OPENROUTER_MISTRAL_5.test(normalizedModel)) {
       return {
         supportsReasoning: true,
@@ -1588,6 +1599,7 @@ export function reasoningFieldsAfterCatalogRefresh(
   };
 }
 
+/** kimi-k3 wants every assistant message back whole (https://platform.kimi.ai/docs/guide/use-kimi-k2-thinking-model). */
 export function providerModelReplaysReasoning(
   providerType: string | null | undefined,
   modelId: string | null | undefined,

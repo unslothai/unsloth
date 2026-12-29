@@ -4,6 +4,7 @@
 import importlib.util
 import re
 import sys
+import types
 from pathlib import Path
 
 import pytest
@@ -240,7 +241,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1010"),
             patch.object(stack_mod, "_installed_rocm_wheel_family", return_value = None),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -278,7 +278,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(
                 stack_mod, "_multiarch_device_pack_installed", return_value = not pack_missing
             ),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -312,7 +311,6 @@ class TestTheWindowsRepairSiteRunsForRdna1:
             patch.object(stack_mod, "_has_usable_nvidia_gpu", return_value = False),
             patch.object(stack_mod, "_detect_windows_gfx_arch", return_value = "gfx1151"),
             patch.object(stack_mod, "_multiarch_device_pack_installed", return_value = True),
-            patch.object(stack_mod, "_install_bnb_windows_rocm", return_value = True),
             patch.object(stack_mod, "pip_install_try", pip_try),
             patch("subprocess.run", return_value = probe),
         ):
@@ -361,7 +359,10 @@ class TestRdna1CountsAsCoveredEverywhereItIsRouted:
     def test_the_backend_can_repair_an_rdna1_card_on_windows(self, name, expected, monkeypatch):
         import importlib.util as _ilu
 
-        spec = _ilu.spec_from_file_location("hardware_rdna1_route", _HARDWARE_PY)
+        package = types.ModuleType("hardware_rdna1_route")
+        package.__path__ = [str(_HARDWARE_PY.parent)]
+        monkeypatch.setitem(sys.modules, package.__name__, package)
+        spec = _ilu.spec_from_file_location("hardware_rdna1_route.hardware", _HARDWARE_PY)
         hw = _ilu.module_from_spec(spec)
         spec.loader.exec_module(hw)
         monkeypatch.setattr(hw.platform, "system", lambda: "Windows")

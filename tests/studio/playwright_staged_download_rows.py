@@ -88,6 +88,7 @@ def main():
                         "http": {"available": True},
                         "xet": {"available": False},
                         "auto_resolves_to": "http",
+                        "speed_limited": True,
                     },
                 )
             elif path == "/api/hub/transport-status":

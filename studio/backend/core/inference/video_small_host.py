@@ -283,7 +283,9 @@ def _device_free_mib(device: Any) -> Optional[int]:
         dev = torch.device(device)
         if dev.type != "cuda" or not torch.cuda.is_available():
             return None
-        free, _total = torch.cuda.mem_get_info(dev)
+        from .diffusion_memory import cuda_mem_get_info
+
+        free, _total = cuda_mem_get_info(dev)
         return int(free // _MIB)
     except Exception:  # noqa: BLE001
         return None

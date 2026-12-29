@@ -470,7 +470,7 @@ export function useTauriBackend(shellReady = false) {
     startingRef.current = false;
   }
 
-  // forceInstaller (set only by manual repair) skips `studio update`, which would keep a CPU-only PyTorch.
+  // forceInstaller (manual repair only) skips `studio update`, which would keep a CPU-only PyTorch.
   async function startRepair(options?: { forceInstaller?: boolean; preflightReason?: string | null }) {
     if (repairInFlightRef.current) return;
     repairInFlightRef.current = true;

@@ -71,7 +71,7 @@ DFLASH_SIDECAR_DIR = "mtp"
 
 
 def dflash_sidecar_depth(path: str, *, qwen4: bool = False) -> Optional[int]:
-    """0 is a root dflash- GGUF, 1 is under MTP/ (Qwen4 only), else None."""
+    """0: root dflash- GGUF; 1: under MTP/ (Qwen4 only); else None."""
     parts = [segment for segment in path.replace("\\", "/").split("/") if segment]
     if not parts or drafter_path_kind(parts[-1]) != "dflash":
         return None

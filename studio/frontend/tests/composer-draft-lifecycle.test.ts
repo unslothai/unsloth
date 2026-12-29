@@ -21,6 +21,8 @@ const code = ts.transpileModule(
   `return function render(props) {
   const referenceThreadId = props.threadId;
   const threadListItemId = props.runtimeId;
+  const composerIdentity = props.runtimeId;
+  const requestedThread = props.requested ?? props.runtimeId;
   const threadListItemRemoteId = props.remoteId;
   const composerText = props.text;
   const composerAttachmentSignature = props.attachments.map(a => a.id).join(',');
@@ -47,6 +49,7 @@ type Props = {
   incognito: boolean;
   sideChat?: boolean;
   share: boolean;
+  temporaryThread?: boolean;
   text: string;
   attachments: Attachment[];
 };
@@ -106,6 +109,10 @@ async function harness(
       ];
       dirty = true;
     },
+    async clearAttachments() {
+      props.attachments = [];
+      dirty = true;
+    },
     attachment: ({ id }: { id: string }) => ({
       async remove() {
         props.attachments = props.attachments.filter((a) => a.id !== id);
@@ -130,6 +137,7 @@ async function harness(
     useDraftFiles: () => {},
     setDraftFilesRestoring: () => {},
     cancelHeldSend: () => void heldSendDrops++,
+    isThreadIncognito: () => props.temporaryThread === true,
     aui: {
       composer: () => composer,
       threadListItem: () => ({
@@ -355,6 +363,20 @@ test("a temporary chat never promotes its draft into a saved chat", async (t) =>
   await h.update({ incognito: false, threadId: "saved", remoteId: "saved" });
   assert.equal(h.props.text, "");
   assert.equal(h.props.attachments.length, 0);
+});
+
+test("a temporary chat saved to history keeps its next message, one that is left does not", async (t) => {
+  for (const temporaryThread of [false, true]) {
+    const h = await harness({ incognito: true, threadId: "sent", remoteId: "sent" });
+    t.after(h.close);
+    await h.type("next");
+    await h.paste("next paste");
+    await h.update({ incognito: false, temporaryThread });
+    const kept = temporaryThread ? ["", [], "", []] : ["next", ["next paste"], "next", ["next paste"]];
+    const { latestDraft, latestPasteDraft, composerDraftKey, composerPasteDraftKey } = h.drafts;
+    const stored = [latestDraft(composerDraftKey("sent")), latestPasteDraft(composerPasteDraftKey("sent"))];
+    assert.deepEqual([h.props.text, h.props.attachments.map(({ file }) => file.paste), ...stored], kept);
+  }
 });
 
 test("updating navigation metadata for the same saved chat preserves pending edits", async (t) => {
@@ -599,3 +621,14 @@ test("a side chat's view remounting over its live composer keeps the unsent text
   h.flush();
   assert.deepEqual([h.session.size, h.temporary.size], [0, 0]);
 });
+
+for (const share of [false, true]) {
+  test(`a follow-up written with Memory off keeps that when the chat is saved, sharing=${share}`, async (t) => {
+    const h = await harness({ nonce: "query-1", share });
+    t.after(h.close);
+    h.drafts.keepDraftMemoryOff("chat-draft:query-1", true);
+    await h.type("follow-up");
+    await h.update({ remoteId: "saved" });
+    assert.equal(h.drafts.draftMemoryIsOff(h.drafts.composerDraftKey("saved", share)), true);
+  });
+}

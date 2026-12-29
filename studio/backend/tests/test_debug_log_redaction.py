@@ -43,6 +43,22 @@ SECRETS = [
         "git clone https://dan:ghp_ABCDEFGHIJKLMNOPQRST0123@github.com/x/y",
         "ghp_ABCDEFGHIJKLMNOPQRST0123",
     ),
+    ("No vLLM version from http://dan:pa@ss99word@gpu.local:8000/v1", "ss99word"),
+    ("No vLLM version from http://dan@example.com:pass99word@gpu.local:8000/v1", "pass99word"),
+    ("GET http://:tok3nvalue@gpu.local/v1", "tok3nvalue"),
+    ("GET http://:pa@ss77word@gpu.local/v1", "ss77word"),
+    ("GET http://key88value:@gpu.local/v1", "key88value"),
+    ("GET http://user:raw#secret42@host/v1", "secret42"),
+    ("GET http://user:pa'ss#word42@host/v1", "word42"),
+    ("GET http://user:it's@private42@host/v1", "private42"),
+    ("GET https://user:s3',cret@mirror.example/x", "s3',cret"),
+    ("GET https://user:p',part=secret@host/v1", "part=secret"),
+    ("GET http://dan:123')private42@gpu.local:8000/v1", "private42"),
+    ("GET http://dan:123',part=hidden42@gpu.local:8000/v1", "hidden42"),
+    ("Client error for url 'http://alice:123',hidden42@host/v1'", "hidden42"),
+    ("Client error for url 'http://u:123','rest42@host/v1'", "rest42"),
+    ("GET http://alice:123,secret=hunter2@host/v1", "alice:123"),
+    ("""GET "http://alice',role=admin:s3cret42@127.0.0.1/v1" """, "s3cret42"),
     ("password: hunter2hunter2", "hunter2hunter2"),
     # An underscore is a word character, so \b never fires inside an env-style name.
     ("OPENAI_API_KEY=opaquevalue123456", "opaquevalue123456"),
@@ -74,6 +90,10 @@ SECRETS = [
 ]
 
 KEEP = [
+    "http://gpu.local:8000?contact=a@b",
+    "http://[::1]:8000#me@example.org",
+    '{"url":"http://host:8000","email":"me@example.org"}',
+    "{'url':'http://host:8000','email':'me@example.org'}",
     "unsloth/Llama-3.2-3B-Instruct-unsloth-bnb-4bit",
     "blk.31.attn_q.weight  q4_K  [ 3072,  3072 ]",
     "/home/dan/.unsloth/studio/cache/models/models--unsloth--gemma-3-4b-it/snapshots/9a2f1c8b7e6d5c4b3a2918f7e6d5c4b3a2918f7e",
@@ -146,6 +166,25 @@ def test_an_unterminated_quote_does_not_mask_the_next_line():
     out = redact_log_text(text)
     assert "loading model from /models/x.gguf" in out
     assert "correct horse battery" not in out
+
+
+@pytest.mark.parametrize(
+    "line,expected",
+    [
+        (
+            '{"url":"http://dan:pa@ss@gpu.local:8000","email":"me@example.com"}',
+            '{"url":"http://<redacted>@gpu.local:8000","email":"me@example.com"}',
+        ),
+        ("GET http://dan:pa@ss@gpu.local?m=a@b", "GET http://<redacted>@gpu.local?m=a@b"),
+        ("GET http://dan:pa@ss@[::1]:8000/a@b", "GET http://<redacted>@[::1]:8000/a@b"),
+        ("GET http://gpu.local/v1/a@b", "GET http://gpu.local/v1/a@b"),
+        ("GET http://gpu.local:8000/v1", "GET http://gpu.local:8000/v1"),
+        ("GET http://[::1]:8000/a@b", "GET http://[::1]:8000/a@b"),
+    ],
+    ids = ["json", "query", "ipv6", "no-login", "no-login-port", "no-login-ipv6"],
+)
+def test_an_at_sign_after_the_host_does_not_hide_the_host(line, expected):
+    assert redact_log_text(line) == expected
 
 
 def test_an_empty_line_is_safe():

@@ -80,7 +80,8 @@ export function ggufVariantsMatch(
   );
 }
 
-const HUB_REPO_ID_RE = /^[^/:\\\s]+\/[^/:\\\s]+$/;
+const HUB_REPO_ID_RE =
+  /^(?:[^/:\\\s]+|audio-cpp\/audio\.cpp-gguf)\/[^/:\\\s]+$/i;
 
 export function withoutNamedQuant(
   id: string,
@@ -289,7 +290,7 @@ export function loadingModelId(checkpoint: string): string {
   return isNativeFileLabel(checkpoint) ? checkpoint : publicModelId(checkpoint);
 }
 
-// Repo ids may end in .gguf too, so require a local path.
+// Repo ids can end in .gguf, so require a local path.
 export function isStandaloneGgufPath(
   modelId: string | null | undefined,
 ): boolean {

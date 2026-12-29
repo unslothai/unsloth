@@ -176,7 +176,7 @@ def test_listing_matches_an_uncached_listing_through_a_download(hub, tmp_path, m
     step(True)
     _link(repo, _REV1, "model-2.safetensors", _blob(repo, b"\3" * 32))
     step(False)
-    assert download_manifest.delete_manifest("model", "org/chat", None, hub_cache = hub) is not False
+    assert download_manifest.purge_state("model", "org/chat", None, hub_cache = hub)
     step(False)
     # Rewriting refs/main in place keeps its size.
     (repo / "refs" / "main").write_text(_REV2, encoding = "utf-8")

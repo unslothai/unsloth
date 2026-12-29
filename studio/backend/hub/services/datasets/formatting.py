@@ -57,6 +57,7 @@ from hub.utils.paths import (
 from hub.utils.hf_tokens import cached_read_refused, recording_a_request_token_fetch
 from utils.datasets.audio_decode import ensure_audio_decoding
 from utils.paths.path_utils import drop_shadowed_appledouble_names
+from utils.upright import turn_upright
 
 logger = get_logger(__name__)
 
@@ -137,6 +138,8 @@ def _serialize_binary_value(data):
     try:
         from PIL import Image as PILImageModule
         with PILImageModule.open(io.BytesIO(data)) as image:
+            if _image_pixel_count(image) <= _IMAGE_PREVIEW_MAX_PIXELS:
+                image = turn_upright(image)
             return _serialize_pil_image(image)
     except Exception:
         return f"<binary data, {len(data)} bytes>"

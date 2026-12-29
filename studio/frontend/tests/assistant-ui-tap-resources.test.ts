@@ -118,7 +118,7 @@ test("the app and assistant-ui load tap through the stand-in, and only tapResour
   assert.match(vite, /\["@assistant-ui\/tap\/react", path\.resolve\(__dirname, "\.\/src\/lib\/assistant-ui-tap-react\.ts"\)\]/);
   // A resolve alias would load a second copy of tap on the dev server.
   assert.match(vite, /plugins: \[[^\]]*\{ \.\.\.assistantUiTapStandIn\(\), apply: "build", enforce: "pre" \}/);
-  assert.match(vite, /rolldownOptions: \{ plugins: \[assistantUiTapStandIn\(\)\] \}/);
+  assert.match(vite, /rolldownOptions: \{ plugins: \[assistantUiTapStandIn\(\), selectViewportStyle\(\)\] \}/);
   assert.doesNotMatch(vite, /find: \/\^@assistant-ui\\\/tap/);
   const shim = readFileSync(new URL("../src/lib/assistant-ui-tap.ts", import.meta.url), "utf8");
   assert.match(shim, /export \* from "\.\.\/\.\.\/node_modules\/@assistant-ui\/tap\/dist\/index\.js";\nexport \{ tapResources, withContextProvider \} from "\.\/assistant-ui-tap-resources";/);

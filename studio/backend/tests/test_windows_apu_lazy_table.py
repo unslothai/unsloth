@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Vulkan on an AMD APU under Windows leaves the lookup table of a model larger than the free RAM on
-the disk."""
-
 from __future__ import annotations
 
 import os
@@ -104,8 +101,7 @@ def _start(
     launch = _launch,
     **asked,
 ):
-    """The llama-server command. ``held_gb``: what other programs keep in the fixed memory, idle, so
-    only "Total Committed" counts it. Vulkan reads the free part plus 8 GB shared with the RAM."""
+    """held_gb is other programs' idle memory, which only "Total Committed" counts."""
     free_gb = fixed_gb - 2 if fixed_gb else None
     row = (0, ((free_gb or 0) + 7) * 1024, 0) if igpu else (0, 30 * 1024, 32 * 1024)
     backend, gguf = _backend(tmp_path, vulkan = vulkan, memory = [row])

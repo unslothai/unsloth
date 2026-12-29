@@ -39,6 +39,11 @@ class _DiscreteProps:
     gcnArchName = ""
 
 
+@pytest.fixture(autouse = True)
+def _linux(monkeypatch):
+    monkeypatch.setattr(hw.platform, "system", lambda: "Linux")
+
+
 def _torch_module(props_by_ordinal) -> types.SimpleNamespace:
     def _get(ordinal):
         try:

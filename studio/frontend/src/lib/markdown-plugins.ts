@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** A single `$` is often just prose. */
 const NEEDS_MATH = /\$\$|\\\(|\\\[/;
 const NEEDS_MERMAID = /(?:`{3}|~{3})[ \t]*mermaid\b/;
 

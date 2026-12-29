@@ -45,6 +45,11 @@ __all__ = [
 _ELEMS_32 = 1024
 
 
+def _floors():
+    from ..optimizers.own_8bit import floors_second_moment
+    return floors_second_moment()
+
+
 @triton.jit
 def _rcp(x, EXACT: tl.constexpr):  # EXACT: rcp.approx as nvcc fast math, else IEEE 1 / x
     # fast-math x / c with c uniform: nvcc hoists rcp.approx(c) and multiplies
@@ -63,11 +68,20 @@ def _absmax(s):
 
 
 @triton.jit
-def _signed_codes(Q1, s, new, EXACT: tl.constexpr):  # EXACT: PTX fast-math ops, else IEEE
+def _signed_codes(
+    Q1,
+    s,
+    new,
+    EXACT: tl.constexpr,  # PTX fast-math ops, else IEEE
+    KEEP_ZERO: tl.constexpr = False,  # a -0.0 moment keeps the zero code
+):
     q = _quantize(Q1, _div(s, new[:, None], EXACT), True, EXACT)
     code_neg = tl.load(Q1 + q).to(tl.int32, bitcast = True) < 0
     s_neg = s.to(tl.int32, bitcast = True) < 0
-    q = tl.where(code_neg != s_neg, tl.where(s > 0.0, q + 1, q - 1), q)
+    flip = code_neg != s_neg
+    if KEEP_ZERO:
+        flip = flip & (s != 0.0)
+    q = tl.where(flip, tl.where(s > 0.0, q + 1, q - 1), q)
     return (q & 255).to(tl.uint8)
 
 
@@ -240,6 +254,7 @@ def _ademamix8bit_blockwise_kernel(
     ROWS: tl.constexpr,  # 256-element quantization blocks per program
     BLOCK: tl.constexpr,  # quantization block size: elements per row
     EXACT: tl.constexpr,  # PTX fast-math ops (NVIDIA) vs IEEE (ROCm, interpreter): per process
+    V_FLOOR: tl.constexpr,  # a positive second moment never encodes to zero (own_8bit.v_floor)
 ):
     rows = tl.program_id(0).to(tl.int64) * ROWS + tl.arange(0, ROWS)
     offs = rows[:, None] * BLOCK + tl.arange(0, BLOCK)[None, :]
@@ -285,10 +300,12 @@ def _ademamix8bit_blockwise_kernel(
         p_in, s1, s2, s3, rc1, rc2, lr, ALPHA, EPS, decay, HAS_DECAY, DECAY_FIRST, False, EXACT
     )
     tl.store(P + offs, tl.where(finite, p, p_in), valid)
-    tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT), valid)
+    tl.store(S1 + offs, _signed_codes(Q1, s1, new1, EXACT, V_FLOOR), valid)
     q2 = _quantize(Q2, _div(s2, new2[:, None], EXACT), False, EXACT)
+    if V_FLOOR:
+        q2 = tl.where((s2 > 0.0) & (q2 == 0), 1, q2)
     tl.store(S2 + offs, q2.to(tl.uint8), valid)
-    tl.store(S1 + N + offs, _signed_codes(Q1, s3, new3, EXACT), valid)
+    tl.store(S1 + N + offs, _signed_codes(Q1, s3, new3, EXACT, V_FLOOR), valid)
 
 
 @triton.jit(do_not_specialize = ["N", "STEP"])
@@ -510,7 +527,7 @@ def ademamix_8bit_blockwise_step(
     if planned:
         tensors = (p, state1, state2, qmap1, qmap2, absmax1, absmax2)
         weight_decay = float(weight_decay)
-        mode = (weight_decay > 0.0, decay_first())
+        mode = (weight_decay > 0.0, decay_first(), _floors())
         plan = _plan(state1, tensors, g, mode)
         if plan is not None:
             _relaunch(plan, (p, g, state1, state2, qmap1, qmap2, absmax1, absmax2, plan.n, plan.sizes, step, lr,
@@ -549,6 +566,7 @@ def ademamix_8bit_blockwise_step(
         ROWS = _ROWS,
         BLOCK = BLOCKSIZE,
         EXACT = _EXACT,
+        V_FLOOR = _floors(),
     )  # fmt: skip
     if planned:
         _remember(state1, tensors, g, mode, entry, grid, blocks)

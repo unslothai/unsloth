@@ -18,7 +18,7 @@
     lagTicks: 0,
     lagSumMs: 0,
     blockedMs: 0,
-    // Never reset: lets a settle watch read blocked time without draining the window reader.
+    // Never reset: a settle watch reads it without draining the window reader.
     blockedTotalMs: 0,
     clampMs: null,
     clampReason: "not calibrated",

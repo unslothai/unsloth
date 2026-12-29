@@ -25,7 +25,7 @@ export function usePullRequests(
     state?.published && !state.mainBranch && githubRepository(state);
   const key = projectId && pushed ? `${projectId}:${state.branch}` : null;
   const head = state?.head;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh and head only ask again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cue
   useEffect(() => {
     if (!projectId || !key) return;
     const controller = new AbortController();
@@ -54,7 +54,7 @@ export function useUncommittedCounts(
   refresh: string,
 ): LineCounts | null {
   const changed = state?.changed ?? 0;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: refresh only asks again
+  // biome-ignore lint/correctness/useExhaustiveDependencies: cue
   useEffect(() => {
     if (!projectId || !changed) return;
     const controller = new AbortController();

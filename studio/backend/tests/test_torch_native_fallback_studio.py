@@ -29,7 +29,9 @@ def test_studio_processes_without_unsloth_install_cores_bmm_fallback(monkeypatch
         monkeypatch.delitem(sys.modules, "torch._native")
     calls, compiler = [], []
     monkeypatch.setattr(
-        _linux_cc, "ensure_linux_c_compiler", lambda log, warn: compiler.append((log, warn))
+        _linux_cc,
+        "ensure_linux_c_compiler",
+        lambda log, warn, download: compiler.append((log, warn, download)),
     )
     real = importlib.util.module_from_spec
 
@@ -46,7 +48,12 @@ def test_studio_processes_without_unsloth_install_cores_bmm_fallback(monkeypatch
 
     monkeypatch.setattr(importlib.util, "module_from_spec", loaded)
     assert studio.install("log") is applied and calls == ["log"]
-    assert compiler == [("log", False)] * native, "Triton gets the installer's ziglang here too"
+    assert compiler == [("log", False, False)] * native, "an installed ziglang, but no download"
+    if native and sys.platform.startswith("linux"):
+        driver = sys.modules["_unsloth_torch_native"]._DRIVER
+        assert driver["ready"] is False, "standard kernels, without a warning"
+        studio.triton_works_now()
+        assert driver["ready"] is True
     assert studio.install("log") is False, "once per process"
     monkeypatch.delitem(sys.modules, "_unsloth_torch_native")
     monkeypatch.setattr(importlib.util, "find_spec", lambda name: None)

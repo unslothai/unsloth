@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One-token attention: the kernel reads the cached length on the GPU, so one CUDA graph fits every length."""
+"""One-token attention: the kernel reads cached length on GPU, so one CUDA graph fits any length"""
+
+import functools
 
 import torch
 
@@ -17,9 +19,9 @@ except Exception:
 
 __all__ = ["decode_attention", "supported"]
 
-# Cache rows per step; programs that share the rows of one K / V head; warps of each.
 BLOCK = 32
 PARTS = 4
+BUILT = set()
 WARPS = 2
 
 
@@ -42,12 +44,13 @@ if triton is not None:
         D: tl.constexpr,  # head dimension
         BLOCK: tl.constexpr,  # cache rows per step
         PARTS: tl.constexpr,  # programs that share the rows of one K / V head
+        PRECISION: tl.constexpr,  # of the float32 products
     ):
-        """Every PARTS-th block of one K / V head's rows: sum of exp(score - top) V, sum of exp(score - top), top."""
+        """Every PARTS-th block of a K/V head: sums of w V and w = exp(score - top), then top"""
         part, head = tl.program_id(0) % PARTS, tl.program_id(0) // PARTS
         dims, rows, heads = tl.arange(0, D), tl.arange(0, BLOCK), tl.arange(0, PAD)
         q_at = q_ptr + (head * GROUPS + heads)[:, None] * D + dims[None, :]
-        # Q * scale before the product: it overflows later than (Q K^T) * scale.
+        # Scaling Q first overflows later than (Q K^T) * scale
         q = tl.load(q_at, mask = heads[:, None] < GROUPS, other = 0).to(tl.float32) * scale
         length = tl.load(slot_ptr).to(tl.int32) + 1
         kv = kv_ptr + head * D
@@ -62,13 +65,15 @@ if triton is not None:
             cell = at.to(tl.int64)[:, None] * row_stride + dims[None, :]
             k = tl.load(kv + cell, mask = on[:, None], other = 0).to(tl.float32)
             v = tl.load(kv + v_offset + cell, mask = on[:, None], other = 0).to(tl.float32)
-            s = tl.where(on[None, :], tl.dot(q, tl.trans(k)), float("-inf"))
+            s = tl.where(
+                on[None, :], tl.dot(q, tl.trans(k), input_precision = PRECISION), float("-inf")
+            )
             now = tl.maximum(top, tl.max(s, 1))
             seen = now > float("-inf")
             base = tl.where(seen, now, 0.0)
             p = tl.where(on[None, :], tl.exp(s - base[:, None]), 0.0)
             fade = tl.where(seen, tl.exp(top - base), 0.0)
-            acc = acc * fade[:, None] + tl.dot(p, v)
+            acc = acc * fade[:, None] + tl.dot(p, v, input_precision = PRECISION)
             total = total * fade + tl.sum(p, 1)
             top = now
         row = part_ptr + (tl.program_id(0) * PAD + heads) * (D + 2)
@@ -102,22 +107,64 @@ def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
-def decode_attention(Q, cache, keep, slot, scale):
-    """keep: bool [bsz, rows], False for padding; slot: device tensor, the cache row this step wrote."""
+def _precision(dtype):
+    """16 bit keeps TF32, Triton's faster default; float32 is exact unless torch allows TF32."""
+    if dtype != torch.float32:
+        return None
+    flags = torch.backends.cuda.matmul
+    # torch >= 2.9: reading allow_tf32 raises once fp32_precision is set
+    allowed = (
+        flags.fp32_precision == "tf32" if hasattr(flags, "fp32_precision") else flags.allow_tf32
+    )
+    return "tf32" if allowed else "ieee"
+
+
+# Compute capabilities with a timed card: A100, RTX 30, RTX 40, RTX 50.
+_TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
+
+
+@functools.lru_cache(maxsize = None)
+def pays_without_padding(device):
+    """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
+    return torch.cuda.get_device_capability(device) in _TIMED
+
+
+def parts(cache, padding = False):
+    """Programs per head: more past 2048 rows; PARTS for 3+ padded prompts (RTX 3090 is up to 8% slower with more)."""
+    rows, _, bsz, _, _ = cache.shape
+    if rows <= 2048 or (padding and bsz > 2) or not pays_without_padding(cache.device):
+        return PARTS
+    return 4 * PARTS if bsz <= 2 else 2 * PARTS
+
+
+def kernel_key(cache, n_heads, split):
+    _, _, _, n_kv_heads, head_dim = cache.shape
+    return cache.dtype, n_heads, n_kv_heads, head_dim, split
+
+
+def decode_attention(
+    Q,
+    cache,
+    keep,
+    slot,
+    scale,
+    split = PARTS,
+):
     _, _, bsz, n_kv_heads, head_dim = cache.shape
     n_heads = Q.shape[1]
     q = Q.reshape(bsz, n_heads, head_dim).contiguous()
     out = torch.empty_like(q)
     groups = n_heads // n_kv_heads
     pad = 1 << (groups - 1).bit_length()
-    programs = bsz * n_kv_heads * PARTS
+    programs = bsz * n_kv_heads * split
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](
         q, cache, keep.view(torch.uint8), slot, parts, scale, cache.stride(0), cache.stride(1), keep.stride(0),
-        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = PARTS, num_warps = WARPS,
-        enable_fp_fusion = True,
+        GROUPS = groups, PAD = pad, KV_HEADS = n_kv_heads, D = head_dim, BLOCK = BLOCK, PARTS = split, PRECISION = _precision(q.dtype),
+        num_warps = WARPS, enable_fp_fusion = True,
     )  # fmt: skip
     _decode_attention_join_kernel[(bsz * n_heads,)](
-        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = PARTS, num_warps = 1, enable_fp_fusion = True,
+        parts, out, GROUPS = groups, PAD = pad, D = head_dim, PARTS = split, num_warps = 1, enable_fp_fusion = True,
     )  # fmt: skip
+    BUILT.add(kernel_key(cache, n_heads, split))
     return out.view(bsz, n_heads, 1, head_dim)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Where a model runs, when its first parameter sits in host RAM (offloaded embedding, int8 LoRA base) or on meta."""
-
 from types import SimpleNamespace
 
 import pytest
@@ -17,8 +15,6 @@ def _parameter(place):
 
 
 class _Placed:
-    """A module whose parameters only say where they are."""
-
     def __init__(self, *places):
         self.placed = [_parameter(place) for place in places]
 

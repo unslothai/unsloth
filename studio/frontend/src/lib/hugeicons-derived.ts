@@ -380,7 +380,6 @@ export const Album02Icon: IconSvgElement = [
 ];
 
 export {
-  AiSpeechIcon as TextToSpeechIcon,
   Bookmark01Icon as BookmarkIcon,
   ChipIcon,
   HandIcon,

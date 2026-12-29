@@ -153,7 +153,7 @@ export const guardEquationNumbers = (tree: HastNode): { marked: number; unmarked
   return { marked, unmarked };
 };
 
-// Streamdown would read a returned array as a tuple.
+// Streamdown reads a returned array as a tuple.
 export const withMathBlockMarker = (mathRehypePlugin: unknown): Attacher => {
   const [attacher, options] = (
     Array.isArray(mathRehypePlugin) ? mathRehypePlugin : [mathRehypePlugin]

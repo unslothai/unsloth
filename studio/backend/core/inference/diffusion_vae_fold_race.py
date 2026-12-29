@@ -317,7 +317,9 @@ def _race_one(
         c
     ):
         return {"fold": False, "reason": "not foldable here", "today": today}
-    free, _ = torch.cuda.mem_get_info(device)
+    from .diffusion_memory import cuda_mem_get_info
+
+    free, _ = cuda_mem_get_info(device)
     need = _need_bytes(c.in_channels, c.out_channels, side, dtype)
     if free < need:
         return {"skip": f"free {free >> 20} MiB < {need >> 20} MiB"}

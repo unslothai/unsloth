@@ -198,8 +198,6 @@ export function LiveTrainingView(): ReactElement {
         </div>
         <OffloadPanel isTrainingRunning={viewData.isTrainingRunning} />
         <ChartsSection
-          currentStep={viewData.currentStep}
-          totalSteps={viewData.totalSteps}
           isTraining={viewData.isTrainingRunning}
           evalEnabled={viewData.evalEnabled}
           lossHistory={viewData.lossHistory}

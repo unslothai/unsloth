@@ -31,7 +31,7 @@ export function npuPickerRows(
     }));
 }
 
-/** A loading listing also shows the notice, else it vanishes after Enable. */
+/** Show the notice while loading, else it vanishes after Enable. */
 export function npuNoticeShown(
   catalog: {
     ready: boolean;

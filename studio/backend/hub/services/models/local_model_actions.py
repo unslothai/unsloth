@@ -115,6 +115,25 @@ def _delete_blocking(target: Path, protected: set[str]) -> None:
         parent = parent.parent
 
 
+def _remove_mlx_copies(target: Path) -> None:
+    try:
+        from core.inference import mlx_diffusion_copies as mlx
+
+        root = mlx.copies_root()
+        copies = mlx.list_copies(root, [str(target)])
+        if target.suffix.lower() == ".gguf":
+            key = mlx.file_key(target.name)
+            copies += [
+                copy
+                for copy in mlx.list_copies(root, [str(target.parent)])
+                if mlx.file_key_of(copy) == key
+            ]
+        for copy in copies:
+            mlx.remove_copy(copy)
+    except Exception as exc:  # noqa: BLE001 -- the model itself is gone already
+        logger.warning("Could not remove the converted copies of a model: %s", scrub_paths(exc))
+
+
 def _ollama_ref(row: LocalModelInfo) -> str:
     for candidate in (row.load_id, row.id, row.path):
         if candidate and ollama.is_ollama_manifest_ref(candidate):
@@ -214,6 +233,7 @@ async def delete_local_model_response(path: str, row_id: str | None = None) -> d
             await asyncio.to_thread(ollama.delete_ollama_model_ref, ollama_ref)
         else:
             await asyncio.to_thread(_delete_blocking, target, protected)
+            await asyncio.to_thread(_remove_mlx_copies, target)
     except HTTPException:
         raise
     except ollama.OllamaModelBusy as e:

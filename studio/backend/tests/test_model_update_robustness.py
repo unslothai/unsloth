@@ -24,6 +24,23 @@ from hub.services.models import deletion as D
 from hub.services.models import gguf_variants as GV
 
 
+@pytest.fixture(autouse = True)
+def _one_repo_from_a_stubbed_scan(monkeypatch):
+    scans, infos = CI.all_hf_cache_scans, CI.cached_model_repo_infos
+
+    def _infos(repo_id, repo_cache_dir = None):
+        if CI.all_hf_cache_scans is scans:
+            return infos(repo_id, repo_cache_dir)
+        return [
+            repo
+            for scan in CI.all_hf_cache_scans()
+            for repo in scan.repos
+            if repo.repo_id.lower() == repo_id.lower()
+        ]
+
+    monkeypatch.setattr(CI, "cached_model_repo_infos", _infos)
+
+
 def _variants():
     return [
         SimpleNamespace(

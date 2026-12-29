@@ -1535,65 +1535,18 @@ def glm5_next_causal_lm():
     global _GLM5_NEXT_CAUSAL_LM
     if _GLM5_NEXT_CAUSAL_LM is not None:
         return _GLM5_NEXT_CAUSAL_LM
-    from torch import nn
-    from transformers import AutoModelForCausalLM, GenerationMixin
+    from transformers import AutoModelForCausalLM
     from transformers.modeling_outputs import MoeCausalLMOutputWithPast
     from transformers.models.glm5_next import modeling_glm5_next as glm
 
-    class Glm5NextForCausalLM(glm.Glm5NextPreTrainedModel, GenerationMixin):
-        config_class = glm.Glm5NextTextConfig
-        _tp_plan = {"lm_head": "colwise_gather_output"}
-        _keys_to_ignore_on_load_unexpected = [r"^model\.visual\.", r"\.shared_head\."]
+    Glm5NextForCausalLM = getattr(glm, "Glm5NextForCausalLM", None)
+    if Glm5NextForCausalLM is None:
+        from ._glm5_next_causal_lm import Glm5NextForCausalLM
 
-        def __init__(self, config):
-            super().__init__(config)
-            self.model = glm.Glm5NextTextModel(config)
-            self.vocab_size = config.vocab_size
-            self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias = False)
-            self.post_init()
-
-        def forward(
-            self,
-            input_ids = None,
-            attention_mask = None,
-            position_ids = None,
-            inputs_embeds = None,
-            labels = None,
-            use_cache = None,
-            logits_to_keep = 0,
-            **kwargs,
-        ):
-            outputs = self.model(
-                input_ids = input_ids,
-                attention_mask = attention_mask,
-                position_ids = position_ids,
-                inputs_embeds = inputs_embeds,
-                use_cache = use_cache,
-                **kwargs,
-            )
-            hidden_states = outputs.last_hidden_state
-            if isinstance(logits_to_keep, int):
-                hidden_states = (
-                    hidden_states[:, -logits_to_keep:, :] if logits_to_keep else hidden_states
-                )
-            else:
-                hidden_states = hidden_states[:, logits_to_keep, :]
-            logits = self.lm_head(hidden_states)
-            loss = None
-            if labels is not None:
-                loss = self.loss_function(logits, labels, self.vocab_size, **kwargs)
-            cache_field = (
-                "cache"
-                if "cache" in getattr(MoeCausalLMOutputWithPast, "__dataclass_fields__", {})
-                else "past_key_values"
-            )
-            return MoeCausalLMOutputWithPast(
-                loss = loss,
-                logits = logits,
-                hidden_states = outputs.hidden_states,
-                attentions = outputs.attentions,
-                **{cache_field: getattr(outputs, cache_field, None)},
-            )
+        # The compiler walks glm's namespace, so it fuses this class's loss.
+        if not hasattr(glm, "MoeCausalLMOutputWithPast"):
+            glm.MoeCausalLMOutputWithPast = MoeCausalLMOutputWithPast
+        glm.Glm5NextForCausalLM = Glm5NextForCausalLM
 
     # Unsloth's MoE backends call `_apply_gate` (clamps gate and up) only for experts flagged here, else eager.
     glm.Glm5NextTextExperts._unsloth_own_apply_gate = True

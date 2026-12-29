@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A compressed-tensors export that llm-compressor cannot do here says which exports work, and its second process finds the
-installed packages and keeps the LoRA with newer llm-compressor releases."""
-
 import importlib.util
 import os
 import subprocess
@@ -55,7 +52,7 @@ def test_a_failed_install_names_them_too(monkeypatch):
 
 @pytest.mark.parametrize("linked", [None, "folder", "file"])
 def test_the_runner_does_not_take_unsloths_folders_for_packages(tmp_path, linked):
-    """Run by path, Python puts the folder of the real file first on sys.path: `import kernels` then found unsloth/kernels."""
+    """Run by path, Python puts the real file's folder first on sys.path, shadowing packages."""
     source = (Path(save.__file__).parent / "_compressed_quantize.py").read_text(encoding = "utf-8")
     folder = tmp_path / "unsloth"
     (folder / "kernels").mkdir(parents = True)
@@ -105,3 +102,31 @@ def test_weights_stay_unpacked_until_the_lora_was_rounded(monkeypatch):
         monkeypatch.setitem(sys.modules, "llmcompressor", package)
         monkeypatch.setitem(sys.modules, "llmcompressor.args", args)
         assert runner._pack_when_saving() == want
+
+
+def test_a_failed_export_shows_the_error_of_its_process(tmp_path):
+    pytest.importorskip("llmcompressor")
+    (tmp_path / "m").mkdir()
+    (tmp_path / "m" / "config.json").write_text('{"model_type": "nobody_knows_this_model"}')
+    file = tmp_path / "error.txt"
+    runner = Path(save.__file__).parent / "_compressed_quantize.py"
+    run = subprocess.run(
+        [sys.executable, str(runner), "--model", str(tmp_path / "m"), "--scheme", "MXFP4"]
+        + ["--out", str(tmp_path / "o")],
+        env = {**os.environ, "UNSLOTH_EXPORT_ERROR_FILE": str(file)},
+        capture_output = True,
+    )
+    assert run.returncode == 1
+    message = save._compressed_quantize_error("MXFP4", 1, str(file))
+    assert "MXFP4" in message and "nobody_knows_this_model" in message
+
+
+def test_the_message_of_a_failed_export(tmp_path):
+    file = tmp_path / "error.txt"
+    message = save._compressed_quantize_error("NVFP4", -9, str(file))
+    assert "signal 9" in message and "RAM" in message
+    assert "RAM" not in save._compressed_quantize_error("NVFP4", -11, str(file))
+    assert "exit code 2" in save._compressed_quantize_error("NVFP4", 2, str(file))
+    file.write_text("Unsloth: use merged_16bit.")
+    message = save._compressed_quantize_error("NVFP4", 1, str(file))
+    assert message.count("Unsloth") == 1 and message.endswith("use merged_16bit.")

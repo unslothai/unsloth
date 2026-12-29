@@ -15,7 +15,7 @@ def without_comments(source: str) -> str:
     index = 0
     while index < len(source):
         char = source[index]
-        # Literals first: a // inside one is not a comment.
+        # Literals first: // inside one is no comment.
         if char in _QUOTES:
             index = skip_literal(source, index)
             continue

@@ -82,6 +82,9 @@ def load_whisper(
     from utils.torch_native_fallback import install as keep_torch_bmm_working
 
     keep_torch_bmm_working()
+    if str(device).startswith("cuda"):
+        from utils.rocm_blas_env import protect_torch_matmuls
+        protect_torch_matmuls(torch)
     from transformers import WhisperForConditionalGeneration, WhisperProcessor
 
     dtype = getattr(torch, dtype_name, None) or torch.float32

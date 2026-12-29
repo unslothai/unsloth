@@ -615,6 +615,40 @@ def test_the_kernel_check_runs_on_the_card_of_the_load(monkeypatch):
     assert seen == [(torch.device("cuda:1"), 1), (torch.device("cuda:2"), 2)]
 
 
+def test_the_bf16_matmul_of_the_image_model_is_loaded_beside_the_model_load(monkeypatch):
+    for name, plain in _plain_kernels().items():
+        monkeypatch.setattr(te_fused, name, plain)
+    cfg = types.SimpleNamespace(
+        hidden_size = 64,
+        head_dim = 128,
+        rms_norm_eps = 1e-6,
+        intermediate_size = 96,
+        num_attention_heads = 32,
+        num_key_value_heads = 8,
+    )
+    calls, linear, real = [], torch.nn.functional.linear, te_fused._load_bf16_matmul
+
+    def record(x, w):
+        calls.append((x, w))
+        return linear(x, w)
+
+    def load(block):
+        with monkeypatch.context() as m:
+            m.setattr(torch.nn.functional, "linear", record)
+            real(block)
+        ((x, w),) = calls
+        assert x.dtype == w.dtype == torch.bfloat16 and w.shape == (3072, 256)
+        assert x.data_ptr() == w.data_ptr() == block.data_ptr()
+        raise RuntimeError("out of memory")
+
+    monkeypatch.setattr(te_fused, "_load_bf16_matmul", load)
+    assert te_fused.check(cfg, torch.device("cpu")) and not calls
+    # The check itself on the CPU, told that it runs on a card.
+    monkeypatch.setattr(torch, "device", lambda device: types.SimpleNamespace(type = "cuda"))
+    assert te_fused.check(cfg, "cpu")
+    assert len(calls) == 1
+
+
 def test_no_hidden_state_outlives_the_encode(fp16_gemm, monkeypatch):
     enc = _tiny_qwen3().to(torch.bfloat16)
     _installed(enc)
@@ -648,7 +682,19 @@ def test_padded_prompts_and_a_kv_cache(fp16_gemm):
     assert _rel(last(enc, position_ids = rows), want) < 0.01 and state.fused == 4
 
 
-def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm):
+def _offload(enc, how):
+    if how == "whole module":
+        pytest.importorskip("accelerate").cpu_offload_with_hook(enc, "cpu")
+        return
+    pytest.importorskip("diffusers")
+    from core.inference.diffusion_memory import _offload_groups, _stream_companion_unpinned
+
+    assert _stream_companion_unpinned(enc, "cpu")
+    assert len(_offload_groups(enc)) > 7 * len(getattr(enc, "model", enc).layers)
+
+
+@pytest.mark.parametrize("how", [None, "whole module", "layer by layer"])
+def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm, how):
     pipeline = pytest.importorskip("diffusers").ZImagePipeline
     from core.inference.diffusion_te_lean import lean_text_encode
 
@@ -679,6 +725,8 @@ def test_zimage_pipeline_encodes_batches_and_the_negative_prompt_fused(fp16_gemm
     ref = _tiny_qwen3().model
     stock, enc = copy.deepcopy(ref).to(torch.bfloat16), copy.deepcopy(ref).to(torch.bfloat16)
     assert _installed(enc, "z-image")[1]["applied"]
+    if how:
+        _offload(enc, how)
     want, got, plain = encode(ref), encode(enc), encode(stock)
     assert [len(x) for x in got] == [9, 24, 2, 8] and {x.dtype for x in got} == {torch.bfloat16}
     assert enc._unsloth_te_fp16_state.fused == 2 * len(enc.layers)
@@ -784,7 +832,6 @@ def test_each_compute_mode_has_its_own_persistent_cache_key(fp16_gemm, monkeypat
 def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     fp16_gemm, monkeypatch, held_before
 ):
-    # a group offload would bring bf16 weights to convert for every prompt: slower than main
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
     enc = copy.deepcopy(ref)
@@ -799,20 +846,92 @@ def test_an_encoder_not_wholly_on_the_card_encodes_in_the_stored_dtype(
     assert te32.te_compute_tag(pipe) == "fp16"
 
 
-def test_a_whole_module_offloaded_encoder_stays_as_it_was(fp16_gemm):
-    # 8 and 12 GB cards: weights are on the card during the encode, but leave after it.
-    accelerate = pytest.importorskip("accelerate")
+@pytest.mark.parametrize("how", ["whole module", "layer by layer"])
+def test_an_offloaded_encoder_encodes_as_a_resident_one(fp16_gemm, how):
     ids = torch.randint(0, 256, (1, 12))
     ref = _tiny_qwen3().to(torch.bfloat16)
-    enc = copy.deepcopy(ref)
+    resident, enc = copy.deepcopy(ref), copy.deepcopy(ref)
+    _installed(resident)
     pipe, out = _installed(enc)
     assert out.get("applied")
-    accelerate.cpu_offload_with_hook(enc, "cpu")
+    _offload(enc, how)
+    stored = {n: (p.data_ptr(), p._version) for n, p in enc.named_parameters()}
+    want, plain = _hidden(resident, ids), _hidden(ref, ids)
+    for encodes in (1, 2):
+        assert te32.te_compute_tag(pipe) == "fp16"
+        assert torch.equal(_hidden(enc, ids), want) and not torch.equal(want, plain)
+        assert enc._unsloth_te_fp16_state.fused == encodes * len(enc.model.layers)
+        assert {p.dtype for p in enc.parameters()} == {torch.bfloat16}
+        assert {n: (p.data_ptr(), p._version) for n, p in enc.named_parameters()} == stored
+
+
+def test_the_layers_that_stay_on_the_card_are_converted_once(fp16_gemm):
+    from core.inference import diffusion_memory as dm
+
+    ids = torch.randint(0, 256, (1, 12))
+    ref = _tiny_qwen3().to(torch.bfloat16)
+    resident, enc = copy.deepcopy(ref), copy.deepcopy(ref)
+    _installed(resident)
+    pipe, _ = _installed(enc)
+    pipe.components = {"text_encoder": enc}
+    want = _hidden(resident, ids)
+    _offload(enc, "layer by layer")
+    linears = enc._unsloth_te_fp16_state.linears
+    # the tiny encoder is smaller than the MiB the planner counts in: keep one layer's groups
+    layer = {id(g) for g in dm._offload_groups(enc.model.layers[1])}
+    assert dm._keep_groups_resident(enc, 1, "cpu", only = layer) >= 0
+    kept = [m for m in enc.model.layers[1].modules() if m in linears]
+    assert len(kept) == 7 and all(m._diffusers_hook is not None for m in kept)
     for _ in range(2):
+        assert torch.equal(_hidden(enc, ids), want)
+        assert {m.weight.dtype for m in kept} == {torch.float16}
+        assert {m.weight.dtype for m in linears if m not in kept} == {torch.bfloat16}
+    assert te32.te_compute_tag(pipe) == "fp16"
+    assert dm.release_resident_groups(pipe, 1, device = None) is not None
+    assert torch.equal(_hidden(enc, ids), want)
+
+
+def test_an_encoder_that_cannot_compute_as_announced_says_so_once(fp16_gemm, monkeypatch):
+    said = []
+    enc = _tiny_qwen3().to(torch.bfloat16)
+    log = types.SimpleNamespace(info = lambda m, *a: said.append(m % a), warning = lambda *a: None)
+    assert te32.install_te_fp32(enc, te32.MODE_FP16, log, "cpu")
+    monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: False)
+    for _ in range(2):
+        _hidden(enc, torch.randint(0, 256, (1, 8)))
+    assert len(said) == 1 and "encodes in bfloat16" in said[0]
+
+
+@pytest.mark.parametrize("how", ["whole module", "layer by layer"])
+def test_an_offloaded_encoder_that_overflows_encodes_as_before(fp16_gemm, how):
+    ids = torch.randint(0, 256, (1, 12))
+    ref = _tiny_qwen3().to(torch.bfloat16)
+    with torch.no_grad():
+        ref.model.layers[1].mlp.down_proj.weight.mul_(1e6)
+    enc = copy.deepcopy(ref)
+    pipe, _ = _installed(enc)
+    _offload(enc, how)
+    for _ in range(2):
+        assert torch.equal(_hidden(enc, ids)[-4:], _hidden(ref, ids))
         assert te32.te_compute_tag(pipe) is None
-        assert torch.equal(_hidden(enc, ids), _hidden(ref, ids))
-    assert enc._unsloth_te_fp16_state.fused == 0
-    assert {p.dtype for p in enc.parameters()} == {torch.bfloat16}
+
+
+def test_the_card_of_the_hooks_decides_and_not_where_the_weights_are(fp16_gemm, monkeypatch):
+    enc = _tiny_qwen3().to(torch.bfloat16)
+    pipe, _ = _installed(enc)
+    monkeypatch.setattr(te32, "_split_supported", lambda device, dtype = None: device.type == "cuda")
+    assert te32.te_compute_tag(pipe) is None
+    for card, want in (("cuda", "fp16"), ("cuda:1", "fp16"), ("cpu", None), (None, None)):
+        enc._hf_hook = types.SimpleNamespace(execution_device = card)
+        assert te32.te_compute_tag(pipe) == want
+    del enc._hf_hook
+    from core.inference import diffusion_memory
+
+    group = types.SimpleNamespace(onload_device = torch.device("cuda"))
+    monkeypatch.setattr(diffusion_memory, "_offload_groups", lambda module: [group])
+    assert te32.te_compute_tag(pipe) == "fp16"
+    enc.to("meta")
+    assert te32.te_compute_tag(pipe) is None
 
 
 def test_the_same_hidden_state_is_cast_once_and_not_kept(fp16_gemm):

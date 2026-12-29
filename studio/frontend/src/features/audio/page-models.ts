@@ -57,7 +57,7 @@ const AUDIO_CPP_ONLY_PAGES: ReadonlySet<AudioWorkflowId> = new Set([
 ]);
 
 export const PAGE_ORDER: Partial<Record<AudioWorkflowId, readonly string[]>> = {
-  clone: ["Qwen3-TTS-12Hz-0.6B-Base-GGUF", "VoxCPM2-GGUF", "Chatterbox-GGUF"],
+  clone: ["Ming-3.0-TTS-0.5B-GGUF", "VoxCPM2-GGUF", "Qwen3-TTS-12Hz-0.6B-Base-GGUF"],
   convert: CONVERT_MODEL_ORDER,
   edit: ["DotTTS-Edit-GGUF", "Vevo2-GGUF", "FireRedAudio-GGUF"],
   separate: [
@@ -75,10 +75,6 @@ export const PAGE_ORDER: Partial<Record<AudioWorkflowId, readonly string[]>> = {
   ],
 };
 
-const RECOMMENDED_MUSIC_MODELS = [
-  "ACE-Step1.5-GGUF",
-  "Stable-Audio-3-Small-Music-GGUF",
-];
 
 const known = (workflows: readonly string[]) =>
   PAGES.filter((page) => workflows.includes(page));
@@ -126,13 +122,6 @@ function pagesFor(
   return hubRow ? PAGES.filter((page) => page !== "separate") : ["speak"];
 }
 
-export function allowedPages(
-  row: PageModelRow,
-  prefs: PageModelPrefs,
-): AudioWorkflowId[] {
-  return [...pagesFor(row, prefs, true)];
-}
-
 export function rowOnPage(
   page: AudioWorkflowId,
   row: PageModelRow,
@@ -141,7 +130,7 @@ export function rowOnPage(
   return pagesFor(row, prefs, true).includes(page);
 }
 
-function runsOnMac(row: PageModelRow, prefs: PageModelPrefs): boolean {
+export function runsOnMac(row: PageModelRow, prefs: PageModelPrefs): boolean {
   return (
     macTtsCatalogChoiceIsRunnable(row.id) ||
     isAudioRuntimeGguf(row.id, row.audioType) ||
@@ -175,34 +164,6 @@ export function pageModels<T extends PageModelRow>(
           rankIn(PAGE_ORDER[page] ?? [], b.row.id) || a.index - b.index,
     )
     .map(({ row }) => row);
-}
-
-const RECOMMENDED_SPEAK_MODELS = [
-  "Kokoro-82M-GGUF",
-  "Chatterbox-Turbo-GGUF",
-  "VibeVoice-1.5B-GGUF",
-];
-
-export function emptyStateModels<T extends PageModelRow>(
-  page: AudioWorkflowId,
-  rows: readonly T[],
-  prefs: PageModelPrefs,
-): T[] {
-  const gguf = pageModels(page, rows, prefs).filter((row) =>
-    isAudioRuntimeGguf(row.id, row.audioType),
-  );
-  const named =
-    page === "speak"
-      ? RECOMMENDED_SPEAK_MODELS
-      : page === "music"
-        ? RECOMMENDED_MUSIC_MODELS
-        : null;
-  const picks = named
-    ? gguf
-        .filter((row) => rankIn(named, row.id) < named.length)
-        .sort((a, b) => rankIn(named, a.id) - rankIn(named, b.id))
-    : [];
-  return (picks.length > 0 ? picks : gguf).slice(0, 3);
 }
 
 const GGUF_SUFFIX = /-GGUF$/i;

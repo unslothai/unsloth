@@ -9,10 +9,12 @@ import {
   MATH_BLOCK_CONTAINMENT_ATTRIBUTE,
   MATH_BLOCK_CONTAINMENT_ON,
   SHIP_DEFAULT,
-  gateOnEngine,
-  isRuntimeForced,
   resolveMathBlockMode,
 } from "../src/components/assistant-ui/math-block-mode.ts";
+import {
+  gateOnEngine,
+  isRuntimeForced,
+} from "../src/components/assistant-ui/containment-flag.ts";
 
 test("an install that has never set the flag gets the ship default", () => {
   assert.equal(

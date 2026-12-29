@@ -100,7 +100,7 @@ export function NewProjectDialog({
     onCompositionEnd: (event: { timeStamp: number }) =>
       inputImeHandlers(nameImeRef.current).onCompositionEnd(event),
   };
-  // Uploads outlive this component; a slow one must not send a user who navigated away to the new project.
+  // Uploads outlive this component; never send a user who navigated away into the new project.
   const mounted = useRef(true);
   // One id per draft, so a retried create doesn't make a second project.
   const projectId = useRef(crypto.randomUUID());
@@ -201,7 +201,6 @@ export function NewProjectDialog({
             serverFolder.serverPath,
           );
         } catch (pathError) {
-          // A retry would resend the rejected path, so unlock the picker.
           setNeedsReselect(true);
           throw pathError;
         }
@@ -224,7 +223,7 @@ export function NewProjectDialog({
       runtime.setActiveProjectId(project.id);
       navigate({ to: "/chat", search: { project: project.id } });
     } catch (err) {
-      // A replay 400s on a grant the lost first attempt spent, so re-read what was saved.
+      // A replay 400s on a grant the lost first try spent, so re-read what was saved.
       if (token && appliedLease.current !== token) {
         const saved = await getChatProject(projectId.current).catch(() => null);
         if (saved) {

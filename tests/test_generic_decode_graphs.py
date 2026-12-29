@@ -845,14 +845,121 @@ def test_wanted_gating(monkeypatch):
         assert not GG.wanted(model)
     monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
     assert GG.wanted(model)
-    monkeypatch.setattr(torch.version, "hip", "6.4", raising = False)
-    assert not GG.wanted(model)
-    monkeypatch.setattr(torch.version, "hip", None, raising = False)
     model.forward = lambda **kw: None
     assert not GG.wanted(model)
     del model.forward
     model.device = torch.device("cpu")
     assert not GG.wanted(model)
+
+
+def _radeon(
+    monkeypatch,
+    ok = True,
+    platform = "linux",
+):
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    monkeypatch.setattr(G, "ENABLED", None)
+    monkeypatch.setattr(G, "_DEFAULT_OK", True)
+    monkeypatch.setattr(G, "_rocm_16bit_ok", lambda index: ok)
+    monkeypatch.setattr(G, "_rocm_nf4_ok", lambda index: False)
+    monkeypatch.setattr(GG.sys, "platform", platform)
+    for name in ("UNSLOTH_DECODE_CUDA_GRAPHS", "UNSLOTH_DECODE_GENERIC_GRAPHS"):
+        monkeypatch.delenv(name, raising = False)
+
+
+class _OnCard(torch.nn.Module):
+    device = torch.device("cuda", 0)
+
+    def __init__(
+        self,
+        *layer_types,
+        experts = False,
+    ):
+        super().__init__()
+        self.config = types.SimpleNamespace(layer_types = list(layer_types) or None)
+        if experts:
+            self.experts = type("ToyExperts", (torch.nn.Module,), {})()
+
+
+def test_radeon_cards_without_a_measurement_stay_eager(monkeypatch):
+    _radeon(monkeypatch, ok = False)
+    with G.rl_generation():
+        assert not GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+        assert GG.wanted(_OnCard())
+        monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "0")
+        assert not GG.wanted(_OnCard())
+
+
+@pytest.mark.parametrize(
+    "arch, platform, all_models",
+    [("gfx1201", "linux", True), ("gfx1201", "win32", False), ("gfx1151", "linux", False)],
+)
+def test_radeon_default_by_model(monkeypatch, arch, platform, all_models):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, platform = platform)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert GG.wanted(_OnCard("full_attention", "sliding_attention"))
+        for model in (_OnCard("full_attention", "linear_attention"), _OnCard(experts = True)):
+            assert GG.wanted(model) == all_models
+            monkeypatch.setenv("UNSLOTH_DECODE_CUDA_GRAPHS", "1")
+            assert GG.wanted(model)
+            monkeypatch.delenv("UNSLOTH_DECODE_CUDA_GRAPHS")
+
+
+def test_radeon_experts_with_bitsandbytes_weights_stay_eager(monkeypatch):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: "gfx1201")
+    monkeypatch.setattr(G, "_projection_kind", lambda model: "nf4")
+    with G.rl_generation():
+        assert GG.wanted(_OnCard())
+        assert not GG.wanted(_OnCard(experts = True))
+
+
+@pytest.mark.parametrize("measured", ["_rocm_16bit_ok", "_rocm_nf4_ok"])
+def test_radeon_default_reads_the_card_of_the_model(monkeypatch, measured):
+    from unsloth.kernels import hip_runtime
+
+    _radeon(monkeypatch, ok = False)
+    monkeypatch.setattr(G, measured, lambda index: index == 1)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: ("gfx1100", "gfx1201")[index])
+    model = _OnCard()
+    with G.rl_generation():
+        assert not GG.wanted(model)
+        model.device = torch.device("cuda", 1)
+        assert GG.wanted(model)
+
+
+@pytest.mark.parametrize("arch", ["gfx1201", "gfx1151"])
+def test_radeon_default_replays_every_step_of_a_layer_chain(host, llama, monkeypatch, arch):
+    from unsloth.kernels import hip_runtime
+
+    ids, mask = _ids(llama, 4, pad = 2)
+    _fresh(llama)
+    eager = _generate(llama, ids, mask, False)
+    _radeon(monkeypatch)
+    monkeypatch.setattr(hip_runtime, "arch", lambda index: arch)
+    with G.rl_generation():
+        assert (
+            GG.plan(llama, (), {"input_ids": ids, "max_new_tokens": 10}, ids) == "graph"
+        ), GG.PLANS
+        assert torch.equal(eager, _generate(llama, ids, mask, True))
+    assert llama.config.num_hidden_layers > 1
+    s = GG.stats(llama)
+    assert s["captures"] == 1 and s["replays"] == 8 and s["refusals"] == {}, s
+
+
+def test_two_radeon_cards_stay_eager(monkeypatch):
+    monkeypatch.setattr(torch.version, "hip", None, raising = False)
+    assert GG._Cuda.multidevice_supported()
+    monkeypatch.setattr(torch.version, "hip", "7.13", raising = False)
+    assert not GG._Cuda.multidevice_supported()
 
 
 def test_inert_when_compiling(host):

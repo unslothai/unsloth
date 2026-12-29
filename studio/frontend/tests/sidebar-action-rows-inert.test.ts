@@ -44,12 +44,17 @@ test("desktop branding clears the titlebar actions", async () => {
   );
 });
 
-test("custom titlebar branding centers on the chat header's model picker", async () => {
+test("the logo row starts 8px below the custom titlebar; on web only the logo drops 3px", async () => {
   const header = APP_SIDEBAR.split("<SidebarHeader")[1].split("</SidebarHeader>")[0];
   assert.match(
     header,
-    /usesCustomTitlebar\s*\?\s*"shrink-0 p-0 pt-\[calc\(var\(--studio-content-top-inset,0px\)\+var\(--studio-chat-header-padding-top,11px\)\)\]"/,
+    /usesCustomTitlebar\s*\?\s*"shrink-0 p-0 pt-\[calc\(var\(--studio-content-top-inset,0px\)\+8px\)\]"/,
   );
+  assert.match(
+    header,
+    /"pl-3 pr-3 pt-\[var\(--studio-chat-header-padding-top,11px\)\] pb-\[7px\] group-data-\[collapsible=icon\]:px-0"/,
+  );
+  assert.match(header, /!usesDesktopTitlebar && "top-\[3px\]"/);
   assert.match(
     header,
     /usesCustomTitlebar && "h-\[var\(--studio-chat-control-height,34px\)\]"/,

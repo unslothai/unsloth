@@ -21,7 +21,6 @@ CELLS = [
     for group in ("cuda-linux", "cuda-win")
     for vram in (24, 32)
 ]
-# These builds keep rejected drafts safe: no slot cap.
 KEEP = {
     f"{name}_keep": {**H.PROFILES[name], "lib_names": ("LLAMA_RS_KEEP_OPEN_CELLS",)}
     for name in ("bigub_rows", "bigub_off")

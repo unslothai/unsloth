@@ -36,7 +36,7 @@ export type FloatingEdge =
   | "nw"
   | "se"
   | "sw";
-/** `left` null: anchored to the right edge. Lengths are CSS px within the room. */
+/** `left` null: anchored to right edge. Lengths are CSS px within room. */
 type Geometry = {
   left: number | null;
   top: number;
@@ -171,7 +171,7 @@ function scaleFor(box: Box): number {
     1,
     Math.max(0.05, (box.width - FRAME_PX) / layoutWidth),
   );
-  // Rounded, so a native page is re-zoomed only on a real size change.
+  // Rounded so native pages re-zoom only on real size changes.
   return Math.round(scale * 1000) / 1000;
 }
 
@@ -186,7 +186,7 @@ function paint(surface: HTMLElement, box: Box): void {
   surface.style.setProperty(FLOATING_SCALE_VAR, String(scaleFor(box)));
 }
 
-// Not transform: React owns it on the surface, and a drag's own transform is cleared when the drag ends.
+// Not transform: React owns it on surface; drag's transform is cleared at drag end.
 const PLACED_PROPERTIES = [
   "position",
   "left",
@@ -303,7 +303,7 @@ export function startFloatingGesture(
   const startY = event.clientY;
   let latest = start;
   let frame = 0;
-  // Added on first real move to keep double-click; native-view.ts treats -overlay slots as covering the page.
+  // Added on first move to keep double-click; native-view.ts treats -overlay slots as cover.
   let sheet: HTMLElement | null = null;
   let cancelled = false;
   dragged = false;

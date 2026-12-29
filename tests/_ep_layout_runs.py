@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Runs of small MoE models over one or more CPU processes (gloo) for the expert parallel layout tests: a script
-trained with UNSLOTH_PARALLEL set, its losses, gradient norms and experts per rank, and the saved adapters."""
 
 from __future__ import annotations
 
@@ -35,26 +33,35 @@ from datasets import Dataset
 from transformers import TrainerCallback
 
 rank = int(os.environ.get("RANK", "0"))
+from unsloth.models import tp_env
 if "loaded" in mode:  # the GPU loaders' wrappers: experts are cut while they load, the rest at get_peft_model
-    from unsloth.models import tp_env
     FastModel.from_pretrained = tp_env.tensor_parallel_env_load(FastModel.from_pretrained)
     FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
+asked, low = {}, "fp8" if "fp8" in mode else "int8" if "int8" in mode else None
+if low:
+    sys.path.insert(0, os.path.join(root, "tests"))
+    import _low_precision_on_cpu
+    FastModel.from_pretrained, asked = _low_precision_on_cpu.loader(FastModel.from_pretrained, low)
+    FastModel.get_peft_model = tp_env.tensor_parallel_env_peft(FastModel.get_peft_model)
+if "gguf" in mode:
+    asked = dict(gguf_file = "model.gguf", gguf_packed = True)
 model, tok = FastModel.from_pretrained(
-    str(out / fixture), max_seq_length = 64, dtype = torch.float32, load_in_4bit = "qlora" in mode,
-    use_gradient_checkpointing = "gc" in mode, local_files_only = True,
+    str(out / fixture), max_seq_length = 64, dtype = torch.bfloat16 if "bf16" in mode else torch.float32, load_in_4bit = "qlora" in mode,
+    use_gradient_checkpointing = "gc" in mode, local_files_only = True, **asked,
 )
 from unsloth.models.tp_native import _holds_unapplied_shards
 cut = bool(_holds_unapplied_shards(model))  # only this rank's experts were read
 model = FastModel.get_peft_model(
     model, r = 4, lora_alpha = 8, lora_dropout = 0.1 if "dropout" in mode else 0, random_state = 0, use_gradient_checkpointing = "gc" in mode,
     target_modules = ["q_proj", "v_proj"] + ([] if "attention" in mode else ["gate_proj", "up_proj", "down_proj"]),
+    **(dict(lora_dtype = "bfloat16") if "bf16" in mode else {}),
 )
 from unsloth.models.ep_native import is_expert_parallel
 from unsloth.models.tp_native import is_tensor_parallel
 wrapped = [bool(is_tensor_parallel(model)), bool(is_expert_parallel(model))]  # a CPU load leaves both to the Trainer
 tokens = set()
 if "loaded" in mode:
-    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0.input_layernorm")]
+    layers = [m for n, m in model.named_modules() if n.endswith(".layers.0")]
     layers[0].register_forward_pre_hook(lambda m, a: tokens.add(a[0].shape[1]))
 if "tower" in mode and resume == "-":  # as after a run on images; a resumed run may only read it from the checkpoint
     with torch.no_grad():
@@ -67,8 +74,20 @@ if last:
     last[0].register_forward_pre_hook(lambda m, a: sums.append(a[0].detach().double().abs().sum().item()))
 
 
+clipped, grown = {}, []
+
+
 class Look(TrainerCallback):
+    def on_optimizer_step(self, args, state, control, **kwargs):
+        for n, p in model.named_parameters():
+            if n in clipped:
+                grown.append(float(p.grad.float().norm()) / clipped[n])
+
     def on_pre_optimizer_step(self, args, state, control, **kwargs):
+        clipped.clear()
+        for n, p in model.named_parameters() if "bf16" in mode else ():
+            if hasattr(p, "_unsloth_ep") and p.grad is not None and p.grad.any():
+                clipped[n] = float(p.grad.float().norm())
         if state.global_step == args.max_steps - 1:
             for n, p in model.named_parameters():
                 if hasattr(p, "_unsloth_ep"):
@@ -79,7 +98,7 @@ rows = [dict(input_ids = [1] + [(7 * i + (3 + i % 5) * j) % 120 + 4 for j in ran
 trainer = trl.SFTTrainer(
     model = model, processing_class = tok, train_dataset = Dataset.from_list(rows), callbacks = [Look()],
     args = trl.SFTConfig(
-        output_dir = str(out / name), use_cpu = True, bf16 = False, fp16 = False, optim = "adamw_torch", max_steps = 4,
+        output_dir = str(out / name), use_cpu = True, bf16 = "bf16" in mode, fp16 = False, optim = "adamw_torch", max_steps = 4,
         per_device_train_batch_size = 2, gradient_accumulation_steps = accumulate, max_length = 64,
         dataset_num_proc = 1, learning_rate = 1e-2 if fixture == "qwen3_moe" and "qlora" not in mode else 1e-3, report_to = "none", logging_steps = 1, disable_tqdm = True,
         max_grad_norm = 0.0 if "noclip" in mode else 1.0,
@@ -98,6 +117,7 @@ if "auto" in mode:  # UNSLOTH_EP_KEEP_ROWS unset, on a GPU with 64 GiB free
         device = SimpleNamespace(type = "cuda"), shape = x.shape, element_size = x.element_size))
     torch.cuda.max_memory_allocated = torch.cuda.memory_reserved = lambda device: 0
     torch.cuda.mem_get_info = lambda device: (64 << 30, 64 << 30)
+kind, low = low, _low_precision_on_cpu.before_training(model, low) if low else 0  # layers that hold the format
 trainer.train(resume_from_checkpoint = None if resume == "-" else resume)
 trainer.save_model(str(out / f"{name}_adapter"))
 if "vocab" in mode:
@@ -124,7 +144,9 @@ if "logits" in mode:  # the trained model's, and in one process also those of th
 from unsloth.models import ep_native
 stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
 (out / f"{name}.{rank}.json").write_text(json.dumps(dict(
-    cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
+    trained = sorted({str(p.dtype) for p in model.parameters() if p.requires_grad}), grown = grown, cut = cut, wrapped = wrapped, sums = sums, tokens = sorted(tokens), logits = logits,
+    low = low, low_calls = _low_precision_on_cpu.CALLS[kind] if kind else 0,
+    packed = sum(type(m).__name__ == "UnslothGGUFLinear" for m in model.modules()),
     fsdp = any(type(m).__name__.startswith("FSDP") for m in trainer.model_wrapped.modules()),
     loss = [float(h["loss"]) for h in trainer.state.log_history if "loss" in h],
     norm = [float(h.get("grad_norm") or 0.0) for h in trainer.state.log_history if "loss" in h],
@@ -132,9 +154,11 @@ stage = trainer.__dict__.get("_unsloth_pipeline_parallel")
     layers = sorted({n.split(".layers.")[1].split(".")[0] for n in seen}),
 )))
 if torch.distributed.is_initialized():
-    # Else a gloo thread may still run while Python exits: "terminate called without an active exception", code -6.
     torch.distributed.barrier()
     torch.distributed.destroy_process_group()
+sys.stdout.flush()
+sys.stderr.flush()
+os._exit(0)  # a gloo thread that outlives its group aborts a normal exit: "terminate called without an active exception"
 """
 
 
@@ -149,7 +173,7 @@ def _needs_fused_experts():
 
 
 def _router_loss():
-    """Whether TRL can switch the router loss on; an older one trains without it."""
+    """An older TRL cannot switch the router loss on and trains without it."""
     import trl
     return hasattr(trl.SFTConfig, "router_aux_loss_coef")
 
@@ -159,8 +183,7 @@ def _wrapper_fixture(
     family,
     wide = False,
 ):
-    """A small random checkpoint of a published multimodal MoE class, trained on text. wide: half of every
-    projection is still whole 4-bit blocks (tensor parallel over two ranks), and four ranks get two experts each."""
+    """wide: half of each projection stays whole 4-bit blocks for two-rank TP; four ranks get two experts each."""
     _needs_fused_experts()
     if (out / family / "config.json").exists():
         return
@@ -268,7 +291,7 @@ def _run(
 
 
 def _launch(out, name, world, layout, args):
-    """(exit codes, end of the logs) of one process per rank; the first failure ends the others."""
+    """(exit codes, end of logs) per rank; the first failure ends the others."""
     port = free_port()
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
     env.update(
@@ -283,6 +306,8 @@ def _launch(out, name, world, layout, args):
     )
     if "keep" in args[3]:
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
+    if "bf16" in args[3]:
+        env["UNSLOTH_CPU_BF16"] = "1"
     if "vocab" in args[3]:
         env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:
@@ -325,20 +350,28 @@ def _launch(out, name, world, layout, args):
     return [p.returncode for p in procs], text
 
 
-def _same_adapter(out, a, b, tolerance):
+def _same_adapter(
+    out,
+    a,
+    b,
+    limit = 1e-3,
+    file = "adapter_model.safetensors",
+):
+    """`limit` bounds the whole adapter, not one element: rounding-noise gradients still get full Adam steps."""
     from safetensors.torch import load_file
 
-    x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))
+    x, y = (load_file(out / f"{n}_adapter" / file) for n in (a, b))
     assert x.keys() == y.keys() and x
+    off = norm = 0.0
     for key in x:
         assert x[key].shape == y[key].shape, key
-        assert float((x[key] - y[key]).abs().max()) < tolerance, key
+        off += float((x[key] - y[key]).double().square().sum())
+        norm += float(x[key].double().square().sum())
+    assert off**0.5 < limit * norm**0.5, (a, b, (off / norm) ** 0.5)
 
 
 def _close_adapter(out, a, b):
-    """4-bit runs: AdamW turns bfloat16 rounding of a near-zero expert gradient into a whole step, so compare each
-    trained tensor's norm. The experts' lora_B differ by up to 5% with or without expert parallel, the rest hardly; the
-    losses and gradient norms are what shows a wrong base weight."""
+    """4-bit AdamW magnifies bfloat16 rounding of near-zero expert gradients, so compare tensor norms."""
     from safetensors.torch import load_file
 
     x, y = (load_file(out / f"{n}_adapter" / "adapter_model.safetensors") for n in (a, b))

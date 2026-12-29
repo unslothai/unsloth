@@ -62,3 +62,18 @@ def test_signed_plugin_dir_precedes_every_plugin_use(template: str, form: str) -
 def test_includes_come_after_the_signed_plugin_dir(template: str, form: str) -> None:
     mui = _line_of(template, "!include MUI2.nsh")
     assert _signed_dir_lines(template)[form] < mui
+
+
+def test_the_unsigned_language_plugin_is_packed_only_with_the_language_question(
+    template: str,
+) -> None:
+    lines = [line.strip() for line in template.splitlines()]
+    guard = '!if "${DISPLAYLANGUAGESELECTOR}" == "true"'
+    for macro in (
+        "!insertmacro MUI_RESERVEFILE_LANGDLL",
+        "!insertmacro MUI_LANGDLL_DISPLAY",
+        "!insertmacro MUI_UNGETLANGUAGE",
+    ):
+        assert lines.count(macro) == 1
+        at = lines.index(macro)
+        assert (lines[at - 1], lines[at + 1]) == (guard, "!endif"), macro

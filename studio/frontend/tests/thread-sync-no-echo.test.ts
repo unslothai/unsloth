@@ -5,7 +5,6 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { MessageRepository } from "@assistant-ui/core/internal";
-import { skillLoadCardEvent } from "../src/features/chat/api/skill-load-event.ts";
 import * as researchSync from "../src/features/chat/utils/research-message-sync.ts";
 import * as savedUsage from "../src/features/chat/utils/saved-context-usage.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
@@ -41,13 +40,14 @@ function apiHarness(response: ReturnType<typeof jsonResponse>) {
   const module = loadWithStubs<ApiModule>(
     new URL("../src/features/chat/api/chat-api.ts", import.meta.url),
     {
-      "./skill-load-event": { skillLoadCardEvent },
+      "./chat-generation-api": { normalizeChatGenerationChunkPayload: (frame: unknown) => frame },
       "./thread-read-cache.ts": loadWithStubs(
         new URL("../src/features/chat/api/thread-read-cache.ts", import.meta.url),
         {},
       ),
       "@/lib/sse-framing": loadWithStubs(new URL("../src/lib/sse-framing.ts", import.meta.url), {}),
       "@/features/auth": {
+        getAuthSessionEpoch: () => 0,
         authFetch: async (url: string, init?: RequestInit) => {
           requests.push({ url, init });
           return response;
@@ -182,7 +182,7 @@ function exportHarness() {
     new URL("../src/features/chat/utils/delete-thread-message.ts", import.meta.url),
     {
       "@assistant-ui/core/internal": { MessageRepository },
-      "../api/chat-api": { listChatMessages: async () => [] },
+      "../api/chat-api": { isLongChat: () => false, listChatMessages: async () => [] },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {},
         isThreadIncognito: () => false,

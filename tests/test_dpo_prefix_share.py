@@ -681,6 +681,72 @@ def test_verify_with_hidden_states_on_another_device(monkeypatch):
     torch.testing.assert_close(got[keep], want[keep], rtol = 0, atol = 0)
 
 
+def _checked_shared_forward(
+    monkeypatch,
+    rounding = 0.0,
+    faint_leak = 0.0,
+):
+    """A decoder whose last logits are off."""
+    for name, value in (("TOKR", "1.0"), ("MIN_SAVED", "0"), ("VERIFY", "1")):
+        monkeypatch.setenv(f"UNSLOTH_DPO_PREFIX_SHARE_{name}", value)
+    rng = random.Random(7)
+    prompts, answers = [_rand_tokens(rng, 30), _rand_tokens(rng, 22)], []
+    for n in (5, 9, 6, 11):
+        answers.append(_rand_tokens(rng, n))
+    ids, am, _ = _batch(prompts, answers[:2], answers[2:])
+    params = _params()
+
+    class Backbone(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.embed_tokens = torch.nn.Embedding(V, D)
+            self.calls = []
+
+        def forward(
+            self,
+            input_ids = None,
+            attention_mask = None,
+            position_ids = None,
+            prefix_seg_info = None,
+        ):
+            self.calls.append("unshared" if prefix_seg_info is None else "shared")
+            if prefix_seg_info is None:
+                return (_unshared_hidden(params, input_ids, attention_mask),)
+            hidden = _stack(params, input_ids[0], position_ids[0], _dense_mask(prefix_seg_info))
+            hidden[-1] = hidden[-1] * (1 + rounding) + faint_leak * hidden[30:35].mean(dim = 0)
+            return (hidden.unsqueeze(0),)
+
+    lm = torch.nn.Module()
+    lm.model = Backbone()
+    lm.get_input_embeddings = lambda: lm.model.embed_tokens
+    setattr(lm.model, dps._STATE, dps._HookState(lm))
+    lm.model.register_forward_pre_hook(dps._pre_hook, with_kwargs = True)
+    lm.model.register_forward_hook(dps._post_hook, with_kwargs = True)
+    with torch.no_grad():
+        lm.model(input_ids = ids, attention_mask = am)
+    return lm.model, dps.LAST_VERIFY
+
+
+def test_one_rounded_token_does_not_turn_sharing_off(monkeypatch):
+    backbone, seen = _checked_shared_forward(monkeypatch, rounding = 0.6)
+    assert seen["max_rel"] > dps._VERIFY_MAX_TOL and seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert not getattr(backbone, dps._UNSAFE, False)
+    assert seen["other_texts_move"] is False
+    # The check, then the same row again with another first answer.
+    assert backbone.calls == ["shared", "unshared", "shared", "shared"]
+
+
+def test_one_token_that_reads_another_answer_turns_sharing_off(monkeypatch):
+    size = 1.0
+    while True:  # as far off as above: too much for one token, too little for the average
+        backbone, seen = _checked_shared_forward(monkeypatch, faint_leak = size)
+        if seen["max_rel"] > dps._VERIFY_MAX_TOL:
+            break
+        size *= 1.5
+    assert seen["mean_rel"] < dps._VERIFY_MEAN_TOL
+    assert getattr(backbone, dps._UNSAFE, False) and seen["other_texts_move"] is True
+
+
 @pytest.mark.parametrize("zero3", [False, True])
 def test_collective_forwards_decline(monkeypatch, zero3):
     # Under ZeRO-3 a rank-local flex compile rerun desyncs all-gathers across ranks.

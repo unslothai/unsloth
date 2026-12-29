@@ -27,7 +27,7 @@ export function idleProbeVerdict(
   if (cacheMeasured === false) return "active";
   if (targetPresent === false) return "gone";
   if (downloadedBytes > 0) return "active";
-  // GGUF omits nulls: measured with no cache_path is gone.
+  // GGUF omits nulls: measured, no cache_path = gone.
   if (cacheMeasured === true) return cachePath == null ? "gone" : "active";
   return cachePath === null ? "gone" : "active";
 }

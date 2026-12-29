@@ -11,6 +11,18 @@ import pytest
 
 from core.inference import checkpoint, turn_record
 from core.inference.checkpoint import fit_checkpoint_context
+from core.inference.tool_call_parser import (
+    BUDGET_EXHAUSTED_NUDGE,
+    TOOL_ERROR_NUDGE,
+    repeated_result_message,
+    starved_result_message,
+)
+from core.inference.tool_loop_controller import (
+    ToolCallCompletion,
+    ToolCallDecision,
+    _same_content_note,
+    is_tool_error,
+)
 from core.inference.tools import _PAGE_MATCHES, _PAGE_READ_ON_NOTICE
 from core.inference.turn_record import TurnRecord
 
@@ -285,6 +297,75 @@ def test_a_failed_call_is_never_reported_as_done(name, body, arguments, expected
     assert f"1. {name}" in listed["content"] and expected in listed["content"]
     (exchange,) = turn_record._exchanges(call(100, name, body, **arguments))
     assert f": {expected}" in turn_record._call_line(exchange).text
+
+
+_ERROR = "NameError: name 're' is not defined"
+_TRACE = f"Exit code 1:\nTraceback (most recent call last):\n{_ERROR}"
+_HINT = (
+    "\nHint: that absolute path does not exist in this sandbox. The current working directory is "
+    "writable and persists for this conversation; retry with a relative path."
+)
+
+
+@pytest.mark.parametrize(
+    "body, expected",
+    [
+        (_TRACE, f"failed, exit code 1: {_ERROR}"),
+        (_TRACE + _HINT, f"failed, exit code 1: {_ERROR}"),
+        (repeated_result_message("python", 3, _TRACE), f"failed, exit code 1: {_ERROR}"),
+        (starved_result_message("python", _TRACE), f"failed, exit code 1: {_ERROR}"),
+        ("Exit code 7:\n", "failed, exit code 7"),
+        ("Error: no such cell", "failed: Error: no such cell"),
+        (repeated_result_message("python", 3, "a\nb"), "finished, last line: b"),
+        (f"a\nb\n\n{_same_content_note('python', 3)}", "finished, last line: b"),
+        (f"b{_HINT}", "finished, last line: b"),
+        ("a\nHint: turn left", "finished, last line: Hint: turn left"),
+        (_HINT.strip(), f"finished, last line: {_HINT.strip()}"[:141]),
+        (
+            "a\n[it returned exactly this again]",
+            "finished, last line: [it returned exactly this again]",
+        ),
+        (f"{_TRACE}\r\n{_HINT}", f"failed, exit code 1: {_ERROR}"),
+        (f"Exit code 1:\nchat:{TOOL_ERROR_NUDGE}\n{_ERROR}", f"failed, exit code 1: {_ERROR}"),
+        (f"see:{TOOL_ERROR_NUDGE}", f"finished, last line: {TOOL_ERROR_NUDGE.strip()}"[:142]),
+    ],
+)
+def test_the_list_quotes_the_command_and_not_the_notes_under_its_result(body, expected):
+    decision = ToolCallDecision("execute", "python", {"code": "x"})
+    failed = is_tool_error(body)
+    sent = ToolCallCompletion(decision, body, failed, True).model_message()["content"]
+    assert sent.endswith(TOOL_ERROR_NUDGE) == (failed or body.startswith("see:"))
+    for text in (sent, f"{sent}\n\n{BUDGET_EXHAUSTED_NUDGE}" if failed else sent):
+        (exchange,) = turn_record._exchanges(call(1, "python", text, code = "x"))
+        assert turn_record._call_line(exchange).text == f"python x: {expected}"
+
+
+def test_every_hint_studio_writes_is_known_as_its_own(monkeypatch):
+    import sys
+
+    from core.inference import science_packages, tools
+    from core.inference.tool_loop_controller import own_output
+
+    monkeypatch.setattr(science_packages, "_problem", "ERROR: no network\n[notice] update pip\nbye")
+    monkeypatch.setattr(science_packages, "_add", lambda *_: None)
+    # packaging reads the system once per process: on Windows no row counts after the patch below.
+    monkeypatch.setattr(science_packages, "_specs", lambda: science_packages._PACKAGES)
+    installed = iter([False, True])
+    monkeypatch.setattr(science_packages, "_installed", lambda name: next(installed))
+    missing = "FileNotFoundError: [Errno 2] No such file or directory: '/mnt/data/a.csv'"
+    monkeypatch.setattr(sys, "platform", "linux")
+    hints = [
+        tools._missing_path_hint(missing, "/work"),
+        tools._missing_path_hint(missing, "/work", full_access = True),
+        science_packages.add_what_a_run_lacked("No module named 'scipy'"),
+        f"\nHint: {science_packages._why_missing({'scipy'})}",
+    ]
+    monkeypatch.setattr(sys, "platform", "win32")
+    mangled = "ls: cannot access 'C:Usersme': No such file or directory"
+    hints.append(tools._missing_path_hint(mangled, "/work", full_access = True))
+    for hint in hints:
+        assert hint.startswith("\nHint: ")
+        assert own_output(f"b{hint}") == "b"
 
 
 def test_each_call_of_a_batch_is_listed():
@@ -1496,7 +1577,7 @@ def test_a_number_no_page_can_have_does_not_stop_the_notes(said):
     ]
     (exchange,) = turn_record._exchanges(turn[1:])
     assert exchange.text.startswith("The apple costs 3.")
-    turn_record._further(exchange)
+    turn_record._further(exchange.body)
 
 
 def test_a_request_reads_a_passage_once_and_leaves_nothing_behind(monkeypatch):
@@ -1575,3 +1656,127 @@ def test_a_long_line_that_many_results_repeat_is_not_quoted():
     pages = [call(i, body = f"{line}\nEntry {i} is short.", url = f"{URL}/{i}") for i in range(4)]
     units = turn_record._units(exchanged(*pages), [0, 1, 2, 3], turn_record._features("the fee"))
     assert [unit.text for unit in units] == [f"Entry {i} is short." for i in range(4)]
+
+
+def test_the_notes_of_a_run_stay_the_same_text(monkeypatch):
+    log = [f"line {i}: worker {i % 7} ready" for i in range(400)]
+    log[217] = "line 217: server of 水车 on port 8113"
+    code = call(0, name = "python", body = "\n".join(log), code = "print(log)")
+    facts = {3: "Harbour fee: 412 euros", 7: "The harbour fee was 390 euros in 2019."}
+    question = "Which port does the server of 水车 use, and what is the harbour fee?"
+
+    def notes():
+        record, prompts, _ = loop(question, [code, *reads(8, facts)])
+        return left(record, prompts[-1])
+
+    text = """python print(log)
+[Compacted to save room: 1 earlier tool result of this request was removed and this list replaces it. Quotes are exact.]
+1. python print(log): finished
+Quote: line 217: server of 水车 on port 8113
+The newest removed results, cut where marked:
+[1, cut]
+line 0: worker 0 ready
+[215 similar lines]
+line 216: worker 6 ready
+line 217: server of 水车 on port 8113
+line 218: worker 1 ready
+[180 similar lines]
+line 399: worker 0 ready
+web_search https://example.org/page 11845
+[Removed to save room] already read characters 0-7107, 7173-14214 of 90000; not read: 7107-7173, 16583-16849; the next read is below
+Exact quotes from it that match the request:
+[character 7184] ## Part 3
+Harbour fee: 412 euros
+search_conversation finds the rest of the removed text."""
+    assert notes() == text
+    # The same when every compaction works all of it out again.
+    monkeypatch.setattr(turn_record, "lru_cache", lambda maxsize: lambda work: work)
+    assert notes() == text
+
+
+def test_a_result_that_opens_with_two_rows_alike_quotes_its_last_line():
+    log = ["done file 17", "done epoch 1064", *(f"step {n} loss 0.{n}" for n in range(20, 26))]
+    assert turn_record._printed("\n".join(log), False) == ("last line: ", "step 25 loss 0.25")
+
+
+def test_what_a_price_judged_is_not_judged_again_for_the_compaction(monkeypatch):
+    judged = []
+    units = turn_record._units
+    monkeypatch.setattr(
+        turn_record,
+        "_units",
+        lambda dropped, *rest: judged.append(len(dropped)) or units(dropped, *rest),
+    )
+    request = [{"role": "user", "content": "What is the harbour fee?"}]
+    newest = call(9, name = "terminal", body = "The bank opens at nine.", command = "hours")
+    pages = reads(3, {0: "Harbour fee: 412"}, 12000)
+    branch = [*request, *(message for read in pages for message in read), newest[0]]
+    record = TurnRecord(lambda: branch)
+
+    def fit(messages, record, **options):
+        return fit_checkpoint_context(
+            messages,
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            checkpoint_source = request,
+            turn_record = record,
+            **options,
+        )
+
+    fit([*branch, {**newest[1], "content": ""}], record.preview(), force_reset = True)
+    branch.append(newest[1])
+    priced = len(judged)
+    prompt, _ = fit(branch, record)
+    assert "Harbour fee: 412" in left(record, prompt)
+    assert priced and len(judged) == priced
+
+
+def test_a_long_run_holds_only_the_last_judgement():
+    request = [{"role": "user", "content": "Which step has the lowest loss?"}]
+    branch, prompt = list(request), list(request)
+    record = TurnRecord(lambda: branch)
+    judged = set()
+    for number in range(8):
+        log = "\n".join(f"worker {number} step {n} loss 0.{n}{number}" for n in range(200))
+        steps = call(number, name = "terminal", body = log, command = f"job {number}")
+        branch += steps
+        prompt, _ = fit_checkpoint_context(
+            [*prompt, *steps],
+            context_length = 4096,
+            max_tokens = None,
+            count_tokens = count,
+            can_reset = True,
+            checkpoint_source = request,
+            turn_record = record,
+        )
+        judged |= {hash(key) for key in record.judged}
+        assert len(record.judged) <= 1
+        assert all(len(found) == 1 for *_, found in record.judged.values())
+    assert len(judged) > 2
+
+
+def test_passages_share_words_only_where_the_rank_stays_the_same():
+    words = [f"berth{chr(97 + n % 26)}{chr(97 + n // 26)}" for n in range(60)]
+    draw, plain = random.Random(0), turn_record._plain
+    once = TurnRecord(lambda: []).once
+    texts = [" the ".join(draw.sample(words[n % 5 * 10 :][:18], 18)) for n in range(200)]
+    alone = [plain("", text, frozenset(words))[1] for text in texts]
+    shared = [once[plain]("", text, frozenset(words))[1] for text in texts]
+    assert list(map(list, shared)) == list(map(list, alone))
+    assert len({id(found) for found in shared}) == len(set(map(tuple, alone))) < 200
+    said = [once[turn_record._plain_words](text) for text in texts]
+    assert len({id(word) for own in said for word in own}) == 58
+
+
+def test_logs_that_read_alike_are_split_once_for_a_compaction():
+    logs = [
+        "\n".join([f"changed file {n}", *(f"case {k} of the suite passed" for k in range(50))])
+        for n in range(40)
+    ]
+    dropped = exchanged(*(call(n, name = "terminal", body = log) for n, log in enumerate(logs)))
+    once = TurnRecord(lambda: []).once
+    for _ in range(3):
+        turn_record._recent(dropped, list(range(40)), 8000, frozenset(), frozenset(), once)
+    assert once[turn_record._lines].cache_info().misses == 40

@@ -257,9 +257,9 @@ test("chat and the Hub answer the fit question with one formula", () => {
     "and none takes its probe state either",
   );
   assert.equal(
-    PICKERS.match(/gpuGb=\{mediaGpuGb\((entry\.id|entry\.repoId|c\.repo_id|id)\) \?\? expanderGpuGb\}/g)?.length,
-    6,
-    "four expanders and the two quant rows beside them",
+    PICKERS.match(/gpuGb=\{mediaGpuGb\((entry\.repoId|c\.repo_id|id)\) \?\? expanderGpuGb\}/g)?.length,
+    3,
+    "the Hub expander and the two quant rows beside it",
   );
   assert.ok(PICKERS.includes("gpuGb: expanderGpuGb,"));
   assert.equal(PICKERS.split(" ?? expander.gpuGb}").length - 1, 2);
@@ -276,8 +276,8 @@ test("chat and the Hub answer the fit question with one formula", () => {
   assert.ok(PICKERS.includes("mediaLoad: diffusionLoad,"));
   assert.equal(
     PICKERS.split("diffusionLoad={diffusionLoad}").length - 1,
-    4,
-    "every task-scoped expander",
+    1,
+    "the one expander every Hub row opens",
   );
   assert.equal(PICKERS.split("diffusionLoad={expander.diffusionLoad}").length - 1, 2);
   assert.match(PICKERS, /useMemo<DeviceRowExpanderProps>\(\s*\(\) => \(\{\s*diffusionLoad,/);
@@ -336,8 +336,8 @@ test("chat and the Hub answer the fit question with one formula", () => {
   );
   assert.equal(
     PICKERS.split("gpuCount={expanderGpuCount}").length - 1,
-    4,
-    "every task-scoped expander counts the scoped inventory",
+    1,
+    "the Hub expander counts the scoped inventory",
   );
   assert.ok(PICKERS.includes("gpuCount: expanderGpuCount,"));
   assert.equal(PICKERS.split("gpuCount={expander.gpuCount}").length - 1, 2);
@@ -348,7 +348,7 @@ test("chat and the Hub answer the fit question with one formula", () => {
   );
   assert.equal(
     PICKERS.split("<GgufVariantExpander").length - 1,
-    7,
+    4,
     "and that is every expander there is",
   );
   // Pre-folding the devices undercounted multi-socket hosts.
@@ -455,7 +455,7 @@ test("a GGUF row takes the GGUF verdict, not the torch refusal", () => {
     PICKERS,
     /const ggufRowFit = \([\s\S]{0,220}\): PickerFitStatus \| null =>/,
   );
-  assert.equal(PICKERS.split("status: curatedFit.status,").length - 1, 2);
+  assert.equal(PICKERS.split("status: curatedFit.status,").length - 1, 1);
 });
 
 test("a diffusion model uses its load device's shared-pool verdict", () => {
@@ -465,8 +465,8 @@ test("a diffusion model uses its load device's shared-pool verdict", () => {
   assert.ok(PICKERS.includes("diffusionLoad ? mediaGgufPickerStatus(fit) : fit"));
   assert.equal(
     PICKERS.split("hostPooledMemory={gpu.loadDeviceSharesHostMemory}").length - 1,
-    4,
-    "every task-scoped expander learns the pool kind",
+    1,
+    "the Hub expander learns the pool kind",
   );
   assert.ok(PICKERS.includes("const hostPooledMemory = gpu.loadDeviceSharesHostMemory;"));
   assert.equal(PICKERS.split("hostPooledMemory={expander.hostPooledMemory}").length - 1, 2);

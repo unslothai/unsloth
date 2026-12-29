@@ -137,6 +137,9 @@ def keep_record(trainer):
     record = getattr(getattr(trainer, "state", None), "stateful_callbacks", None)
     if isinstance(record, dict) and RECORD_KEY not in record:
         record[RECORD_KEY] = {"int8_layers": layers}
+        stages = trainer.__dict__.get("_unsloth_int8_lora_stage_layers")
+        if stages is not None:
+            record[RECORD_KEY]["stages"] = stages
 
 
 def _lora_bases(model):

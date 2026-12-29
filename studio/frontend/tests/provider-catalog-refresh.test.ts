@@ -91,7 +91,7 @@ test("editing a connection refreshes the catalog with the saved base URL, not th
   assert.ok(saveAt > 0 && refreshed, "the edit save path no longer refreshes the catalog");
   const literalAt = save.indexOf(`const ${refreshed}: ExternalProviderConfig = {`);
   assert.ok(literalAt > 0, `${refreshed} is not the edited connection`);
-  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /baseUrl: updated\.base_url/);
+  assert.match(save.slice(literalAt, save.indexOf("\n      };", literalAt)), /\.\.\.savedConnectionFields\(updated\),/);
 
   const { refreshProviderModelCatalogs } = await vite.ssrLoadModule(
     "/src/features/chat/sync-external-providers.ts",
@@ -228,7 +228,7 @@ test("a Custom connection offers the levels its server lists for each model", as
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [splash], connectionsEnabled: true });
+    store.setState({ providers: [splash] });
     up = false;
     const start = Date.now();
     await open(start);
@@ -333,7 +333,7 @@ test("a llama.cpp model still loading when Studio opened gets its thinking contr
     await new Promise((resolve) => setTimeout(resolve, 50));
   };
   try {
-    store.setState({ providers: [connection], connectionsEnabled: true });
+    store.setState({ providers: [connection] });
     await open(0);
     assert.deepEqual([asked, caps().supportsReasoning], [1, false]);
     loading = false;

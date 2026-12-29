@@ -111,8 +111,8 @@ def responses_function_tools(tools: list[dict[str, Any]] | None) -> list[dict[st
             # Closed: a strict tool requires it.
             parameters = {"type": "object", "additionalProperties": False}
         entry["parameters"] = normalize_function_schema(parameters)
-        if function.get("strict") is not None:
-            entry["strict"] = bool(function["strict"])
+        # Left out, the Responses API may make the tool strict, which requires every optional argument.
+        entry["strict"] = bool(function.get("strict"))
         converted.append(entry)
     return converted
 

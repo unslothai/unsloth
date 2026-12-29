@@ -155,6 +155,8 @@ def test_a_load_whose_clip_would_not_fit_uses_the_ram_beside_the_gpus_half(
         pool_free_gib = free_gib,
         avail_ram_gib = 55.0,
     )
+    # test_video_ltx25_connectors_linux_staged.py: what a load without a LoRA does since then
+    monkeypatch.setenv("UNSLOTH_LTX25_CONNECTORS_LINUX_STAGED", "0")
     size = _UD_Q4_K_XL_BYTES + (lora_mib << 20)
     backend, status, started = _load_gguf(monkeypatch, tmp_path, gguf_bytes = size)
     assert status["loaded"] is True

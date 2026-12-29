@@ -680,12 +680,12 @@ def test_adapter_trained_on_the_wrapper_keeps_the_full_model(tmp_path):
     peft.get_peft_model(text_model(), peft.LoraConfig(**lora)).save_pretrained(text_adapter)
 
     saved = list(load_file(str(wrapper_adapter / "adapter_model.safetensors")).values())
-    from real_accelerator import has_real_accelerator
+    from real_accelerator import has_real_cuda
 
     loaded = peft.PeftModel.from_pretrained(
         text_model(),
         wrapper_adapter,
-        torch_device = "cuda" if has_real_accelerator() else "cpu",
+        torch_device = "cuda" if has_real_cuda() else "cpu",
     )
     got = [v for k, v in loaded.state_dict().items() if "lora_" in k]
     assert got and not any(any(torch.equal(v, s) for s in saved) for v in got)
@@ -1330,7 +1330,7 @@ def test_custom_cache_dir_is_probed(tmp_path, monkeypatch):
     assert plan is not None and plan[1] == {r"^language_model\.": ""}
 
 
-def test_loader_and_vision_forward_variant_and_cache_dir_to_the_plan():
+def test_loader_and_vision_forward_checkpoint_options_to_the_plan():
     for path in (LOADER_PATH, VISION_PATH):
         src = path.read_text(encoding = "utf-8")
         i = src.index("_get_remote_composite_text_only(\n")
@@ -1340,7 +1340,11 @@ def test_loader_and_vision_forward_variant_and_cache_dir_to_the_plan():
             if src[j] == ")" and depth == 0:
                 break
             j += 1
-        for arg in ('variant = kwargs.get("variant"),', 'cache_dir = kwargs.get("cache_dir"),'):
+        for arg in (
+            'variant = kwargs.get("variant"),',
+            'cache_dir = kwargs.get("cache_dir"),',
+            'use_safetensors = kwargs.get("use_safetensors"),',
+        ):
             assert arg in src[i : j + 1], (path.name, arg)
 
 
@@ -1499,3 +1503,316 @@ def test_adapter_in_text_model_naming_still_fits(tmp_path):
         ),
     ).save_pretrained(adapter)
     assert ns["_adapter_fits_text_model"](str(adapter), mapping, text_names = text_names) is True
+
+
+@needs_tf5
+@pytest.mark.parametrize("cached", [False, True])
+def test_single_file_beats_a_stale_index_when_mapping_the_decoder(tmp_path, monkeypatch, cached):
+    ns = _ns()
+    repo, weights = _write_repo(tmp_path, name = "resaved")
+    stale = {
+        k.replace("language_model.", "old_decoder."): "model-00001-of-00001.safetensors"
+        for k in weights
+    }
+    (repo / "model.safetensors.index.json").write_text(json.dumps({"weight_map": stale}))
+    path = str(repo)
+    if cached:
+        path, _ = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    parent = transformers.AutoConfig.from_pretrained(
+        path, trust_remote_code = True, local_files_only = True
+    )
+    text_config, mapping, _ = ns["_get_remote_composite_text_only"](
+        parent, path, trust_remote_code = True, local_files_only = True
+    )
+    model, info = transformers.AutoModelForCausalLM.from_pretrained(
+        path,
+        config = text_config,
+        key_mapping = mapping,
+        trust_remote_code = True,
+        dtype = torch.float32,
+        local_files_only = True,
+        output_loading_info = True,
+    )
+    assert not info["missing_keys"]
+    for key, value in model.state_dict().items():
+        assert torch.equal(value, weights["language_model." + key]), key
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_single_bin_prevents_using_a_stale_bin_index(tmp_path, monkeypatch, cached):
+    ns = _ns()
+    repo, _ = _write_repo(tmp_path, name = "resaved_bin")
+    _convert_to_sharded_bin(repo)
+    (repo / "pytorch_model-00001-of-00001.bin").rename(repo / "pytorch_model.bin")
+    path = str(repo)
+    if cached:
+        path, _ = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(torch, "load", lambda *a, **k: pytest.fail("torch.load called"))
+    assert ns["_checkpoint_weight_names"](path, local_files_only = True) is None
+
+
+@pytest.mark.parametrize("single", [True, False])
+def test_online_checkpoint_probe_respects_the_selected_revision(tmp_path, monkeypatch, single):
+    from types import SimpleNamespace
+    import huggingface_hub as hub
+    from huggingface_hub.errors import EntryNotFoundError
+
+    ns = _ns()
+    index = tmp_path / "model.safetensors.index.fp16.json"
+    index.write_text(json.dumps({"weight_map": {"sharded.weight": "part.safetensors"}}))
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    requests = []
+
+    def download(repo_id, name, **kwargs):
+        requests.append((name, kwargs["subfolder"], kwargs["revision"]))
+        if name != index.name:
+            pytest.fail("downloaded weights to inspect tensor names")
+        return str(index)
+
+    def header(repo_id, name, **kwargs):
+        requests.append((name, kwargs["token"], kwargs["revision"]))
+        if not single:
+            raise EntryNotFoundError("missing")
+        return SimpleNamespace(tensors = {"live.weight": object()})
+
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    names = ns["_checkpoint_weight_names"](
+        "fake-org/tiny-omni", token = "test", revision = "moving", subfolder = "nested", variant = "fp16"
+    )
+    assert names == ({"live.weight"} if single else {"sharded.weight"})
+    expected = [("nested/model.fp16.safetensors", "test", "moving")]
+    if not single:
+        expected.append((index.name, "nested", "moving"))
+    assert requests == expected
+
+
+def test_pinned_cached_single_needs_no_remote_probe(tmp_path, monkeypatch):
+    import huggingface_hub as hub
+
+    ns = _ns()
+    repo, weights = _write_repo(tmp_path)
+    repo_id, sha = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    monkeypatch.setattr(
+        hub,
+        "parse_safetensors_file_metadata",
+        lambda *a, **k: pytest.fail("queried a cached immutable revision"),
+    )
+    assert ns["_checkpoint_weight_names"](repo_id, revision = sha) == set(weights)
+
+
+@pytest.mark.parametrize("use_safetensors", [None, False])
+@pytest.mark.parametrize("layout", ["safetensors", "bin"])
+@pytest.mark.parametrize("complete", [True, False])
+@pytest.mark.parametrize("mode", ["offline", "unknown", "confirmed"])
+def test_cached_shards_require_known_checkpoint_order(
+    tmp_path, monkeypatch, layout, use_safetensors, complete, mode
+):
+    import huggingface_hub as hub
+    from huggingface_hub.errors import LocalEntryNotFoundError
+
+    ns = _ns()
+    repo, weights = _write_repo(tmp_path)
+    if layout == "bin":
+        _convert_to_sharded_bin(repo)
+        shard = "pytorch_model-00001-of-00001.bin"
+    else:
+        shard = "model-00001-of-00001.safetensors"
+        (repo / "model.safetensors").rename(repo / shard)
+        (repo / "model.safetensors.index.json").write_text(
+            json.dumps({"weight_map": {k: shard for k in weights}})
+        )
+    if not complete:
+        (repo / shard).unlink()
+    repo_id, sha = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    if mode == "confirmed":
+        missing = tmp_path / "hub_cache" / "models--fake-org--tiny-omni" / ".no_exist" / sha
+        missing.mkdir(parents = True)
+        (missing / "model.safetensors").touch()
+        if layout == "bin":
+            (missing / "model.safetensors.index.json").touch()
+            (missing / "pytorch_model.bin").touch()
+
+    def unreachable(*args, **kwargs):
+        raise ConnectionError("Hub unreachable")
+
+    download = hub.hf_hub_download
+
+    def cache_only(
+        *args,
+        dry_run = False,
+        **kwargs,
+    ):
+        try:
+            return download(*args, **{**kwargs, "local_files_only": True})
+        except LocalEntryNotFoundError:
+            raise LocalEntryNotFoundError("Hub unreachable and file not cached") from None
+
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", unreachable)
+    monkeypatch.setattr(hub, "file_exists", unreachable)
+    monkeypatch.setattr(hub, "hf_hub_download", cache_only)
+    names = ns["_checkpoint_weight_names"](
+        repo_id, revision = sha, local_files_only = mode == "offline", use_safetensors = use_safetensors
+    )
+    readable = (
+        mode != "unknown"
+        and complete
+        and not (layout == "safetensors" and use_safetensors is False)
+    )
+    assert names == (set(weights) if readable else None)
+
+
+@pytest.mark.parametrize("layout", ["single", "sharded", "sharded_bin"])
+@pytest.mark.parametrize("recovers", [True, False])
+def test_one_failed_header_request_is_settled_by_a_retried_one(
+    tmp_path, monkeypatch, layout, recovers
+):
+    from types import SimpleNamespace
+    import huggingface_hub as hub
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    ns = _ns()
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    on_hub = {
+        "single": "model.safetensors",
+        "sharded": "model.safetensors.index.json",
+        "sharded_bin": "pytorch_model.bin.index.json",
+    }[layout]
+    index = tmp_path / on_hub
+    index.write_text(json.dumps({"weight_map": {"live.weight": "part"}}))
+    cached = tmp_path / "cached.json"
+    cached.write_text(json.dumps({"weight_map": {"cached.weight": "part"}}))
+    (tmp_path / "part").touch()
+    failures = [RuntimeError("503 Service Unavailable")]
+
+    def header(*args, **kwargs):
+        if failures:
+            raise failures.pop()
+        if layout != "single":
+            raise EntryNotFoundError("missing")
+        return SimpleNamespace(tensors = {"live.weight": object()})
+
+    def download(
+        repo_id,
+        name,
+        *,
+        local_files_only,
+        dry_run = False,
+        **kwargs,
+    ):
+        if name == "pytorch_model.bin.index.json" and local_files_only:
+            return str(cached)
+        if local_files_only or not recovers:
+            raise LocalEntryNotFoundError("not cached, and the Hub did not answer")
+        if name != on_hub:
+            raise EntryNotFoundError("missing")
+        if name == "model.safetensors" and not dry_run:
+            pytest.fail("downloaded weights to inspect tensor names")
+        return str(index)
+
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    monkeypatch.setattr(hub, "file_exists", lambda *a, **k: pytest.fail("request is not retried"))
+    names = ns["_checkpoint_weight_names"]("fake-org/tiny-omni")
+    assert names == ({"live.weight"} if recovers else None)
+
+
+@pytest.mark.parametrize("cached", [False, True])
+def test_confirmed_single_with_unreadable_header_ignores_cached_index(
+    tmp_path, monkeypatch, cached
+):
+    from types import SimpleNamespace
+    import huggingface_hub as hub
+    from safetensors.torch import save_file
+
+    repo, _ = _write_repo(tmp_path)
+    _convert_to_sharded_bin(repo)
+    repo_id, _ = _cache_as_hub_repo(tmp_path, monkeypatch, repo)
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+    download = hub.hf_hub_download
+    single = repo / "model.safetensors"
+    if cached:
+        save_file({"live.weight": torch.ones(1)}, str(single))
+
+    def probe(repo_id, name, **kwargs):
+        if kwargs.get("dry_run") and name == single.name:
+            return SimpleNamespace(is_cached = cached, local_path = str(single))
+        if not kwargs["local_files_only"]:
+            pytest.fail("unexpected download")
+        return download(repo_id, name, **kwargs)
+
+    def header(*args, **kwargs):
+        raise ConnectionError("header unavailable")
+
+    monkeypatch.setattr(hub, "hf_hub_download", probe)
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    names = _ns()["_checkpoint_weight_names"](repo_id)
+    assert names == ({"live.weight"} if cached else None)
+
+
+def test_unreachable_index_does_not_select_a_different_format(monkeypatch):
+    import huggingface_hub as hub
+    from huggingface_hub.errors import EntryNotFoundError, LocalEntryNotFoundError
+
+    ns = _ns()
+    monkeypatch.setattr(hub.constants, "HF_HUB_OFFLINE", False)
+
+    def header(*args, **kwargs):
+        raise EntryNotFoundError("no single file")
+
+    def download(*args, **kwargs):
+        raise LocalEntryNotFoundError("network unavailable and index not cached")
+
+    monkeypatch.setattr(hub, "parse_safetensors_file_metadata", header)
+    monkeypatch.setattr(hub, "hf_hub_download", download)
+    monkeypatch.setattr(hub, "file_exists", lambda *a, **k: pytest.fail("guessed bin layout"))
+    assert ns["_checkpoint_weight_names"]("fake-org/tiny-omni") is None
+
+
+@needs_tf5
+def test_text_only_respects_explicit_checkpoint_format(tmp_path):
+    from safetensors.torch import save_file
+
+    ns = _ns()
+    repo, _ = _write_repo(tmp_path)
+    weights = _convert_to_sharded_bin(repo)
+    assert ns["_checkpoint_weight_names"](str(repo), use_safetensors = True) is None
+    stale = {k.replace("language_model.", "old_decoder."): v for k, v in weights.items()}
+    save_file(stale, str(repo / "model.safetensors"))
+    parent = _load_parent_config(repo)
+    text_config, mapping, _ = ns["_get_remote_composite_text_only"](
+        parent, str(repo), trust_remote_code = True, use_safetensors = False
+    )
+    model, info = transformers.AutoModelForCausalLM.from_pretrained(
+        repo,
+        config = text_config,
+        key_mapping = mapping,
+        use_safetensors = False,
+        local_files_only = True,
+        dtype = torch.float32,
+        output_loading_info = True,
+    )
+    assert not info["missing_keys"]
+    for key, value in model.state_dict().items():
+        assert torch.equal(value, weights["language_model." + key]), key
+
+
+@needs_tf5
+@pytest.mark.parametrize("nested", [False, True])
+def test_explicit_weights_filename_skips_default_layout_probe(tmp_path, nested):
+    from safetensors.torch import save_file
+
+    ns = _ns()
+    repo, weights = _write_repo(tmp_path)
+    shard = "model-00001-of-00001.safetensors"
+    (repo / "model.safetensors").rename(repo / shard)
+    index = "model.safetensors.index.json"
+    (repo / index).write_text(json.dumps({"weight_map": {k: shard for k in weights}}))
+    stale = {k.replace("language_model.", "old_decoder."): v for k, v in weights.items()}
+    save_file(stale, str(repo / "model.safetensors"))
+    parent = _load_parent_config(repo)
+    config = parent.get_text_config() if nested else parent
+    config.transformers_weights = index
+    assert ns["_get_remote_composite_text_only"](parent, str(repo), trust_remote_code = True) is None

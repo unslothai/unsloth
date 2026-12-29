@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""cuDNN caches conv/SDPA plans thread_local, so each backend keeps one persistent denoise thread per card."""
+"""cuDNN caches conv/SDPA plans thread_local: each backend keeps one denoise thread alive per card."""
 
 from __future__ import annotations
 

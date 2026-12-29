@@ -29,7 +29,6 @@ function scope(): string {
     : getApiBase() || window.location.origin;
   let mark = localStorage.getItem(AUTH_SESSION_MARK_KEY);
   if (!mark) {
-    // Set now: a mark added later strands the journal.
     mark = createNavigationNonce();
     localStorage.setItem(AUTH_SESSION_MARK_KEY, mark);
   }

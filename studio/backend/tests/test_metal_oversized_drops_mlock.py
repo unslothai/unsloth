@@ -70,7 +70,7 @@ def _locked(cmd):
 
 
 def _launch(tmp_path, monkeypatch, **kw):
-    # The harness pins host RAM to unknown, so patch it before the load.
+    # The harness pins host RAM to unknown; patch it first.
     real = g._launch
 
     def launch(*a, **k):
