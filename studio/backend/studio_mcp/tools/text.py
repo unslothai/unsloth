@@ -19,7 +19,7 @@ from studio_mcp import profile
 from studio_mcp.caller import current_caller
 from studio_mcp.errors import raise_for_route
 from studio_mcp.forward import forward
-from studio_mcp.inputs import ImageInput, resolve_images
+from studio_mcp.inputs import SKIP_BLANK, SKIP_BLANK_IMAGES, ImageInput, resolve_images
 from studio_mcp.outputs import (
     ChatResult,
     DecisionAnswer,
@@ -72,7 +72,7 @@ async def chat(
     messages: Optional[list[ChatTurn]] = None,
     prompt: Optional[str] = None,
     system: Optional[str] = None,
-    images: Optional[list[ImageInput]] = None,
+    images: Annotated[Optional[list[ImageInput]], SKIP_BLANK_IMAGES] = None,
     max_tokens: Optional[int] = None,
     temperature: Optional[float] = None,
     enable_thinking: Annotated[
@@ -86,6 +86,7 @@ async def chat(
         Field(
             description = "Reasoning depth on models with effort levels; unset keeps the model's default."
         ),
+        SKIP_BLANK,
     ] = None,
     response_format: Annotated[
         Optional[dict[str, Any]],
@@ -95,7 +96,9 @@ async def chat(
     ] = None,
     model: Optional[str] = None,
     cancel_id: Annotated[
-        Optional[str], Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$")
+        Optional[str],
+        Field(min_length = 8, max_length = 64, pattern = r"^[A-Za-z0-9_-]+$"),
+        SKIP_BLANK,
     ] = None,
     ctx: Optional[Context] = None,
 ) -> ChatResult:
@@ -278,7 +281,9 @@ async def system_one(
     questions: Annotated[
         dict[str, DecisionQuestion], Field(min_length = 1, max_length = MAX_DECISION_QUESTIONS)
     ],
-    images: Annotated[Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES)] = None,
+    images: Annotated[
+        Optional[list[ImageInput]], Field(max_length = MAX_DECISION_IMAGES), SKIP_BLANK_IMAGES
+    ] = None,
     model: str = "default",
 ) -> SystemOneResult:
     """Ask Unsloth Studio's decision model (SystemOne) typed questions about a state, given as text or JSON. ``questions`` maps a name you pick to {"type", "instructions", "criteria"}, for example {"urgent": {"type": "noul", "instructions": "Does this need a reply within the hour?"}}. "noul" is yes or no and answers a probability; "choice" needs criteria mapping each option name to a description; "score" needs criteria listing 1 to 10 levels, lowest first. ``images`` (at most 4, PNG or JPEG) need a Clef model. ``model`` "default" uses the model picked in Settings. The Decision API must be on (Settings > API)."""
