@@ -5237,6 +5237,8 @@ class SdCppDiffusionBackend:
                 ):
                     unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
+                if policy == OFFLOAD_NONE:
+                    selected_ordinal = gpu_ordinal  # auto-fit chooses, and may use every card
                 flags = tuple(
                     _offload_vae_flags(
                         policy,
