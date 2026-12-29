@@ -710,7 +710,7 @@ def test_an_older_database_gains_the_column(tmp_path, monkeypatch):
     ],
 )
 def test_thinking_claude_refuses_is_left_out_from_then_on(monkeypatch, reason, keeps_earlier):
-    monkeypatch.setattr(ep_mod, "_refused_thinking", OrderedDict())
+    monkeypatch.setattr(ep_mod, "_refused_thinking", OrderedDict(), raising = False)
 
     def step(tool_id, signature):
         thinking = {"type": "thinking", "thinking": "hm", "signature": signature}
@@ -740,18 +740,22 @@ def test_thinking_claude_refuses_is_left_out_from_then_on(monkeypatch, reason, k
             super().do_POST()
 
         def _claude(self, body: dict, beta: str) -> None:
-            if '"moved"' in json.dumps(body["messages"]):
+            if '"moved"' in json.dumps(body["messages"]) and body["messages"][0]["content"] == "q":
                 return self._refuse(400, reason)
             super()._claude(body, beta)
 
-    def ask(chat):
-        chunks, _ = _proxy("anthropic", chat, handler = Bound, model = CLAUDE, tools = [TOOL])
+    def ask(chat, thread = "copy"):
+        chunks, _ = _proxy(
+            "anthropic", chat, handler = Bound, model = CLAUDE, tools = [TOOL], thread_id = thread
+        )
         assert _reply(chunks) == "ok"
         return [turn["content"] for turn in recorded[-1]["messages"] if turn["role"] == "assistant"]
 
     old = [first if keeps_earlier else first[1:], second[1:]]
     assert ask(before + broken) == old and len(recorded) == 2
     assert ask(before + broken + after) == [*old, third] and len(recorded) == 3
+    original = [{"role": "user", "content": "original"}, *before[1:], *broken]
+    assert ask(original, "original") == [first, second] and len(recorded) == 4
 
 
 @pytest.mark.parametrize("provider", ["anthropic", "openai_codex"])

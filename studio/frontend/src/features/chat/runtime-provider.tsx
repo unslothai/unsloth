@@ -1854,7 +1854,9 @@ function scheduleGenerationRecovery(
                 currentMetadata.claudeSteps as ClaudeSteps | undefined,
                 (chunk.choices?.[0]?.delta as { extra_content?: unknown } | undefined)?.extra_content,
               );
-              if (claudeSteps) currentMetadata = { ...currentMetadata, claudeSteps };
+              if (claudeSteps !== currentMetadata.claudeSteps) {
+                currentMetadata = { ...currentMetadata, claudeSteps };
+              }
               if (chunk.quote_cut === true) quoteCut = true;
               if (chunk.repeating === true) repeating = true;
               if (chunk.token_limit === true) tokenLimit = true;

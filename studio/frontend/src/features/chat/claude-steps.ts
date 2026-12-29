@@ -3,7 +3,6 @@
 
 type Block = { type?: unknown; id?: unknown };
 
-/** What Claude wrote in each tool step, signed thinking included, by the id of the step's first call. */
 export type ClaudeSteps = Record<string, Block[]>;
 
 const isCall = (block: Block): boolean =>
@@ -24,10 +23,14 @@ export function withClaudeStep(
 
 export function claudeStepFor(metadata: unknown, callIds: string[]): Block[] | undefined {
   const steps = (metadata as { custom?: { claudeSteps?: ClaudeSteps } } | undefined)?.custom?.claudeSteps;
-  return Object.values(steps ?? {}).find((blocks) =>
-    blocks.some(
-      (block) => isCall(block) && callIds.some((id) => id === block.id || id.startsWith(`${block.id}:`)),
-    ),
+  if (!steps) return;
+  const ids = callIds.map((id) => id.split(":", 1)[0]);
+  for (const id of ids) {
+    if (Array.isArray(steps[id])) return steps[id];
+  }
+  // A stopped parallel step may have a result only for a later call.
+  return Object.values(steps).find((blocks) =>
+    blocks.some((block) => isCall(block) && ids.includes(block.id as string)),
   );
 }
 

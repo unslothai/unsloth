@@ -1830,23 +1830,18 @@ function serializeAssistantReplayMessages(
     }
 
     if (hasToolCalls) {
+      const callIds = pendingToolCalls.map((call) => call.id);
       setAssistantCodexReasoning(
         assistantMessage,
-        codexReasoningForToolCalls(
-          codexReasoning,
-          pendingToolCalls.map((call) => call.id),
-        ),
+        codexReasoningForToolCalls(codexReasoning, callIds),
       );
       setAssistantOpenAIResponsesReasoning(
         assistantMessage,
-        codexReasoningForToolCalls(
-          openAIResponsesReasoning,
-          pendingToolCalls.map((call) => call.id),
-        ),
+        codexReasoningForToolCalls(openAIResponsesReasoning, callIds),
       );
       const claudeStep = claudeStepFor(
         (message as { metadata?: unknown }).metadata,
-        pendingToolCalls.map((call) => call.id),
+        callIds,
       );
       if (claudeStep) {
         assistantMessage.extra_content = {
