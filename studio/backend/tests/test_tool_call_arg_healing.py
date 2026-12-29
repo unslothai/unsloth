@@ -253,6 +253,38 @@ def test_an_mcp_tool_with_one_string_argument_is_healed_from_the_request_schemas
     assert coerced.arguments == {"phrase": "quarterly report"}
 
 
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "server:\n  host: localhost\n  port: 8080\n",
+        'explanation: |\r\n  Keep "quotes", \\n and C:\\notes\\log.txt.\r\n  雪\r\n',
+    ],
+)
+def test_a_json_string_heals_to_the_same_multiline_mcp_argument_as_plain_text(payload):
+    from core.inference.tool_loop_controller import ToolLoopController  # noqa: PLC0415
+    explicit = json.dumps({"phrase": payload})
+    for raw in (payload, json.dumps(payload), explicit, json.dumps(explicit)):
+        controller = ToolLoopController(tools = [_MCP_TOOL])
+        decision = controller.prepare_call(
+            {"id": "call_0", "function": {"name": "mcp__notes__search", "arguments": raw}}
+        )
+        assert decision.arguments == {"phrase": payload}
+        replay = decision.as_assistant_tool_call()
+        assert json.loads(replay["function"]["arguments"]) == {"phrase": payload}
+
+
+def test_mcp_healing_preserves_intentional_quotes_and_explicit_values():
+    def coerce(raw, heal = True):
+        return coerce_tool_arguments(
+            raw, heal = heal, tool_name = "mcp__notes__search", tool_schemas = [_MCP_TOOL]
+        ).arguments
+
+    assert coerce('"exact phrase"') == {"phrase": '"exact phrase"'}
+    quoted = json.dumps("first\nsecond")
+    assert coerce(quoted, heal = False) == {"raw": quoted}
+    assert coerce(json.dumps({"phrase": quoted})) == {"phrase": quoted}
+
+
 def test_the_request_schemas_are_not_cached_across_chats():
     coerce_tool_arguments(
         "quarterly report",
