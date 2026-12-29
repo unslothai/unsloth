@@ -46,12 +46,14 @@ interface SimpleFilter {
   every: boolean;
   archived: boolean;
   voices: string;
+  spoken: string;
 }
 
 const NOTHING: SimpleFilter = {
   every: false,
   archived: false,
   voices: "All",
+  spoken: "",
 };
 
 export const useSimpleFilter = create<
@@ -69,7 +71,7 @@ export function SimpleFilterMenu({
   tool,
   className,
 }: { tool: PageTool; className: string }) {
-  const { every, archived, voices, voiceNames, anyClips } = useSimpleFilter();
+  const { every, archived, voices, spoken, voiceNames, anyClips } = useSimpleFilter();
   const resorted = useCreateView((state) => !isNewestFirst(state.sorts.audio));
   const starred = useCreateView((state) => state.starred);
   const setStarred = useCreateView((state) => state.setStarred);
@@ -86,7 +88,7 @@ export function SimpleFilterMenu({
       <StripMenu
         active={true}
         noun="voices"
-        narrowed={voices !== "All"}
+        narrowed={voices !== "All" || spoken !== ""}
         shelf=""
         filter={voices}
         filters={voiceNames.map((name) => ({

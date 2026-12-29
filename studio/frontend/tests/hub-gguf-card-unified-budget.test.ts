@@ -191,6 +191,37 @@ function renderOnMac(unifiedLoadBudgetGb: number | null) {
   };
 }
 
+test("a downloaded Speak file only wins for the requested audio tool", () => {
+  const card = loadCard(undefined, [
+    { ...VARIANTS[0], downloaded: true, audio_tools: ["speak"] },
+    { ...VARIANTS[1], audio_tools: ["speak", "clone"] },
+  ]);
+  const pick = (startTool: string) =>
+    elements(card.GgufDownloadCard({
+      repoId: "community/voices",
+      startQuant: "Q8_0",
+      startTool,
+    })).find((node) => "lookupTableBytes" in node.props)?.props.quant;
+  assert.equal(pick("speak"), "Q4_K_M");
+  assert.equal(pick("clone"), "Q8_0");
+});
+
+test("a background Speak download cannot override Clone, but an explicit file can", () => {
+  const repoId = "community/voices";
+  for (const adopted of [true, false]) {
+    const card = loadCard((initial) => {
+      const value = typeof initial === "function" ? initial() : initial;
+      return [value?.repoId === repoId ? { repoId, quant: "Q4_K_M", adopted } : value, () => {}];
+    }, [
+      { ...VARIANTS[0], audio_tools: ["speak"] },
+      { ...VARIANTS[1], audio_tools: ["clone"] },
+    ]);
+    const tree = card.GgufDownloadCard({ repoId, startQuant: "Q8_0", startTool: "clone" });
+    const trigger = elements(tree).find((node) => "lookupTableBytes" in node.props);
+    assert.equal(trigger?.props.quant, adopted ? "Q8_0" : "Q4_K_M");
+  }
+});
+
 test("the Hub GGUF card recommends a quant inside the Mac's Metal load budget", () => {
   const card = renderOnMac(7.5);
   assert.equal(card.recommended, "Q4_K_M");

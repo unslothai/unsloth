@@ -208,6 +208,7 @@ ALL = (
     "LLAMA_KV_RANGE",  # RTX Spark
     "LLAMA_SERVER_IDLE_SAVE",
     "LLAMA_SERVER_PROMPT_SHARE",
+    "LLAMA_SERVER_WRITE_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "LLAMA_SERVER_PROMPT_SHARE",
     "GGML_CUDA_HC_STEP_FUSE",
@@ -243,6 +244,7 @@ ALL = (
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
+    "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
     *("LLAMA_DFLASH2_P_CUM",) * 4,
@@ -1087,12 +1089,15 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     for free in (15827, 20992, 23084, 31800):
         assert value(fit = "on", gpu_free_mib = [free]) == "64"
     assert value("1", fit = "on") is value(more = CACHE) is None
-    for backend in ("rocm", "vulkan", "cpu"):
+    assert value(backend = "vulkan") == value(fit = "on", backend = "vulkan") == "64"
+    assert value("1", backend = "vulkan") is value(more = CACHE, backend = "vulkan") is None
+    for backend in ("rocm", "cpu"):
         assert value(backend = backend) is None
     for off in ("0", "off"):
         monkeypatch.setenv("UNSLOTH_QSA_ALLFIT_LIMIT", off)
         assert value() == value("1") == value(fit = "on") == value(more = CACHE) == "0"
         assert value(env = {name: "32"}) == "32"
+        assert value(backend = "vulkan") == "0"
         assert value(arch = "gemma4") is value(backend = "rocm") is value(backend = "cpu") is None
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", {"libllama.so.1.1.1": ()})
@@ -1102,6 +1107,32 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
     cmd = [binary, "-m", "m.gguf", "--parallel", "2", "--fit", "off"]
     assert backend._pin_opt_in_spawn_env(cmd, {}, (0,)) == {name: "0"}
+
+
+@pytest.mark.parametrize(
+    "file, identifier, header, radeon, want",
+    [
+        ("Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", None, None, True, "64"),
+        ("model.gguf", "unsloth/Qwen4-35B-A3B-GGUF", None, True, "64"),
+        ("my-finetune.gguf", None, "Qwen4 35B A3B", True, "64"),
+        ("Qwen4-35B-A3B-UD-Q4_K_XL.gguf", None, None, False, None),
+        ("Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf", None, None, True, None),
+        ("model.gguf", "unsloth/Qwen3.8-Flash-Next-GGUF", None, True, None),
+    ],
+)
+def test_the_vulkan_mask_limit_is_for_qwen4_on_radeon_cards(
+    tmp_path, file, identifier, header, radeon, want
+):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    binary = _build(tmp_path, {"libllama.so.1.1.1": (name,)})
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._model_identifier = identifier
+    backend._gguf_general_name = header
+    backend._mtp_draft_gpu_backend = lambda _binary: "vulkan"
+    backend._vulkan_card_is_radeon = lambda _binary: radeon
+    cmd = [binary, "-m", f"/m/{file}", "--parallel", "2", "--fit", "off"]
+    assert (backend._pin_opt_in_spawn_env(cmd, {}, (0,)) or {}).get(name) == want
 
 
 @pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
@@ -5224,6 +5255,48 @@ def test_inkling2_reads_long_prompts_in_groups_on_a_16_gb_rtx_50(tmp_path, linux
 )
 def test_inkling2_prompt_groups_stay_off_where_untimed(tmp_path, linux, case):
     assert _inkling_groups(tmp_path, **case) == {}
+
+
+WRITE_SHARE = "LLAMA_SERVER_WRITE_SHARE"
+
+
+def _write_share(
+    tmp_path,
+    *,
+    server = (WRITE_SHARE,),
+    **kw,
+):
+    (at := tmp_path / str(len([*tmp_path.iterdir()]))).mkdir()
+    kw = {"arch": "inkling2", "gpu_free_mib": (15754,), "link_gbps": 15.752, "cuda_sm": 120, **kw}
+    env = {"LLAMA_KV_LEND": "20480", **kw.pop("env", {})}
+    libs = {"libllama.so.1.1.1": (ONE_PASS, REPAIRED), "libllama-server-impl.so": server}
+    args = [*INKLING_16_GB, *kw.pop("args", ())]
+    return _run(_build(at, libs), args, env = env, **kw)[1].get(WRITE_SHARE)
+
+
+def test_a_chat_keeps_writing_beside_inkling2_prompt_groups(tmp_path, linux, monkeypatch):
+    assert _write_share(tmp_path) == "5"
+    assert _write_share(tmp_path, env = {WRITE_SHARE: "0"}) == "0"
+    for case in (
+        {"server": ()},
+        {"args": ["--parallel", "1"]},
+        {"args": ["-m", "Inkling-2-Mini-UD-IQ3_XXS.gguf"]},
+        {"env": {"LLAMA_MOE_LAYER_MAJOR_LOOP": "0"}},
+        {"cuda_sm": 89},
+        {"link_gbps": 7.88},
+        {"gpu_free_mib": (15360,)},
+        {"arch": "qwen4exp"},
+        {"backend": "rocm"},
+    ):
+        assert _write_share(tmp_path, **case) is None, case
+    for name in ("UNSLOTH_SERVER_WRITE_SHARE", "UNSLOTH_MOE_GROUPS"):
+        with monkeypatch.context() as m:
+            m.setenv(name, "off")
+            assert _write_share(tmp_path) is None, name
+    monkeypatch.setenv("UNSLOTH_MOE_PROMPT_ONE_PASS", "on")
+    assert _write_share(tmp_path) == "5"
+    for link in (7.88, 31.5, None):
+        assert _write_share(tmp_path, link_gbps = link) is None, link
 
 
 def test_inkling2_prompt_groups_have_a_switch(tmp_path, linux, monkeypatch):

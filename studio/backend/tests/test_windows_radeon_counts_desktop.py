@@ -4,6 +4,7 @@
 import _launch_plan_harness as H
 import pytest
 from core.inference import llama_cpp as L
+from utils import rocm_pal_env
 
 pytestmark = pytest.mark.xdist_group("windows_radeon_counts_desktop")
 
@@ -15,6 +16,7 @@ SPILLS = (QWEN, *NO_LEND, *KEEPS_CTX)
 HELD = (0, 717, 1638, 2560)
 SMALL = 600
 LOW_RAM_MIB = 18 * 1024
+KEPT = rocm_pal_env.LLAMA_RESOURCE_CACHE_ENV
 OLDER_LIB = {"lib_without": ["GGML_HIP_FREE_WAIT_MS"]}
 
 
@@ -136,17 +138,85 @@ def test_prompts_leave_the_memory_of_other_programs_alone(plans, model, held):
     names = L._LM_POOL_ENV, L._CUDA_GRAPH_RESERVE_ENV, L._LM_GROW_FLOOR_ENV
     limits = [env.get(name) for name in names]
     _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{model}|v16|g4|r64|auto"))
-    others = free - (total - held)
-    want = [str(others + mib) for mib in (384, 384, 512)]
-    assert limits == (want if held else [None] * 3)
+    others = free - (total - held) if held else 0
+    grow = 512
+    if model == QWEN:
+        others += L._WINDOWS_RADEON_UNSEEN_MIB
+        grow += L._WINDOWS_RADEON_GROW_FLOOR_MIB
+    want = [str(others + mib) for mib in (384, 384, grow)]
+    assert limits == (want if others else [None] * 3)
 
 
 @pytest.mark.parametrize("held", HELD)
 @pytest.mark.parametrize("ram", [32, 64])
 def test_qwen4_keeps_lending_its_unused_kv(plans, held, ram):
     env = plans[_cid(QWEN, held, ram)][0]["env_added"]
-    assert env.get("LLAMA_KV_LEND") == ("32768" if held else "20480")
-    assert env.get("LLAMA_KV_LEND_STEP") == ("16384" if held else None)
+    assert env.get("LLAMA_KV_LEND") == "32768"
+    assert env.get("LLAMA_KV_LEND_STEP") == "16384"
+
+
+@pytest.mark.parametrize("held", HELD)
+def test_a_prompt_buffer_made_on_a_full_card_stays_in_video_memory(plans, held):
+    # #27950: system-RAM prompt buffers made long prompts 3 to 7 times slower.
+    _, _, total, free = H.fake_gpu(H.cell_from_id(f"rocm-win|{QWEN}|v16|g4|r64|auto"))
+    others = free - (total - held) if held else 0
+    row = plans[_cid(QWEN, held)]
+    want = L._QWEN4_ROCM_LEND_FIT_TARGET + L._KV_LEND_PROMPT_ROOM_MIB + others
+    assert int(_flag(row, "--fit-target")) == want + L._WINDOWS_RADEON_UNSEEN_MIB
+    assert row[0]["env_added"][KEPT] == "64"
+
+
+@pytest.mark.parametrize("model", [*NO_LEND, *KEEPS_CTX, DENSE])
+def test_a_launch_that_makes_its_prompt_buffer_once_keeps_its_plan(plans, model):
+    for held in HELD:
+        row = plans[_cid(model, held)]
+        assert row[0]["env_added"][KEPT] == "1024"
+    assert "LLAMA_KV_LEND" not in row[0]["env_added"]
+
+
+@pytest.mark.parametrize("own", [None, "2048"])
+def test_less_freed_memory_is_kept_only_over_studios_own_limit(monkeypatch, own):
+    monkeypatch.delenv(KEPT, raising = False)
+    env = {KEPT: own or "1024"}
+    if own:
+        monkeypatch.setenv(KEPT, own)
+    assert rocm_pal_env.keep_less_freed_vram(env) == (own is None)
+    assert env == {KEPT: own or "64"}
+    assert not rocm_pal_env.keep_less_freed_vram({})
+
+
+def test_only_the_measured_launch_gets_the_extra_reserve(monkeypatch):
+    arch, name = sorted(L._QWEN4_ARCHS)[0], "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf"
+    lending = {"LLAMA_KV_LEND": "32768"}
+
+    def lends(
+        env = lending,
+        arch = arch,
+        name = name,
+        free = (16239,),
+    ):
+        return L._windows_radeon_lends_kv(["llama-server", "-m", f"/m/{name}"], env, arch, free)
+
+    monkeypatch.delenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, raising = False)
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    assert lends()
+    assert not lends(arch = "gemma4")
+    assert not any(lends(env) for env in ({}, {"LLAMA_KV_LEND": "0"}, {"LLAMA_KV_LEND": "x"}))
+    for other in (name.replace("Q4_K_XL", "Q4_K_M"), "Qwen3.8-Flash-Next-UD-Q4_K_XL.gguf"):
+        assert not lends(name = other)
+    for free in (None, (), (12 * 1024,), (20 * 1024,), (24 * 1024,), (16239, 16239)):
+        assert not lends(free = free)
+    with monkeypatch.context() as off:
+        off.setenv(L._WINDOWS_AMD_COUNTS_OTHERS_ENV, "0")
+        assert not lends()
+    monkeypatch.setattr(L.sys, "platform", "linux")
+    assert not lends()
+
+
+@pytest.mark.parametrize("held", HELD)
+def test_qwen4_without_the_expert_cache_keeps_its_plan(plans, held):
+    env = plans[_cid(QWEN, held, 32, "low")][0]["env_added"]
+    assert env[KEPT] == "1024"
 
 
 def test_a_growth_step_the_user_set_stays(monkeypatch):

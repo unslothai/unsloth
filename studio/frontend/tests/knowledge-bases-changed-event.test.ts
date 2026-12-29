@@ -3,6 +3,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as ragTypes from "../src/features/rag/types/rag.ts";
 
@@ -21,6 +22,7 @@ function load(responses: Response[]) {
   const api = loadWithStubs<RagApi>(
     new URL("../src/features/rag/api/rag-api.ts", import.meta.url),
     {
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": {
         authFetch: async (url: string, init?: { method?: string }) => {
           requests.push(`${init?.method ?? "GET"} ${url}`);

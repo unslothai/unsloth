@@ -73,6 +73,7 @@ export interface AssistantSettings {
   deepResearch?: boolean;
   codeTools?: boolean;
   knowledgeBaseId?: string;
+  projectId?: string;
   contextMessages?: number;
   replyLanguage?: string;
   mcpTools?: boolean;
