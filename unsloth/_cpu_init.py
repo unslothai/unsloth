@@ -719,12 +719,11 @@ class FastLanguageModel(FastCPUModel):
         _cpu_skip_checkpointing(model, checkpoint_skip_layers)
         keep_rope_out_of_ddp(model)
         _patch_cpu_mamba_lora(model)
-        _cpu_declare_own_mean_loss(model)  # a model loaded without Unsloth
+        _cpu_declare_own_mean_loss(model)
         return _attach_cpu_lora_gguf(model)
 
 
 def _cpu_declare_own_mean_loss(model):
-    """Mark a plain-mean forward as not accepting loss kwargs, as apply_accepts_loss_kwargs_fix does on a GPU."""
     import ast
     import inspect
     import textwrap
@@ -760,7 +759,6 @@ def _cpu_declare_own_mean_loss(model):
         name = getattr(call.func, "attr", getattr(call.func, "id", ""))
         if "loss" not in name.lower() and name != "cross_entropy":
             continue
-        # Positional or legacy reduction arguments: undecided, as the GPU check leaves any non-mean.
         if len(call.args) > {"CrossEntropyLoss": 1, "cross_entropy": 3}.get(name, len(call.args)):
             return
         for keyword in call.keywords:
@@ -771,10 +769,9 @@ def _cpu_declare_own_mean_loss(model):
                 return
         if name in ("CrossEntropyLoss", "cross_entropy", "loss_function"):
             if not is_known_loss(name, call.func):
-                return  # the model's own helper can reduce as it likes
+                return
             own_mean = True
     if own_mean:
-        # Marked as a guess, so apply_accepts_loss_kwargs_fix decides again when it runs.
         head.__dict__["accepts_loss_kwargs"] = False
         head.__dict__["_unsloth_guessed_accepts_loss_kwargs"] = False
 
