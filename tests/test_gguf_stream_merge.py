@@ -1133,6 +1133,100 @@ def test_fingerprints_see_value_and_position_edits(method):
     assert not sm._same_fingerprint(sm._tensor_fingerprint(edited, torch.bfloat16, method), before)
 
 
+def test_a_cast_to_float16_after_the_load_is_not_an_edit(monkeypatch):
+    """Gemma 4 MoE on a card without bf16: its routers are cast after the load, and float16 rounds tiny values."""
+    monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
+    base = torch.nn.Module()
+    weight = torch.randn(16, 8).to(torch.bfloat16)
+    weight[0] *= 1e-6
+    base.router = torch.nn.Linear(8, 16, bias = False)
+    base.router.weight = torch.nn.Parameter(weight.clone())
+    base._unsloth_gguf_dense_fingerprints = sm.dense_fingerprints(base)
+    assert not torch.equal(weight.to(torch.float16).to(torch.bfloat16), weight)
+    assert sm._dense_edit(base) is None
+    for dtype in (torch.float16, torch.float32):
+        base.router.weight.data = base.router.weight.data.to(dtype)
+        assert sm._dense_edit(base) is None
+    base.router.weight.data[3, 4] += 1
+    assert sm._dense_edit(base) == "router.weight"
+
+
+@pytest.mark.parametrize("dtype", (torch.float16, torch.float32))
+def test_an_edit_smaller_than_a_bf16_step_is_found_after_a_cast(dtype):
+    base = torch.nn.Module()
+    base.router = torch.nn.Linear(8, 16, bias = False)
+    base.router.weight = torch.nn.Parameter(torch.full((16, 8), 0.5, dtype = torch.bfloat16))
+    base._unsloth_gguf_dense_fingerprints = sm.dense_fingerprints(base)
+    weight = base.router.weight.data = base.router.weight.data.to(dtype)
+    assert sm._dense_edit(base) is None
+    weight[3, 4] *= 1.001
+    assert weight[3, 4] != 0.5 and weight[3, 4].to(torch.bfloat16) == 0.5
+    assert sm._dense_edit(base) == "router.weight"
+
+
+def test_every_bf16_value_cast_to_float16_or_float32_is_not_an_edit(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
+    bits = torch.arange(-(1 << 15), 1 << 15, dtype = torch.int32).to(torch.int16)
+    values = bits.view(torch.bfloat16)
+    values = values[~values.isnan()].clone()
+    base = torch.nn.Module()
+    for dtype in (torch.float16, torch.float32):
+        base.scale = torch.nn.Parameter(values.clone())
+        base._unsloth_gguf_dense_fingerprints = sm.dense_fingerprints(base)
+        base.scale.data = base.scale.data.to(dtype)
+        assert sm._dense_edit(base) is None
+
+
+def test_only_a_load_that_casts_to_float16_takes_a_second_fingerprint(monkeypatch):
+    base = torch.nn.Module()
+    base.scale = torch.nn.Parameter(torch.full((8,), 1e-7, dtype = torch.bfloat16))
+    taken = []
+    fingerprint = sm._tensor_fingerprint
+    monkeypatch.setattr(sm, "_tensor_fingerprint", lambda *a: taken.append(1) or fingerprint(*a))
+    for flag, count in (("0", 1), ("1", 2)):
+        monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", flag)
+        taken.clear()
+        sm.dense_fingerprints(base)
+        assert len(taken) == count
+
+
+def test_gemma4_moe_cast_to_float16_still_streams_and_a_small_edit_does_not(tmp_path, monkeypatch):
+    """Every layer of a load on a card without bf16: read in bf16, then each bf16 weight is cast to float16."""
+    _skip_unless_packed_experts()
+    peft = pytest.importorskip("peft")
+    from tests import test_gguf_packed_gemma4 as tg4
+
+    tg4._skip_unless_supported()
+    monkeypatch.setenv("UNSLOTH_FORCE_FLOAT32", "1")
+    config, _, tensors = tg4._build("moe")
+    routers = [name for name in tensors if name.endswith("ffn_gate_inp.weight")]
+    assert len(routers) == config.num_hidden_layers > 1
+    for name in routers:
+        kind, value = tensors[name]
+        value = value.clone()
+        value[0] *= 1e-6
+        tensors[name] = (kind, value)
+    path = tg4._write(
+        tmp_path / "gemma4.gguf",
+        tg4._metadata(config, "moe") | {"general.file_type": ("u32", 15)},
+        tensors,
+    )
+    base = tg4._gguf_load(path, torch.bfloat16)
+    for parameter in base.parameters():
+        if parameter.dtype == torch.bfloat16:
+            parameter.data = parameter.data.to(torch.float16)
+    model = peft.get_peft_model(base, peft.LoraConfig(r = 4, target_modules = ["q_proj"]))
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is not None, reason
+    assert len(plan["targets"]) == config.num_hidden_layers
+    router = base.model.layers[-1].router.proj.weight.data
+    loaded = router[1, 0].clone()
+    router[1, 0] *= 1.002
+    assert router[1, 0] != loaded and router[1, 0].bfloat16() == loaded.bfloat16()
+    plan, reason = sm.plan_stream_merge(model, None, "q4_k_m")
+    assert plan is None and "router.proj.weight changed" in reason
+
+
 def test_split_source_streams_to_the_unsplit_result(tmp_path):
     (tmp_path / "single").mkdir()
     (tmp_path / "split").mkdir()

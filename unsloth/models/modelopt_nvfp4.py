@@ -102,6 +102,16 @@ def use_one_modelopt_name(config) -> str:
     return "modelopt"
 
 
+def name_modelopt_config(config) -> bool:
+    """Writes the "quant_method" that a ModelOpt checkpoint up to 0.33 leaves out, for all later readers."""
+    quant = getattr(config, "quantization_config", None)
+    named = _as_dict(quant)
+    if named is quant or named is None or named.get("quant_method") != "modelopt":
+        return False
+    config.quantization_config = named
+    return True
+
+
 def _group_ok(group, mixed: bool = False) -> bool:
     if not isinstance(group, dict):
         return False
