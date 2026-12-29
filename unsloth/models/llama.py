@@ -18,7 +18,7 @@ from ._utils import *
 from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import _ignore_block_swap_params_for_ddp, _own_pad_token_id, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -2729,6 +2729,24 @@ def PeftModel_fast_forward(
     logits_to_keep = 0,
     **kwargs,
 ):
+    adapter_names = kwargs.pop("adapter_names", None)
+    if adapter_names is not None:
+        with self._enable_peft_forward_hooks(adapter_names = adapter_names):
+            return PeftModel_fast_forward(
+                self,
+                input_ids = input_ids,
+                causal_mask = causal_mask,
+                attention_mask = attention_mask,
+                inputs_embeds = inputs_embeds,
+                labels = labels,
+                output_attentions = output_attentions,
+                output_hidden_states = output_hidden_states,
+                return_dict = return_dict,
+                task_ids = task_ids,
+                num_logits_to_keep = num_logits_to_keep,
+                logits_to_keep = logits_to_keep,
+                **kwargs,
+            )
     is_classification = "Classification" in str(type(self.base_model.model))
     if is_classification:
         return self.base_model(
@@ -3564,7 +3582,10 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", _own_pad_token_id(self, model_eos_token_id)),
+        overwrite = False,
     )
 
     # Decided once per call so the prefill and every decode step agree.

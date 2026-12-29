@@ -79,22 +79,27 @@ def run_rank(rank, port, queue, cases):
         queue.put((rank, {"error": traceback.format_exc()}))
 
 
-def build_towers(seed):
+def build_towers(
+    seed,
+    tower = "vision_tower",
+    targets = None,
+):
     import peft
     import torch
+    from transformers import PretrainedConfig
 
     class Towers(torch.nn.Module):
         def __init__(self):
             super().__init__()
-            self.config = types.SimpleNamespace(vision_config = types.SimpleNamespace())
-            self.vision_tower = torch.nn.Linear(8, 8)
+            self.config = PretrainedConfig(vision_config = {})
+            self.add_module(tower, torch.nn.Linear(8, 8))
             self.text = torch.nn.Linear(8, 8)
 
         def forward(self, x):
-            return self.text(self.vision_tower(x))
+            return self.text(getattr(self, tower)(x))
 
     torch.manual_seed(seed)
-    config = peft.LoraConfig(r = 2, target_modules = ["vision_tower", "text"])
+    config = peft.LoraConfig(r = 2, target_modules = targets or [tower, "text"])
     return peft.get_peft_model(Towers(), config), config
 
 
@@ -102,7 +107,7 @@ def adapter_rank_gap(model, adapter):
     import torch
     import torch.distributed as dist
 
-    named = [(n, p) for n, p in model.named_parameters() if f".{adapter}." in n]
+    named = [(n, p) for n, p in model.named_parameters() if f".{adapter}." in n and p.requires_grad]
     assert named and all(p.grad is not None for _, p in named), adapter
     grads = torch.cat([p.grad.flatten() for _, p in named])
     gathered = [torch.empty_like(grads) for _ in range(dist.get_world_size())]
@@ -164,6 +169,14 @@ def run_second_trainer(rank, port, queue):
         model.add_adapter("default", config)
         model.set_adapter("default")
         out["added_again"] = step(*trainer(model, True), "default")
+
+        for tower in ("vision_tower", "audio_tower", "multi_modal_projector"):
+            model, _ = build_towers(0, tower, [tower])
+            out[f"only_{tower}"] = step(*trainer(model, False), "default")
+        model, _ = build_towers(0)
+        step(*trainer(model, False), "default")
+        model.get_base_model().text.requires_grad_(False)
+        out["only_tower_later"] = step(*trainer(model, False), "default")
         queue.put((rank, out))
     except BaseException:
         import traceback
