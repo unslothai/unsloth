@@ -417,7 +417,7 @@ def _h3_gguf_on_card(repo: str) -> bool:
 
 
 def _h3_gguf_unloads_chat(owner: str, model: str) -> Optional[bool]:
-    """Whether this MiniMax-H3 GGUF load unloads the chat model; None: the general check decides."""
+    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
     from core.inference import gpu_arbiter
     from core.inference.video_families import detect_video_family
     from core.inference.video_minimax_h3 import is_h3_native
@@ -455,7 +455,7 @@ async def _refuse_certain_chat_unload(
     from utils.multi_model_settings import get_multi_model_mode
 
     if torch_absent() and not placement.is_gguf(model, None):
-        return  # The download plan needs PyTorch, which no setting changes.
+        return  # The download plan reports the missing PyTorch; no setting helps.
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
         unsized = await asyncio.to_thread(_h3_gguf_unloads_chat, owner, model)
