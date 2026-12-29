@@ -38,7 +38,11 @@ class _Block:
         pass
 
 
-def _swap(model, indices, depth = 1):
+def _swap(
+    model,
+    indices,
+    depth = 1,
+):
     swap = block_swap.BlockSwap.__new__(block_swap.BlockSwap)
     layers = model.base_model.model.model.layers
     count = len(indices)
@@ -58,7 +62,14 @@ def _swap(model, indices, depth = 1):
     return swap
 
 
-def _run(monkeypatch, skip, indices = (0, 1, 2, 3), trained = (3,), extra = None, steps = 2):
+def _run(
+    monkeypatch,
+    skip,
+    indices = (0, 1, 2, 3),
+    trained = (3,),
+    extra = None,
+    steps = 2,
+):
     monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "1" if skip else "0")
     model = _model(list(trained), extra_trainable = extra)
     swap = _swap(model, list(indices))
@@ -66,7 +77,7 @@ def _run(monkeypatch, skip, indices = (0, 1, 2, 3), trained = (3,), extra = None
         before = sum(block.fetches for block in swap.blocks)
         loss, grads, calls, flags = _step(model)
         assert all(flags) and not swap._grew and not any(block.pending for block in swap.blocks)
-        assert swap.blocks[0].resident   # the next forward starts with it
+        assert swap.blocks[0].resident  # the next forward starts with it
     assert swap._steps == steps
     return loss, grads, calls, sum(block.fetches for block in swap.blocks) - before
 
