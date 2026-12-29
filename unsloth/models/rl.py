@@ -957,6 +957,9 @@ pass
 '''
 
 
+# Their eval loss can depend on the whole batch.
+_KEEPS_CHOSEN_EVAL_BATCH = ("grpo_trainer", "rloo_trainer", "dpo_trainer", "kto_trainer")
+
 # The patched config is renamed to its TRL name, so __name__ alone cannot tell it is patched.
 _UNSLOTH_PATCHED_CONFIG_FLAG = "_unsloth_patched_rl_config"
 # Set on the pristine config class, pointing at the Unsloth subclass that replaced it.
@@ -3549,12 +3552,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_ga
 
-        # GRPO evaluates whole groups, so never shrink the eval batch below what num_generations divides.
+        # An 8 that nobody chose (TrainingArguments' default) shrinks to the training batch.
+        chosen_eval = ""
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            extra_args += "from unsloth.models.rl_config_compat import keeps_chosen_eval_batch\n"
+            chosen_eval = " and not keeps_chosen_eval_batch(args, model, eval_generations)"
         eval_changes = (
             "if getattr(args, 'eval_strategy', 'no') != 'no':\n"
             "    eval_bsz = getattr(args, 'per_device_eval_batch_size', 8)\n"
             "    eval_generations = getattr(args, 'num_generations_eval', None) or getattr(args, 'num_generations', None) or 1\n"
-            "    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0:\n"
+            f"    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0{chosen_eval}:\n"
             "        self._unsloth_eval_batch_before_shrink = eval_bsz\n"
             "        args.per_device_eval_batch_size = args.per_device_train_batch_size\n"
             "    if getattr(args, 'eval_accumulation_steps', None) is None and ga_steps is not None: args.eval_accumulation_steps = ga_steps\n"
@@ -5054,6 +5061,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not track explicit gradient_checkpointing on {RLConfig_name}: {e}"
             )
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            from .rl_config_compat import track_chosen_eval_batch
+            track_chosen_eval_batch(_patched_config)
     if _patched_config is not None:
         _register_config_pickle_fallback(_displaced_config, _patched_config)
 

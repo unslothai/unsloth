@@ -18,7 +18,7 @@ from ._utils import *
 from ._utils import TORCHAO_SWAP_NEEDS_ZOO, block_swap_takes_torchao
 from ._utils import apply_unsloth_gradient_checkpointing
 from ..import_fixes import assign_rope_scaling
-from ._utils import _ignore_block_swap_params_for_ddp, _set_generate_param
+from ._utils import _ignore_block_swap_params_for_ddp, _own_pad_token_id, _set_generate_param
 from ._frozen_prefix import install_frozen_prefix_skip
 from .nf4_embedding import quantize_frozen_embeddings_nf4
 from ._cache_kwarg import CACHE_KWARG_NAMES, get_cache_kwarg, output_cache, pop_cache_kwarg
@@ -132,6 +132,7 @@ from ..utils.packing import (
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
+from ..utils.packing import allow_overlength as _allow_overlength
 from ..utils.attention_dispatch import (
     AttentionConfig,
     AttentionContext,
@@ -1721,8 +1722,8 @@ def LlamaModel_fast_forward(
         and longest_known_row(kwargs, seq_length) > self.max_seq_length
     ):
         logger.warning_once(
-            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
-            "They are scored whole, which takes more GPU memory than rows that fit. "
+            f"Unsloth: some rows are longer than max_seq_length = {self.max_seq_length}. "
+            "They are read whole, which takes more GPU memory than rows that fit. "
             "If it runs out, lower the completion length or shorten the prompts."
         )
     if hasattr(self, "max_seq_length") and not allow_overlength:
@@ -3582,11 +3583,15 @@ def unsloth_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     _set_generate_param(
-        kwargs, "pad_token_id", kwargs.get("pad_token_id", model_eos_token_id), overwrite = False
+        kwargs,
+        "pad_token_id",
+        kwargs.get("pad_token_id", _own_pad_token_id(self, model_eos_token_id)),
+        overwrite = False,
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    with _decode_graphs.generate_scope():
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
+    with _decode_graphs.generate_scope(), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
