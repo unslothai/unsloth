@@ -26,6 +26,39 @@ export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
   return Array.isArray(enabled) && enabled.some((name) => BROWSER_EXECUTED_TOOLS.has(String(name)));
 }
 
+type SentMessage = { tool_calls?: { function?: { arguments?: unknown } }[] };
+type SentChat = { messages?: readonly unknown[] };
+
+/** Below this a second upload costs nothing, and the refusal may be about a setting that can change. */
+const LONG_ARGUMENTS = 1_000_000;
+
+function argumentChars(request: SentChat): number {
+  let chars = 0;
+  for (const message of (request.messages ?? []) as readonly (SentMessage | null)[]) {
+    for (const call of message?.tool_calls ?? []) {
+      if (typeof call.function?.arguments === "string") chars += call.function.arguments.length;
+    }
+  }
+  return chars;
+}
+
+/** Per long chat, how many messages the server last refused to store. */
+const refusedLength = new Map<string, number>();
+
+/** A long chat holds more tool arguments than the server searches, and still does once it has grown. */
+export function noteRequestNotStored(threadId: string, request: SentChat): void {
+  if (argumentChars(request) >= LONG_ARGUMENTS) refusedLength.set(threadId, request.messages?.length ?? 0);
+}
+
+/** Asking anyway uploads the whole chat twice. */
+export function requestWasNotStored(threadId: string, request: SentChat): boolean {
+  const refused = refusedLength.get(threadId);
+  if (refused === undefined) return false;
+  if ((request.messages?.length ?? 0) >= refused) return true;
+  refusedLength.delete(threadId);
+  return false;
+}
+
 export type DurableRunCandidate = {
   externalKeyInBrowser?: boolean;
   modelIsAudio?: boolean;

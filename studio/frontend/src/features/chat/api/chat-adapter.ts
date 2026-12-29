@@ -632,6 +632,7 @@ import {
   ChatGenerationStalledError,
   chatGenerationStopPlan,
   isLegacyFallbackChatGenerationAdmissionError,
+  isRequestNotStoredError,
   type ChatGenerationRun,
   type ChatGenerationStatus,
   createChatGenerationRunUntilAbort,
@@ -639,7 +640,12 @@ import {
   followChatGenerationRun,
   supportsChatGenerationRuns,
 } from "./chat-generation-api";
-import { isDurableRunCandidate, turnRequiresLegacyStream } from "./durable-gate";
+import {
+  isDurableRunCandidate,
+  noteRequestNotStored,
+  requestWasNotStored,
+  turnRequiresLegacyStream,
+} from "./durable-gate";
 import {
   forgetPageBoundReply,
   stopRepliesWaitingOnThisPage,
@@ -8208,7 +8214,10 @@ export function createOpenAIStreamAdapter(
             await ThreadAutosaveHandle.awaitFirstSave(resolvedThreadId);
             if (generationDecision === "pending") {
               // Keyed on `enabled_tools`, never `requestPayload.tools`: see durable-gate.ts.
-              if (turnRequiresLegacyStream(requestPayload)) {
+              if (
+                turnRequiresLegacyStream(requestPayload) ||
+                requestWasNotStored(resolvedThreadId!, requestPayload)
+              ) {
                 generationDecision = "legacy";
               } else {
                 const admission = explicitStopSignal(runSignal);
@@ -8246,6 +8255,9 @@ export function createOpenAIStreamAdapter(
                   } catch (error) {
                     if (!isLegacyFallbackChatGenerationAdmissionError(error)) {
                       throw error;
+                    }
+                    if (isRequestNotStoredError(error)) {
+                      noteRequestNotStored(resolvedThreadId!, requestPayload);
                     }
                     generationDecision = "legacy";
                     // Release now: a lingering claim would let the cap fire on a checkpoint-only stream.

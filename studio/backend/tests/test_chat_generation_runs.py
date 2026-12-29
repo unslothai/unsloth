@@ -847,6 +847,27 @@ def test_request_sanitization_bounds_nested_envelopes():
         )
 
 
+def _agent_messages(calls, argument):
+    return [
+        {"role": "user", "content": "hello"},
+        *(message for _ in range(calls) for message in _tool_messages(argument)[-1:]),
+    ]
+
+
+def test_a_long_agent_chat_can_be_kept():
+    """Refused, its replies end with the tab, and the page sends the whole chat twice."""
+    code = json.dumps({"code": "print('a line of a script')\n" * 300})
+    sanitized = _sanitize_request(_model(messages = _agent_messages(800, code)))
+    assert len(sanitized["messages"]) == 801
+    # Still searched to the end, and still refused once there is more than can be searched.
+    messages = _agent_messages(800, code)
+    messages += _agent_messages(1, json.dumps({"api_key": "secret"}))
+    with pytest.raises(Exception, match = "Credentials"):
+        _sanitize_request(_model(messages = messages))
+    with pytest.raises(Exception, match = "Credentials"):
+        _sanitize_request(_model(messages = _agent_messages(1200, code)))
+
+
 @pytest.mark.parametrize("messages", [None, 1, [{"role": "user", "content": None}]])
 def test_request_sanitization_returns_json_safe_validation_errors(messages):
     with pytest.raises(Exception) as exc_info:
