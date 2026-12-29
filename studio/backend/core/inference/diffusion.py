@@ -14987,6 +14987,8 @@ class DiffusionBackend:
                                     and _pipeline_prequant_skipped
                                     and hosted_native_scheme is None
                                 ):
+                                    # A stopped cache read returns None like a miss: no download for it.
+                                    self._raise_if_load_cancelled(_load_token)
                                     # from_pretrained cannot re-fetch these shards from a local snapshot dir.
                                     _base_local_dir = self._restore_skipped_transformer_shards(
                                         repo_id,
