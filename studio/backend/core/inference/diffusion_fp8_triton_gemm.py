@@ -1227,7 +1227,9 @@ def verify_acc16(index: int) -> bool:
                 short = [errors(o) for o in outputs(a, sa, b, sb, bias, torch.bfloat16)]
                 row = {"shape": [m, k, n]}
                 for i, name in enumerate(("total", "codes")):
-                    row[f"{name}_fp32"], row[f"{name}_short"] = fp32[i], max(e[i] for e in short)
+                    # max() alone would drop a NaN that is not in the first tile
+                    worst = max((e[i] for e in short), key = lambda v: (v != v, v))
+                    row[f"{name}_fp32"], row[f"{name}_short"] = fp32[i], worst
                 info["shapes"].append(row)
                 ok = _acc16_close(row)
                 del a, b, ref, refs

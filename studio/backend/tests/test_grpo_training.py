@@ -154,6 +154,95 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("(2, 3)", "(2, 3)", 1),
+        ("(2, 3)", "(2,3)", 1),
+        ("(2, 3)", "(9, 3)", 0),
+        ("(2, 3)", "3", 0),
+        ("(2, 3)", "(3, 2)", 0),
+        ("(2, 3)", "(2, 0, 3)", 0),
+        ("(2, 3)", "(2, x)", 0),
+        ("(2, 3)", "The answer is (2, 3).", 1),
+        ("(2, 3)", "(x, y) = (2, 3)", 1),
+        ("(2, 3)", "x = 2, y = 3", 1),
+        ("(2, 3)", r"$x = 2 \text{ and } y = 3$", 1),
+        ("(2, 3)", "x = 3, y = 2", 0),
+        ("(2, 3)", r"\boxed{\left(2, 3\right)}", 1),
+        ("(2, 3)", "First (9, 9).\nSo it is $(2, 3)$", 1),
+        (r"\((\N{MINUS SIGN}2, 3.5, 4)\)", "(-2, 3.5000001, 4)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/2, 3)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/4, 3)", 0),
+        (r"\left(\frac{1}{2}, 3\right)", r"\left( x = \frac{1}{2}, y = 3 \right)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", r"x = \frac{1}{2}, \quad y = 3", 1),
+        ("(2, 3)", "\\[\n(2, 3)\n\\]", 1),
+        ("(2, 3)", "The answer is (2, 3).\n\nHope this helps!", 1),
+        ("(2, 3)", "(2,\n3)", 1),
+        ("(2, 3)", "\\left(\n2,\n3\n\\right)", 1),
+        ("(2, 3)", "We reject (2, 3); the answer is 9.", 0),
+        ("(2, 3)", "Not (2, 3).\nIt is 9.", 0),
+        ("(2, 3)", "Not (9, 3), so x = 2, y = 3", 1),
+        ("(2, 3)", "So x = 2 and y = 3.", 1),
+        ("(2, 3)", "So x = 9 and y = 3.", 0),
+        ("(1, 2, 3)", "x = 1, y = 2, and z = 3", 1),
+        ("(2, 3)", r"\bigl(2, 3\bigr)", 1),
+        ("(2, 3)", "[2, 3)", 0),
+        ("(-2, 3)", "(- 2, 3)", 1),
+        ("(- 2, 3)", "(2, 3)", 0),
+        (r"(\frac12, 3)", "(0.5, 3)", 1),
+        ("(1,000, 2,000)", "(1000, 2000)", 1),
+        ("(1000, 2000)", "(1,000, 2,000)", 1),
+        ("(100, 200)", "(100,200)", 1),
+        ("(0,100)", "(5, 100)", 0),
+        ("(1,234)", "1,234", 1),
+        ("(1,234.5)", "1234.5", 1),
+        (r"(1,\!234)", "1234", 1),
+        ("[2, 3)", "[2, 3)", 1),
+        (r"\{1, 2\}", r"\{1, 2\}", 1),
+        ("3", "(2, 3)", 1),
+        ("(2, x)", "2", 1),
+        ("(1, 2), (3, 4)", "4", 1),
+    ],
+)
+def test_numeric_match_grades_every_number_of_an_ordered_answer(answer, reply, score):
+    answer = answer.replace(r"\N{MINUS SIGN}", "\N{MINUS SIGN}")
+    assert _score({"type": "numeric_match"}, [_chat(f"<answer>{reply}</answer>")], [answer]) == [
+        score
+    ]
+
+
+@pytest.mark.parametrize(
+    "reply, tolerance, score",
+    [("(2.4, 3)", 0.5, 1), ("(2, 3.4)", 0.5, 1), ("(2.6, 3)", 0.5, 0), ("(2.1, 3)", 0, 0)],
+)
+def test_numeric_match_tolerance_holds_for_every_number(reply, tolerance, score):
+    spec = {"type": "numeric_match", "tolerance": tolerance}
+    assert _score(spec, [_chat(reply)], ["(2, 3)"]) == [score]
+
+
+@pytest.mark.parametrize(
+    "reply",
+    [
+        "(" * 200_000 + "1,",
+        "( 1," * 50_000,
+        "(1," + " " * 200_000,
+        "1, " * 70_000,
+        "1,2" + "\n " * 90_000,
+    ]
+    + ["1" * 200_000 + ",2", "(1," + "\\frac{" * 30_000 + "1", "1" + ",000" * 50_000 + ", 2"],
+)
+def test_numeric_match_of_an_ordered_answer_reads_endless_output_quickly(reply):
+    start = time.perf_counter()
+    assert _score({"type": "numeric_match"}, [_chat(reply)], ["(2, 3)"]) == [0]
+    assert time.perf_counter() - start < 5
+
+
+def test_last_number_mode_still_reads_one_number():
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]
@@ -3271,3 +3360,4 @@ def test_grpo_eval_batch_matches_a_training_generation_round(monkeypatch, tmp_pa
         eval_steps = 1,
     )
     assert recorded["config"]["per_device_eval_batch_size"] == 8
+    assert recorded["trainer"]["args"]._unsloth_eval_batch_is_chosen is False

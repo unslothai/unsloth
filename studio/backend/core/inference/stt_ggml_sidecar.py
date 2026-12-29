@@ -57,6 +57,7 @@ from core.inference.stt_sidecar import (
     _claim_stt_repository,
     _close_connection_on_cancel,
     _decode_audio_bounded,
+    plain_wav,
     _fallback_revisions,
     _known_whisper_languages,
     _prepare_stt_cache_for_http,
@@ -523,10 +524,12 @@ def _supports_request_path(binary: str) -> bool:
 
 
 def _pcm_to_wav_bytes(decoded_audio) -> bytes:
-    import numpy as np
-
-    clipped = np.clip(decoded_audio, -1.0, 1.0)
-    pcm16 = (clipped * 32767.0).astype("<i2")
+    if isinstance(decoded_audio, memoryview):
+        pcm16 = decoded_audio
+    else:
+        import numpy as np
+        clipped = np.clip(decoded_audio, -1.0, 1.0)
+        pcm16 = (clipped * 32767.0).astype("<i2")
     buf = io.BytesIO()
     with wave.open(buf, "wb") as w:
         w.setnchannels(1)
@@ -908,7 +911,7 @@ class GgmlSttSidecar:
                     f"Language '{language}' is not supported by STT model '{model_id}'."
                 )
         self._ensure_model_downloaded(model_id)
-        decoded_audio = _decode_audio_bounded(audio, cancel_event)
+        decoded_audio = plain_wav(audio) or _decode_audio_bounded(audio, cancel_event)
         if cancel_event is not None and cancel_event.is_set():
             raise SttTranscriptionCancelledError("Transcription cancelled.")
         wav_bytes = _pcm_to_wav_bytes(decoded_audio)

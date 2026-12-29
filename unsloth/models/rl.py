@@ -957,6 +957,9 @@ pass
 '''
 
 
+# Their eval loss can depend on the whole batch.
+_KEEPS_CHOSEN_EVAL_BATCH = ("grpo_trainer", "rloo_trainer", "dpo_trainer", "kto_trainer")
+
 # The patched config is renamed to its TRL name, so __name__ alone cannot tell it is patched.
 _UNSLOTH_PATCHED_CONFIG_FLAG = "_unsloth_patched_rl_config"
 # Set on the pristine config class, pointing at the Unsloth subclass that replaced it.
@@ -2881,6 +2884,7 @@ def _install_grpo_hidden_states_forward_wrapper(model):
         except Exception:
             pass
     wrapped_forward._unsloth_grpo_hidden_states_forward_wrapped = True
+    wrapped_forward._unsloth_wrapped_forward = original_forward
     target_model.forward = wrapped_forward
     setattr(target_model, _UNSLOTH_GRPO_HIDDEN_STATES_WRAPPED_ATTR, True)
     setattr(model, _UNSLOTH_GRPO_HIDDEN_STATES_WRAPPED_ATTR, True)
@@ -3548,12 +3552,16 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         )
         extra_args += check_ga
 
-        # GRPO evaluates whole groups, so never shrink the eval batch below what num_generations divides.
+        # An 8 that nobody chose (TrainingArguments' default) shrinks to the training batch.
+        chosen_eval = ""
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            extra_args += "from unsloth.models.rl_config_compat import keeps_chosen_eval_batch\n"
+            chosen_eval = " and not keeps_chosen_eval_batch(args, model, eval_generations)"
         eval_changes = (
             "if getattr(args, 'eval_strategy', 'no') != 'no':\n"
             "    eval_bsz = getattr(args, 'per_device_eval_batch_size', 8)\n"
             "    eval_generations = getattr(args, 'num_generations_eval', None) or getattr(args, 'num_generations', None) or 1\n"
-            "    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0:\n"
+            f"    if eval_bsz == 8 and args.per_device_train_batch_size < eval_bsz and (args.per_device_train_batch_size * args.world_size) % eval_generations == 0{chosen_eval}:\n"
             "        self._unsloth_eval_batch_before_shrink = eval_bsz\n"
             "        args.per_device_eval_batch_size = args.per_device_train_batch_size\n"
             "    if getattr(args, 'eval_accumulation_steps', None) is None and ga_steps is not None: args.eval_accumulation_steps = ga_steps\n"
@@ -5053,6 +5061,9 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not track explicit gradient_checkpointing on {RLConfig_name}: {e}"
             )
+        if trainer_file in _KEEPS_CHOSEN_EVAL_BATCH:
+            from .rl_config_compat import track_chosen_eval_batch
+            track_chosen_eval_batch(_patched_config)
     if _patched_config is not None:
         _register_config_pickle_fallback(_displaced_config, _patched_config)
 
@@ -5171,6 +5182,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    if trainer_file == "grpo_trainer":
+        # Before context parallelism, which wraps the scoring methods it finds on the class.
+        wrap_rl_scoring_overlength(
+            getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
+        )
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
@@ -5286,6 +5304,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file)
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES, so these trainers need the fallback.
@@ -8619,6 +8638,9 @@ def patch_trl_async_grpo():
         async_module.save_lora_adapter = _async_grpo_tensor_save(save_lora_adapter)
 
     trainer_class = async_module.AsyncGRPOTrainer
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_grpo_trainer")
     original_sync = getattr(trainer_class, "_sync_weight_lora", None)
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
@@ -8954,6 +8976,9 @@ def patch_trl_async_distillation():
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_distillation_trainer")
     try:
         _patch_async_distill_teacher_stats(trainer_class)
     except Exception as e:

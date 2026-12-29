@@ -1334,7 +1334,10 @@ def test_a_real_weight_scale_still_takes_the_16bit_route(tmp_path):
 
 
 def test_only_gemma4_router_scales_are_exempt():
-    archs = pytest.importorskip("unsloth.models.gguf_packed_archs", reason = "needs transformers 5")
+    if gp.gguf_packed_supported() is not None:
+        pytest.skip(f"packed GGUF loading needs transformers >= {gp.GGUF_PACKED_MIN_TRANSFORMERS}")
+    from unsloth.models import gguf_packed_archs as archs
+
     stems = [f"blk.0.{leaf}" for leaf in ("attn_q", "ffn_up", "ffn_gate_inp", "ffn_down_exps")]
     known = set(archs.GGUF_ARCH_PARAMETER_SCALES) | {
         "llama",
