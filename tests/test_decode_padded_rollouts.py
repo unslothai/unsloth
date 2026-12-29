@@ -130,7 +130,7 @@ def graphs(monkeypatch):
 
     monkeypatch.setattr(D, "decode_attention", attend)
     monkeypatch.setattr(D, "supported", lambda *args: True)
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
     log.built = set()
     monkeypatch.setattr(D, "BUILT", log.built)
     monkeypatch.setattr(G, "_capture", capture)
@@ -200,7 +200,8 @@ def test_other_batches_keep_their_path(why, graphs, monkeypatch):
     if why in ("no padding", "one row", "one padded row"):
         monkeypatch.setattr(G, "WHOLE_GRAPH", False)
     if why == "a T4":
-        monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+        monkeypatch.setattr(G, "WHOLE_BUILD_STEPS", 0)
+        monkeypatch.setattr(D, "pays_without_padding", lambda device, groups: groups != 2)
     if why == "power of two spans":
         monkeypatch.setattr(G, "FULL", True)
     if why == "switched off":
@@ -218,26 +219,29 @@ def test_programs_per_head(monkeypatch):
     def parts(rows, bsz, **padding):
         return D.parts(torch.empty(rows, 2, bsz, 1, 1, device = "meta"), **padding)
 
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: True)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: True)
     assert [parts(2048, n) for n in (1, 2, 3, 16)] == [4] * 4
     assert [parts(2304, n) for n in (1, 2, 3, 16)] == [16, 16, 8, 8]
     assert [parts(2304, n, padding = True) for n in (2, 3, 16)] == [16, 4, 4]
-    monkeypatch.setattr(D, "pays_without_padding", lambda device: False)
+    monkeypatch.setattr(D, "pays_without_padding", lambda *args: False)
     assert parts(2304, 1) == parts(2304, 8) == 4
 
 
+@pytest.mark.parametrize("groups", [8, 9])
 @pytest.mark.parametrize("version", [(3, 2), (3, 4), (3, 5)])
-def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(version, monkeypatch):
+def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(
+    version, groups, monkeypatch
+):
     pytest.importorskip("triton")
     monkeypatch.setattr(D, "TRITON", version)
     cards = [(7, 5), (8, 0), (8, 6), (8, 9), (9, 0), (10, 0), (12, 0)]
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device: cards[device])
     D.pays_without_padding.cache_clear()
     try:
-        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
+        taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index, groups)]
     finally:
         D.pays_without_padding.cache_clear()
-    timed = [(12, 0)] if version < (3, 5) else [(8, 0), (8, 6), (8, 9), (12, 0)]
+    timed = [(12, 0)] if version < (3, 5) and groups == 8 else [(8, 0), (8, 6), (8, 9), (12, 0)]
     assert taken == timed
 
 

@@ -133,11 +133,11 @@ _TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
 
 
 @functools.lru_cache(maxsize = None)
-def pays_without_padding(device):
+def pays_without_padding(device, groups = 16):
     """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
     card = torch.cuda.get_device_capability(device)
-    if triton is not None and TRITON < (3, 5):
-        return card == (12, 0)  # timed: RTX 5090
+    if groups <= 8 and triton is not None and TRITON < (3, 5):
+        return card == (12, 0)  # only an RTX 5090 was timed
     return card in _TIMED
 
 
