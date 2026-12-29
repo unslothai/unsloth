@@ -48,7 +48,6 @@ type Written = {
   title: string | null;
   branch: string | null;
   body: string;
-  /** The branch as GitHub's page got it. Any change after that is for the next pull request. */
   sent?: string;
 };
 const UNWRITTEN: Written = { title: null, branch: null, body: "" };
