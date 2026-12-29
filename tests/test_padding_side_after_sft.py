@@ -30,7 +30,9 @@ def _processor(side, **inner):
 
 @pytest.mark.parametrize("loader", ["FastModel", "FastLanguageModel"])
 def test_modes_switch_the_text_tokenizer(loader):
-    pytest.importorskip("torch")
+    # Without unsloth_zoo, unsloth has no loaders.
+    for name in ("torch", "unsloth_zoo"):
+        pytest.importorskip(name)
     loader = getattr(pytest.importorskip("unsloth"), loader)
 
     def sides(processor, **config):
