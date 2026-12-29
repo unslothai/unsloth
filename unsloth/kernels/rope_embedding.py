@@ -456,6 +456,11 @@ def _fixed_layout(X):
 
 def _rope_launch(Q, Q_out, K, K_out, cos, sin, rope_ptr, has_indices, backward, cast_to_sin, wrap):
     # Q, K and outputs: [batch, n_heads, seq_len, head_dim] at any strides; K may be None, Q_out may be Q.
+    # The kernel reads cos / sin rows at unit column stride; copy tables strided in the last dim.
+    if cos.stride(-1) != 1:
+        cos = cos.contiguous()
+    if sin.stride(-1) != 1:
+        sin = sin.contiguous()
     batch, n_heads_Q, seq_len, head_dim = Q.shape
     half_head_dim = head_dim // 2
     BLOCK_SIZE = next_power_of_2(half_head_dim)
