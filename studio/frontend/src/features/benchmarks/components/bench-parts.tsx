@@ -35,7 +35,7 @@ export function SetupCard({
   footer,
   children,
 }: {
-  footer: ReactNode;
+  footer?: ReactNode;
   children: ReactNode;
 }): ReactElement {
   const [fitRef, fitHeight] = useFitToViewport(420);
@@ -54,9 +54,13 @@ export function SetupCard({
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain [scrollbar-width:thin]">
         <div className="flex min-w-0 flex-col gap-5 p-5">{children}</div>
       </div>
-      <div className={cn("flex shrink-0 flex-col gap-4 border-t p-5", HAIRLINE)}>
-        {footer}
-      </div>
+      {footer && (
+        <div
+          className={cn("flex shrink-0 flex-col gap-4 border-t p-5", HAIRLINE)}
+        >
+          {footer}
+        </div>
+      )}
     </section>
   );
 }
@@ -111,30 +115,33 @@ export function RunningCard({
   stopNote?: ReactNode;
   /** Asked for, still finishing the step it is on. */
   stopping: boolean;
-  onStop: () => void;
+  /** Left out once there is nothing to stop, such as while chat's model loads back. */
+  onStop?: () => void;
   /** What is being run, as MetaRows. */
   children: ReactNode;
 }): ReactElement {
   return (
     <SetupCard
       footer={
-        <div className="flex flex-col gap-2">
-          <Button
-            variant="destructive"
-            size="lg"
-            disabled={stopping}
-            onClick={onStop}
-            className="w-full gap-2 text-ui-13p5 font-semibold tracking-tight"
-          >
-            <HugeiconsIcon icon={StopIcon} className="size-3.5" />
-            {stopLabel}
-          </Button>
-          {stopNote && (
-            <div className="text-center text-ui-11p5 text-muted-foreground">
-              {stopNote}
-            </div>
-          )}
-        </div>
+        onStop && (
+          <div className="flex flex-col gap-2">
+            <Button
+              variant="destructive"
+              size="lg"
+              disabled={stopping}
+              onClick={onStop}
+              className="w-full gap-2 text-ui-13p5 font-semibold tracking-tight"
+            >
+              <HugeiconsIcon icon={StopIcon} className="size-3.5" />
+              {stopLabel}
+            </Button>
+            {stopNote && (
+              <div className="text-center text-ui-11p5 text-muted-foreground">
+                {stopNote}
+              </div>
+            )}
+          </div>
+        )
       }
     >
       <div className="flex flex-col gap-3" aria-live="polite">
