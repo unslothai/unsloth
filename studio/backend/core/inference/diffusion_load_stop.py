@@ -102,7 +102,6 @@ _ONTO_A_CARD: contextvars.ContextVar[bool] = contextvars.ContextVar(
 
 
 def _stop_in_module_moves() -> None:
-    """``Module.to(card)`` copies a whole model in one call, so each layer checks for a stop; stays installed."""
     try:
         import torch
     except ImportError:

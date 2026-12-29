@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Cancel, or another model, while the weights go onto the card: no further layer is copied."""
-
 from __future__ import annotations
 
 import contextlib
@@ -24,8 +22,6 @@ TENSORS = 40
 
 
 class _Load:
-    """``copies`` counts what went onto the card; after ``cancel_at`` of them the user picks another model."""
-
     def __init__(self):
         self.backend = types.SimpleNamespace(_load_token = 5)
         self.copies, self.cancel_at = 0, None
@@ -49,7 +45,6 @@ def load(monkeypatch):
 
 @pytest.fixture
 def card(monkeypatch, load):
-    """The ring's streams, events and pinned memory without a card; its copies and threads are real."""
     held = []
     empty, empty_like = torch.empty, torch.empty_like
 
@@ -170,8 +165,6 @@ def test_the_other_users_of_the_ring_stop_too(load, card, monkeypatch, which):
 
 
 class _Layer(torch.nn.Module):
-    """No weights, so a move onto a card runs on a computer without one."""
-
     def __init__(self, load):
         super().__init__()
         self.load = load
