@@ -558,7 +558,8 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
         if stops:
             await asyncio.sleep(wait)
         elif not job.stop.is_set():
-            await _pause(job, wait)
+            # A provider that just failed or refused to answer is asked less often.
+            await _pause(job, wait if unreached else min(wait, hosted_videos.poll_gap(job.spec)))
         if job.stop.is_set():
             if await hosted_videos.cancel(job.client, job.spec, job.handle):
                 raise HostedVideoError(VIDEO_CANCELLED_MSG)
