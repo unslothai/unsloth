@@ -191,7 +191,7 @@ import {
 import {
   adoptPreStreamRunReservation,
   findPreStreamRunReservation,
-  localPickOfPreStreamRun,
+  pickerOfPreStreamRun,
   preStreamRunThreadIdsForAdapter,
   releasePreStreamRunForThreadIds,
   releasePreStreamRunReservation,
@@ -5306,9 +5306,10 @@ export function createOpenAIStreamAdapter(
     }) {
       // Before any await: a pick during admission is newer than this send's model.
       const runModelIntentAtStart = persistChatModelSelection.intent();
-      const { activeThreadId: shownThreadId, activeThreadEpoch, draftEpoch, localPick } = useChatRuntimeStore.getState();
-      const pickAtSend =
-        localPickOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, shownThreadId)) ?? localPick;
+      const current = useChatRuntimeStore.getState();
+      const { draftEpoch } = current;
+      const { activeThreadId: shownThreadId, activeThreadEpoch, localPick: pickAtSend } =
+        pickerOfPreStreamRun(preStreamRunThreadIdsForAdapter(unstable_threadId, current.activeThreadId)) ?? current;
       const authEpoch = getAuthSessionEpoch();
       // Before any await: another chat may be on screen by then.
       const besideProjectIdAtSend =

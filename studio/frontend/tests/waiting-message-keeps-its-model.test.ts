@@ -54,7 +54,7 @@ return async function send(send = {}) {
   const readThreadRecord = async () => chat;
   const { pickAtSend = useChatRuntimeStore.getState().localPick, creationClaim, startsChat = false } = send;
   const { shownThreadId = useChatRuntimeStore.getState().activeThreadId } = send;
-  const { activeThreadEpoch } = useChatRuntimeStore.getState();
+  const { activeThreadEpoch = useChatRuntimeStore.getState().activeThreadEpoch } = send;
   let runtime = useChatRuntimeStore.getState();
   let queuedEmptyModelRuntime = null, speakerChatModel;
   const runModelIntentAtStart = persistChatModelSelection.intent();
@@ -376,14 +376,45 @@ test("a load that finishes during attachment preparation is still available afte
   assert.equal(checkpoint(), CLOUD);
 });
 
+test("a first send admitted after a draft switch leaves the new draft's picker alone", async () => {
+  const reservations = await import("../src/features/chat/utils/pre-stream-run-reservation.ts");
+  const setActive = store.getState().setActiveThreadId as (id: null) => void;
+  setActive(null);
+  store.setState(pick("loading", { threadId: null }));
+  const reserve = createCallback(composerCallbackJs("sendReservedComposer"), {
+    aui: { threads: () => ({}), composer: () => ({ getState: () => ({ text: "" }), send() {} }) },
+    ...reservations, preStreamThreadIds: ["draft-a"], parseExternalModelId, useChatRuntimeStore: store,
+    preStreamRunReservationRef: {}, cancelAudioUpload() {}, captureUnsent() {}, claimThreadCreation() {},
+    projectScope: null, formRef: {}, submittedChoice: {}, armJustSent() {},
+  });
+  reserve();
+  const token = reservations.findPreStreamRunReservation(["draft-a"]);
+  assert.ok(token);
+  try {
+    reservations.adoptPreStreamRunReservation(token, ["draft-a", "chat-a"]);
+    setActive(null);
+    failed({ threadId: null });
+    const scope = { ...reservations, persistChatModelSelection, useChatRuntimeStore: store, unstable_threadId: "chat-a" };
+    const read = ts.transpileModule(
+      `${cut("const runModelIntentAtStart =", "const authEpoch =")}return { shownThreadId, activeThreadEpoch, pickAtSend };`,
+      { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
+    ).outputText;
+    const captured = new Function(...Object.keys(scope), read)(...Object.values(scope));
+    await assert.rejects(send({ ...captured, startsChat: true, chat: null }), /Not sent/);
+    assert.equal(checkpoint(), CLOUD);
+  } finally {
+    reservations.releasePreStreamRunReservation(token);
+  }
+});
+
 test("a message sent before a quick Cancel is still for the cancelled model", async () => {
-  const { localPickOfPreStreamRun, reservePreStreamRun, releasePreStreamRunReservation } = await import(
+  const { pickerOfPreStreamRun, reservePreStreamRun, releasePreStreamRunReservation } = await import(
     "../src/features/chat/utils/pre-stream-run-reservation.ts"
   );
-  const token = reservePreStreamRun(["chat-a"], { usesLocalModel: false, localPick: store.getState().localPick as never });
+  const token = reservePreStreamRun(["chat-a"], { usesLocalModel: false, picker: store.getState() as never });
   assert.ok(token);
   store.setState({ ...pick("failed"), modelLoading: false });
-  await assert.rejects(send({ pickAtSend: localPickOfPreStreamRun(["chat-a"]) }), /Not sent/);
+  await assert.rejects(send({ pickAtSend: pickerOfPreStreamRun(["chat-a"])?.localPick }), /Not sent/);
   releasePreStreamRunReservation(token);
   store.getState().setCheckpoint(CLOUD);
   assert.equal(await send(), CLOUD, "a message sent after it goes where the box says");

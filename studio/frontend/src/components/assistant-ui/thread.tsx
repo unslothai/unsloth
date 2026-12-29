@@ -5591,13 +5591,12 @@ const Composer: FC<{
     const assistantRuntime =
       aui.threads().__internal_getAssistantRuntime?.();
     let reservationToken: symbol | null = null;
+    const chatStateAtSend = useChatRuntimeStore.getState();
+    const { localPick, activeThreadId, activeThreadEpoch } = chatStateAtSend;
     reservationToken = reservePreStreamRun(preStreamThreadIds, {
       failed: captureUnsent(),
-      usesLocalModel:
-        parseExternalModelId(
-          useChatRuntimeStore.getState().params.checkpoint,
-        ) === null,
-      localPick: useChatRuntimeStore.getState().localPick,
+      usesLocalModel: parseExternalModelId(chatStateAtSend.params.checkpoint) === null,
+      picker: { localPick, activeThreadId, activeThreadEpoch },
       cancel: (reservedThreadIds) => {
         if (preStreamRunReservationRef.current === reservationToken) {
           preStreamRunReservationRef.current = null;
@@ -5622,8 +5621,6 @@ const Composer: FC<{
       cancelAudioUpload();
       const sentText = aui.composer().getState().text;
       // Stamp before send() awaits attachments; see utils/chat-thread-creation-claim.ts.
-      const chatStateAtSend = useChatRuntimeStore.getState();
-      const { localPick } = chatStateAtSend;
       // Saved with the model selected before the pick, a new chat would open on that one again.
       const pickedHere =
         localPick?.state === "loading" &&
