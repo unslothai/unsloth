@@ -36,10 +36,31 @@ const MODEL_COLORS = [
 export function modelColors(
   names: readonly string[],
 ): ReadonlyMap<string, string> {
-  if (names.length > MODEL_COLORS.length) {
-    return new Map();
-  }
-  return new Map(names.map((name, i) => [name, MODEL_COLORS[i]]));
+  return new Map(
+    names.map((name, i) => [
+      name,
+      MODEL_COLORS[i] ??
+        `oklch(0.7 0.15 ${(260 + (i - MODEL_COLORS.length) * 137.508) % 360})`,
+    ]),
+  );
+}
+
+export function PrecisionBadge({
+  value,
+}: { value: string | null }): ReactElement {
+  return value ? (
+    <span
+      className="inline-flex max-w-36 shrink-0 items-center rounded-md border border-border/60 bg-muted/60 px-1.5 py-0.5 font-mono text-ui-11 leading-tight text-foreground/85"
+      title={`Precision · ${value}`}
+    >
+      <span className="sr-only">Precision </span>
+      <span className="truncate">{value}</span>
+    </span>
+  ) : (
+    <span className="text-muted-foreground" title="Precision unavailable">
+      –
+    </span>
+  );
 }
 
 export function ModelSwatch({

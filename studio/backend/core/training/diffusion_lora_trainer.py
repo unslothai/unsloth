@@ -1051,13 +1051,18 @@ def run_diffusion_training_process(*, event_queue: Any, stop_queue: Any, config:
             trainer(cfg, on_event = report, should_stop = should_stop)
     except Exception as exc:  # noqa: BLE001 -- surfaced to the parent as an error event
         import traceback
+        from utils.code_integrity import failed_import_message
 
+        said = str(exc)
+        # diffusers and transformers raise a RuntimeError from the ImportError.
+        if isinstance(exc, ImportError) or isinstance(exc.__cause__, ImportError):
+            said = failed_import_message(exc, "Training", said)
         # The diffusion service reads ``message``, the generic worker reads ``error``.
         event_queue.put(
             {
                 "type": "error",
-                "message": str(exc),
-                "error": str(exc),
+                "message": said,
+                "error": said,
                 "stack": traceback.format_exc(limit = -20),
                 "ts": time.time(),
             }

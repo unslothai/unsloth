@@ -33,6 +33,7 @@ import {
   type MonitorSample,
   modelNow,
   niceCeiling,
+  popupRate,
   samplesInWindow,
 } from "@/features/monitor/live-history";
 import { TimeSeriesChart } from "@/features/monitor/time-series";
@@ -242,8 +243,12 @@ function ModelSection() {
     return null;
   }
   const { phase } = now;
-  const rate =
-    phase.kind === "generating" ? phase.rate : phase.kind === "ready" ? now.lastRate : null;
+  const measured = api?.activity != null;
+  const rate = popupRate(now, samples.at(-1), measured);
+  const aggregate = measured && now.others.length > 0;
+  const name = aggregate
+    ? t("floatingPanels.loadedModels.countMany", { count: now.others.length + 1 })
+    : now.name;
   const status =
     phase.kind === "prefill"
       ? phase.percent === null
@@ -254,7 +259,7 @@ function ModelSection() {
           ? t("floatingPanels.monitor.loadingModel")
           : `${t("floatingPanels.monitor.loadingModel")} ${Math.round(phase.progress)}%`
         : phase.kind === "ready"
-          ? rate === null
+          ? measured || rate === null
             ? t("floatingPanels.monitor.ready")
             : t("floatingPanels.monitor.lastReply")
           : phase.kind === "generating"
@@ -265,10 +270,15 @@ function ModelSection() {
       <div className="flex items-end justify-between gap-3">
         <div className="min-w-0">
           <div
-            className="truncate text-ui-12 font-semibold leading-4 text-foreground"
-            title={now.name}
+            className="flex min-w-0 items-center gap-1.5 text-ui-12 font-semibold leading-4 text-foreground"
+            title={[now.name, ...now.others].join("\n")}
           >
-            {now.name}
+            <span className="truncate">{name}</span>
+            {!aggregate && now.others.length > 0 && (
+              <span className="shrink-0 rounded-full bg-muted px-1.5 text-ui-10 font-normal tabular-nums text-muted-foreground">
+                +{now.others.length}
+              </span>
+            )}
           </div>
           <div className="truncate text-ui-11 leading-4 text-muted-foreground">{status}</div>
         </div>

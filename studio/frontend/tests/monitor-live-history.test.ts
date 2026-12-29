@@ -12,19 +12,24 @@ import {
   type MonitorSample,
   accumulateEnergy,
   appendSample,
+  chartModelNames,
   contextFill,
   formatRate,
-  generationReading,
+  completedInWindow,
+  lastReply,
   isPollingGap,
   modelLabel,
+  modelDisplay,
   modelNow,
   modelPhase,
   modelRate,
   modelRows,
   monitorModels,
-  monitorSlots,
+  totalQueue,
   niceCeiling,
   partialRateCoverage,
+  popupRate,
+  recentRequests,
   requestStatus,
   requestTotals,
   scopeMonitor,
@@ -103,7 +108,7 @@ test("history keeps the widest window, and a clock stepping back drops what it o
   );
 });
 
-test("throughput sums live streams, a finished reply's final decode rate and the prefill no poll saw", () => {
+test("legacy running estimates never add completed replies or prefill rates", () => {
   const previous = response(
     [
       entry({
@@ -171,7 +176,7 @@ test("throughput sums live streams, a finished reply's final decode rate and the
     prefill,
     byModel: new Map([["local-model", { decode, prefill }]]),
   });
-  assert.deepEqual(throughputAt(api, previous), totals(140, 2700));
+  assert.deepEqual(throughputAt(api, previous), totals(42, 2000));
   assert.deepEqual(throughputAt(api, null), totals(42, 2000));
   assert.deepEqual(throughputAt(null, null), { decode: null, prefill: null });
 });
@@ -201,7 +206,11 @@ test("an idle primary cannot take credit for two other servers' rates or slots",
     active_requests: 2,
   });
   const point = { ...sample(100), ...throughputAt(api, null) };
-  assert.deepEqual(monitorModels(api, [point]), ["Gemma", "Ministral", "Qwen"]);
+  assert.deepEqual(chartModelNames(api, [point]), [
+    "Gemma",
+    "Ministral",
+    "Qwen",
+  ]);
   assert.deepEqual(
     [null, "Qwen", "Gemma", "Ministral"].map((id) =>
       modelRate(point, id, "decode"),
@@ -225,7 +234,7 @@ test("an idle primary cannot take credit for two other servers' rates or slots",
   assert.equal(scopeMonitor(api, "Ministral")?.queue, undefined);
 });
 
-test("a non-primary reply stays identifiable on old backends and after rows roll off", () => {
+test("a non-primary reply stays identifiable without inventing a historical rate", () => {
   const api = response([
     entry({
       model: "other",
@@ -239,13 +248,15 @@ test("a non-primary reply stays identifiable on old backends and after rows roll
     ...sample(1),
     ...throughputAt(api, response([], { server_time: 125 })),
   };
-  assert.deepEqual(monitorModels(api, []), ["local-model", "other"]);
-  assert.deepEqual(monitorModels(response([]), [point]), [
-    "local-model",
-    "other",
-  ]);
-  assert.equal(modelRate(point, "other", "decode"), 85);
-  assert.equal(modelRate(point, "other", "prefill"), 240);
+  assert.deepEqual(chartModelNames(api, []), ["local-model", "other"]);
+  assert.deepEqual(
+    chartModelNames(response([]), [
+      { ...point, byModel: new Map([["other", { decode: 85, prefill: 240 }]]) },
+    ]),
+    ["local-model", "other"],
+  );
+  assert.equal(modelRate(point, "other", "decode"), 0);
+  assert.equal(modelRate(point, "other", "prefill"), 0);
   assert.equal(
     modelRate({ ...sample(2), ...throughputAt(api, api) }, "other", "decode"),
     0,
@@ -314,7 +325,12 @@ test("bare and quantized Qwen requests share one row, filter and chart line", ()
   assert.equal(rows[0].lastRate, 126);
   assert.equal(rows[0].contextLength, 1_048_576);
   assert.equal(rows[0].queue, queue);
-  assert.deepEqual(monitorSlots(api), { active: 1, capacity: 8, queued: 0 });
+  assert.deepEqual(totalQueue(monitorModels(api)), {
+    active: 1,
+    free: 7,
+    capacity: 8,
+    queued: 0,
+  });
   const selected = scopeMonitor(api, qwen);
   assert.equal(selected?.entries.length, 12);
   assert.equal(selected?.active_requests, 1);
@@ -341,7 +357,7 @@ test("bare and quantized Qwen requests share one row, filter and chart line", ()
     { active_model: qwen },
   );
   const point = { ...sample(1), ...throughputAt(running, null) };
-  assert.deepEqual(monitorModels(api, [point]), [qwen, gemma]);
+  assert.deepEqual(chartModelNames(api, [point]), [qwen, gemma]);
   assert.equal(point.byModel?.size, 1);
   assert.equal(modelRate(point, qwen, "decode"), 126);
   assert.equal(point.decode, 126);
@@ -366,7 +382,7 @@ test("variant metadata arriving late reconciles history before thinning", () => 
       byModel: new Map([["repo:Q8", { decode: 90, prefill: 0 }]]),
     },
   ];
-  assert.deepEqual(monitorModels(api, points), ["repo:Q8"]);
+  assert.deepEqual(chartModelNames(api, points), ["repo:Q8"]);
   const [peak] = thinSamples(points, 1, api);
   assert.equal(modelRate(peak, "repo:Q8", "decode"), 100);
   assert.equal(modelRate(peak, "repo:Q8", "prefill"), 40);
@@ -378,11 +394,11 @@ test("bare GGUF requests get slot metadata only for an unambiguous resident", ()
   const api = response([entry({ model: "repo" })], {
     additional_models: [{ model: "repo:Q8", context_length: 65536 }],
   });
-  assert.deepEqual(monitorModels(api, []), ["local-model", "repo:Q8"]);
+  assert.deepEqual(chartModelNames(api, []), ["local-model", "repo:Q8"]);
   assert.equal(scopeMonitor(api, "repo:Q8")?.entries.length, 1);
   assert.equal(scopeMonitor(api, "repo")?.context_length, 65536);
   api.additional_models?.push({ model: "repo:Q4", context_length: 4096 });
-  assert.deepEqual(monitorModels(api, []), [
+  assert.deepEqual(chartModelNames(api, []), [
     "local-model",
     "repo",
     "repo:Q4",
@@ -471,31 +487,137 @@ test("phase prefers generation, then prompt reading, then a model load", () => {
   });
 });
 
-test("generation keeps the last measured reply until a live rate arrives", () => {
-  const last = entry({ tok_per_sec: 127, finished_at: 110 });
-  const next = entry({ id: "next", status: "running", started_at: 111 });
-  for (const runningPhase of [
-    null,
-    "prompt_processing",
-    "token_generation",
-  ] as const) {
-    const api = response([last, { ...next, running_phase: runningPhase }]);
-    assert.deepEqual(generationReading(modelPhase(api), api.entries), {
-      rate: 127,
-      live: false,
-    });
-    assert.equal(throughputAt(api, api).decode, 0);
-  }
-  for (const rate of [0, 110]) {
-    const api = response([
-      last,
-      { ...next, running_phase: "token_generation", live_tok_per_sec: rate },
-    ]);
-    assert.deepEqual(generationReading(modelPhase(api), api.entries), {
-      rate,
-      live: true,
-    });
-  }
+function measured(
+  at: number,
+  since: number | null,
+  rows: Array<[string, number, number, boolean?]>,
+) {
+  return response([], {
+    active_model: "A:Q4",
+    activity: {
+      sampled_at: at,
+      since,
+      window_seconds: 900,
+      truncated: false,
+      models: rows.map(([model, live, settled, unmeasured = false]) => ({
+        model,
+        live,
+        settled,
+        unmeasured,
+        completed: 0,
+        output_tokens: 0,
+        missing: 0,
+      })),
+    },
+  });
+}
+
+test("four sequential replies contribute their tokens once over the interval", () => {
+  const before = measured(10, null, []);
+  const after = measured(11.028626, 10, [["A", 0, 4 + 6 + 9 + 16]]);
+  const point = throughputAt(after, before);
+  assert.ok(Math.abs((point.decode ?? 0) - 34.026) < 0.001);
+  assert.equal(point.byModel?.get("A:Q4")?.decode, point.decode);
+  assert.equal(throughputAt(after, null).decode, null);
+  assert.equal(throughputAt(after, after).decode, null);
+});
+
+test("deltas include overlapping streams and non-streams, slot reuse and distinct models", () => {
+  const before = measured(1, null, [
+    ["A", 370 + 209 + 194, 0],
+    ["B", 12, 0],
+  ]);
+  const after = measured(3.202738, 1, [
+    ["A:Q4", 506 + 363 + 315, 0],
+    ["B", 7, 20],
+    ["C", 0, 42],
+  ]);
+  const sample1 = throughputAt(after, before);
+  assert.ok(
+    Math.abs((sample1.byModel?.get("A:Q4")?.decode ?? 0) - 186.586) < 0.001,
+  );
+  assert.ok(
+    Math.abs((sample1.decode ?? 0) * 2.202738 - (411 + 15 + 42)) < 1e-8,
+  );
+  assert.equal(sample1.byModel?.size, 3);
+});
+
+test("disabled logging cannot establish idle or a zero window total", () => {
+  const off = { ...measured(2, 1, []), logging_enabled: false };
+  assert.equal(throughputAt(off, measured(1, null, [])).decode, null);
+  assert.equal(completedInWindow(off, 900000), null);
+});
+
+test("reported totals can supply a missing completion count", () => {
+  const row = entry({
+    completion_tokens: null,
+    prompt_tokens: 100,
+    total_tokens: 107,
+  });
+  assert.equal(requestTotals([row]).outputTokens, 7);
+});
+
+test("unknown intervals and counter resets stay distinct from idle", () => {
+  const prev = measured(1, null, [["A", 10, 0]]);
+  const unknown = measured(2, 1, [
+    ["A", 5, 0],
+    ["B", 0, 20, true],
+    ["C", 3, 1],
+  ]);
+  const point = { ...sample(2), ...throughputAt(unknown, prev) };
+  assert.equal(modelRate(point, null, "decode"), null);
+  assert.equal(modelRate(point, "A:Q4", "decode"), null);
+  assert.equal(modelRate(point, "B", "decode"), null);
+  assert.equal(modelRate(point, "C", "decode"), 4);
+  assert.equal(
+    throughputAt(measured(2, 1, []), measured(1, null, [])).decode,
+    0,
+  );
+});
+
+test("idle loaded models stay at zero when a sibling lacks live usage", () => {
+  const before = measured(1, null, []);
+  const after = {
+    ...measured(2, 1, [["A", 0, 0, true]]),
+    additional_models: [{ model: "B:Q8", context_length: 65536 }],
+  };
+  const point = { ...sample(2), ...throughputAt(after, before) };
+  assert.equal(modelRate(point, null, "decode"), null);
+  assert.equal(modelRate(point, "A:Q4", "decode"), null);
+  assert.equal(modelRate(point, "B:Q8", "decode"), 0);
+  const first = { ...sample(2), ...throughputAt(after, null) };
+  assert.equal(modelRate(first, "B:Q8", "decode"), null);
+});
+
+test("window totals are independent of log retention and scoped by served model", () => {
+  const data = measured(100, null, [
+    ["A", 0, 0],
+    ["B", 0, 0],
+  ]);
+  assert.ok(data.activity);
+  const rows = data.activity.models;
+  Object.assign(rows[0], { completed: 61, output_tokens: 6690 });
+  Object.assign(rows[1], { completed: 40, output_tokens: 1830 });
+  assert.deepEqual(completedInWindow(data, 900000), {
+    completed: 101,
+    output: 8520,
+    missing: 0,
+    truncated: false,
+  });
+  assert.equal(
+    completedInWindow(scopeMonitor(data, "A:Q4"), 900000)?.output,
+    6690,
+  );
+  assert.equal(completedInWindow(data, 60000), null);
+});
+
+test("thinning never replaces the latest interval with an earlier peak", () => {
+  const input = [400, 1, 30, 300, 0].map((decode, t) => ({
+    ...sample(t),
+    decode,
+  }));
+  assert.equal(thinSamples(input, 3).at(-1)?.decode, 0);
+  assert.ok(thinSamples(input, 3).length <= 3);
 });
 
 test("generation uses finish order and skips replies without a measured rate", () => {
@@ -504,10 +626,10 @@ test("generation uses finish order and skips replies without a measured rate", (
     entry({ id: "quick", started_at: 110, finished_at: 115, tok_per_sec: 90 }),
     entry({ id: "slow", started_at: 100, finished_at: 125, tok_per_sec: 65 }),
   ]);
-  assert.deepEqual(generationReading(modelPhase(api), api.entries), {
-    rate: 65,
-    live: false,
-  });
+  assert.equal(
+    lastReply(api.entries, (r) => r.tok_per_sec != null)?.tok_per_sec,
+    65,
+  );
 });
 
 test("generation stays blank without a measured reply for the selected model", () => {
@@ -521,7 +643,10 @@ test("generation stays blank without a measured reply for the selected model", (
     "local-model",
   );
   assert.ok(api);
-  assert.equal(generationReading(modelPhase(api), api.entries), null);
+  assert.equal(
+    lastReply(api.entries, (r) => r.tok_per_sec != null),
+    undefined,
+  );
 });
 
 test("unreported phases need no queue and live rates can be partial", () => {
@@ -711,11 +836,13 @@ test("request status names the phase and a reply cut short by max tokens", () =>
   assert.equal(requestStatus(entry({ status: "error" })), "Error");
 });
 
-test("totals weigh rates by tokens and count prompt cache reuse", () => {
+test("totals pool measured decode time and count prompt cache reuse", () => {
   const totals = requestTotals([
     entry({
       id: "a",
       completion_tokens: 100,
+      decode_ms: 2000,
+      duration_ms: 5000,
       tok_per_sec: 50,
       prompt_tokens: 1000,
       prompt_tok_per_sec: 1000,
@@ -723,6 +850,8 @@ test("totals weigh rates by tokens and count prompt cache reuse", () => {
     entry({
       id: "b",
       completion_tokens: 300,
+      decode_ms: 3000,
+      duration_ms: 5000,
       tok_per_sec: 100,
       prompt_tokens: 1200,
       cached_prompt_tokens: 1000,
@@ -748,6 +877,8 @@ test("a model's average generation excludes idle gaps and other models' replies"
       updated_at: start + tokens / rate,
       finished_at: start + tokens / rate,
       completion_tokens: tokens,
+      duration_ms: (1000 * tokens) / rate,
+      decode_ms: (1000 * tokens) / rate,
       tok_per_sec: rate,
     });
 
@@ -862,11 +993,48 @@ test("only an idle wait is a gap: a slow answer or a new refresh rate keeps the 
 });
 
 test("thinning keeps a gap that falls inside a bucket", () => {
-  const samples = [0, 1, 2, 3].map((t) => ({ ...sample(t), ...(t === 2 ? { gap: true } : {}) }));
+  const samples = [0, 1, 2, 3].map((t) => ({
+    ...sample(t),
+    ...(t === 2 ? { gap: true } : {}),
+  }));
   assert.deepEqual(
     thinSamples(samples, 2).map((entry) => entry.gap === true),
-    [false, true],
+    [true, false],
   );
+});
+
+test("the floating readout matches its sparkline across transitions and missing data", () => {
+  const done = modelNow(response([entry({ tok_per_sec: 95 })]));
+  const live = modelNow(
+    response([
+      entry({
+        status: "running",
+        running_phase: "token_generation",
+        live_tok_per_sec: 42.14,
+      }),
+    ]),
+  );
+  assert.ok(done);
+  assert.ok(live);
+  const point = { ...sample(1), decode: 186.586 };
+  assert.equal(popupRate(live, point, true), 186.586);
+  assert.equal(popupRate(done, point, true), 186.586);
+  assert.equal(popupRate(live, { ...point, decode: null }, true), null);
+  assert.equal(popupRate(done, { ...point, decode: 0 }, true), 0);
+  assert.equal(popupRate(live, point, false), 42.14);
+  assert.equal(popupRate(done, undefined, false), 95);
+});
+
+test("a missing prefill measurement does not become a zero or a partial sum", () => {
+  const reading = {
+    status: "running",
+    running_phase: "prompt_processing",
+  } as const;
+  const api = response([
+    entry({ ...reading, prompt_tok_per_sec: 250 }),
+    entry({ ...reading, prompt_tok_per_sec: null }),
+  ]);
+  assert.equal(throughputAt(api, null).prefill, null);
 });
 
 test("the popup names the model at work and its last rate", () => {
@@ -877,12 +1045,40 @@ test("the popup names the model at work and its last rate", () => {
     tok_per_sec: 42,
   });
   const idle = response([done], { active_model: "org/Qwen3-GGUF:Q4_K_M" });
-  assert.deepEqual(modelNow(idle), { name: "Qwen3-GGUF", phase: { kind: "ready" }, lastRate: 42 });
-  const other = entry({ id: "b", model: "/models/Kept.gguf", status: "running", running_phase: "token_generation", live_tok_per_sec: 9 });
-  const busy = modelNow(response([done, other], { active_model: "org/Qwen3-GGUF:Q4_K_M" }));
+  assert.deepEqual(modelNow(idle), {
+    name: "Qwen3-GGUF",
+    phase: { kind: "ready" },
+    lastRate: 42,
+    others: [],
+  });
+  const other = entry({
+    id: "b",
+    model: "/models/Kept.gguf",
+    status: "running",
+    running_phase: "token_generation",
+    live_tok_per_sec: 9,
+  });
+  const busy = modelNow(
+    response([done, other], { active_model: "org/Qwen3-GGUF:Q4_K_M" }),
+  );
   assert.equal(busy?.name, "Kept.gguf");
   assert.equal(busy?.phase.kind, "generating");
   assert.equal(modelNow(response([], { active_model: null })), null);
+});
+
+test("models beside the primary are listed, and stay loaded without it", () => {
+  const queue = { capacity: 4, active: 1, queued: 0, free: 3 };
+  const kept = { model: "org/B-GGUF:F16", queue };
+  const both = response([], { queue, additional_models: [kept] });
+  assert.deepEqual(
+    monitorModels(both).map(({ model }) => model),
+    ["local-model", "org/B-GGUF:F16"],
+  );
+  assert.equal(totalQueue(monitorModels(both))?.capacity, 8);
+  assert.deepEqual(modelNow(both)?.others, ["org/B-GGUF:F16"]);
+  const alone = response([], { active_model: null, additional_models: [kept] });
+  assert.equal(modelNow(alone)?.name, "B-GGUF");
+  assert.equal(modelPhase(alone).kind, "ready");
 });
 
 test("visible servers contribute capacity once, independent of in-flight or historical requests", () => {
@@ -901,26 +1097,66 @@ test("visible servers contribute capacity once, independent of in-flight or hist
       { model: "Ministral", queue: q(2, 4, 0) },
     ],
   });
-  assert.deepEqual(monitorSlots(api), { active: 4, capacity: 10, queued: 3 });
-  assert.deepEqual(monitorSlots(scopeMonitor(api, "Gemma")), {
-    active: 2,
-    capacity: 2,
-    queued: 3,
-  });
-  assert.equal(monitorSlots(api, "Qwen")?.active, 0);
-  assert.equal(monitorSlots(api, "Ministral")?.capacity, 4);
-  assert.equal(monitorSlots(api, "past"), null);
-  assert.equal(monitorSlots(null), null);
-  assert.deepEqual(monitorSlots({ ...api, active_model: null }), {
-    active: 4,
-    capacity: 6,
-    queued: 3,
-  });
-  assert.equal(monitorSlots({ ...api, queue: null }), null);
+  const slots = (data: ApiMonitorResponse | null) =>
+    totalQueue(monitorModels(data));
+  assert.deepEqual(slots(api), q(4, 10, 3));
+  assert.deepEqual(slots(scopeMonitor(api, "Gemma")), q(2, 2, 3));
+  assert.equal(slots(scopeMonitor(api, "Qwen"))?.active, 0);
+  assert.equal(slots(scopeMonitor(api, "Ministral"))?.capacity, 4);
+  assert.equal(slots(scopeMonitor(api, "past")), null);
+  assert.equal(slots(null), null);
+  assert.deepEqual(slots({ ...api, active_model: null }), q(4, 6, 3));
+  assert.equal(slots({ ...api, queue: null }), null);
   assert.equal(
-    monitorSlots({ ...api, additional_models: [{ model: "Gemma" }] }),
+    slots({ ...api, additional_models: [{ model: "Gemma" }] }),
     null,
   );
+});
+
+test("model precision is a separate value only for reported weight formats", () => {
+  for (const precision of [
+    "Q4_K_M",
+    "UD-Q8_K_XL",
+    "UD-IQ1_S",
+    "IQ4_XS",
+    "BF16",
+    "FP16",
+    "F32",
+    "INT8",
+    "MXFP4",
+    "Q8_0",
+  ]) {
+    const name = "org/model-GGUF";
+    assert.deepEqual(modelDisplay(`${name}:${precision}`), { name, precision });
+  }
+  for (const name of [
+    "org/model",
+    "org/model-GGUF",
+    "org/model:latest",
+    "host:8443/org/model",
+    "model:7b",
+    "org/model:fp",
+    "C:\\weights\\model.gguf",
+  ]) {
+    assert.deepEqual(modelDisplay(name), { name, precision: null });
+  }
+});
+
+test("sharing a precision-free label does not merge model variants", () => {
+  const a = "repo/A-GGUF:Q4_K_M";
+  const b = "repo/A-GGUF:F16";
+  const api = response([entry({ model: a }), entry({ model: b })], {
+    active_model: a,
+    additional_models: [{ model: b }],
+  });
+  assert.equal(modelDisplay(a).name, modelDisplay(b).name);
+  assert.deepEqual(
+    modelRows(api)
+      .map((row) => row.model)
+      .sort(),
+    [a, b].sort(),
+  );
+  assert.equal(scopeMonitor(api, b)?.entries.length, 1);
 });
 
 test("model labels distinguish variants and repositories", () => {
@@ -932,6 +1168,10 @@ test("model labels distinguish variants and repositories", () => {
   assert.equal(modelLabel(q8, [q4, q8]), "Model:Q8");
   assert.equal(modelLabel(q8, [clone, q8]), q8);
   assert.equal(modelLabel("remote:custom", ["remote:custom"]), "remote:custom");
+  assert.equal(
+    modelLabel("org/X-GGUF:latest", ["org/X-GGUF:latest"]),
+    "X:latest",
+  );
 });
 
 test("model rows show each idle server's configured context and honor the filter", () => {
@@ -986,4 +1226,100 @@ test("zero and missing context lengths are never displayed as configured limits"
     modelRows(api).map((row) => row.contextLength),
     [null, null],
   );
+});
+
+test("short replies use engine decode time, excluding queue and the first token", () => {
+  const short = entry({
+    completion_tokens: 2,
+    tok_per_sec: 10,
+    decode_ms: 100,
+    duration_ms: 5100,
+  });
+  const long = entry({
+    completion_tokens: 91,
+    tok_per_sec: 100,
+    decode_ms: 900,
+    duration_ms: 1300,
+  });
+  const single = entry({
+    completion_tokens: 1,
+    tok_per_sec: 0,
+    decode_ms: 0,
+    duration_ms: 4,
+  });
+  const missing = entry({ completion_tokens: 59, tok_per_sec: 409 });
+  const totals = requestTotals([short, long, single, missing]);
+  assert.equal(totals.outputTokens, 153);
+  assert.equal(totals.outputRate, 91);
+  assert.equal(requestTotals([single, missing]).outputRate, null);
+});
+
+test("secondary-only context and slots survive filtering and copying", () => {
+  const queue = { capacity: 3, free: 2, active: 1, queued: 0 };
+  const api = response(
+    [entry({ model: "org/B", prompt_tokens: 100, status: "running" })],
+    {
+      active_model: null,
+      additional_models: [{ model: "org/B:Q8", context_length: 32768, queue }],
+      status: "generating",
+      active_requests: 1,
+    },
+  );
+  assert.equal(contextFill(api)?.contextLength, 32768);
+  assert.deepEqual(chartModelNames(api, []), ["org/B:Q8"]);
+  const selected = scopeMonitor(api, "org/B:Q8");
+  assert.deepEqual(totalQueue(monitorModels(selected)), queue);
+  assert.equal(modelPhase(selected).kind, "busy");
+  const text = monitorSummary({
+    api,
+    system: null,
+    counters: null,
+    gpus: [],
+    at: new Date(0),
+  });
+  assert.match(text, /org\/B:Q8/);
+});
+
+test("overlapping replies agree on finish order across the table, popup and summary", () => {
+  const api = response(
+    [
+      entry({ id: "long", started_at: 101, finished_at: 150, tok_per_sec: 97 }),
+      entry({
+        id: "short",
+        started_at: 110,
+        finished_at: 120,
+        tok_per_sec: 35,
+      }),
+      entry({
+        id: "other",
+        model: "other",
+        finished_at: 160,
+        tok_per_sec: 110,
+      }),
+    ],
+    { additional_models: [{ model: "other" }] },
+  );
+  const selected = scopeMonitor(api, "local-model");
+  assert.equal(modelRows(selected)[0].lastRate, 97);
+  assert.equal(modelNow(selected)?.lastRate, 97);
+  const text = monitorSummary({
+    api: selected,
+    system: null,
+    counters: null,
+    gpus: [],
+    at: new Date(0),
+  });
+  assert.match(text, /Last reply: 97.0 tok/);
+  assert.doesNotMatch(text, /other/);
+  const full = monitorSummary({
+    api,
+    showModels: true,
+    system: null,
+    counters: null,
+    gpus: [],
+    at: new Date(0),
+  });
+  assert.match(full, /Model: local-model/);
+  assert.match(full, /Model: other/);
+  assert.match(full, /Last reply \(other\): 110.0 tok/);
 });

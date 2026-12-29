@@ -24,6 +24,7 @@ import {
   type MonitorSample,
   type RequestTotals,
   formatTokens,
+  modelDisplay,
 } from "./live-history";
 import type { MonitorWidget } from "./monitor-grid";
 import {
@@ -32,6 +33,7 @@ import {
   DIVIDER,
   MetricCard,
   ModelSwatch,
+  PrecisionBadge,
   SURFACE,
   formatTokPerSec,
 } from "./monitor-parts";
@@ -119,7 +121,13 @@ export function sensorWidgets({
       ),
     });
   }
-  for (const { key, device, label, name: cardName, vramTotalGb: total } of gpus) {
+  for (const {
+    key,
+    device,
+    label,
+    name: cardName,
+    vramTotalGb: total,
+  } of gpus) {
     const name = label ?? (gpus.length > 1 ? cardName : "GPU");
     const temperature = device.temperature_c ?? null;
     const power = device.power_draw_w ?? null;
@@ -267,7 +275,7 @@ export function SessionStrip({
     {
       label: "Tokens generated",
       value: formatTokens(totals.outputTokens),
-      hint: `in ${totals.finished} finished ${totals.finished === 1 ? "request" : "requests"}`,
+      hint: `in ${totals.finished} recent ${totals.finished === 1 ? "request" : "requests"}`,
     },
     {
       label: "Average generation",
@@ -275,7 +283,7 @@ export function SessionStrip({
         totals.outputRate == null
           ? "–"
           : `${formatTokPerSec(totals.outputRate)} tok/s`,
-      hint: "weighted by reply length",
+      hint: "recent · decode time",
     },
     {
       label: "Average prompt reading",
@@ -283,7 +291,7 @@ export function SessionStrip({
         totals.promptRate == null
           ? "–"
           : `${formatTokPerSec(totals.promptRate, 0)} tok/s`,
-      hint: "new prompt tokens only",
+      hint: "recent · uncached tokens",
     },
     {
       label: "Prompt cache reuse",
@@ -351,12 +359,13 @@ export function ModelsTable({
   const showSlots = rows.some((row) => row.queue);
   const headers = [
     "Model",
+    "Precision",
     "Context length",
     ...(showSlots ? ["Busy slots"] : []),
     "In flight",
     "Unknown phase",
-    "Requests",
-    "Latest tok/s",
+    "Recent requests",
+    "Latest reply tok/s",
     "Avg. reply tok/s",
     "Prompt tok/s",
     "Reused",
@@ -384,7 +393,7 @@ export function ModelsTable({
                   scope="col"
                   className={cn(
                     "px-2 pb-2 font-normal whitespace-nowrap first:pl-5 last:pr-5",
-                    index > 0 && "text-right",
+                    index > 1 && "text-right",
                   )}
                 >
                   {header}
@@ -408,8 +417,11 @@ export function ModelsTable({
                   className="min-w-48 max-w-96 px-2 py-2 text-left font-mono text-ui-11 font-normal text-foreground first:pl-5 [overflow-wrap:anywhere]"
                   title={row.model}
                 >
-                  {row.model}
+                  {modelDisplay(row.model).name}
                 </th>
+                <td className="px-2 py-2">
+                  <PrecisionBadge value={modelDisplay(row.model).precision} />
+                </td>
                 <td
                   className="px-2 py-2 text-right whitespace-nowrap text-foreground"
                   title="Configured context length in tokens"
@@ -435,7 +447,10 @@ export function ModelsTable({
                 <td className="px-2 py-2 text-right text-foreground">
                   {row.requests}
                 </td>
-                <td className="px-2 py-2 text-right text-foreground">
+                <td
+                  className="px-2 py-2 text-right text-foreground"
+                  title="One reply at a time. See the chart for throughput across slots."
+                >
                   {formatTokPerSec(row.lastRate)}
                 </td>
                 <td className="px-2 py-2 text-right text-foreground">

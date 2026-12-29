@@ -20,6 +20,7 @@ import core.inference.sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
 from core.inference.llama_cpp import LlamaCppBackend
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
+from core.inference.video_minimax_h3 import amdgpu_vram_reading as _AMDGPU_READING
 
 CARD = "Radeon RX 580 Series"
 
@@ -210,7 +211,7 @@ def shared_pc(pc, monkeypatch):
         **load_kwargs,
     ):
         monkeypatch.setattr(bk.sys, "platform", system)
-        share = own * GIB
+        share = int(own * GIB)
         if system == "win32":
             monkeypatch.setattr(
                 LlamaCppBackend,
@@ -255,6 +256,26 @@ def test_a_small_share_keeps_the_plan_by_free_ram(shared_pc, own):
     assert flags[:2] == ("--offload-to-cpu", "--clip-on-cpu") and "--vae-on-cpu" not in flags
     assert flags[flags.index("--vae-tile-size") + 1] == "1024"
     assert len(asked) == 1
+
+
+def test_a_linux_radeon_is_not_judged_by_the_little_it_reserves(shared_pc):
+    # Radeon 8060S (gfx1151) with 318 of 512 MiB free beside 101131 MiB of RAM: read as a card of -1218 MiB.
+    flags, _ = shared_pc(0.5, "linux", used = 194, shared = 65_536, spare_mib = 101_131)
+    assert flags == shared_pc(0.5, used = 194, shared = 65_536, spare_mib = 101_131)[0]
+    assert "--vae-on-cpu" not in flags and flags[flags.index("--vae-tile-size") + 1] == "1024"
+
+
+@pytest.mark.parametrize("free_mib, on_card", [(1_700, False), (15_000, True)])
+def test_a_separate_linux_radeon_is_judged_by_its_own_memory(pc, monkeypatch, free_mib, on_card):
+    from core.inference import video_minimax_h3
+
+    monkeypatch.setattr(
+        video_minimax_h3,
+        "amdgpu_vram_reading",
+        lambda *_a, **_k: (int(free_mib) << 20, 16_384 << 20),
+    )
+    flags, _ = pc([_row(0, 1_700 if on_card else 15_000)])
+    assert ("--vae-on-cpu" not in flags) is on_card
 
 
 def test_a_small_share_with_little_ram_left_decodes_on_the_processor(shared_pc):
@@ -523,3 +544,53 @@ def test_the_model_before_does_not_count_as_used_memory(own_card, monkeypatch):
     monkeypatch.setattr(bk, "_vulkan_card_row", row)
     flags = own_card(31_000, old_state = old)
     assert stopped and "--offload-to-cpu" not in flags
+
+
+RYZEN = ("AMD Ryzen 7 9700X 8-Core Processor (RADV RAPHAEL_MENDOCINO)", "0000:0d:00.0")
+RX = ("AMD Radeon RX 9070 XT (RADV NAVI48)", "0000:03:00.0")
+
+
+@pytest.fixture
+def amd_pc(pc, monkeypatch, tmp_path):
+    from core.inference import video_minimax_h3
+
+    real = _AMDGPU_READING
+    monkeypatch.setattr(
+        video_minimax_h3,
+        "amdgpu_vram_reading",
+        lambda pci_slot = None: real(pci_slot, sysfs_root = str(tmp_path)),
+    )
+
+    def load(*chips):
+        rows = []
+        for i, ((name, slot), total_mib, used_mib, igpu) in enumerate(chips):
+            device = tmp_path / "class" / "drm" / f"card{i}" / "device"
+            device.mkdir(parents = True)
+            (device / "vendor").write_text("0x1002\n")
+            (device / "uevent").write_text(f"DRIVER=amdgpu\nPCI_SLOT_NAME={slot}\n")
+            (device / "mem_info_vram_total").write_text(f"{total_mib << 20}\n")
+            (device / "mem_info_vram_used").write_text(f"{used_mib << 20}\n")
+            row = _row(i, 30_000 if igpu else total_mib - used_mib, igpu = igpu)
+            rows.append({**row, "name": name, "pci_id": slot})
+        return pc(rows)[0]
+
+    return load
+
+
+def test_a_radeon_beside_a_ryzens_graphics_encodes_the_prompt_like_a_radeon_alone(amd_pc):
+    flags = amd_pc((RYZEN, 512, 100, True), (RX, 16_304, 700, False))
+    assert "--clip-on-cpu" not in flags and "--vae-on-cpu" not in flags
+
+
+def test_a_radeon_alone_encodes_the_prompt(amd_pc):
+    flags = amd_pc((RX, 16_304, 700, False))
+    assert "--clip-on-cpu" not in flags and "--vae-on-cpu" not in flags
+
+
+def test_a_full_radeon_beside_a_ryzens_graphics_leaves_the_prompt_to_the_processor(amd_pc):
+    assert "--clip-on-cpu" in amd_pc((RYZEN, 512, 100, True), (RX, 8_176, 3_500, False))
+
+
+def test_of_two_radeon_cards_the_one_the_engine_takes_is_read(amd_pc):
+    other = ("AMD Radeon RX 6600 (RADV NAVI23)", "0000:0a:00.0")
+    assert "--clip-on-cpu" not in amd_pc((RX, 16_304, 700, False), (other, 8_176, 7_900, False))

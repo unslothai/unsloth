@@ -39,6 +39,9 @@ BYTE_CAP = 2 * 1024 * 1024 * 1024
 REFERENCE_MAX_SECONDS = 30.0
 REFERENCE_RATE = 24000
 _MAX_CHANNELS = 2
+# Not in audio_process, which loads NumPy; routes import these without it.
+DEFAULT_AMOUNT = 0.6
+DEFAULT_BACKGROUND_LEVEL = 0.4
 # Caps stored rate: 30 minutes stays under ~350 MB; longer uploads are refused if the WAV would pass BYTE_CAP.
 MAX_RATE = 48000
 _NAME_MAX = 255

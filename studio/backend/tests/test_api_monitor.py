@@ -746,7 +746,7 @@ def test_set_perf_records_stats_and_snapshot_reports_them():
     [entry] = monitor.snapshot()
     assert entry["tok_per_sec"] == 42.5
     assert entry["prompt_tok_per_sec"] == 81.25
-    assert entry["ttft_ms"] == 123
+    assert entry["ttft_ms"] is None  # prefill alone leaves the admission delay unknown
     assert entry["stop_reason"] == "length"
 
 
@@ -834,18 +834,15 @@ def test_queue_state_counts_direct_overflow_as_queued(monkeypatch):
 
     import routes.inference as inf
 
-    monkeypatch.setattr(
-        inf,
-        "get_llama_cpp_backend",
-        lambda: SimpleNamespace(
-            is_loaded = True,
-            is_diffusion = False,
-            base_url = "http://llama.test",
-            effective_parallel_slots = 1,
-        ),
+    backend = SimpleNamespace(
+        is_loaded = True,
+        is_diffusion = False,
+        base_url = "http://llama.test",
+        effective_parallel_slots = 1,
     )
+    monkeypatch.setattr(inf, "get_llama_cpp_backend", lambda: backend)
     monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda _base: None)
-    monkeypatch.setattr(inf, "_direct_llama_inflight", 2)
+    monkeypatch.setattr(inf, "_direct_llama_by_backend", {id(backend): 2})
 
     state = inf._monitor_queue_state()
     assert state == {"capacity": 1, "active": 1, "queued": 1, "free": 0}
@@ -879,7 +876,7 @@ def test_non_streaming_responses_reports_its_finish_reason(monkeypatch):
     [entry] = monitor.snapshot()
     assert entry["stop_reason"] == "length"
     assert entry["tok_per_sec"] == 12.5
-    assert entry["ttft_ms"] == 80
+    assert entry["ttft_ms"] is None  # upstream only returned a terminal response
 
 
 def test_parked_tool_resume_counts_as_queued():
@@ -1294,53 +1291,77 @@ def test_monitor_status_counts_slots_no_row_can_see(monkeypatch, queue, expected
     assert body["status"] == expected
 
 
-def test_monitor_kept_models_have_their_own_context_and_queue(monkeypatch):
+def test_monitor_lists_kept_models_with_their_own_slots(monkeypatch):
     from types import SimpleNamespace
 
-    inf = inference_route
+    import routes.inference as inf
 
-    def backend(name, capacity, context):
+    def llama(name, slots, context = 4096):
         return SimpleNamespace(
-            is_loaded = True,
+            is_loaded = bool(name),
             model_identifier = name,
-            hf_variant = "Q8",
-            effective_parallel_slots = capacity,
+            hf_variant = "Q8_0",
+            effective_parallel_slots = slots,
             context_length = context,
             base_url = name,
         )
 
-    primary = backend("org/primary", 4, 1048576)
-    kept = inf.model_slots.ExtraSlot(backend("org/other", 2, 65536), None, "alice")
-    hidden = inf.model_slots.ExtraSlot(backend("org/private", 8, 2048), None, "bob")
-    monkeypatch.setattr(inf, "_llama_cpp_backend", primary)
-    monkeypatch.setattr(inf.model_slots, "slots", [kept, hidden])
+    def kept(name, account):
+        orchestrator = SimpleNamespace(active_model_name = None)
+        return inf.model_slots.ExtraSlot(llama(name, 2), orchestrator, account)
+
+    slots = [kept("org/B", "alice"), kept("org/Private", "bob")]
+    monkeypatch.setattr(inf, "api_monitor", ApiMonitor(max_entries = 3))
+    monkeypatch.setattr(inf, "_peek_inference_backend", lambda: None)
+    monkeypatch.setattr(inf, "peek_llama_admission_snapshot", lambda _base: None)
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama("org/A", 4, 1048576))
+    monkeypatch.setattr(inf.model_slots, "slots", slots)
     monkeypatch.setattr(inf.model_slots, "current_account_id", lambda: "alice")
     monkeypatch.setattr(inf.account_access, "managed_account", lambda: True)
     monkeypatch.setattr(inf.account_access, "resident_hidden", lambda *_: False)
-    monkeypatch.setattr(
-        inf, "llama_admission_config_from_env", lambda: SimpleNamespace(enabled = True)
-    )
-    monkeypatch.setattr(inf, "_direct_llama_inflight", 1)
+    app = FastAPI()
+    app.include_router(inf.studio_router)
+    app.dependency_overrides = {get_current_subject: lambda: "alice"}
+
+    def read():
+        return TestClient(app).get("/monitor").json()
+
+    call = inf._direct_llama_request()
+    inf.model_slots.in_slot(slots[0], call.__enter__)
+    try:
+        body = read()
+    finally:
+        call.__exit__(None, None, None)
+    assert body["active_model"] == "org/A:Q8_0"
+    assert body["context_length"] == 1048576
+    assert body["queue"]["capacity"] == 4
+    assert body["queue"]["active"] == 0
+    assert body["additional_models"] == [
+        {
+            "model": "org/B:Q8_0",
+            "context_length": 4096,
+            "queue": {"capacity": 2, "active": 1, "queued": 0, "free": 1},
+        }
+    ]
+
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama(None, 1))
+    body = read()
+    assert (body["active_model"], body["status"]) == (None, "ready")
+    assert body["additional_models"][0]["queue"]["active"] == 0
+
+    # A lease belongs to the secondary server even when the primary is idle.
+    monkeypatch.setattr(inf, "_llama_cpp_backend", llama("org/A", 4, 1048576))
     monkeypatch.setattr(
         inf,
         "peek_llama_admission_snapshot",
         lambda url: SimpleNamespace(capacity = 2, active = 1, queued = 0, free = 1)
-        if url == "org/other"
+        if url == "org/B"
         else None,
     )
-    app = FastAPI()
-    app.include_router(inf.studio_router)
-    app.dependency_overrides = {get_current_subject: lambda: "alice"}
-    body = TestClient(app).get("/monitor").json()
-    assert body["active_model"] == "org/primary:Q8"
-    assert body["queue"]["capacity"] == 4
-    assert body["additional_models"] == [
-        {
-            "model": "org/other:Q8",
-            "context_length": 65536,
-            "queue": {"capacity": 2, "active": 1, "queued": 0, "free": 1},
-        }
-    ]
+    body = read()
+    assert body["queue"]["active"] == 0
+    assert body["additional_models"][0]["queue"]["active"] == 1
+    assert body["status"] == "generating"
     assert inf.routed_slot.get() is None
 
 
@@ -1842,3 +1863,187 @@ def test_remove_hides_a_shared_row_for_that_caller_only():
     assert monitor.remove(shared, subject = "alice") == "removed"
     assert monitor.get(shared, subject = "alice") is None
     assert monitor.get(shared, subject = "bob") is not None
+
+
+def test_non_streaming_first_token_includes_wait_and_does_not_count_a_delta(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [100.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    key = _start(monitor)
+    clock[0] += 35.75
+    monitor.set_prompt_progress(key, processed = 0, total = 100)
+    clock[0] += 1.25
+    callback = inference_route._monitor_perf_callback(key, None)
+    callback({"running_phase": "token_generation", "predicted_n": 1})
+    clock[0] += 2
+    callback({"predicted_n": 163, "predicted_ms": 2000, "predicted_per_second": 81})
+    monitor.set_perf(key, prompt_ms = 1250)
+    assert monitor.get(key)["live_completion_tokens"] == 163
+    assert monitor._entries[0].stream_deltas == 0
+    monitor.finish(key)
+    assert monitor.get(key)["ttft_ms"] == 37000
+
+
+def test_monitor_window_outlives_request_log_and_respects_ownership(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor(max_entries = 50)
+    _start(monitor, subject = "alice", model = "running")
+    for i in range(101):
+        key = _start(monitor, subject = "alice", model = "A" if i < 61 else "B")
+        monitor.set_usage(key, completion_tokens = 20 if i else 15)
+        monitor.finish(key)
+        monitor.finish(key)
+        clock[0] += 1
+    other = _start(monitor, subject = "bob")
+    monitor.set_usage(other, completion_tokens = 42)
+    monitor.finish(other)
+    assert len(monitor.snapshot(subject = "alice")) == 50
+    data = monitor.activity("alice", 900, 9999)
+    rows = {r["model"]: r for r in data["models"]}
+    assert sum(r["completed"] for r in rows.values()) == 101
+    assert sum(r["output_tokens"] for r in rows.values()) == 2015
+    assert rows["A"]["completed"] == 61
+    assert rows["B"]["settled"] == 800
+    assert "prompt" not in repr(data)
+    assert sum(r["completed"] for r in monitor.activity("alice", 60, None)["models"]) == 60
+    monitor.remove(key, subject = "alice")
+    assert sum(r["completed"] for r in monitor.activity("alice", 900, None)["models"]) == 100
+    monitor.clear(subject = "alice")
+    assert not any(r["completed"] for r in monitor.activity("alice", 900, None)["models"])
+    assert monitor.activity("bob", 900, None)["models"][0]["output_tokens"] == 42
+    monkeypatch.setattr(module, "current_account_id", lambda: "different-account")
+    assert not monitor.activity("bob", 900, None)["models"]
+
+
+def test_finished_tokens_settle_once_across_clients_slot_reuse_and_cancellation(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    key = _start(monitor, subject = "u")
+    monitor.set_perf(key, predicted_n = 12)
+    start = monitor.activity("u", 300, None)
+    clock[0] += 0.3
+    monitor.set_usage(key, completion_tokens = 20)
+    monitor.finish(key)
+    for count in (4, 6, 9, 16):
+        short = _start(monitor, subject = "u")
+        monitor.set_usage(short, completion_tokens = count)
+        monitor.finish(short)
+    next_key = _start(monitor, subject = "u")
+    monitor.set_perf(next_key, predicted_n = 7)
+    clock[0] += 0.7
+    end = monitor.activity("u", 300, start["sampled_at"])
+    assert end == monitor.activity("u", 300, start["sampled_at"])
+    row = end["models"][0]
+    assert row["settled"] + row["live"] - start["models"][0]["live"] == 50
+    assert not row["unmeasured"]
+    clock[0] += 1
+    monitor.finish(next_key, "cancelled")
+    row = monitor.activity("u", 300, end["sampled_at"])["models"][0]
+    assert row["settled"] == 7
+    assert row["completed"] == 5
+    assert row["output_tokens"] == 55
+
+
+def test_monitor_terminal_only_missing_and_expired_counts(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(module, "_ACTIVITY_LIMIT", 2)
+    monitor = ApiMonitor()
+    key = _start(monitor, subject = "u")
+    monitor.expect_terminal_usage(key)
+    clock[0] += 1
+    assert monitor.activity("u", 60, 10000)["models"][0]["unmeasured"]
+    clock[0] += 1
+    monitor.set_usage(key, completion_tokens = 70)
+    monitor.finish(key)
+    row = monitor.activity("u", 60, 10001)["models"][0]
+    assert row["unmeasured"] and row["output_tokens"] == 70
+    for _ in range(2):
+        clock[0] += 1
+        monitor.finish(_start(monitor, subject = "u"))
+    data = monitor.activity("u", 60, 10001)
+    assert data["truncated"] and data["since"] is None
+    assert data["models"][0]["missing"] == 2
+    clock[0] += 7201
+    assert not monitor.activity("u", 7200, None)["models"]
+
+
+def test_extra_timings_do_not_change_public_text_completion_events():
+    event = b'data: {"choices":[{"text":"x","finish_reason":null}],"timings":{"predicted_n":1}}'
+    out = inference_route._cmpl_stream_event_out(event, True, hide_timings = True)
+    assert "timings" not in json.loads(out[5:])
+    assert "timings" in json.loads(inference_route._cmpl_stream_event_out(event, True)[5:])
+    final = event.replace(b"null", b'"stop"')
+    out = inference_route._cmpl_stream_event_out(final, False, hide_timings = True)
+    assert "timings" in json.loads(out[5:])
+
+
+def test_zero_engine_rate_is_not_replaced_with_a_delivery_estimate(monkeypatch):
+    from core.inference import api_monitor as module
+
+    clock = [10000.0]
+    monkeypatch.setattr(module.time, "monotonic", lambda: clock[0])
+    monitor = ApiMonitor()
+    for tokens, expected in ((1, None), (6, 0)):
+        key = _start(monitor)
+        monitor.append_reply(key, "a")
+        clock[0] += 1
+        monitor.set_usage(key, completion_tokens = tokens)
+        monitor.set_perf(key, tok_per_sec = 0)
+        monitor.finish(key)
+        assert monitor.get(key)["tok_per_sec"] == expected
+
+
+@pytest.mark.parametrize("wrapped", [True, False])
+def test_passthrough_marks_only_the_owner_after_admission(monkeypatch, wrapped):
+    import asyncio
+    from unittest.mock import AsyncMock, Mock
+
+    monitor = ApiMonitor()
+    monkeypatch.setattr(inference_route, "api_monitor", monitor)
+    outer = _start(monitor, model = "outer", endpoint = "/v1/responses", subject = "u")
+    inner = None if wrapped else _start(monitor, model = "inner", subject = "u")
+    lease = Mock()
+
+    def unavailable():
+        return {
+            row["model"]
+            for row in monitor.activity("u", 60, None)["models"]
+            if row["unmeasured"]
+        }
+
+    async def admit(*args, **kwargs):
+        assert not unavailable()
+        return lease
+
+    async def post(*args, **kwargs):
+        assert kwargs["monitor_id"] == inner
+        assert unavailable() == {"outer" if wrapped else "inner"}
+
+    monkeypatch.setattr(
+        inference_route,
+        "_reserve_counted_gguf_passthrough",
+        AsyncMock(return_value = (Mock(), None, None)),
+    )
+    monkeypatch.setattr(inference_route, "_wait_for_openai_admission_non_streaming", admit)
+    monkeypatch.setattr(inference_route, "_raise_if_openai_admission_cancelled", AsyncMock())
+    monkeypatch.setattr(inference_route, "_openai_passthrough_non_streaming_upstream", post)
+    token = inference_route._monitor_perf_sink.set({"monitor_id": outer})
+    try:
+        asyncio.run(
+            inference_route._openai_passthrough_non_streaming(None, None, "m", monitor_id = inner)
+        )
+    finally:
+        inference_route._monitor_perf_sink.reset(token)
+    lease.release.assert_called_once()

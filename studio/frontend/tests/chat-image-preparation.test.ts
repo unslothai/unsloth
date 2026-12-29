@@ -6,6 +6,8 @@ import test, { type TestContext } from "node:test";
 import type { AttachmentAdapter, PendingAttachment } from "@assistant-ui/react";
 import ts from "./helpers/typescript.mjs";
 import * as images from "../src/features/chat/image-normalize.ts";
+import * as photos from "../src/features/chat/photo-edit.ts";
+import { draftFileNow } from "../src/features/chat/utils/draft-files.ts";
 import { ImageInputUnavailableError } from "../src/features/chat/utils/image-input-support.ts";
 import { readSrc } from "./helpers/kit.ts";
 
@@ -24,6 +26,8 @@ function adapter(overrides: Record<string, unknown> = {}) {
   const toastIds: unknown[] = [];
   const deps = {
     ...images,
+    ...photos,
+    draftFileNow,
     ImageInputUnavailableError,
     useChatRuntimeStore: { getState: () => ({ params: {}, models: [] }) },
     parseExternalModelId: () => null,

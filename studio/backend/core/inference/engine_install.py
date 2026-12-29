@@ -197,8 +197,25 @@ def engine_root() -> Path:
 _kfd_has_amd_gpu: bool | None = None
 
 
+def _windows_has_only_amd() -> bool:
+    """Without PyTorch no build names the vendor, so the card list has to."""
+    from .torch_free import torch_absent
+
+    if not torch_absent():
+        return False
+    from utils.hardware import hardware
+
+    # Wait for the first list only: a later one refreshes behind the status poll.
+    inventory = hardware.get_physical_gpu_inventory(
+        block = hardware._physical_gpu_inventory_cache is None
+    )
+    vendors = {device.get("vendor") for device in inventory.get("devices") or []}
+    # An nvidia-smi that did not answer may still hide the card these engines want.
+    return "amd" in vendors and "nvidia" not in vendors | set(inventory.get("unanswered") or ())
+
+
 def gpu_platform() -> str:
-    """ "rocm" for AMD, else "cuda"; hosts with both vendors, and all Windows hosts, follow Studio's PyTorch."""
+    """ "rocm" for AMD, else "cuda"; hosts with both vendors, and all Windows hosts with it, follow Studio's PyTorch."""
     global _kfd_has_amd_gpu
     from utils.hardware import hardware
 
@@ -215,6 +232,8 @@ def gpu_platform() -> str:
         )
     if is_rocm:
         return "rocm"
+    if platform.system() == "Windows":
+        return "rocm" if _windows_has_only_amd() else "cuda"
     if platform.system() != "Linux" or os.path.exists("/proc/driver/nvidia/version"):
         return "cuda"
     # Asked many times per status poll; the GPUs do not change while Studio runs.

@@ -8,6 +8,8 @@ import type { ApiMonitorResponse } from "../chat/types/api.ts";
 import {
   type LiveCounters,
   formatTokens,
+  lastReply,
+  monitorModels,
   recentRequests,
   requestTotals,
 } from "./live-history.ts";
@@ -52,16 +54,15 @@ export function monitorSummary({
   ];
   if (showModels) {
     lines.push("- All models");
-  } else if (api?.active_model) {
+  }
+  for (const { model, context_length: context } of monitorModels(api)) {
     lines.push(
-      `- Model: ${api.active_model}${api.context_length ? ` (${formatTokens(api.context_length)} context)` : ""}`,
+      `- Model: ${model}${context ? ` (${formatTokens(context)} context)` : ""}`,
     );
   }
   const entries = recentRequests(api, Number.POSITIVE_INFINITY);
   const totals = requestTotals(entries);
-  const last = entries.find(
-    (entry) => entry.status === "completed" && entry.tok_per_sec != null,
-  );
+  const last = lastReply(entries, (entry) => entry.tok_per_sec != null);
   if (last) {
     const parts = [
       `${last.tok_per_sec?.toFixed(1)} tok/s generation`,

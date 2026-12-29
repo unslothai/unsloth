@@ -76,6 +76,11 @@ export async function croppedPicture(blob: Blob, ratio: number, center: Point): 
 
 export const toPng = (canvas: HTMLCanvasElement): string => canvas.toDataURL("image/png");
 
+export const toBlob = (canvas: HTMLCanvasElement, type: string): Promise<Blob> =>
+  new Promise((resolve, reject) =>
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("This browser could not save the picture."))), type, 0.92),
+  );
+
 /** For a model: a very large picture goes lossy, as JPEG where the browser writes no WebP (Safari). */
 export function toDataUrl(canvas: HTMLCanvasElement): string {
   const png = toPng(canvas);

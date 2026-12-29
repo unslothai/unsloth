@@ -31,6 +31,10 @@ TerminalCallback = Callable[[ApiUsageReceipt], None]
 
 
 _MAX_ENTRIES = 50
+# The longest custom Monitor window is two hours. Keep numbers only, independently
+# of the much smaller ring of request bodies. Report any capacity truncation.
+_ACTIVITY_SECONDS = 7200
+_ACTIVITY_LIMIT = 16384
 _MAX_PROMPT_BYTES = 64 * 1024 * 1024
 _MAX_REPLY_CHARS = 12000
 _PREVIEW_CHARS = 360
@@ -211,6 +215,11 @@ class ApiMonitorEntry:
     prompt_progress_cached: Optional[int] = None
     prompt_progress_time_ms: Optional[float] = None
     first_token_monotonic: Optional[float] = None
+    # Engine counters include hidden reasoning. SSE deltas can contain zero or many tokens.
+    predicted_n: Optional[int] = None
+    prior_tokens: int = 0
+    terminal_only: bool = False
+
     # Tool cards count for TTFT but not the token-rate clock.
     first_decode_monotonic: Optional[float] = None
     stream_deltas: int = 0
@@ -250,10 +259,9 @@ class ApiMonitorEntry:
             context_usage = min(1.0, max(0.0, self.total_tokens / self.context_length))
         ttft_ms = None
         if self.first_token_monotonic is not None:
-            # Preferred over prompt_ms, which misses the admission-queue wait.
+            # prompt_ms excludes queue time and cannot stand in for this measurement.
             ttft_ms = max(0, int((self.first_token_monotonic - self.started_monotonic) * 1000))
-        elif self.prompt_ms is not None:
-            ttft_ms = max(0, int(self.prompt_ms))
+
         live_tok_per_sec = None
         if self.status == "running" and self.live_engine_tok_per_sec is not None:
             live_tok_per_sec = self.live_engine_tok_per_sec
@@ -266,7 +274,11 @@ class ApiMonitorEntry:
             gen_s = time.monotonic() - self.first_decode_monotonic
             if gen_s > 0.25:
                 live_tok_per_sec = (self.stream_deltas - 1) / gen_s
+        # A one-token completion has no decode interval. An explicit zero for a
+        # longer reply must still suppress the wall-clock fallback.
         tok_per_sec = self.tok_per_sec
+        if self.completion_tokens == 1 and tok_per_sec == 0:
+            tok_per_sec = None
         if (
             tok_per_sec is None
             and self.completion_tokens
@@ -339,8 +351,10 @@ class ApiMonitorEntry:
                 round(live_tok_per_sec, 2) if live_tok_per_sec is not None else None
             ),
             "live_completion_tokens": (
-                self.stream_deltas if self.status == "running" and self.stream_deltas else None
+                (self.predicted_n if self.predicted_n is not None else self.stream_deltas or None)
+                if self.status == "running" else None
             ),
+            "estimated_live_tokens": self.status == "running" and self.predicted_n is None,
             "stop_reason": self.stop_reason,
         }
         if include_details:
@@ -348,6 +362,19 @@ class ApiMonitorEntry:
                 payload["prompt"] = self.prompt
             payload["reply"] = self.reply
         return payload
+
+
+@dataclass(frozen = True, slots = True)
+class _Finished:
+    id: str
+    account_id: str
+    subject: Optional[str]
+    model: str
+    started: float
+    ended: float
+    tokens: Optional[int]
+    counted_live: bool
+    completed: bool
 
 
 class ApiMonitor:
@@ -359,6 +386,8 @@ class ApiMonitor:
         terminal_callback: Optional[TerminalCallback] = None,
     ):
         self._entries: deque[ApiMonitorEntry] = deque()
+        self._finished: deque[_Finished] = deque()
+        self._dropped_before = 0.0
         # Shared rows one subject cleared: deleting would erase another caller's history.
         self._hidden_shared: dict[tuple[str, str], set[str]] = {}
         self._max_entries = max(0, max_entries)
@@ -525,6 +554,7 @@ class ApiMonitor:
                 return
             if entry.running_phase != "prompt_processing":
                 entry.live_engine_tok_per_sec = None
+                entry.prior_tokens = entry.predicted_n or 0
                 entry.prompt_progress_total = None
                 entry.prompt_progress_processed = None
                 entry.prompt_progress_cached = None
@@ -539,6 +569,14 @@ class ApiMonitor:
                 entry.prompt_progress_time_ms = time_ms
             _advance_updated_at(entry)
 
+    def expect_terminal_usage(self, entry_id: Optional[str]) -> None:
+        """A passthrough POST exposes no token counter until its response arrives."""
+        if entry_id:
+            with self._lock:
+                entry = self._find_locked(entry_id)
+                if entry is not None:
+                    entry.terminal_only = True
+
     def set_running_phase(self, entry_id: Optional[str], phase: Optional[str]) -> None:
         if not entry_id or phase not in ("prompt_processing", "token_generation"):
             return
@@ -546,6 +584,10 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is None or entry.status != "running" or entry.kind != "request":
                 return
+            if phase == "token_generation" and entry.first_token_monotonic is None:
+                # The engine streams internally even for a non-streaming HTTP response.
+                # This transition follows admission and prefill. prompt_ms omits the queue.
+                entry.first_token_monotonic = time.monotonic()
             entry.running_phase = phase
             _advance_updated_at(entry)
 
@@ -556,6 +598,8 @@ class ApiMonitor:
             entry = self._find_locked(entry_id)
             if entry is not None:
                 self._entries.remove(entry)
+                if entry.finished_at is not None:
+                    self._finished = deque(r for r in self._finished if r.id != entry_id)
 
     def append_reply(
         self,
@@ -776,6 +820,7 @@ class ApiMonitor:
         prompt_tok_per_sec: Optional[float] = None,
         prompt_ms: Optional[float] = None,
         decode_ms: Optional[float] = None,
+        predicted_n: Optional[int] = None,
         stop_reason: Optional[str] = None,
     ) -> None:
         if not entry_id:
@@ -785,10 +830,15 @@ class ApiMonitor:
         prompt_tok_per_sec = _finite_float_or_none(prompt_tok_per_sec)
         prompt_ms = _finite_float_or_none(prompt_ms)
         decode_ms = _finite_float_or_none(decode_ms)
+        predicted_n = _token_count_or_none(predicted_n) if type(predicted_n) is int else None
         with self._lock:
             entry = self._find_locked(entry_id)
             if entry is None:
                 return
+            if predicted_n and entry.status == "running":
+                entry.predicted_n = max(entry.predicted_n or 0, entry.prior_tokens + predicted_n)
+                if predicted_n == 1 and entry.first_token_monotonic is None:
+                    entry.first_token_monotonic = time.monotonic()
             if tok_per_sec is not None and tok_per_sec >= 0:
                 entry.tok_per_sec = tok_per_sec
             if prompt_tok_per_sec is not None and prompt_tok_per_sec >= 0:
@@ -964,6 +1014,18 @@ class ApiMonitor:
     def _terminal_notification_locked(
         self, entry: ApiMonitorEntry
     ) -> Optional[tuple[Optional[str], TerminalCallback, ApiUsageReceipt]]:
+        if self._max_entries and entry.kind == "request" and entry.finished_monotonic is not None:
+            self._expire_activity(entry.finished_monotonic)
+            if len(self._finished) >= _ACTIVITY_LIMIT:
+                self._dropped_before = self._finished.popleft().ended
+            self._finished.append(
+                _Finished(
+                    entry.id, entry.account_id, entry.subject, canonical_api_model(entry.model),
+                    entry.started_monotonic, entry.finished_monotonic,
+                    entry.completion_tokens if entry.completion_tokens is not None else entry.predicted_n,
+                    entry.predicted_n is not None, entry.status == "completed",
+                )
+            )
         callback_owner, callback = self._terminal_callback_locked()
         subject = canonical_api_subject(entry.subject)
         if (
@@ -1014,6 +1076,60 @@ class ApiMonitor:
                     self._terminal_callbacks_inflight.pop(callback_owner, None)
                 self._callback_condition.notify_all()
 
+    def _expire_activity(self, now: float) -> None:
+        while self._finished and self._finished[0].ended < now - _ACTIVITY_SECONDS:
+            self._finished.popleft()
+
+    def activity(self, subject: str, window_seconds: int, since: Optional[float]) -> dict:
+        """Sample counters atomically. Each polling client supplies its own monotonic cursor."""
+        window = min(_ACTIVITY_SECONDS, max(1, window_seconds))
+        account = current_account_id()
+        models = {}
+
+        def row(model):
+            if model not in models:
+                models[model] = dict(
+                    model = model, completed = 0, output_tokens = 0, missing = 0,
+                    live = 0, settled = 0, unmeasured = False,
+                )
+            return models[model]
+
+        with self._lock:
+            now = time.monotonic()
+            self._expire_activity(now)
+            start = now - window
+            if since is None or not max(self._dropped_before, now - _ACTIVITY_SECONDS) < since < now:
+                since = None
+            for record in reversed(self._finished):
+                if record.ended < min(start, since or now):
+                    break
+                if record.account_id != account or record.subject != subject:
+                    continue
+                item = row(record.model)
+                if record.completed and record.ended >= start:
+                    item["completed"] += 1
+                    item["output_tokens"] += record.tokens or 0
+                    item["missing"] += int(record.tokens is None)
+                if since is not None and record.ended > since:
+                    # No way to distribute a terminal-only usage total across earlier polls.
+                    if record.tokens is None or (not record.counted_live and record.started < since):
+                        item["unmeasured"] = True
+                    else:
+                        item["settled"] += record.tokens
+            for entry in self._entries:
+                if entry.status != "running" or entry.kind != "request" or not self._visible(entry, subject):
+                    continue
+                item = row(canonical_api_model(entry.model))
+                if entry.predicted_n is not None:
+                    item["live"] += entry.predicted_n
+                elif entry.terminal_only or entry.running_phase == "token_generation":
+                    item["unmeasured"] = True
+            return dict(
+                sampled_at = now, since = since, window_seconds = window,
+                truncated = self._dropped_before > 0 and self._dropped_before >= start,
+                models = list(models.values()),
+            )
+
     def snapshot(
         self,
         *,
@@ -1063,8 +1179,14 @@ class ApiMonitor:
         with self._lock:
             if subject is None:
                 self._entries.clear()
+                self._finished.clear()
+                self._dropped_before = 0.0
                 self._hidden_shared.clear()
                 return
+            account = current_account_id()
+            self._finished = deque(
+                r for r in self._finished if r.account_id != account or r.subject != subject
+            )
             # A running shared row is a load in progress, not history, so it stays.
             hidden = self._hidden_shared.setdefault((current_account_id(), subject), set())
             for entry in self._entries:
@@ -1095,6 +1217,7 @@ class ApiMonitor:
             if not self._attributed(entry, subject):
                 return "missing"
             self._entries = deque(e for e in self._entries if e.id != entry_id)
+            self._finished = deque(r for r in self._finished if r.id != entry_id)
             return "removed"
 
     def _visible(self, entry: ApiMonitorEntry, subject: Optional[str]) -> bool:

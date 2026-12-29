@@ -27,10 +27,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuRadioGroup,
+  DropdownMenuRadioItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import type { Track } from "@/features/library/audio-playback";
 import { useCreateView } from "@/features/create/create-store";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { AudioGalleryClip, AudioVoice } from "../api";
@@ -59,7 +62,7 @@ import { useSimpleMode } from "../stores/simple-mode";
 import { useVoicesPage } from "../stores/voices-page";
 import { Getting } from "./box";
 import { useSimpleFilter } from "./filter";
-import { CARD, DIALOG, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, SmallButton, Voice } from "./look";
+import { ANY_WAY, CARD, DIALOG, LoadFailed, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, STRONG, SmallButton, Voice } from "./look";
 import { SourceBox } from "./source-box";
 
 const MOST_FILTERS = 7;
@@ -92,9 +95,12 @@ export function SimpleVoices({
 }: SimpleVoicesProps) {
   const voices = useAudioVoicesStore((state) => state.voices);
   const refresh = useAudioVoicesStore((state) => state.refresh);
+  const failed = useAudioVoicesStore((state) => state.error !== null && state.voices.length === 0);
+  const loading = useAudioVoicesStore((state) => state.loading);
   useEffect(() => void refresh(), [refresh]);
   const adding = useVoicesPage((state) => state.adding);
   const chosen = useSimpleFilter((state) => state.voices);
+  const wanted = useSimpleFilter((state) => state.spoken);
   const [editing, setEditing] = useState<AudioVoice | null>(null);
   const [deleting, setDeleting] = useState<AudioVoice | null>(null);
   const play = useVoicePlay(speaker, line.trim());
@@ -102,6 +108,11 @@ export function SimpleVoices({
     () => [...voices.map(savedCard), ...ready],
     [voices, ready],
   );
+  const languages = useMemo(
+    () => [...new Set(all.flatMap(({ language }) => language || []))].sort(),
+    [all],
+  );
+  const spoken = languages.length > 1 && languages.includes(wanted) ? wanted : "";
   const filters = useMemo(() => {
     const counts = new Map<string, number>();
     for (const { tags } of all)
@@ -114,9 +125,11 @@ export function SimpleVoices({
       "All",
       ...(voices.length > 0 && ready.length > 0 ? ["Yours"] : []),
       ...(all.length > 0 ? GENDERS : []),
-      ...useful.filter((tag) => !GENDERS.some((gender) => gender === tag)),
+      ...useful.filter(
+        (tag) => !languages.includes(tag) && !GENDERS.some((gender) => gender === tag),
+      ),
     ].slice(0, MOST_FILTERS + 1);
-  }, [all, voices.length, ready.length]);
+  }, [all, languages, voices.length, ready.length]);
   const filter = filters.includes(chosen) ? chosen : "All";
   useEffect(() => useSimpleFilter.setState({ voiceNames: filters }), [filters]);
   const query = useCreateView((state) => state.query);
@@ -127,6 +140,7 @@ export function SimpleVoices({
         (filter === "Yours"
           ? voice.saved !== null
           : voice.tags.includes(filter))) &&
+      (!spoken || voice.language?.includes(spoken)) &&
       voiceFits(voice, words),
   );
   const missing =
@@ -178,9 +192,35 @@ export function SimpleVoices({
                   {name}
                 </Pick>
               ))}
+              {languages.length > 1 && (
+                <DropdownMenu>
+                  <DropdownMenuTrigger className={spoken ? STRONG : SOFT}>
+                    {spoken || "Any language"}
+                    <HugeiconsIcon icon={ChevronDownStandardIcon} strokeWidth={1.75} />
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent align="start" className="create-menu create-menu-long w-56 max-h-[min(--spacing(80),var(--radix-dropdown-menu-content-available-height))]">
+                    <DropdownMenuRadioGroup
+                      value={spoken}
+                      onValueChange={(next) => useSimpleFilter.setState({ spoken: next })}
+                    >
+                      <DropdownMenuRadioItem value="">Any language</DropdownMenuRadioItem>
+                      {languages.map((language) => (
+                        <DropdownMenuRadioItem key={language} value={language}>
+                          {language}
+                        </DropdownMenuRadioItem>
+                      ))}
+                    </DropdownMenuRadioGroup>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )}
             </div>
           )}
         </div>
+        {failed && (
+          <LoadFailed busy={loading} onRetry={() => void refresh()}>
+            Could not load your voices.
+          </LoadFailed>
+        )}
         {shown.length > 0 && (
           <ul className="grid grid-cols-1 gap-x-4 gap-y-0.5 @min-[34rem]/list:grid-cols-2">
             {shown.map((voice) => {
@@ -212,10 +252,10 @@ export function SimpleVoices({
                     />
                   </span>
                   <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
-                    <span className="truncate text-ui-15 font-medium">
+                    <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>
                       {voice.name}
                     </span>
-                    <span className="truncate text-ui-13 text-muted-foreground">
+                    <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>
                       {voice.line}
                     </span>
                   </span>
@@ -269,8 +309,8 @@ export function SimpleVoices({
         {missing && (
           <div className="flex flex-wrap items-center gap-3 rounded-[20px] bg-wash-4 p-4">
             <p className="min-w-0 flex-1 basis-60 text-pretty text-ui-14 text-muted-foreground">
-              No {missing.toLowerCase()} voices yet. Describe one, or edit one
-              of yours to mark it {missing.toLowerCase()}.
+              No {missing.toLowerCase()} voices{spoken && ` in ${spoken}`} yet. Describe
+              one, or edit one of yours to mark it {missing.toLowerCase()}.
             </p>
             <button
               type="button"
@@ -285,8 +325,13 @@ export function SimpleVoices({
             </button>
           </div>
         )}
-        {words && shown.length === 0 && all.length > 0 && (
+        {!words && !missing && shown.length === 0 && spoken && (
           <p className="px-2.5 py-4 text-ui-14 text-muted-foreground">
+            None of these voices speak {spoken}.
+          </p>
+        )}
+        {words && shown.length === 0 && all.length > 0 && (
+          <p className="px-2.5 py-4 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
             No voice matches “{query.trim()}”.
           </p>
         )}
@@ -346,7 +391,7 @@ export function SimpleVoices({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleting?.name}?</AlertDialogTitle>
+            <AlertDialogTitle className="[overflow-wrap:anywhere]">Delete {deleting?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               The voice is gone for good. Clips it already spoke are kept.
             </AlertDialogDescription>

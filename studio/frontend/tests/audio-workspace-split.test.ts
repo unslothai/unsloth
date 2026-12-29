@@ -43,11 +43,11 @@ test("only the page commits a workflow; the sidebar's request goes through the s
 test("a loaded model opens the page that fits it", () => {
   assert.match(
     slot,
-    /const loadedWorkflow = workflowForLoadedModel\(\{\s*current: workflowOfTool\(tool\),\s*audioWorkflows: res\.audio_workflows,\s*music: isMusicGenerationModel\(repoId, res\.audio_type\),\s*\}\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);[\s\S]{0,420}?if \(modeRef\.current === "speak" && toolRef\.current === tool\)\s*workspace\.commitWorkflow\(loadedWorkflow\);/,
+    /const landed = toolForLoaded\(res, tool\);\s*const loadedWorkflow = workflowOfTool\(landed\);[\s\S]{0,200}?rememberModel\(loadedWorkflow, repoId\);[\s\S]{0,420}?if \(modeRef\.current === "speak" && toolRef\.current === tool\) \{\s*workspace\.commitWorkflow\(loadedWorkflow\);/,
   );
   assert.match(
     host,
-    /if \(modeRef\.current === "speak" && ttsLoaded\) \{\s*const workspace = useAudioWorkspaceStore\.getState\(\);\s*const home = workflowForLoadedModel\(\{\s*current: workspace\.workflow,\s*audioWorkflows: status\.audio_workflows,\s*music: musicGeneration,\s*\}\);\s*workspace\.adoptWorkflow\(home\);/,
+    /if \(modeRef\.current === "speak" && ttsLoaded\) \{\s*const workspace = useAudioWorkspaceStore\.getState\(\);\s*const home = toolForLoaded\(status, toolRef\.current\);\s*workspace\.adoptWorkflow\(workflowOfTool\(home\)\);/,
   );
   assert.doesNotMatch(host, /adoptWorkflow\("music"\)/);
 });

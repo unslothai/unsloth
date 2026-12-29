@@ -85,7 +85,6 @@ try:
 except Exception:
     pass
 
-# Windows: Unsloth's 4-bit kernels replace bitsandbytes here too (image pipelines, checks below).
 try:
     from utils.bnb_stand_in import install_bnb_stand_in as _install_bnb_stand_in
     _install_bnb_stand_in()
@@ -1120,6 +1119,16 @@ async def lifespan(app: FastAPI):
             _run_as(_account, reconcile_orphaned_ingestion_jobs)
         except Exception as exc:
             _lifespan_log.warning("reconcile_orphaned_ingestion_jobs failed at startup: %s", exc)
+
+    def _free_deleted_models() -> None:
+        from utils.deferred_delete import sweep_leftovers
+        for account in _reconcile_accounts:
+            try:
+                _run_as(account, sweep_leftovers)
+            except Exception as exc:
+                _lifespan_log.warning("could not free deleted models at startup: %s", exc)
+
+    threading.Thread(target = _free_deleted_models, name = "deleted-models", daemon = True).start()
 
     try:
         from hub.services.models.local_inventory import register_launch_scan_folders
@@ -2341,6 +2350,8 @@ app.add_middleware(
     expose_headers = [
         "X-Unsloth-Conflict-Kind",
         "X-Unsloth-Chat-Revision",
+        "X-Unsloth-Chat-Source",
+        "X-Unsloth-Chat-After",
         "X-Unsloth-Refusal",
         "X-Unsloth-File-Changed",
         "x-typesafe-request-id",
@@ -2488,6 +2499,11 @@ async def _await_hardware_detection(budget: float) -> bool:
             return False
         await asyncio.sleep(0.02)
     return True
+
+
+def _light_install() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent() and _hw_module._installed_without_torch()
 
 
 def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], bool]]:
@@ -2730,6 +2746,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2742,6 +2759,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
@@ -2782,6 +2801,9 @@ async def health_check(request: Request, detect_hardware: bool = False):
             authed["device_type"] = device_type
             authed["apple_silicon"] = is_apple_silicon()
             authed["file_manager"] = file_manager_kind()
+            # Off a Mac this is all detection could say, so the first click on Train already gets the upgrade.
+            if sys.platform != "darwin" and _light_install():
+                authed["chat_only_reason"] = "no_torch"
     return authed
 
 
@@ -3252,6 +3274,43 @@ def _refresh_image_gguf_vulkan() -> None:
         thread.join(1.0)
 
 
+_native_media_gpu: Optional[bool] = None
+_native_media_gpu_probed_at: Optional[float] = None
+
+
+def _probe_native_media_gpu() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+        return native_engine_on_gpu_beside_cpu_torch()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _refresh_native_media_gpu() -> bool:
+    global _native_media_gpu, _native_media_gpu_probed_at
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        _native_media_gpu, _native_media_gpu_probed_at = None, None
+        return False
+    now = time.monotonic()
+    if (
+        _native_media_gpu_probed_at is None
+        or now - _native_media_gpu_probed_at >= _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        _native_media_gpu_probed_at = now
+
+        def probe() -> None:
+            global _native_media_gpu
+            _native_media_gpu = _probe_native_media_gpu()
+
+        thread = threading.Thread(target = probe, name = "native-media-gpu-probe", daemon = True)
+        thread.start()
+        if _native_media_gpu is None:
+            thread.join(1.0)
+    return _native_media_gpu is True
+
+
 _dense_quant_capability: Optional[bool] = None
 _dense_quant_scheme_ladder: list[str] = []
 _slow_media_rows: dict[str, bool] = {}
@@ -3622,6 +3681,12 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The probes below it wait for torch and torchao, which never load here.
+        _refresh_image_gguf_vulkan()
+
     return {
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),
@@ -3652,6 +3717,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,
         **export_capability(),

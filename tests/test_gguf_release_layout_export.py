@@ -56,6 +56,8 @@ def _tiny(model_type):
 )
 def test_dense_base_has_the_tensors_transformers_releases(tmp_path, model_type):
     pytest.importorskip("transformers.conversion_mapping")
+    if model_type == "minimax_m2":
+        pytest.importorskip("transformers.models.minimax_m2")  # not in transformers 4
     torch.manual_seed(0)
     model = _tiny(model_type).to(torch.bfloat16)
     model.save_pretrained(tmp_path / "release")

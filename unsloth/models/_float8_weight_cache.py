@@ -9,6 +9,8 @@ import weakref
 
 import torch
 
+from .._windows_commit import spare_gpu_bytes
+
 __all__ = [
     "install_float8_weight_cache",
     "clear_float8_weight_cache",
@@ -103,6 +105,7 @@ def _on_optimizer_step(optimizer, args, kwargs):
             continue
         try:
             free, total = torch.cuda.mem_get_info(index)
+            free = spare_gpu_bytes(free, index)
             stats = torch.cuda.memory_stats(index)
         except Exception:
             _BUDGET[index] = 0
