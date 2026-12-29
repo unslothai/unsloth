@@ -294,7 +294,7 @@ def _rewrites_base(init):
     )
 
 
-def _in_16_bits(model, adapter_name):
+def _below_float32(model, adapter_name):
     from peft.tuners.tuners_utils import BaseTunerLayer
     for module in model.modules():
         if not isinstance(module, BaseTunerLayer):
@@ -333,13 +333,13 @@ def guard_copied_adapter_init():
         is_reference = copied and adapter_name == "ref"
         if is_reference and "ref" in configs and getattr(self, "_unsloth_copied_ref", False):
             self.delete_adapter("ref")
-        # PEFT below 0.19 casts only the first adapter; one kept in 16 bits keeps the next ones there.
+        # PEFT below 0.19 casts only the first adapter; one kept below float32 keeps the next ones there.
         cast = not casts and hasattr(self.base_model, "_cast_adapter_dtype")
         if cast:
             cast = getattr(self, "_unsloth_load_autocast", None)
             if cast is None:
                 first = next(iter(getattr(self, "peft_config", None) or ()), None)
-                cast = first is None or not _in_16_bits(self, first)
+                cast = first is None or not _below_float32(self, first)
         result = original(self, adapter_name, peft_config, *args, **kwargs)
         if cast:
             self.base_model._cast_adapter_dtype(adapter_name)

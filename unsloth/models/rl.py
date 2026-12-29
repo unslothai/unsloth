@@ -4920,11 +4920,12 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
     if trainer_file == "grpo_trainer":
         _patch_resume_from_checkpoint_memory(patched_trainer)
     elif RLTrainer_name in ("DPOTrainer", "KTOTrainer"):
+        _patch_base_reference_resume(patched_trainer)
+    if RLTrainer_name in ("DPOTrainer", "KTOTrainer", "GRPOTrainer", "RLOOTrainer"):
         from .lora_init import guard_copied_adapter_init
 
         # Also for adapters PEFT or TRL made without Unsloth's get_peft_model.
         guard_copied_adapter_init()
-        _patch_base_reference_resume(patched_trainer)
 
     exec(
         f"trl.{RLTrainer_name} = created_module.Unsloth{RLTrainer_name}",
