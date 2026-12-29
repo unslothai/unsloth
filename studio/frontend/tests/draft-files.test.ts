@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import type * as DraftFilesHook from "../src/features/chat/hooks/use-draft-files.ts";
+import * as photos from "../src/features/chat/photo-edit.ts";
 import * as store from "../src/features/chat/utils/draft-files.ts";
 import { saveDraftFiles } from "../src/features/chat/utils/composer-draft.ts";
 import { draftPasteOf } from "../src/features/chat/utils/pasted-text.ts";
@@ -72,13 +73,15 @@ test("a photo a model edited while another chat was open is swapped where it sta
   await store.replaceDraftFile(photo, edited);
   const attachments = [{ id: "a", file: photo }, { id: "b", file: other }];
   const swapped: [string, unknown][] = [];
-  const composer = { getState: () => ({ isEditing: true, attachments }), addAttachment: async (added: File) => assert.fail(added.name) };
+  const addAttachment = async (added: File) => {
+    const { id, file } = photos.photoEditOf(added)!;
+    swapped.push([id, await file]);
+  };
+  const composer = { getState: () => ({ isEditing: true, attachments }), addAttachment };
   const { useDraftFiles } = loadWithStubs<typeof DraftFilesHook>(new URL("../src/features/chat/hooks/use-draft-files.ts", import.meta.url), {
     "@assistant-ui/react": { useAui: () => ({ composer: () => composer }) },
     react: { useCallback: (fn: unknown) => fn, useEffect: (fn: () => void) => fn(), useRef: (value: unknown) => ({ current: value }) },
-    "../photo-edit": {
-      replacePhoto: async (_: unknown, id: string, __: unknown, { picture }: { picture: () => Promise<unknown> }) => swapped.push([id, await picture()]),
-    },
+    "../photo-edit": photos,
     "../utils/draft-files": store,
     "../utils/composer-draft": { saveDraftFiles: async () => {} },
     "../utils/pasted-text": { draftPasteOf },

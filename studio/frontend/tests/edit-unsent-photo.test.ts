@@ -176,7 +176,7 @@ function page(t: TestContext, overrides: Record<string, unknown> = {}, captureCu
     jobs.startEdit({ key: barKey(at), tool: "describe", model: { kind: "connected", source: {} }, request: () => ({}) });
   const editInLibrary = (id: string) => viewer.placeEdit(id, { picture: async () => new Blob(["from the Library"], { type: "image/png" }) });
   const hold = (at: number) => viewer.holdMessage(barKey(at));
-  return { box, open, state, server, canvas, hold, edit, editInLibrary, draw, holds, send, sent, questions, errors, thread };
+  return { box, adapter, open, state, server, canvas, hold, edit, editInLibrary, draw, holds, send, sent, questions, errors, thread };
 }
 
 test("a photo edited before it is sent goes out as edited, in its own place, also after a second edit", async (t) => {
@@ -231,8 +231,7 @@ test("a message waits until the crop is ready, not until it is saved; a model's 
 });
 
 test("an edit never lands on a photo that was sent or removed, nor one made in the Library", async (t) => {
-  let looked = async () => {};
-  const { box, open, state, edit, editInLibrary, holds, send, sent, thread } = page(t, { mcpToolOnlyEnabled: async () => (await looked(), false) });
+  const { box, open, state, canvas, edit, editInLibrary, holds, send, sent, thread } = page(t);
   await box.addAttachment(png("sent"));
   open();
   await send();
@@ -243,9 +242,10 @@ test("an edit never lands on a photo that was sent or removed, nor one made in t
   const message = thread.getMessageByIndex(0).composer as unknown as Composer;
   message.beginEdit();
   open(message);
-  looked = async () => message.cancel();
+  const { encode } = canvas;
+  canvas.encode = async (image, type) => (await settled(), message.cancel(), encode(image, type));
   await edit(0, "after Cancel");
-  looked = async () => {};
+  canvas.encode = encode;
   assert.deepEqual([await holds(message), sent()], [[], ["image/png:sent"]]);
 
   await box.addAttachment(png("removed"));
@@ -356,6 +356,46 @@ test("a photo for MCP tools can be edited, and a crop that can't be saved is sti
   assert.deepEqual([await holds(), errors], [["crop and mark"], ["imageEdit.saveFailed"]]);
   await send();
   assert.deepEqual(sent(), ["image/png:crop and mark"]);
+});
+
+test("a crop keeps what its photo was attached for, so a changed MCP setting refuses it like the uncropped one", async (t) => {
+  for (const forTools of [true, false]) {
+    let tools = forTools;
+    const { box, adapter, open, state, edit, holds } = page(t, { mcpToolOnlyEnabled: async () => tools });
+    const waits = () => box.getState().attachments[0]! as { mcpToolOnly?: boolean };
+    await box.addAttachment(png("address"));
+    open();
+    tools = !forTools;
+    await edit(0, "cropped");
+    assert.equal(waits().mcpToolOnly === true, forTools);
+    await edit(1, "cropped twice");
+    await state().drop("image:g2");
+    await settled();
+    assert.deepEqual([await holds(), waits().mcpToolOnly === true], [["cropped"], forTools]);
+    await assert.rejects(adapter.send(waits()), /MCP image settings changed since this image was attached/);
+  }
+});
+
+test("a crop in a changed question goes out for what the photo was sent for, also after the MCP setting changed", async (t) => {
+  for (const forTools of [true, false]) {
+    let tools = forTools;
+    const { box, open, hold, edit, send, sent, questions, thread } = page(t, { mcpToolOnlyEnabled: async () => tools });
+    await box.addAttachment(png("address"));
+    await send();
+    tools = !forTools;
+    for (const step of ["cropped", "cropped twice", "failed"]) {
+      const message = thread.getMessageByIndex(0).composer as unknown as Composer;
+      message.beginEdit();
+      open(message);
+      if (step === "failed") hold(0)(false);
+      else await edit(0, step);
+      await settled();
+      await send(message, step);
+      const [photo] = questions()[0]! as { content: { mcpToolOnly?: boolean }[]; mcpToolOnly?: boolean }[];
+      assert.deepEqual([photo!.mcpToolOnly === true, photo!.content[0]!.mcpToolOnly === true], [forTools, forTools], step);
+      assert.deepEqual(sent(), [`image/png:${step === "failed" ? "cropped twice" : step}`]);
+    }
+  }
 });
 
 test("a message sent before a crop that fails goes without the photo, never with the uncropped one", async (t) => {
@@ -510,7 +550,7 @@ test("an edit that can't be made ready for the message is a failed edit, not a f
 });
 
 test("a crop that ends after its chat was left and opened again is in the message", async (t) => {
-  const { box, holds, send, sent } = page(t);
+  const { box, holds, send, sent } = page(t, { mcpToolOnlyEnabled: async () => true });
   const photo = png("address");
   await box.addAttachment(photo);
   const { id } = box.getState().attachments[0]!;
@@ -528,6 +568,7 @@ test("a crop that ends after its chat was left and opened again is in the messag
   assert.equal(await crop, true);
   await back;
   assert.deepEqual([await holds(), await Promise.all((await drafts.draftFiles("chat-draft:back")).map((file) => file.text()))], [["cropped"], ["cropped"]]);
+  assert.ok("mcpToolOnly" in box.getState().attachments[0]!, "asked anew, like any photo of a chat that is opened again");
   await send();
   assert.deepEqual(sent(), ["image/png:cropped"]);
 });
@@ -663,4 +704,51 @@ test("a model's edit finds the photo after another chat was opened, also when it
   await drafts.keepDraftFiles("chat-draft:left", []);
   assert.equal(await edit("too late"), false, "sent or removed");
   assert.deepEqual(await holds(), []);
+});
+
+test("an edit begun while the chat was closed goes in once it is open again, and holds the message until then", async (t) => {
+  const { box, adapter, holds } = page(t, { mcpToolOnlyEnabled: async () => true });
+  const photo = png("photo");
+  await box.addAttachment(photo);
+  await drafts.keepDraftFiles("chat-draft:again", [photo]);
+  const waits = () => box.getState().attachments[0]! as ReturnType<Composer["getState"]>["attachments"][number] & { mcpToolOnly?: boolean };
+  const { id } = waits();
+  const kept = async () => Promise.all((await drafts.draftFiles("chat-draft:again")).map((file) => file.text()));
+  const closed: Pick<Composer, "getState" | "addAttachment"> = { getState: () => ({ attachments: [] }), addAttachment: async () => assert.fail("another chat") };
+  let here = closed;
+  let end = { go: () => {}, fail: () => {} };
+  const edit = (text: string) => {
+    here = closed;
+    return photos.replacePhoto(() => here, id, async () => photo, {
+      picture: (type) => new Promise((resolve, reject) => (end = { go: () => resolve(new Blob([text], { type })), fail: () => reject(new Error("out of memory")) })),
+    });
+  };
+  const openAgain = async () => {
+    await settled();
+    here = box;
+    void photos.catchUpPhoto(() => box, waits());
+    await settled();
+    assert.equal(waits().status.type, "running", "this is what holds Send");
+  };
+
+  const first = edit("first");
+  await settled();
+  end.go();
+  assert.equal(await first, true);
+  assert.deepEqual([await holds(), await kept()], [["photo"], ["first"]]);
+  for (const text of ["second", "third"]) {
+    const later = edit(text);
+    await openAgain();
+    end.go();
+    assert.equal(await later, true);
+    await settled();
+    assert.deepEqual([await holds(), await kept(), waits().status.type, waits().mcpToolOnly], [[text], [text], "requires-action", true]);
+  }
+  const failing = assert.rejects(edit("never"), /out of memory/);
+  await openAgain();
+  end.fail();
+  await failing;
+  await settled();
+  assert.deepEqual([await holds(), await kept(), "editFailed" in waits()], [["third"], ["third"], true]);
+  assert.equal((await adapter.send(waits())).content[0].image, "image/png:third");
 });

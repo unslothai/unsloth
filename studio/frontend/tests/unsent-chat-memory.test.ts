@@ -699,7 +699,7 @@ test("switching Memory in a tab that shows older files leaves the choice of the 
     react,
     "@assistant-ui/react": { useAui: () => aui },
     "../utils/composer-draft": first,
-    "../photo-edit": {},
+    "../photo-edit": { catchUpPhoto: async () => undefined },
     "../utils/draft-files": first,
     "../utils/pasted-text": { draftPasteOf: () => undefined },
   });

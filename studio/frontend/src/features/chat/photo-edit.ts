@@ -7,7 +7,8 @@ import { draftFileNow, replaceDraftFile } from "./utils/draft-files.ts";
 
 export type PhotoEdit = {
   id: string;
-  toolOnly: boolean;
+  /** What the photo was attached for. Unknown while its chat is closed. */
+  toolOnly?: boolean;
   file: Promise<File>;
   /** What the message keeps if this edit fails. */
   otherwise: Promise<File>;
@@ -19,9 +20,13 @@ export const photoEditOf = (file: File): PhotoEdit | undefined => photoEdits.get
 const resultOf = async ({ ready, file }: PhotoEdit): Promise<File> => (ready ? (await ready).file : file);
 const editedPhotos = new WeakSet<File>();
 export const isEditedPhoto = (file: File): boolean => editedPhotos.has(file);
+const sentPhotos = new WeakSet<File>();
+/** In a changed question a photo goes out for what it was sent for, edited or not. */
+export const isSentPhoto = (file: File): boolean => sentPhotos.has(file);
 
+type WaitingPhoto = { id: string; file?: File; mcpToolOnly?: boolean };
 type PhotoComposer = {
-  getState: () => { attachments: readonly { id: string; name: string; file?: File; mcpToolOnly?: boolean }[] };
+  getState: () => { attachments: readonly (WaitingPhoto & { name: string })[] };
   addAttachment: (file: File) => Promise<void>;
 };
 
@@ -42,6 +47,7 @@ export async function replacePhoto(
   id = attachment?.id ?? id;
   const mcpToolOnly = attachment?.mcpToolOnly;
   const photo = kept ?? (blob instanceof File ? blob : new File([blob], attachment?.name ?? "", { type: blob.type }));
+  if (attachment && !attachment.file) sentPhotos.add(photo);
   const { name } = photo;
   // As PNG a photo is several times its size.
   const asJpeg = photo.type === "image/jpeg" && !cutout;
@@ -54,11 +60,12 @@ export async function replacePhoto(
     let edited = new File([made], name.replace(/\.[^.]*$/, "") + (type === "image/jpeg" ? ".jpg" : type.replace("image/", ".")), { type });
     if (made.size > limit || (asJpeg && type !== "image/jpeg")) edited = await normalizeChatImage(edited, "image/jpeg");
     if (!original) editedPhotos.add(edited);
+    if (sentPhotos.has(photo)) sentPhotos.add(edited);
     return edited;
   });
   const edit: PhotoEdit = {
     id,
-    toolOnly: Boolean(mcpToolOnly),
+    toolOnly: attachment && Boolean(mcpToolOnly),
     file,
     otherwise: earlier ? resultOf(earlier).catch(() => earlier.otherwise) : Promise.resolve(photo),
   };
@@ -67,6 +74,8 @@ export async function replacePhoto(
   const newest = () => photoEdits.get(photo) === edit;
   const place = async () => {
     if (attachment) await composer().addAttachment(photo);
+    // A chat that is opened again meanwhile can take the edit.
+    await file;
     const edited = await resultOf(edit);
     if (waiting()) return true;
     // Its chat was left meanwhile.
@@ -78,4 +87,15 @@ export async function replacePhoto(
   placed.catch(() => undefined);
   await resultOf(edit);
   return placed;
+}
+
+/** For a chat that is open again: an edit made while it was closed goes in, or holds the message until it is done. */
+export async function catchUpPhoto(composer: () => PhotoComposer, { id, file, mcpToolOnly }: WaitingPhoto): Promise<void> {
+  const now = file && draftFileNow(file);
+  if (!now) return;
+  const edit = photoEdits.get(now);
+  if (edit && !edit.ready) {
+    Object.assign(edit, { id, toolOnly: Boolean(mcpToolOnly) });
+    await composer().addAttachment(now);
+  } else if (now !== file) await replacePhoto(composer, id, async () => file, { picture: async () => now });
 }

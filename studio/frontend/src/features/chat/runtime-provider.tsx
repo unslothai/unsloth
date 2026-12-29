@@ -143,7 +143,7 @@ import {
   normalizeChatImage,
   readChatImageDataURL,
 } from "./image-normalize";
-import { type PhotoEdit, isEditedPhoto, photoEditOf } from "./photo-edit";
+import { type PhotoEdit, isEditedPhoto, isSentPhoto, photoEditOf } from "./photo-edit";
 import { chatModelLoaded } from "./lib/chat-model-loaded";
 import type { SideChatMessage } from "./lib/side-chat";
 import {
@@ -634,7 +634,7 @@ class VisionImageAdapter implements AttachmentAdapter {
   private async *replace(picked: File, edit: PhotoEdit): AsyncGenerator<PendingAttachment, void> {
     // Its chat was left and opened again: the first try is still cleaned up under the old id.
     const id = edit.ready ? crypto.randomUUID() : edit.id;
-    const flagged = mcpToolOnlyEnabled().then((now) => now ?? edit.toolOnly);
+    const flagged = edit.toolOnly ?? mcpToolOnlyEnabled().then(Boolean);
     const prepared = Promise.all([flagged, edit.file]).then(async ([toolOnly, file]) => {
       if (toolOnly && file.size > 10 * 1024 * 1024) {
         throw new Error("The converted image is over the 10 MB limit for MCP tools.");
@@ -645,7 +645,7 @@ class VisionImageAdapter implements AttachmentAdapter {
     const held = prepared.catch(() => null);
     this.prepared.set(id, held);
     const owns = () => this.prepared.get(id) === held;
-    const chip = (file: File, toolOnly: boolean, status: PendingAttachment["status"]) => ({
+    const chip = (file: File, toolOnly: boolean | undefined, status: PendingAttachment["status"]) => ({
       id,
       type: "image" as const,
       name: file.name,
@@ -692,7 +692,7 @@ class VisionImageAdapter implements AttachmentAdapter {
       };
     }
     const { file, image } = result;
-    const current = await mcpToolOnlyEnabled();
+    const current = isSentPhoto(attachment.file) ? isMcpToolOnly(attachment) : await mcpToolOnlyEnabled();
     if (current !== isMcpToolOnly(attachment)) {
       const reason =
         current === null

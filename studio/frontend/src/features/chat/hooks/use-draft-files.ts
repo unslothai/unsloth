@@ -3,7 +3,7 @@
 
 import { useAui } from "@assistant-ui/react";
 import { useCallback, useEffect, useRef } from "react";
-import { replacePhoto } from "../photo-edit";
+import { catchUpPhoto } from "../photo-edit";
 import { draftFileNow, draftFiles, draftFilesRead, sameFile, unsentFiles } from "../utils/draft-files";
 import { saveDraftFiles } from "../utils/composer-draft";
 import { draftPasteOf } from "../utils/pasted-text";
@@ -107,11 +107,7 @@ export function useDraftFiles(key: string | null, scope: string, attachmentIds: 
         if (!current()) return;
         const here = shown().map((file) => draftFileNow(file) ?? file);
         reading.current = false;
-        // Edited by a model while another chat was open.
-        for (const { id, file } of composer.getState().attachments as readonly { id: string; file?: File }[]) {
-          const now = file && draftFileNow(file);
-          if (now && now !== file) void replacePhoto(() => aui.composer(), id, async () => file, { picture: async () => now });
-        }
+        for (const photo of composer.getState().attachments) void catchUpPhoto(() => aui.composer(), photo).catch(() => undefined);
         return add(files.filter((file) => !here.some((other) => sameFile(other, file))));
       })
       .finally(() => {
