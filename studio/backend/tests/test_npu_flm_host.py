@@ -248,6 +248,7 @@ def test_models_install_and_options(host):
     assert [r["id"] for r in client.get("/v1/models?show_all=true").json()["data"]] == [
         "qwen3-0.6b-FLM",
         "d3-edge-FLM",
+        "qwen3-reranker-8b-FLM",
         "embed-gemma-300m-FLM",
     ]
     downloaded = [r["id"] for r in client.get("/v1/models").json()["data"]]
