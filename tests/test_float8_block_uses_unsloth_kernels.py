@@ -336,6 +336,15 @@ def test_the_row_kernel_answers_like_torchao(monkeypatch, dtype, tokens, bias):
         got = U.float8_row_linear(X, layer.weight, added)
         if got is None:
             pytest.skip("this card uses another FP8 kernel")
+        if F8._fp8_rowwise_backend(X.device) == "tensorwise":
+            # PyTorch for Windows has no FP8 multiply with row scales, so torchao stops: compare with the plain product.
+            want = X.float() @ layer.weight.dequantize().float().t()
+            error = (got.float() - (want if added is None else want + added.float())).norm(dim = -1)
+            assert (
+                got.dtype == dtype
+                and (error <= 0.1 * want.norm(dim = -1) + 0.01 * got.float().norm(dim = -1)).all()
+            )
+            return
         want = torch.nn.functional.linear(X, layer.weight, added)
     assert got.dtype == want.dtype and torch.equal(got, want)
 
