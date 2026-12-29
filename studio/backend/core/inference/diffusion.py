@@ -51,7 +51,7 @@ from hub.utils.hf_tokens import normalize_token
 from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.account_context import account_thread, current_account_id
-from utils.hardware import clear_gpu_cache
+from utils.hardware import clear_gpu_cache, lost_card
 
 from .diffusion_content import (
     assert_local_pick_is_dit,
@@ -8848,6 +8848,7 @@ class DiffusionBackend:
         with self._load_cancel_lock:
             entry_token = _load_token
             self._raise_if_load_cancelled(entry_token)
+        lost_card.refuse_lost_card()
         from .diffusion_nvfp4_route import ROUTE_UNCHANGED, plan_nvfp4_route
 
         if nvfp4_route is ROUTE_UNCHANGED:
@@ -13022,6 +13023,7 @@ class DiffusionBackend:
             if _load_token is None:
                 _load_token = self._load_token
             self._raise_if_load_cancelled(_load_token)
+        lost_card.refuse_lost_card()
         hub_token = _hub_token if _hub_token is not None else normalize_token(hf_token)
         hf_token = hf_token.strip() if isinstance(hf_token, str) else hf_token
         hf_token = hf_token or None
@@ -24722,6 +24724,15 @@ class DiffusionBackend:
         return self.status()
 
     def _unload_locked(self) -> None:
+        if self._state is not None and lost_card.card_lost():
+            lost_card.keep(
+                self._state, dict(self._aux_pipes), dict(self._cn_pipes), dict(self._cn_models)
+            )
+            self._aux_pipes.clear()
+            self._cn_pipes.clear()
+            self._cn_models.clear()
+            self._state = None
+            return
         # The one-card copies leave their cards before anything is freed or replanned.
         self._stop_card_replicas()
         release_load_budget_fraction("image")

@@ -54,6 +54,7 @@ import httpx
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
 from hub.services.models.common import _is_decision_folder
+from utils.hardware.lost_card import CARD_LOST_DETAIL, card_lost
 from utils.account_context import (
     OWNER_ACCOUNT_ID,
     account_thread,
@@ -197,7 +198,7 @@ from core.inference.answer_stops import AnswerStops, cut_sse_at_answer_stop
 from core.inference.http_stream import SSE_LINE_END, aiter_sse_lines
 from core.inference.sse import SSELineDecoder, iter_sse_lines
 from core.inference.sd_cpp_args import LOW_VRAM_BUDGET_HINT
-from core.inference.video_vae_multigpu import CARD_LOST_DETAIL, CARD_LOST_NEEDLES
+from core.inference.video_vae_multigpu import CARD_LOST_NEEDLES
 from core.inference import model_slots
 from core.inference.model_capabilities import describe_capabilities
 from core.inference.llama_cpp import (
@@ -60045,6 +60046,8 @@ def _generate_failure_detail(
     message: str | BaseException, memory_remedies: Sequence[str] = ()
 ) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    if card_lost():
+        return f"{_GENERATE_FAILURE_FALLBACK} {CARD_LOST_DETAIL}"
     if isinstance(message, BaseException):
         from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
         if ran_out_of_host_memory(message):
