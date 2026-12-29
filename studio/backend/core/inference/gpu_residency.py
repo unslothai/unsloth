@@ -116,7 +116,10 @@ def _weights_place(owner: str) -> str:
     # Weights parked in RAM pass through the card inside the headroom.
     if "--offload-to-cpu" in flags:
         return "ram"
-    return "card" if getattr(server, "weights_read", True) else "pending"
+    if not getattr(server, "weights_read", True):
+        return "pending"
+    # False: the engine's own placement left some weights off the card.
+    return "ram" if getattr(server, "weights_on_device", None) is False else "card"
 
 
 def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
