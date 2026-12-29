@@ -133,10 +133,20 @@ def _leaf(hidden):
         return hidden.clone().sub_(zero)
 
 
-def _drop_embedding_anchor(module, args, output):
-    # enable_input_require_grads marks the frozen lookup as a leaf even without checkpointing.
-    if isinstance(output, torch.Tensor) and output.is_leaf and output.requires_grad:
-        return output.detach()
+def _checkpointed(stack):
+    return any(getattr(layer, "gradient_checkpointing", False) for layer in stack)
+
+
+def _embedding_anchor_dropper(stack):
+    def drop_embedding_anchor(module, args, output):
+        # Read again: a later pre-hook (kept layers resized per batch) can turn checkpointing back on.
+        if _checkpointed(stack):
+            return None
+        # enable_input_require_grads marks the frozen lookup as a leaf even without checkpointing.
+        if isinstance(output, torch.Tensor) and output.is_leaf and output.requires_grad:
+            return output.detach()
+
+    return drop_embedding_anchor
 
 
 def install_frozen_prefix_skip(model):
@@ -200,7 +210,7 @@ def install_frozen_prefix_skip(model):
         if plan is None:
             return None
         stack, k = plan
-        checkpointed = any(getattr(layer, "gradient_checkpointing", False) for layer in stack)
+        checkpointed = _checkpointed(stack)
         if swapper is not None and (
             not checkpointed
             or getattr(stack, "_unsloth_block_swap", None) is not swapper
@@ -223,6 +233,7 @@ def install_frozen_prefix_skip(model):
             # A user hook may consume this gradient or supply a differentiable input.
             if (
                 embedding._backward_hooks
+                or embedding._backward_pre_hooks
                 or not embedding._forward_hooks
                 or any(
                     getattr(hook, "__name__", None)
@@ -231,7 +242,7 @@ def install_frozen_prefix_skip(model):
                 )
             ):
                 return None
-            handle = embedding.register_forward_hook(_drop_embedding_anchor)
+            handle = embedding.register_forward_hook(_embedding_anchor_dropper(stack))
             state["active"] = {"flags": [], "handles": [handle], "k": k}
             state["ran"] = False
             return None
