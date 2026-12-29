@@ -1,13 +1,19 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import functools
 import os
 import sys
+from datetime import timedelta
 
 __all__ = [
+    "apply_ddp_timeout",
     "apply_nccl_default_env",
     "apply_ulysses_graph_register_env",
     "init_default_process_group",
+    "install_ddp_timeout",
+    "process_group_timeout",
+    "share_default_group_timeout",
 ]
 
 # NCCL reads this when a communicator is created, so set it before init_process_group.
@@ -95,6 +101,96 @@ def _bind_device_id(torch):
     return _DEVICE_ID_TORCH[0] <= version < _DEVICE_ID_TORCH[1]
 
 
+_DDP_TIMEOUT = 1800  # TrainingArguments' default
+
+
+def process_group_timeout():
+    """UNSLOTH_DDP_TIMEOUT in seconds: NCCL's own 10 minutes end a run whose rank 0 prepares a dataset for longer."""
+    try:
+        seconds = int(os.environ.get("UNSLOTH_DDP_TIMEOUT", str(_DDP_TIMEOUT)))
+    except ValueError:
+        seconds = _DDP_TIMEOUT
+    return timedelta(seconds = max(seconds, 1))
+
+
+def _group_timeout(c10d, group = None):
+    """None where torch does not tell; the default group without `group`."""
+    try:
+        group = group or c10d._get_default_group()
+        return min(group._get_backend(device).options._timeout for device in group._device_types)
+    except Exception:
+        return None
+
+
+def _initialized_c10d():
+    dist = sys.modules.get("torch.distributed")
+    if dist is None or not dist.is_available() or not dist.is_initialized():
+        return None
+    from torch.distributed import distributed_c10d
+
+    return distributed_c10d
+
+
+def share_default_group_timeout():
+    """Mesh, pipeline and expert groups start at torch's default, not at the default group's timeout.
+
+    init_device_mesh takes no timeout, and torch 2.6 to 2.9 also write the sub-group's timeout back to the group
+    it splits, so torch's defaults are raised. They are never lowered."""
+    c10d = _initialized_c10d()
+    timeout = None if c10d is None else _group_timeout(c10d)
+    if timeout is None:
+        return
+    for name in ("default_pg_nccl_timeout", "default_pg_timeout"):
+        current = getattr(c10d, name, None)
+        if isinstance(current, timedelta) and current < timeout:
+            setattr(c10d, name, timeout)
+
+
+def apply_ddp_timeout(seconds):
+    """The Trainer reuses the group from_pretrained made, so give a longer ddp_timeout to the groups that exist."""
+    c10d = _initialized_c10d()
+    if c10d is None:
+        return
+    if seconds and seconds > _DDP_TIMEOUT:
+        asked = timedelta(seconds = seconds)
+        # Any other timeout was chosen for its group: a vote that must end early, a wait for rewards.
+        defaults = (timedelta(minutes = 10), timedelta(seconds = _DDP_TIMEOUT), process_group_timeout())
+        # Public from torch 2.14.
+        set_timeout = getattr(sys.modules["torch.distributed"], "set_timeout", None)
+        set_timeout = set_timeout or c10d._set_pg_timeout
+        kept = False
+        for group in list(c10d._world.pg_map):
+            current = _group_timeout(c10d, group)
+            if current is not None and (current >= asked or current not in defaults):
+                continue
+            try:
+                set_timeout(asked, group)
+            except Exception:
+                pass
+            kept = kept or _group_timeout(c10d, group) != asked
+        if kept and c10d.get_rank() == 0:
+            print(
+                f"Unsloth: ddp_timeout = {seconds} does not reach a process group that already exists. Set "
+                f"UNSLOTH_DDP_TIMEOUT={seconds} before the model is loaded."
+            )
+    share_default_group_timeout()
+
+
+def install_ddp_timeout(training_arguments):
+    """TRL prepares its dataset before Trainer.__init__, so the arguments themselves apply their ddp_timeout."""
+    original = training_arguments.__post_init__
+    if getattr(original, "_unsloth_ddp_timeout", False):
+        return
+
+    @functools.wraps(original)
+    def __post_init__(self, *args, **kwargs):
+        original(self, *args, **kwargs)
+        apply_ddp_timeout(getattr(self, "ddp_timeout", None))
+
+    __post_init__._unsloth_ddp_timeout = True
+    training_arguments.__post_init__ = __post_init__
+
+
 def init_default_process_group(
     backend,
     device = None,
@@ -113,4 +209,6 @@ def init_default_process_group(
                 device = None
         if device is not None and device.type == "cuda":
             kwargs["device_id"] = device
+    if kwargs.get("timeout") is None:
+        kwargs["timeout"] = process_group_timeout()
     dist.init_process_group(backend = backend, **kwargs)
