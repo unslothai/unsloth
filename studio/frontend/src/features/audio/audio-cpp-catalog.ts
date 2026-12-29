@@ -482,12 +482,10 @@ interface VariantListing {
 }
 
 export function listingForTool<L extends VariantListing>(listing: L, tool: AudioCppTool): L {
-  const variants = listing.variants.filter(
-    ({ audio_tools: tools }) => !tools || tools.includes(tool),
-  );
-  if (variants.length === 0) return listing;
+  if (!listing.variants.some(({ audio_tools }) => audio_tools != null)) return listing;
+  const variants = listing.variants.filter(({ audio_tools }) => audio_tools?.includes(tool));
   const start = [listing.audio_tool_variants?.[tool], listing.default_variant].find((key) =>
     variants.some(({ quant }) => quant === key),
   );
-  return { ...listing, variants, default_variant: start ?? variants[0].quant };
+  return { ...listing, variants, default_variant: start ?? variants[0]?.quant ?? null };
 }

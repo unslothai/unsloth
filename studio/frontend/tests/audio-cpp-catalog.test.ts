@@ -19,6 +19,7 @@ import {
   audioCppModelFor,
   audioCppWorkflowsFor,
   isAudioCppFolderId,
+  listingForTool,
 } from "../src/features/audio/audio-cpp-catalog.ts";
 import { formatBytes } from "../src/features/hub/lib/format.ts";
 import {
@@ -113,6 +114,22 @@ const MINIMAX_GGUF = "audio-cpp/MiniMax-Music3-GGUF";
 const YUE2 = "audio-cpp/Yue2-3B-GGUF";
 
 const BRAND = /audio\.cpp|audiocpp/i;
+
+test("mixed listings select only compatible files and keep legacy listings intact", () => {
+  const chat = { quant: "chat", audio_tools: null };
+  const voice = { quant: "voice", audio_tools: ["speak"] };
+  const mixed = { default_variant: "chat", variants: [chat, voice] };
+  assert.deepEqual(listingForTool(mixed, "speak"), {
+    default_variant: "voice",
+    variants: [voice],
+  });
+  assert.deepEqual(listingForTool(mixed, "transcribe"), {
+    default_variant: null,
+    variants: [],
+  });
+  const legacy = { variants: [chat, { quant: "other" }] };
+  assert.equal(listingForTool(legacy, "speak"), legacy);
+});
 
 test("recommended ids are unique and name their Hub repo or package folder", () => {
   const ids = new Set(AUDIO_CPP_MODELS.map((model) => model.id.toLowerCase()));
