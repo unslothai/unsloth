@@ -716,12 +716,30 @@ def test_a_runtime_path_symlinked_out_of_the_workdir_is_not_readable(monkeypatch
     assert str(secret) in backend.runtime_read_paths()
 
 
-def test_pip_console_scripts_are_reachable_and_never_shadow_a_system_command():
+def test_pip_console_scripts_are_reachable_and_never_shadow_a_system_command(monkeypatch):
+    monkeypatch.setattr(backend, "_developer_paths", lambda: ())
     env = backend._sandbox_environment(
         {"PATH": "/usr/bin:/bin", "PYTHONPATH": "/shim"}, _WORKDIR, _PRIVATE_TMP
     )
     packages = f"{_WORKDIR}/{backend.SESSION_PACKAGES_RELPATH}"
     assert env["PATH"].split(os.pathsep) == ["/usr/bin", "/bin", f"{packages}/bin"]
+
+
+@pytest.mark.parametrize(
+    "developer_dir, expected",
+    [
+        (
+            "/Applications/Xcode.app/Contents/Developer",
+            ["/venv/bin", "/Applications/Xcode.app/Contents/Developer/usr/bin", "/usr/bin", "/bin"],
+        ),
+        ("/Library/Developer/CommandLineTools", ["/venv/bin", "/usr/bin", "/bin"]),
+    ],
+)
+def test_xcode_tools_come_right_before_the_slow_launcher(monkeypatch, developer_dir, expected):
+    monkeypatch.setattr(backend, "_developer_paths", lambda: (developer_dir,))
+    env = backend._sandbox_environment({"PATH": "/venv/bin:/usr/bin:/bin"}, _WORKDIR, _PRIVATE_TMP)
+    assert env["DEVELOPER_DIR"] == developer_dir
+    assert env["PATH"].split(os.pathsep)[:-1] == expected
 
 
 def test_the_semaphore_namespace_is_named_rather_than_narrowed(profile):
