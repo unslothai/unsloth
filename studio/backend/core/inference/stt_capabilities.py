@@ -7,7 +7,7 @@ import re
 from typing import Optional
 from urllib.parse import unquote
 
-from core.inference.stt_details import ALWAYS_TIMESTAMPED, ON_REQUEST_TIMESTAMPS
+from core.inference.stt_details import speaker_options, timestamp_mode
 from loggers import get_logger
 
 logger = get_logger(__name__)
@@ -51,15 +51,15 @@ def _engine_for(model: str, engine: Optional[str]) -> Optional[str]:
         return _ENGINE_ALIASES.get(str(engine).strip().lower())
     if not model:
         return "transformers"
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
 
     if looks_like_audio_cpp(model):
         return "audiocpp"
     try:
-        found = resolve(model, network = False)
+        found = resolve_for_stt(model)
     except Exception:  # noqa: BLE001 - unreadable from the cache: the default engine
         found = None
-    return "audiocpp" if found is not None and found.task == "asr" else "transformers"
+    return "audiocpp" if found is not None and found.transcribes else "transformers"
 
 
 def _audio_cpp_family(model: str) -> Optional[str]:
@@ -67,7 +67,8 @@ def _audio_cpp_family(model: str) -> Optional[str]:
         family_from_names,
         family_policy,
         parse_identifier,
-        resolve,
+        resolve_for_stt,
+        runtime_spec,
         split_variant_ref,
     )
 
@@ -75,13 +76,14 @@ def _audio_cpp_family(model: str) -> Optional[str]:
     if ref is None:
         return None
     try:
-        found = resolve(model, network = False)
+        found = resolve_for_stt(model)
     except Exception:  # noqa: BLE001 - the name still says something
         found = None
     if found is None:
         family = family_from_names((ref.id, ref.folder or ""))
-        found = family_policy(family) if family else None
-    return found.family if found and found.task == "asr" and not found.unsupported else None
+        found = family_policy(family, runtime_spec(family)) if family else None
+    transcribes = found is not None and "transcribe" in found.workflows
+    return found.family if transcribes and not found.unsupported else None
 
 
 def max_seconds_for(engine: Optional[str]) -> int:
@@ -174,14 +176,12 @@ def capabilities_for(model: Optional[str], engine: Optional[str]) -> dict:
 
         result["family"] = family
         result["cpu_only"] = family in CPU_ONLY_FAMILIES
-        result["speakers"] = family in _SPEAKER_FAMILIES
+        result["speakers"] = family in _SPEAKER_FAMILIES or bool(speaker_options(family))
         from core.inference.stt_audiocpp_sidecar import PROMPT_HINT_FAMILIES
 
         result["vocabulary"] = family in PROMPT_HINT_FAMILIES
-        if family in ALWAYS_TIMESTAMPED:
-            result["timestamps"] = "always"
-        elif family in ON_REQUEST_TIMESTAMPS:
-            result["timestamps"] = "on_request"
+        result["timestamps"] = timestamp_mode(family)
+        if result["timestamps"] == "on_request":
             from core.inference import audio_cpp_files
             from core.inference.audio_cpp_models import resolve
             from core.inference.stt_audiocpp_sidecar import _ALIGNED_FAMILIES, QWEN3_ALIGNER

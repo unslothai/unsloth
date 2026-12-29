@@ -3931,6 +3931,7 @@ from models.inference import (
     AudioVoicePatch,
     AudioCatalogModel,
     AudioCatalogResponse,
+    AudioSearchResponse,
     TranscribeSourceRequest,
     TranscriptPatch,
     LoadResponse,
@@ -10537,6 +10538,7 @@ def _llama_runtime_fields(llama_backend: LlamaCppBackend) -> dict:
             else None
         ),
         audio_workflows = None,
+        audio_tools = None,
         audio_reference_text = None,
         audio_required_inputs = None,
         audio_request_inputs = None,
@@ -11676,14 +11678,20 @@ def _target_speech_audio_type(
 
 
 def _target_audio_workflows(target_id: str, speech_type: Optional[str]) -> list[str]:
-    """The Audio page workflows a switch target runs, answered from the HF cache alone."""
     from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_voices import VOICES_BESIDE
     from core.inference.audio_workflows import status_audio_workflows
+    from utils.utils import hf_env_offline
 
-    if not looks_like_audio_cpp(target_id):
-        return status_audio_workflows(speech_type is not None, speech_type)
+    if speech_type is not None and not looks_like_audio_cpp(target_id):
+        return status_audio_workflows(True, speech_type)
     try:
         model = resolve(target_id, network = False)
+        voiceless = (
+            model is not None and model.family in VOICES_BESIDE and "speak" not in model.workflows
+        )
+        if voiceless and not hf_env_offline():
+            model = resolve(target_id) or model
     except Exception:  # noqa: BLE001 - unreadable from the cache: it runs nothing
         return []
     return list(model.workflows) if model is not None else []
@@ -13703,7 +13711,7 @@ def _refuse_audio_cpp_asr(requested_model: Optional[str]) -> None:
         raise HTTPException(status_code = 400, detail = message)
 
 
-def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
+def _audio_cpp_switch_target(requested_model: Optional[str], for_audio: bool) -> Optional[tuple]:
     """HF cache only: the local index can't key umbrella ids, and llama-server must not get audio.cpp GGUFs."""
     from core.inference import audio_cpp_files
     from core.inference.audio_cpp_models import parse_identifier, resolve, split_variant_ref
@@ -13711,14 +13719,16 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
 
     if not isinstance(requested_model, str):
         return None
-    base, _variant = split_variant_ref(requested_model)
+    base, named = split_variant_ref(requested_model)
     if parse_identifier(base) is None:
         return None
-    _refuse_audio_cpp_asr(requested_model)
     try:
         model = resolve(requested_model, network = False)
     except Exception:  # noqa: BLE001 - not resolvable from the cache: not a switch target
         return None
+    if model is not None and model.others and not named and not for_audio:
+        return None
+    _refuse_audio_cpp_asr(requested_model)
     if model is None or model.audio_type is None or not audio_cpp_files.is_downloaded(model):
         return None
     # Refuse before the switch evicts the resident model.
@@ -14269,7 +14279,11 @@ async def _maybe_auto_switch_model(
         stashed_intent = None
         if auto_switch_on and not reload_only:
             # audio.cpp GGUFs load via the audio worker, not llama-server.
-            resolved = await asyncio.to_thread(_audio_cpp_switch_target, requested_model)
+            resolved = await asyncio.to_thread(
+                _audio_cpp_switch_target,
+                requested_model,
+                bool(require_speech or require_audio_workflow),
+            )
             if resolved is None:
                 resolved = resolve_trusted_cached_local_gguf(
                     requested_model,
@@ -23544,6 +23558,7 @@ async def _load_model_impl(
                     has_video_input = _model_info.get("has_video_input", False),
                     speaks = bool(_model_info.get("speaks", False)),
                     audio_workflows = _model_info.get("audio_workflows"),
+                    audio_tools = _model_info.get("audio_tools"),
                     audio_options = _model_info.get("audio_options"),
                     chat_audio = bool(_model_info.get("chat_audio", False)),
                     is_mlx = bool(_model_info.get("is_mlx", False)),
@@ -24444,6 +24459,7 @@ async def _load_model_impl(
             audio_family = _model_info.get("audio_family"),
             audio_options = _model_info.get("audio_options"),
             audio_workflows = _model_info.get("audio_workflows"),
+            audio_tools = _model_info.get("audio_tools"),
             audio_reference_text = _model_info.get("audio_reference_text"),
             audio_options_by_workflow = _model_info.get("audio_options_by_workflow"),
             audio_workflow_tasks = _model_info.get("audio_workflow_tasks"),
@@ -27512,6 +27528,7 @@ async def _slot_status(current_subject: str):
             audio_family = model_info.get("audio_family"),
             audio_options = model_info.get("audio_options"),
             audio_workflows = model_info.get("audio_workflows"),
+            audio_tools = model_info.get("audio_tools"),
             audio_options_by_workflow = model_info.get("audio_options_by_workflow"),
             audio_workflow_tasks = model_info.get("audio_workflow_tasks"),
             audio_server_task = model_info.get("audio_server_task"),
@@ -30132,6 +30149,8 @@ async def openai_audio_transcriptions(
         )
     # Qwen3-ASR times words only with the aligner that Studio's own timestamps load.
     align = bool(granularities) or (timed and wants_spans and caps["timestamps"] == "on_request")
+    if timed and fmt == "diarized_json":
+        runtime_options = {**stt_details.speaker_options(caps["family"]), **runtime_options}
     extra = {k: v for k, v in (("prompt", prompt), ("options", runtime_options)) if v}
     # Redacted up front: on failure the row would keep a raw string that may be a host path.
     _opening_label = sidecar_model or "whisper-1"
@@ -30315,7 +30334,7 @@ async def openai_audio_translations(
 def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if not model:
         return None
-    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve
+    from core.inference.audio_cpp_models import looks_like_audio_cpp, resolve_for_stt
     from core.inference.stt_mtmd_sidecar import is_mtmd_model
 
     # Force only mtmd and audio.cpp ids; Whisper ids also work on Transformers.
@@ -30324,10 +30343,10 @@ def _stt_engine_for_model(model: Optional[str]) -> Optional[str]:
     if looks_like_audio_cpp(model.strip()):
         return "audiocpp"
     try:
-        audio_cpp_model = resolve(model.strip(), network = False)
+        audio_cpp_model = resolve_for_stt(model.strip())
     except Exception:  # noqa: BLE001 - unreadable from the cache: leave the default
         audio_cpp_model = None
-    if audio_cpp_model is not None and audio_cpp_model.task == "asr":
+    if audio_cpp_model is not None and audio_cpp_model.transcribes:
         return "audiocpp"
     return None
 
@@ -31693,6 +31712,7 @@ async def transcribe_audio_source(
             translate = body.translate,
             context_length = body.context_length,
             prompt = prompt,
+            options = stt_details.speaker_options(caps["family"]) if body.speakers else None,
         )
 
     async def _run(on_progress):
@@ -61995,28 +62015,51 @@ async def audio_catalog(current_subject: str = Depends(get_current_subject)):
             status_code = 503,
             detail = "Unsloth Studio could not list audio models right now.",
         ) from None
-
-    def _estimate_rows() -> None:
-        from core.inference.audio_cpp_failures import gpu_estimate_applies
-        from core.inference.audio_cpp_models import audio_type_for_task
-
-        # Off the event loop: YuE2's estimate runs nvidia-smi.
-        applies = {
-            task: gpu_estimate_applies(audio_type_for_task(task))
-            for task in {row.get("task") for row in rows}
-        }
-        for row in rows:
-            if not applies[row.get("task")]:
-                continue
-            for size_key, estimate_key in (
-                ("size_bytes", "estimated_resident_gb"),
-                ("smallest_size_bytes", "smallest_estimated_resident_gb"),
-            ):
-                if row.get(size_key):
-                    row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
-
-    await asyncio.to_thread(_estimate_rows)
+    await asyncio.to_thread(_estimate_audio_rows, rows)
     return payload.model_copy(update = {"models": [AudioCatalogModel(**r) for r in rows]})
+
+
+def _estimate_audio_rows(rows: list[dict]) -> None:
+    from core.inference.audio_cpp_failures import gpu_estimate_applies
+    from core.inference.audio_cpp_models import audio_type_for_task
+
+    applies = {
+        task: gpu_estimate_applies(audio_type_for_task(task))
+        for task in {row.get("task") for row in rows}
+    }
+    for row in rows:
+        if not applies[row.get("task")]:
+            continue
+        for size_key, estimate_key in (
+            ("size_bytes", "estimated_resident_gb"),
+            ("smallest_size_bytes", "smallest_estimated_resident_gb"),
+        ):
+            if row.get(size_key):
+                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+
+
+@studio_router.get("/audio/search", response_model = AudioSearchResponse)
+async def audio_search(
+    q: str = Query("", max_length = 200), current_subject: str = Depends(get_current_subject)
+):
+    """audio.cpp models other people publish on Hugging Face. Ask again while ``pending`` is not 0."""
+    from core.inference import audio_cpp_search
+
+    try:
+        found = await asyncio.to_thread(audio_cpp_search.search, q)
+        rows = await asyncio.to_thread(
+            account_access.filter_model_rows, [m.model_dump() for m in found.models]
+        )
+    except audio_cpp_search.HubUnreachable as exc:
+        raise HTTPException(status_code = 503, detail = str(exc)) from None
+    except Exception:  # noqa: BLE001 - no exception text reaches the client
+        logger.debug("audio.cpp search failed", exc_info = True)
+        raise HTTPException(
+            status_code = 503,
+            detail = "Unsloth Studio could not search for audio models right now.",
+        ) from None
+    await asyncio.to_thread(_estimate_audio_rows, rows)
+    return found.model_copy(update = {"models": [AudioCatalogModel(**r) for r in rows]})
 
 
 @studio_router.get("/media/catalog")
