@@ -232,8 +232,8 @@ def test_the_engines_own_refusal_reaches_the_caller(serve, fake_runtime, tmp_pat
 def test_generations_names_the_edits_address_for_a_photo(serve, fake_runtime, tmp_path, field):
     client = serve(_pytorch(tmp_path, KLEIN))
     body = {"prompt": "make it snow", field: ["data:image/png;base64,AAAA"]}
-    message = _refusal(client.post("/v1/images/generations", json = body), None)
-    assert openai_image_edits.SEND_TO_EDITS_MSG in message
+    message = _refusal(client.post("/v1/images/generations", json = body), "image")
+    assert message == openai_image_edits.SEND_TO_EDITS_MSG
     assert client.calls == []
 
 
