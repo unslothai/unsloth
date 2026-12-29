@@ -8065,7 +8065,7 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
 
-    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+    if on_windows_pc() and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
         _training_step_before_return = Trainer.training_step
 
         @functools.wraps(_training_step_before_return)
@@ -13897,7 +13897,7 @@ def _training_reserve_bytes(
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
 from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
-from .._windows_commit import return_cached_memory, spare_gpu_bytes
+from .._windows_commit import on_windows_pc, return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
