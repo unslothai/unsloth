@@ -2437,6 +2437,9 @@ class InferenceOrchestrator:
             if audio_cpp_model:
                 # The worker picks its backend from this: a Hub id alone does not say audio.cpp.
                 sub_config["audio_cpp"] = True
+                sub_config["gguf_variant"] = (
+                    config.audio_cpp.exact_file or sub_config["gguf_variant"]
+                )
                 if audio_load_runs_on_cpu(
                     getattr(config, "audio_type", None), audio_device, config.audio_cpp
                 ):
