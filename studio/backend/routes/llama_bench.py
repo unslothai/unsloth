@@ -199,6 +199,35 @@ def _command(binary: Path, gguf: str, request: LlamaBenchRequest) -> list[str]:
     return [*cmd, "-fitt", str(FIT_MARGIN_MIB)]
 
 
+def _without_unknown_fit(cmd: list[str], env: dict[str, str]) -> list[str]:
+    """Drop ``-fitt`` for a llama-bench too old to know it, which would quit before measuring.
+    Asked with the environment it runs in, since that is where its libraries are found."""
+    from utils.subprocess_compat import windows_hidden_subprocess_kwargs
+
+    if "-fitt" not in cmd:
+        return cmd
+    try:
+        shown = subprocess.run(
+            [cmd[0], "--help"],
+            capture_output = True,
+            stdin = subprocess.DEVNULL,
+            env = env,
+            text = True,
+            encoding = "utf-8",
+            errors = "replace",
+            timeout = 15,
+            **windows_hidden_subprocess_kwargs(),
+        )
+    except (OSError, subprocess.SubprocessError):
+        return cmd
+    usage = f"{shown.stdout}{shown.stderr}"
+    # No usage text says nothing about the flag.
+    if "--n-prompt" not in usage or "-fitt" in usage:
+        return cmd
+    at = cmd.index("-fitt")
+    return cmd[:at] + cmd[at + 2 :]
+
+
 def _row(raw: dict[str, Any]) -> dict[str, Any]:
     row = {k: raw.get(k) for k in _ROW_KEYS}
     row["test"] = (
@@ -322,6 +351,12 @@ def _run(job: _Job, cmd: list[str], placement: dict[str, Optional[str]], chat, h
                 env.pop(name, None)
             else:
                 env[name] = value
+        fitted, cmd = cmd, _without_unknown_fit(cmd, env)
+        if cmd is not fitted:
+            job.log.append(
+                "This llama.cpp can't fit a model to the GPU, so every layer goes on it. "
+                "Update llama.cpp to measure a larger model."
+            )
         if had_model:
             _wait_for_chats_memory()
         job.proc = _spawn(cmd, env)

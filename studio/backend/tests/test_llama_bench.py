@@ -203,6 +203,31 @@ def test_the_command_fits_the_model_unless_given_layers():
     assert cmd[-2:] == ["-ngl", "20"] and "-fitt" not in cmd
 
 
+@pytest.mark.parametrize(
+    "usage, kept",
+    [
+        ("-p, --n-prompt <n>\n-ngl <n>", False),
+        ("-p, --n-prompt <n>\n-fitt, --fit-target <MiB>", True),
+        ("error while loading shared libraries", True),
+    ],
+)
+def test_an_older_llama_bench_runs_without_the_fit_flag(monkeypatch, usage, kept):
+    asked = []
+
+    def help_text(cmd, **kwargs):
+        asked.append((cmd, kwargs["env"]))
+        return SimpleNamespace(stdout = usage, stderr = "")
+
+    monkeypatch.setattr(llama_bench.subprocess, "run", help_text)
+    env = {"LD_LIBRARY_PATH": "/libs"}
+    cmd = ["llama-bench", "-m", "m.gguf", "-fitt", "1024", "-dev", "CUDA0"]
+    sent = llama_bench._without_unknown_fit(cmd, env)
+    assert sent == (cmd if kept else ["llama-bench", "-m", "m.gguf", "-dev", "CUDA0"])
+    assert asked == [(["llama-bench", "--help"], env)]
+    layers = ["llama-bench", "-ngl", "20"]
+    assert llama_bench._without_unknown_fit(layers, env) == layers and len(asked) == 1
+
+
 def test_managed_accounts_do_not_see_the_owners_model_or_run(bench):
     from utils.account_context import AccountContext, bind_account
 
