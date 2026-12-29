@@ -21601,6 +21601,7 @@ def _pin_opt_in_env(
                     _llama_lib_dir(binary), row.globs, row.env
                 ):
                     env[row.env] = row.off_value
+                    done.append(row.env)
             except Exception as exc:  # noqa: BLE001
                 logger.debug("pin opt-in %s probe failed: %s", row.env, exc)
             continue

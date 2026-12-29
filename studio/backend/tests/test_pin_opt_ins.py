@@ -1097,6 +1097,12 @@ def test_short_prompts_beside_a_long_chat_take_no_mask_over_the_whole_memory(tmp
     (tmp_path / "old").mkdir()
     old = _build(tmp_path / "old", {"libllama.so.1.1.1": ()})
     assert name not in _run(old, ["--parallel", "2", "--fit", "off"], arch = "qwen4exp")[1]
+    # The launch takes it even when no other row applies.
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    backend._architecture = "qwen4exp"
+    backend._mtp_draft_gpu_backend = lambda _binary: "cuda"
+    cmd = [binary, "-m", "m.gguf", "--parallel", "2", "--fit", "off"]
+    assert backend._pin_opt_in_spawn_env(cmd, {}, (0,)) == {name: "0"}
 
 
 @pytest.mark.parametrize("free, want", [(24080, "64"), (23084, "64"), (20992, None), (15900, None)])
