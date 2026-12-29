@@ -1607,7 +1607,8 @@ export function useChatModelRuntime() {
           ).catch(() => null);
         const residentStatus = await readPickStatus();
         // A cold GPU cache passes the pick through unvalidated.
-        if (residentStatus && pendingConfig?.selectedGpuIds !== undefined) {
+        const pickedGpuIds = pendingConfig?.selectedGpuIds;
+        if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
         }
         const live = useChatRuntimeStore.getState();
@@ -1626,7 +1627,7 @@ export function useChatModelRuntime() {
                 gpuMemoryMode: live.gpuMemoryMode,
               }
             : currentRuntimePerModelConfig());
-        const managedFlags = residentStatus
+        const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
@@ -1712,7 +1713,8 @@ export function useChatModelRuntime() {
               restorePreviousConfig();
               return;
             }
-            const keepsPickedGpus = !adoptOnly || runsPickedSettings(confirmedStatus);
+            const keepsPickedGpus =
+              pickedGpuIds !== undefined && (!adoptOnly || runsPickedSettings(confirmedStatus));
             // Restore before hydrating, so resident status wins over the staged config.
             restorePreviousConfig();
             // maxSeqLength is client-side and no status echoes it.
@@ -1747,10 +1749,10 @@ export function useChatModelRuntime() {
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.
-            if (keepsPickedGpus && pendingConfig?.selectedGpuIds !== undefined) {
+            if (keepsPickedGpus) {
               const picked = reconcilePersistedGpuIds(
-                pendingConfig.selectedGpuIds,
-                pendingConfig.selectedGpuIndexKind,
+                pickedGpuIds,
+                pendingConfig?.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
                 confirmedStatus.is_gguf === true &&
                   !ggufOnManagedEngine(true, confirmedStatus.engine),

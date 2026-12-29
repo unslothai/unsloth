@@ -36,9 +36,7 @@ const RUNNING = {
 };
 
 const runtimeHook = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
-const from = runtimeHook.indexOf(
-  "if (!forceReload && !nativePathToken) {\n        // A quant loaded beside",
-);
+const from = runtimeHook.indexOf("if (!forceReload && !nativePathToken) {");
 const to = runtimeHook.indexOf("if (adoptOnly) {\n        if (modelSelectionIntentEpoch", from);
 assert.ok(from !== -1 && to !== -1, "the adopt block moved; follow it here");
 const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.slice(from, to)}};`);
@@ -46,6 +44,7 @@ const adoptBlock = stripTypeScriptTypes(`const run = async () => {${runtimeHook.
 type Options = {
   adoptOnly?: boolean;
   status?: Record<string, unknown>;
+  confirmed?: Record<string, unknown>;
   reloadHint?: boolean;
   config?: Record<string, unknown>;
   selected?: { id: string; quant: string };
@@ -70,6 +69,8 @@ async function select(t: TestContext, options: Options = {}) {
   store.getState().setCheckpoint(selected.id, selected.quant);
   store.setState({ activeNativePathToken: "picked-file", activeNativePathExpiresAtMs: 1 });
 
+  let reads = 0;
+  let flagReads = 0;
   const scope = {
     adoptOnly,
     modelId: MODEL,
@@ -91,9 +92,11 @@ async function select(t: TestContext, options: Options = {}) {
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
     servedCheckpoint: () => MODEL,
-    getInferenceStatus: async () => ({ ...RUNNING, ...status }),
+    getInferenceStatus: async () => ({
+      ...RUNNING, ...status, ...(reads++ ? options.confirmed : undefined),
+    }),
     ensureGpuDeviceCache: async () => {},
-    loadManagedLlamaFlags: async () => null,
+    loadManagedLlamaFlags: async () => { flagReads++; return null; },
     loadPathForEngine: (_engine: unknown, _id: string, path: string) => path,
     residentModelMatchesPick,
     residentRuntimeMatchesConfig,
@@ -127,6 +130,7 @@ async function select(t: TestContext, options: Options = {}) {
   const state = store.getState();
   return {
     adopted: state.params.checkpoint === MODEL,
+    flagReads,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
   };
@@ -135,7 +139,9 @@ async function select(t: TestContext, options: Options = {}) {
 test("opening a chat takes its running model whatever settings it was loaded with", async (t) => {
   const otherSettings = { requested_context_length: 8192 };
   assert.equal((await select(t)).adopted, true);
-  assert.equal((await select(t, { status: otherSettings })).adopted, true);
+  const opened = await select(t, { status: otherSettings });
+  assert.equal(opened.adopted, true);
+  assert.equal(opened.flagReads, 0);
   assert.equal((await select(t, { reloadHint: true })).adopted, true);
   // A pick still loads its own settings.
   assert.equal((await select(t, { adoptOnly: false })).adopted, true);
@@ -151,6 +157,7 @@ test("opening a chat takes only its own model, once it is ready", async (t) => {
     { audio_probe_pending: true },
   ]) {
     assert.equal((await select(t, { status })).adopted, false, JSON.stringify(status));
+    assert.equal((await select(t, { confirmed: status })).adopted, false, JSON.stringify(status));
   }
 });
 
