@@ -17,7 +17,7 @@ const { settingsHttp, deepMerge } = await import("./helpers/store-stubs/settings
 const { threadRows } = await import("./helpers/store-stubs/chat-history-storage.ts");
 const {
   awaitStartedThreadScopedSettingsWrites, beginThreadScopedPairing, chatOwnedSamplingKeys, commitHeldThreadScopedEditsToTheirThread, modelOnPage, threadCapturesSampling,
-  useChatRuntimeStore, withChatOwnedSettings, withLoadedModelOverrides, withModelMemory,
+  temporaryChatSettingsForRow, useChatRuntimeStore, withChatOwnedSettings, withLoadedModelOverrides, withModelMemory,
 } = await import("../src/features/chat/stores/chat-runtime-store.ts");
 const { snapshotQueuedChatRunSettings } = await import("../src/features/chat/utils/queued-chat-run-settings.ts");
 const { withRunThreadScopedSettings } = await import("../src/features/chat/utils/thread-scoped-settings.ts");
@@ -771,6 +771,8 @@ test("a chat opened again after New chat was changed keeps its own, and so do it
 
 test("a chat left for a connected model during the load does not get that model's prompt", async () => {
   const cloud = "external::openai::gpt-4o-mini";
+  loaded(C);
+  change({ systemPrompt: "Unrelated." });
   useBoth();
   live().setCheckpoint(cloud);
   change({ systemPrompt: "For the cloud." });
@@ -780,7 +782,23 @@ test("a chat left for a connected model during the load does not get that model'
     openNewChat();
     live().setCheckpoint(cloud);
   }, "fails");
-  assert.notEqual(row("chat").systemPrompt, "For the cloud.");
+  assert.equal(row("chat").systemPrompt, OF_A.systemPrompt);
+  await during(C, () => {});
+  assert.equal(row("chat").systemPrompt, OF_A.systemPrompt);
+});
+
+test("a failed settings write retries the original defaults, not the next load's", async () => {
+  useBoth();
+  await during(B, async () => {
+    begin("retry");
+    await elapse(600);
+    openNewChat();
+    await elapse(600);
+    threadRows.failNext = "retry";
+  });
+  assert.equal(row("retry").systemPrompt, undefined);
+  await during(A, () => {});
+  assert.equal(row("retry").systemPrompt, OF_B.systemPrompt);
 });
 
 test("a temporary chat left during a load is not saved", async () => {
@@ -792,6 +810,7 @@ test("a temporary chat left during a load is not saved", async () => {
     openNewChat();
   });
   assert.deepEqual(threadRows.writesFor("temporary"), []);
+  assert.equal(temporaryChatSettingsForRow("temporary")?.systemPrompt, OF_B.systemPrompt);
 });
 
 test("the adapter applies the answering model's settings to a queued question", () => {
