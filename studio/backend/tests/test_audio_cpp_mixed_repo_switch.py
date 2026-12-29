@@ -4,6 +4,7 @@
 """An audio request to a repo of several models loads the file that does what was asked."""
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastapi import HTTPException
@@ -156,8 +157,40 @@ def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monk
     )
     _ask(REPO, None)
     # The voice file's quant is the preferred one, and is still not the chat model.
-    assert looked_up == [f"{REPO}:Q4_K_M"]
+    assert looked_up == [f"{REPO}:Chat/chat-Q4_K_M"]
     assert inf._chat_file_ref(f"{REPO}:Kokoro/kokoro-q8_0") == f"{REPO}:Kokoro/kokoro-q8_0"
+
+
+@pytest.mark.parametrize(
+    "chat, voice",
+    [
+        ("Chat/chat-Q4_K_M.gguf", "Kokoro/kokoro-q8_0.gguf"),
+        ("Chat/chat-Q8_0.gguf", "kokoro-Q8_0.gguf"),
+        ("Chat/chat.gguf", "Kokoro/kokoro-Q8_0.gguf"),
+        ("chat-Q4_K_M.gguf", "kokoro-Q8_0.gguf"),
+        ("chat-Q8_0.gguf", "Kokoro/kokoro-Q8_0.gguf"),
+        ("chat.gguf", "kokoro-Q8_0.gguf"),
+    ],
+)
+def test_the_chat_file_is_found_wherever_it_sits(hub, chat, voice):  # noqa: F811
+    snap = _snapshot(hub, REPO)
+    _put(snap, chat, _gguf_bytes(arch = "llama"))
+    _put(snap, voice, _gguf_bytes(family = "kokoro_tts", spec = {"tasks": ["tts"]}))
+    acm.forget()
+    info = SimpleNamespace(
+        path = str(snap.parent.parent), source = "hf_cache", id = REPO, model_id = REPO
+    )
+    index = {REPO: local_model_resolver._local_gguf_entry(REPO, info)}
+    found = local_model_resolver._resolve_from_index(inf._chat_file_ref(REPO), index)
+    assert dict(index[REPO].variant_files)[found[1]] == str(snap / chat)
+
+
+def test_the_codec_of_another_engine_is_no_chat_model(loads, hub):  # noqa: F811
+    _put(_snapshot(hub, REPO), "codec-F16.gguf", _gguf_bytes(arch = "mimi"))
+    acm.forget()
+    _ask(REPO, "speak")
+    assert not inf._loaded_file_does_other_work(REPO, inf._CHAT_WORK)
+    assert inf._chat_file_ref(REPO) == REPO
 
 
 def test_a_chat_goes_to_the_kept_chat_file(loads, hub, monkeypatch):  # noqa: F811

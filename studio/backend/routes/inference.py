@@ -13757,6 +13757,25 @@ def _audio_cpp_switch_target(
     return (model.id, model.variant.key, model.id, False, model.exact_file)
 
 
+def _chat_files(model) -> list[str]:
+    """Downloaded files of an audio.cpp repo that llama.cpp can chat with, not another engine's voice or codec."""
+    from core.inference.audio_cpp_models import snapshot_dirs
+    from hub.utils.gguf_plan import is_companion_gguf_path
+    from utils.gguf_archs import is_foreign_asr_gguf_architecture, is_speech_gguf_architecture
+    from utils.models.gguf_metadata import read_gguf_architecture
+
+    folders = snapshot_dirs(model.repo_id) if model.others and model.repo_id else []
+    chats = []
+    for path in (f.path for f in model.others if not is_companion_gguf_path(f.path)):
+        here = next((d / path for d in folders if (d / path).is_file()), None)
+        if here is None:
+            continue
+        arch = read_gguf_architecture(str(here))
+        if not is_speech_gguf_architecture(arch) and not is_foreign_asr_gguf_architecture(arch):
+            chats.append(path)
+    return chats
+
+
 def _chat_file_ref(requested: str) -> str:
     """Named without a file, a repo of chat and audio files is its chat file, whatever its quant."""
     from core.inference.audio_cpp_models import (
@@ -13765,8 +13784,7 @@ def _chat_file_ref(requested: str) -> str:
         resolve,
         split_variant_ref,
     )
-    from hub.utils.gguf import extract_quant_label
-    from hub.utils.gguf_plan import is_companion_gguf_path
+    from hub.utils.gguf import gguf_variant_key
     from utils.models.model_config import _pick_best_gguf
 
     if not looks_like_audio_cpp(requested):
@@ -13777,11 +13795,11 @@ def _chat_file_ref(requested: str) -> str:
         return requested
     try:
         model = resolve(requested, network = False)
+        chats = _chat_files(model) if model is not None else []
     except Exception:  # noqa: BLE001 - not readable from the cache: the name stands as it is
         return requested
-    chats = [f.path for f in getattr(model, "others", ()) if not is_companion_gguf_path(f.path)]
     best = _pick_best_gguf(chats) if chats else None
-    return f"{requested}:{extract_quant_label(best)}" if best else requested
+    return f"{requested}:{gguf_variant_key(best)}" if best else requested
 
 
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
@@ -13832,7 +13850,7 @@ def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> boo
     if model is None:
         return False
     if workflow == _CHAT_WORK:
-        return bool(model.others)
+        return bool(_chat_files(model))
     return workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 
