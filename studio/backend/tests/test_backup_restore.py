@@ -1449,6 +1449,12 @@ def test_a_chat_backup_does_not_include_older_backups(root, monkeypatch):
         assert _chat_files_in(made) == ["chat/files/report.zip"]
 
 
+def test_a_chat_backup_leaves_installed_packages_behind(root):
+    files = ("node_modules/pkg/index.js", "env/pyvenv.cfg", "env/bin/python", "site-packages/a.py")
+    _chat_makes("chat", {**dict.fromkeys(files, b"dependency"), "src/index.js": b"work"})
+    assert _chat_files_in(_back_up(root)) == ["chat/src/index.js"]
+
+
 def test_a_tool_at_work_in_a_chat_does_not_stop_the_backup(root, monkeypatch):
     files = ("gone", "linked", "folder/linked", "locked", "broken", "growing", "short", "still")
     folder = _chat_makes("chat", dict.fromkeys(files, b"text"))
@@ -1527,7 +1533,8 @@ def test_a_restore_brings_chat_files_to_another_drive(root, tmp_path, monkeypatc
     monkeypatch.setattr(os, "link", Mock(side_effect = OSError(errno.EXDEV, "Other drive")))
     monkeypatch.setattr(shutil, "copy2", fill_disk)
     restore.stage(made)
-    assert _restart()["ok"]
+    result = _restart()
+    assert result["ok"] and "chat files" in (result["warning"] or "")
     assert _found_in(other / "sandbox") == {"chat/ok.txt": b"ok"}
 
 
@@ -1553,7 +1560,9 @@ def test_a_chat_file_another_system_cannot_hold_costs_only_that_file(root, tmp_p
 
     monkeypatch.setattr(archive, "open", open_ignoring_case, raising = False)
     restore.stage(made)
-    assert _restart()["ok"] and _setting() == "saved"
+    result = _restart()
+    assert result["ok"] and "chat files" in (result["warning"] or "")
+    assert _setting() == "saved"
     assert _found_in(other / "sandbox") == {"chat/Report.csv": b"first"}
 
 

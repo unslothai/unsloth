@@ -9,6 +9,7 @@ import re
 import stat
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
+from functools import cache
 from pathlib import Path
 from typing import Iterator, Optional
 
@@ -258,7 +259,15 @@ def is_junction(entry: os.DirEntry) -> bool:
 def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
     from core import library
     from core.backup.archive import is_generated_name
-    from core.inference.tools import managed_workdir
+    from core.inference.tools import _snapshot_skips_dir, managed_workdir
+
+    @cache
+    def installed(root: Path, folder: Path) -> bool:
+        return folder != root and (
+            folder.name == "site-packages"
+            or _snapshot_skips_dir(str(folder.parent), folder.name)
+            or installed(root, folder.parent)
+        )
 
     folders = {}
     left_out = ["studio_exec_????????.py"]
@@ -271,22 +280,25 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
         if any(fnmatchcase(relative, name) for name in left_out):
             continue
         inner = f"{CHAT_FILES}/{chat}/{relative}"
+        if not is_plain_name(inner):
+            continue
         try:
             if chat not in folders:
                 folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
             path = folders[chat] / relative
+            if installed(folders[chat], path.parent):
+                continue
             info = path.lstat()
         except OSError:
             continue
-        if is_plain_name(inner):
-            yield Source(
-                prefix + inner,
-                path,
-                info.st_size,
-                info.st_mtime_ns,
-                executable = is_executable(inner, info.st_mode),
-                fingerprint = library._fingerprint(info),
-            )
+        yield Source(
+            prefix + inner,
+            path,
+            info.st_size,
+            info.st_mtime_ns,
+            executable = is_executable(inner, info.st_mode),
+            fingerprint = library._fingerprint(info),
+        )
 
 
 def chat_files(root: Path, account_ids: list[str], include_media: bool) -> Iterator[Source]:

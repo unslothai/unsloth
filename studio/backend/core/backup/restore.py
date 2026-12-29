@@ -290,6 +290,7 @@ def stage(
                 "token": token,
                 "includes_media": manifest.includes_media,
                 "accounts": restored,
+                "chat_files_skipped": manifest.chat_files_skipped,
             },
         )
     except BaseException:
@@ -453,10 +454,12 @@ def _add_file(source: Path, target: Path) -> None:
             copy.unlink(missing_ok = True)
 
 
-def _add_missing_files(source: Path, target: Path, annotated: set[str]) -> list[tuple[str]]:
+def _add_missing_files(
+    source: Path, target: Path, annotated: set[str], restored: list[tuple[str]]
+) -> bool:
     from core.library import _open_regular
 
-    restored = []
+    skipped = False
     for path in source.rglob("*"):
         if path.is_dir():
             continue
@@ -475,7 +478,8 @@ def _add_missing_files(source: Path, target: Path, annotated: set[str]) -> list[
                 restored.append((item,))
         except (LookupError, OSError) as exc:
             logger.warning("restore.chat_file_left_out", error = str(exc))
-    return restored
+            skipped = True
+    return skipped
 
 
 def _same_contents(here, saved) -> bool:
@@ -488,6 +492,7 @@ def _same_contents(here, saved) -> bool:
 class _Swap:
     def __init__(self, root: Path, marker: dict):
         self.root, self.marker = root, marker
+        self.chat_files_skipped = marker.get("chat_files_skipped", False)
         # A server may have run on a half-finished swap, so what is in place can hold new work.
         self.resumed = marker["state"] != _STAGED
         self.staged = root / FOLDER / marker["token"]
@@ -604,9 +609,11 @@ class _Swap:
                 for chat in sorted(folder.iterdir()):
                     try:
                         target = run_as(account, _chat_folder, unquote(chat.name))
-                        restored.extend(_add_missing_files(chat, target, annotated))
+                        if _add_missing_files(chat, target, annotated, restored):
+                            self.chat_files_skipped = True
                     except Exception as exc:  # noqa: BLE001
                         logger.warning("restore.chat_files_left_out", error = str(exc))
+                        self.chat_files_skipped = True
                 if restored:
                     conn.executemany(
                         "UPDATE library_entries SET fingerprint = NULL WHERE item_id = ?", restored
@@ -739,7 +746,11 @@ def _apply(root: Path) -> Optional[dict]:
     try:
         if marker["state"] == _SWAPPING and marker.get("attempts", 0) < _MAX_ATTEMPTS:
             swap.forward()
-            return _finish(root, marker, None, swap.add_shared_skills())
+            warning = swap.add_shared_skills()
+            if swap.chat_files_skipped:
+                note = "Some chat files could not be restored. Check the destination and try again."
+                warning = f"{warning} {note}" if warning else note
+            return _finish(root, marker, None, warning)
         logger.error("restore.gave_up", attempts = marker.get("attempts", 0))
     except Exception as exc:  # noqa: BLE001 -- any failure means the old data comes back
         logger.error("restore.swap_failed", error = str(exc))

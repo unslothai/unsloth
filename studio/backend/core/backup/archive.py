@@ -18,7 +18,7 @@ import uuid
 import zipfile
 import zlib
 from contextlib import closing, contextmanager, nullcontext
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from itertools import zip_longest
 from pathlib import Path
@@ -80,6 +80,7 @@ class Manifest:
     install_id: str
     accounts: tuple[str, ...]
     entries: tuple[Entry, ...] = field(repr = False)
+    chat_files_skipped: bool = False
 
     @property
     def total_bytes(self) -> int:
@@ -532,6 +533,7 @@ def extract(
     cancelled: Callable[[], bool] = lambda: False,
 ) -> Manifest:
     known = {None, *known_accounts}
+    skipped = False
     with _opened(path) as (archive, manifest, members):
         required = sum(
             entry.size
@@ -554,6 +556,7 @@ def extract(
                 except OSError as exc:
                     if contents.is_chat_file(entry.name):
                         logger.warning("restore.chat_file_left_out", error = str(exc))
+                        skipped = True
                         place = None
                     elif isinstance(exc, (FileExistsError, NotADirectoryError, IsADirectoryError)):
                         raise BackupError(
@@ -577,7 +580,7 @@ def extract(
                     os.utime(place, ns = (entry.mtime_ns, entry.mtime_ns))
                 except (OSError, OverflowError):
                     pass
-    return manifest
+    return replace(manifest, chat_files_skipped = skipped)
 
 
 def check_database(path: Path) -> None:
