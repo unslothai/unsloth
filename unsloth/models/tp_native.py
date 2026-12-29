@@ -7211,15 +7211,39 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
+    def named_in_config(root):
+        config = kwargs.get("config")
+        if config is not None:
+            return getattr(config, "transformers_weights", None)
+        try:
+            with open(os.path.join(root, "config.json"), encoding = "utf-8") as f:
+                return json.load(f).get("transformers_weights")
+        except OSError:
+            return None
+
+    def taken(root):
+        """The file transformers takes of a folder that can hold more than one save."""
+        named = named_in_config(root)
+        if named is not None:
+            from .loader_utils import _explicit_weights_filename
+            if _explicit_weights_filename(named, root) != named:
+                raise ValueError(
+                    f"Unsloth: sharded loading cannot read transformers_weights = {named!r}."
+                )
+            return named
+        for file in ("model.safetensors", "model.safetensors.index.json"):
+            if os.path.isfile(os.path.join(root, file)):
+                return file
+        return None
+
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        # The single file first, as in transformers: it can lie beside the index of an earlier save.
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
-        index = os.path.join(root, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
+        file = taken(root)
+        path = os.path.join(root, file or "")
+        if os.path.isfile(path):
+            if not file.endswith(".index.json"):
+                return keys_of(path)
+            with open(path, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
         raise ValueError(
@@ -7238,9 +7262,13 @@ def _checkpoint_index(name, kwargs):
         index = hf_hub_download(name, "model.safetensors.index.json", **hub)
     except Exception:
         index = None
-    if index is None:
-        return keys_of(hf_hub_download(name, "model.safetensors", **hub))
-    with open(index, encoding = "utf-8") as f:
+    path = index or hf_hub_download(name, "model.safetensors", **hub)
+    file = taken(os.path.dirname(path))
+    if file != os.path.basename(path):
+        path = hf_hub_download(name, file, **hub)
+    if not file.endswith(".index.json"):
+        return keys_of(path)
+    with open(path, encoding = "utf-8") as f:
         weight_map = json.load(f)["weight_map"]
     paths = {v: hf_hub_download(name, v, **hub) for v in sorted(set(weight_map.values()))}
     return {k: paths[v] for k, v in weight_map.items()}

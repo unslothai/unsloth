@@ -65,3 +65,30 @@ def test_plain_shard_names_pass_the_index_check(monkeypatch, tmp_path):
             str(tmp_path / "merged"),
         )
     assert "outside its folder" not in str(caught.value)
+
+
+@pytest.mark.parametrize(
+    "shard, read", [("model-1.safetensors", True), ("model.safetensors", False)]
+)
+def test_a_single_file_of_another_save_is_the_one_that_is_merged(
+    monkeypatch, tmp_path, shard, read
+):
+    module, opened = _inkling2(monkeypatch), []
+    model = _checkpoint(tmp_path, shard)
+    (tmp_path / "base" / "model.safetensors").touch()
+
+    class Opened(Exception):
+        pass
+
+    def stop(*args, **kwargs):
+        raise Opened
+
+    def safe_open(path, *args, **kwargs):
+        opened.append(pathlib.Path(path).name)
+        raise Opened
+
+    monkeypatch.setattr("safetensors.safe_open", safe_open)
+    monkeypatch.setattr(module, "_inkling2_lora_deltas", stop)
+    with pytest.raises(Opened):
+        module.save_inkling2_merged_16bit(model, None, str(tmp_path / "merged"))
+    assert opened == (["model.safetensors"] if read else [])

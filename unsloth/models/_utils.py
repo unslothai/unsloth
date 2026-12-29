@@ -120,6 +120,7 @@ __all__ = [
     "mark_auto_offload_for_ddp",
     "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
+    "record_checkpoint_files",
     "get_moe_target_parameters",
     "get_moe_target_modules",
     "add_moe_target_modules",
@@ -18231,8 +18232,9 @@ def _checkpoint_tensors(
     local_files_only = False,
     subfolder = None,
     variant = None,
-    transformers_weights = None,
+    files = None,
 ):
+    """`files` are those the load took; without them the Hub or the folder is searched again."""
     from safetensors import safe_open
     import json
 
@@ -18242,10 +18244,10 @@ def _checkpoint_tensors(
         stem, ext = filename.rsplit(".", 1)
         return f"{stem}.{variant}.{ext}"
 
-    def _get(filename, cached_only = False):
+    def _get(filename):
         if os.path.isdir(model_name):
             path = os.path.join(model_name, subfolder or "", filename)
-            return path if os.path.isfile(path) else None
+            return path if os.path.exists(path) else None
         from huggingface_hub import hf_hub_download
         try:
             return hf_hub_download(
@@ -18255,40 +18257,24 @@ def _checkpoint_tensors(
                 revision = revision,
                 token = token,
                 cache_dir = cache_dir,
-                local_files_only = local_files_only or cached_only,
+                local_files_only = local_files_only,
             )
         except Exception:
             return None
 
-    # The file that transformers took for the other layers: a single file can lie beside the index of an earlier save.
-    single = _named("model.safetensors")
-    index_name = _named("model.safetensors.index.json")
-    if transformers_weights is not None:
-        from .loader_utils import _explicit_weights_filename
-
-        root = os.path.join(model_name, subfolder or "") if os.path.isdir(model_name) else None
-        explicit = _explicit_weights_filename(transformers_weights, root)
-        if not isinstance(explicit, str):
-            raise ValueError(
-                f"Unsloth: offload_layers cannot read transformers_weights = {transformers_weights!r} of {model_name}."
-            )
-        if explicit.endswith(".index.json"):
-            single, index_name = None, explicit
-        else:
-            single, index_name = explicit, None
-    # transformers has fetched its file already, so the Hub is not asked for a single file that the load did not use.
-    single_path = _get(single, cached_only = True) if single else None
-    index = _get(index_name) if index_name and single_path is None else None
+    index = None if files else _get(_named("model.safetensors.index.json"))
     if index is not None:
         with open(index, "r", encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
-    elif single is not None:
-        shards = [single]
     else:
-        raise RuntimeError(f"Unsloth: offload_layers could not find {index_name} for {model_name}.")
+        shards = files or [_named("model.safetensors")]
+    if not all(str(shard).endswith(".safetensors") for shard in shards):
+        raise RuntimeError(
+            f"Unsloth: offload_layers needs safetensors files, but {model_name} loaded {shards[0]}."
+        )
     handles, tensors = [], {}
     for shard in shards:
-        path = single_path or _get(shard)
+        path = shard if files else _get(shard)
         if path is None:
             raise RuntimeError(f"Unsloth: offload_layers could not find {shard} for {model_name}.")
         h = safe_open(path, framework = "pt", device = "cpu")
@@ -18346,6 +18332,31 @@ def skip_swapped_checkpoint_keys(saved, kept):
     return undo
 
 
+def record_checkpoint_files(saved, model_name):
+    """(list that the load of `model_name` fills with the weight files transformers picks, undo)."""
+    import transformers.modeling_utils as hf
+
+    files, original = [], getattr(hf, "_get_resolved_checkpoint_files", None)
+    if saved is None or original is None:
+        return files, lambda: None
+
+    @functools.wraps(original)
+    def _get_resolved_checkpoint_files(*args, **kwargs):
+        found = original(*args, **kwargs)
+        name = kwargs.get("pretrained_model_name_or_path", args[0] if args else None)
+        # A model can load a part of itself from another repo.
+        if not files and str(name) == str(model_name):
+            files.extend(found[0] or ())
+        return found
+
+    hf._get_resolved_checkpoint_files = _get_resolved_checkpoint_files
+
+    def undo():
+        hf._get_resolved_checkpoint_files = original
+
+    return files, undo
+
+
 def attach_offload_layers(
     model,
     saved,
@@ -18372,10 +18383,7 @@ def attach_offload_layers(
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
         device = torch.device("cuda", torch.cuda.current_device())
-    hub_kwargs["revision"] = getattr(config, "_commit_hash", None) or hub_kwargs.get("revision")
-    tensors, handles = _checkpoint_tensors(
-        model_name, transformers_weights = getattr(config, "transformers_weights", None), **hub_kwargs
-    )
+    tensors, handles = _checkpoint_tensors(model_name, **hub_kwargs)
     try:
         new = build_host_layers(
             lambda idx: layer_cls(config, idx),

@@ -333,6 +333,9 @@ def _files_from_name(config):
     if not name:
         return []
     if os.path.isdir(name):
+        single = os.path.join(name, "model.safetensors")
+        if os.path.isfile(single):
+            return [single]
         index = os.path.join(name, "model.safetensors.index.json")
         if os.path.isfile(index):
             with open(index, encoding = "utf-8") as f:
@@ -344,14 +347,16 @@ def _files_from_name(config):
     except Exception:
         return []
     rev = getattr(config, "_commit_hash", None)
+    single = try_to_load_from_cache(name, "model.safetensors", revision = rev)
+    if isinstance(single, str):
+        return [single]
     index = try_to_load_from_cache(name, "model.safetensors.index.json", revision = rev)
     if isinstance(index, str):
         with open(index, encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
         paths = [try_to_load_from_cache(name, s, revision = rev) for s in shards]
         return paths if all(isinstance(p, str) for p in paths) else []
-    single = try_to_load_from_cache(name, "model.safetensors", revision = rev)
-    return [single] if isinstance(single, str) else []
+    return []
 
 
 def _global_scale_index(files, suffix = ".weight_scale_2") -> dict:
