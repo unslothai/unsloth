@@ -163,6 +163,8 @@ const LEASE = [1, 2, 3].map((number) => ({ number, text: "The rent is due on the
 test("a copied reply loses its source marks", () => {
   for (const [written, copied] of [
     ["The rent is $950 [1], the deposit $1,200 [2].", "The rent is $950, the deposit $1,200."],
+    ["Use $x$ [1]$y$ and $a$【2】$b$.", "Use $x$ $y$ and $a$ $b$."],
+    ["Pay [1]$25.", "Pay $25."],
     ["Either £1,200 [1] or £1,500 [2].", "Either £1,200 or £1,500."],
     ["**£950 [1]** and *due* [2]\n\n- the 5th【3】", "**£950** and *due*\n\n- the 5th"],
     ["Write to a@b.example [1, 2]. Bye [1], [2].", "Write to a@b.example. Bye."],

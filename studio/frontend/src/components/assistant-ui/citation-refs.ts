@@ -479,14 +479,14 @@ export function withoutSourceMarks(
       const close = after.slice(0, boundary - end);
       let right = boundary;
       while (opening.has(right)) right = opening.get(right)!;
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(shown.slice(right))?.[1];
+      const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(shown.slice(right))?.[1];
       const trim = !left && (close || !next);
       kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
       if (!left && next) {
         const prefix = (close ? before.trimEnd() : before).replace(/[*_~`]+$/, "");
         let leftEdge = found[index][0] - (before.length - prefix.length);
         while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
-        const prev = /([\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(shown.slice(0, leftEdge))?.[1];
+        const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(shown.slice(0, leftEdge))?.[1];
         if (prev && !UNSPACED.test(prev + next)) kept += " ";
       }
       at = to + close.length;
