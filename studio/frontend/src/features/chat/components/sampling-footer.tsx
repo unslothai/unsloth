@@ -8,7 +8,7 @@ import { authFetch } from "@/features/auth";
 import { type TranslationKey, translate, useT } from "@/i18n";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import type { toast } from "@/lib/toast";
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   readSavedSampling,
   writeSavedSampling,
@@ -45,6 +45,9 @@ const STATUS_KEYS: Record<string, TranslationKey> = {
   "Saved settings will be forgotten": "chatExtras.samplingFooter.status.willForget",
 };
 
+// Outlives the footer: the panel can be closed and opened again before the load ends.
+let waitingSave: object | null = null;
+
 export default function SamplingFooter({
   store,
   notify,
@@ -65,7 +68,6 @@ export default function SamplingFooter({
   const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [saveAfterLoad, setSaveAfterLoad] = useState(false);
-  const waitingSave = useRef<object | null>(null);
   // Until the first read lands, its older result would overwrite an edit or save.
   const [loaded, setLoaded] = useState(false);
   const rememberId = useId();
@@ -209,17 +211,17 @@ export default function SamplingFooter({
 
   // What the untouched sliders will show is known only once the model is loaded.
   const saveOnceLoaded = async () => {
-    const waiting = (waitingSave.current = {});
+    const waiting = (waitingSave = {});
     setSaveAfterLoad(true);
     const arrived = await whenLoaded();
-    if (waitingSave.current !== waiting) return;
+    if (waitingSave !== waiting) return;
     if (arrived) await save();
     setSaveAfterLoad(false);
   };
 
   const changeRemember = (checked: boolean) => {
     setRemember(checked);
-    waitingSave.current = null;
+    waitingSave = null;
     setSaveAfterLoad(false);
   };
 

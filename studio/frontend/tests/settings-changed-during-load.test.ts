@@ -451,7 +451,7 @@ async function footer(kept: Params | null) {
       "../lib/sampling-memory": samplingMemory,
     },
   );
-  const view = openView(SamplingFooter, () => ({
+  const openFooter = () => openView(SamplingFooter, () => ({
     store: Object.assign((select: (state: ReturnType<typeof useRunSettingsStore.getState>) => unknown) => select(useRunSettingsStore.getState()), {
       getState: useRunSettingsStore.getState,
     }),
@@ -463,10 +463,18 @@ async function footer(kept: Params | null) {
     chatHoldsSampling: holdsSampling,
     readsThinking: async () => null,
   }));
-  await view.settle();
-  return { ...view, writes, remember: async (on: boolean) => {
-    view.find("Checkbox")[0].props.onCheckedChange(on);
+  const shownFooter = async () => {
+    const view = openFooter();
     await view.settle();
+    return { ...view, writes, remember: async (on: boolean) => {
+      view.find("Checkbox")[0].props.onCheckedChange(on);
+      await view.settle();
+    } };
+  };
+  const first = await shownFooter();
+  return { ...first, reopen: async () => {
+    first.close();
+    return await shownFooter();
   } };
 }
 
@@ -482,6 +490,22 @@ test("Reset in a Compare while a model loads leaves that model's own settings al
     readSrc("features/chat/chat-settings-sheet.tsx"),
     /import \{[^}]*\bthreadCapturesSampling\b[^}]*\} from "\.\/stores\/compare-settings-store"/,
   );
+});
+
+test("Save during a load, then Forget in a panel closed and opened again, saves nothing", async () => {
+  useBoth();
+  const lease = live().beginModelLoading("loading")!;
+  pick(B);
+  const view = await footer({ temperature: 0.6 });
+  await view.click("chatExtras.samplingFooter.saveSettings");
+  const again = await view.reopen();
+  await again.remember(false);
+  await again.click("chatExtras.samplingFooter.forgetSettings");
+  arrive(B);
+  live().endModelLoading(lease);
+  await elapse(600);
+  await again.settle();
+  assert.deepEqual(again.writes, [[B, null]]);
 });
 
 for (const [then, expected] of [["nothing", 1], ["forget", 0], ["untick", 0], ["untick, tick and save", 1]] as const) {
