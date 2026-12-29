@@ -104,9 +104,7 @@ def _run_cpu_fallback_load(
     gpu_memory = None,
     staged_env = None,
 ):
-    """``stall_launches``: 0-based launch indexes whose child stays alive while the
-    health wait reports a startup stall (a hung driver rather than a crash), ended
-    the way ``stall_kind`` says (``no_progress`` or ``ceiling``)."""
+    """stall_launches: 0-based launch indexes that stall instead of crashing."""
     if platform is not None:
         monkeypatch.setattr(llama_cpp.sys, "platform", platform)
 
@@ -185,6 +183,9 @@ def _run_cpu_fallback_load(
             return None
 
     def _popen(cmd, **kwargs):
+        # Hardware probes must not consume a scripted server launch.
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         index = len(launches)
         launches.append((list(cmd), dict(kwargs["env"])))
         return _Process(returncodes[index])
@@ -207,7 +208,8 @@ def _run_cpu_fallback_load(
     cleanups = []
 
     def _prepare_cpu_fallback(_binary, failed_cmd, _env, _server_caps, **_kwargs):
-        fallback_sources.append(list(failed_cmd))
+        if not llama_cpp._AS_AUTO_PLAN.silent:
+            fallback_sources.append(list(failed_cmd))
         if cancel_in_prepare:
             backend._cancel_event.set()
         available = (
@@ -955,6 +957,18 @@ def test_confirmed_projector_signal_retry_keeps_gpu_init_diagnosis(monkeypatch, 
         )
 
 
+def test_a_vision_load_out_of_windows_commit_is_not_a_driver_crash(monkeypatch, tmp_path):
+    with pytest.raises(RuntimeError, match = "Windows ran out of virtual memory"):
+        _run_cpu_fallback_load(
+            monkeypatch,
+            tmp_path,
+            returncodes = [0xC0000017] * 6,
+            mmproj_from_argv = True,
+            cpu_fallback_available = False,
+            platform = "win32",
+        )
+
+
 def test_an_unexpanded_studio_home_keeps_runner_files_in_the_real_home(monkeypatch, tmp_path):
     """A systemd EnvironmentFile or docker env passes "~/x" verbatim; nothing may land in "./~"."""
     from utils import debug_log_sources
@@ -1295,6 +1309,8 @@ def test_terminal_signal_with_explicit_child_placement_does_not_replay(
             return None
 
     def _popen(cmd, **kwargs):
+        if cmd[0] not in ("/fake/llama-server", "/staged/llama-server"):
+            raise FileNotFoundError(cmd[0])
         launches.append((list(cmd), dict(kwargs["env"])))
         return _SignalProcess()
 
@@ -1831,3 +1847,56 @@ class TestHipRocrSegfaultRetriesBundleOnly:
         assert launches[1][1]["LD_LIBRARY_PATH"].startswith("/opt/rocm/lib")
         assert _fit_mode(launches[1][0]) == "on"
         assert not LlamaCppBackend._prefers_bundle_only_rocm("/fake/llama-server")
+
+
+def test_cpu_replay_keeps_studio_thread_cap_after_removing_gpu_tuning():
+    from core.inference.llama_cpp import LlamaCppBackend
+
+    env = {"UNSLOTH_CPU_THREADS": "8", "OMP_NUM_THREADS": "2", "OMP_WAIT_POLICY": "PASSIVE"}
+    replay = LlamaCppBackend._cpu_isolated_replay(
+        ["llama-server", "-m", "m.gguf", "--threads", "2"],
+        env,
+        {},
+        drop_full_offload_threads = True,
+    )
+
+    assert replay is not None
+    assert replay.count("--threads") == 1
+    assert replay[replay.index("--threads") + 1] == "8"
+    assert env["OMP_NUM_THREADS"] == "8"
+    assert "OMP_WAIT_POLICY" not in env
+
+
+def _thread_values(cmd):
+    return [cmd[i + 1] for i, token in enumerate(cmd) if token in ("-t", "--threads")]
+
+
+@pytest.mark.parametrize(
+    "platform, cap, restricted, expected",
+    [
+        ("linux", None, None, []),
+        ("linux", "6", None, ["6"]),
+        ("win32", None, None, ["2"]),
+        ("win32", "6", None, ["2"]),
+        ("win32", "1", None, ["1"]),
+        # A cpuset / cgroup-limited Linux host: llama.cpp would count every core, so Studio passes the allowed ones.
+        ("linux", None, 5, ["5"]),
+        ("linux", "6", 5, ["6"]),
+    ],
+)
+def test_every_launch_honours_the_studio_thread_cap(
+    monkeypatch, tmp_path, platform, cap, restricted, expected
+):
+    import core.inference.llama_cpp as llama_mod
+
+    monkeypatch.setattr(llama_mod, "_restricted_cpu_default_threads", lambda *_a: restricted)
+    if cap is None:
+        monkeypatch.delenv("UNSLOTH_CPU_THREADS", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_CPU_THREADS", cap)
+    monkeypatch.setattr(sys, "platform", platform)
+    launches, loaded, error = _run_full_offload_spawns(
+        monkeypatch, tmp_path, outputs = ["", ""], returncodes = [-11, None]
+    )
+    assert error is None and loaded and len(launches) == 2
+    assert [_thread_values(cmd) for cmd, _env in launches] == [expected, expected]

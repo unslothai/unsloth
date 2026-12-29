@@ -1,23 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Pre-install scan of the PyPI packages the latest-transformers sidecar installs.
-
-Runs before Studio installs a PyPI transformers release without asking. It checks, for every
-pinned package of the install plan:
-
-* the name is one the sidecar recipe installs, and not a near miss of one (typosquat guard);
-* PyPI's JSON API knows that exact release under that name and none of its files is yanked;
-* OSV (osv.dev) lists no advisory for that version; a MAL-* (malicious package) entry flags it;
-
-and for transformers itself it downloads the wheel, checks its sha256 against PyPI's published
-digest, and refuses a wheel holding a ``.pth`` file or anything outside ``transformers/`` and its
-dist-info. The digests it collected are returned so the install pins them (``--require-hashes``).
-
-Only ``clean`` lets the install skip the user's confirmation. ``review`` (offline, a network or
-parse failure, a known advisory, a new dependency) keeps the confirmation; ``flagged`` refuses
-the install outright. Nothing here raises.
-"""
+"""Only a clean verdict skips the user's confirmation; review keeps it and flagged refuses the install."""
 
 from __future__ import annotations
 
@@ -52,10 +36,8 @@ _WHEEL_DEADLINE_SECONDS = 180.0
 _WHEEL_MAX_BYTES = 256 << 20
 _READ_CHUNK_BYTES = 1 << 16
 
-# A clean verdict is reused for a while; anything else is recomputed on the next ask.
 _CLEAN_TTL_SECONDS = 6 * 60 * 60
 
-# Every package the latest sidecar recipe may install (utils.transformers_version).
 _EXPECTED_PACKAGES = frozenset(
     {
         "transformers",
@@ -66,13 +48,13 @@ _EXPECTED_PACKAGES = frozenset(
         "safetensors",
     }
 )
-# transformers' core runtime dependencies, past and present. A dependency outside this set is new:
-# it keeps the confirmation, and one a typo away from a known name is flagged.
+# Known transformers deps; unknown ones need confirmation; typos of known ones are flagged.
 _KNOWN_TRANSFORMERS_DEPS = frozenset(
     {
         "filelock",
         "hf-xet",
         "huggingface-hub",
+        "kernels",
         "numpy",
         "packaging",
         "pyyaml",
@@ -85,8 +67,7 @@ _KNOWN_TRANSFORMERS_DEPS = frozenset(
         "typer-slim",
     }
 )
-# Our own recipe names are fixed, so anything within two edits of one is a squat. transformers'
-# dependencies can legitimately change, so only a one-edit miss of a known one is flagged there.
+# Recipe names flag at two edits (squat risk); transformers deps at one, as they may change.
 _PLAN_TYPO_DISTANCE = 2
 _DEP_TYPO_DISTANCE = 1
 
@@ -106,7 +87,6 @@ class PackageScanResult:
 
 
 def canonical_name(name: str) -> str:
-    """PEP 503 normalization."""
     return re.sub(r"[-_.]+", "-", name).lower()
 
 
@@ -126,7 +106,6 @@ def _edit_distance(a: str, b: str) -> int:
 
 
 def _near_miss(name: str, known: frozenset, distance: int) -> str | None:
-    """The known name *name* is a typo of, or None (an exact match is not a near miss)."""
     if name in known:
         return None
     for candidate in sorted(known):
@@ -159,7 +138,6 @@ def _read_capped(resp, max_bytes: int, deadline: float) -> bytes | None:
 
 
 def _http(url: str, payload: dict | None = None) -> bytes | None:
-    """GET (or POST *payload* as JSON) *url*; None on any failure, a 404 included."""
     import urllib.request
 
     data = None
@@ -187,7 +165,6 @@ def _http_json(url: str, payload: dict | None = None):
 
 
 def _download(url: str, dest: str) -> bool:
-    """Stream *url* into *dest* within the wheel budget."""
     import urllib.request
 
     deadline = time.monotonic() + _WHEEL_DEADLINE_SECONDS
@@ -223,8 +200,7 @@ def _sha256_file(path: str) -> str:
 
 
 def _inspect_wheel(path: str, name: str, version: str) -> str | None:
-    """Why the wheel is malicious-looking, or None. Every member must sit under the package or
-    its dist-info, and no .pth (run at every interpreter start) may ride along."""
+    """Every member must sit under the package or dist-info, with no .pth (it runs at every interpreter start)."""
     module = name.replace("-", "_")
     # No .data root: pip relocates its contents (scripts, purelib, ...) outside the package.
     allowed_roots = {module, f"{module}-{version}.dist-info"}
@@ -245,7 +221,6 @@ def _inspect_wheel(path: str, name: str, version: str) -> str | None:
 
 
 def _core_requirements(info: dict) -> list[str]:
-    """Names of the release's unconditional runtime dependencies."""
     try:
         from packaging.requirements import InvalidRequirement, Requirement
     except Exception:
@@ -276,8 +251,7 @@ def _check_release(spec: str, name: str, version: str, primary: bool) -> Package
     files = meta.get("urls")
     if not isinstance(files, list) or not files:
         return PackageScanResult(REVIEW, f"PyPI lists no files for {spec}")
-    # A review reason never ends the checks: only flagged returns early, so a later red flag
-    # still refuses a release an earlier oddity would only have sent to the user.
+    # A review never stops checks; only flagged returns early; a later red flag still refuses.
     reviews: list[str] = []
     digests = []
     for entry in files:
@@ -380,7 +354,7 @@ CUSTOM_INDEX_REASON = "custom package index, not verified against PyPI"
 
 # Replace the default index: anything but PyPI here is a mirror.
 _INDEX_URL_ENVS = ("PIP_INDEX_URL", "UV_INDEX_URL", "UV_DEFAULT_INDEX")
-# Add sources beside (or ranked above) PyPI: any value at all can serve the package.
+# These add sources beside or above PyPI, so a non-PyPI one can serve any package.
 _EXTRA_SOURCE_ENVS = (
     "PIP_EXTRA_INDEX_URL",
     "PIP_FIND_LINKS",
@@ -406,7 +380,6 @@ def _is_pypi_url(url: str) -> bool:
 
 
 def _only_pypi(value) -> bool:
-    """True when every source in *value* (a string, a list, or uv's [[index]] tables) is PyPI."""
     if isinstance(value, dict):
         return _only_pypi(value.get("url") or "")
     if isinstance(value, (list, tuple)):
@@ -416,7 +389,6 @@ def _only_pypi(value) -> bool:
 
 
 def _uv_config_files() -> list[str]:
-    """The uv.toml / pyproject.toml files ``uv pip install`` would read, highest priority first."""
     explicit = (os.environ.get("UV_CONFIG_FILE") or "").strip()
     if explicit:
         return [explicit]
@@ -475,9 +447,7 @@ def _uv_config_names_index(path: str) -> bool:
 
 
 def custom_package_index() -> str | None:
-    """Where a non-PyPI package source is configured for pip or uv (env, pip config, uv.toml), or
-    None. The sidecar install tries uv then pip, so either one's mirror can serve the package, and
-    its artifacts need not match the digests PyPI publishes."""
+    """Where pip or uv uses a non-PyPI source, else None; a mirror's digests may differ from PyPI's."""
     for var in _INDEX_URL_ENVS + _EXTRA_SOURCE_ENVS:
         value = (os.environ.get(var) or "").strip()
         if value and not _only_pypi(value):
@@ -505,9 +475,13 @@ def clear_cache() -> None:
         _clean_cache.clear()
 
 
+def _expected_packages() -> frozenset:
+    # Lazy: transformers_version is heavier than this module.
+    from utils.transformers_version import LATEST_SIDECAR_SHADOW_DEPS
+    return _EXPECTED_PACKAGES | LATEST_SIDECAR_SHADOW_DEPS
+
+
 def scan_pypi_install(packages: Sequence[str], primary: str = "transformers") -> PackageScanResult:
-    """Scan the install plan *packages* (``name==version`` specs, or bare names for unpinned
-    optional packages). Never raises; see the module docstring for the verdicts."""
     key = (tuple(packages), primary)
     with _cache_lock:
         hit = _clean_cache.get(key)
@@ -530,14 +504,15 @@ def _scan(packages: Sequence[str], primary: str) -> PackageScanResult:
     if not packages:
         return PackageScanResult(REVIEW, "there is nothing to scan")
     pinned: list[tuple[str, str, str]] = []
+    expected = _expected_packages()
     for spec in packages:
         if not isinstance(spec, str) or not re.fullmatch(
             r"[A-Za-z0-9_.-]+(==[A-Za-z0-9_.+!-]+)?", spec
         ):
             return PackageScanResult(FLAGGED, f"unexpected install spec {spec!r}")
         name, version = _split_spec(spec)
-        if name not in _EXPECTED_PACKAGES:
-            typo_of = _near_miss(name, _EXPECTED_PACKAGES, _PLAN_TYPO_DISTANCE)
+        if name not in expected:
+            typo_of = _near_miss(name, expected, _PLAN_TYPO_DISTANCE)
             detail = f", a near miss of {typo_of!r}" if typo_of else ""
             return PackageScanResult(FLAGGED, f"unexpected package {name!r}{detail}")
         if version is not None:
@@ -546,15 +521,14 @@ def _scan(packages: Sequence[str], primary: str) -> PackageScanResult:
         return PackageScanResult(REVIEW, f"{primary} is not pinned to an exact release")
     if _offline():
         return PackageScanResult(REVIEW, "Unsloth is offline, so the release could not be scanned")
-    # Run every check before answering: flagged anywhere wins over a review elsewhere, since a
-    # confirmed install still proceeds past review but never past flagged.
+    # Flagged beats review; a confirmed install passes review, never flagged.
     hashes: dict = {}
     review = None
     for spec, name, version in pinned:
         verdict = _check_release(spec, name, version, primary = name == primary)
         if verdict.status == FLAGGED:
             return verdict
-        # A review still carries the digests it verified; a confirmed install keeps them pinned.
+        # A review still carries verified digests, so a confirmed install keeps them pinned.
         hashes.update(verdict.hashes)
         if not verdict.clean:
             review = review or verdict.reason
@@ -562,5 +536,4 @@ def _scan(packages: Sequence[str], primary: str) -> PackageScanResult:
     if advisories.status == FLAGGED:
         return advisories
     review = review or (advisories.reason if not advisories.clean else None)
-    # A confirmed install past a review still pins whatever digests were verified.
     return PackageScanResult(REVIEW if review else CLEAN, review or "", hashes)

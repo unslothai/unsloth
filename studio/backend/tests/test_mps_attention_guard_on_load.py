@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An image or video load on Apple Silicon (MPS) leaves torch's SDPA wrapped by the large-attention guard: torch below
-2.13 returns wrong MPS attention past about 2^29 score elements, and only Qwen-Image-2.1 had its own bound.
-Other devices keep the stock function."""
-
 from __future__ import annotations
 
 import sys
@@ -40,7 +36,6 @@ def test_mps_load_wraps_sdpa(mac):
     wrapped = F.scaled_dot_product_attention
     assert wrapped is not mac
     assert getattr(wrapped, "__wrapped__", None) is mac
-    # A later load does not wrap twice.
     _load("mps")
     assert F.scaled_dot_product_attention is wrapped
 

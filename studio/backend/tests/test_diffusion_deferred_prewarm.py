@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Deferred speed profile warm-up runs on a side thread off the render. CPU only."""
-
 from __future__ import annotations
 
 import ast
@@ -40,7 +38,7 @@ def recorder(monkeypatch, fresh):
         return True
 
     def key(logger = None):
-        # Blocks until the test lets it go: proves the caller does not wait for the warm-up.
+        # Blocks until the test releases it, proving the caller does not wait for warm-up.
         release.wait(30)
         calls.append(("key", threading.current_thread().name))
         return True
@@ -179,13 +177,13 @@ def test_engage_imports_keep_going_and_leave_the_patch_helpers_alone(monkeypatch
     from core.inference import diffusion_vae_fused
 
     monkeypatch.setattr(diffusion_patch_backend, "_HELPERS", None)
-    # None in sys.modules makes the import raise ImportError: the step fails, the next one still runs
+    # None in sys.modules makes the import raise, so the step fails and the next runs.
     monkeypatch.setitem(sys.modules, "unsloth_zoo.temporary_patches.utils", None)
     kernels: list = []
     monkeypatch.setattr(diffusion_vae_fused, "_kernels", lambda: kernels.append(1))
     assert bg.warm_engage_imports(LOG) == 1
     assert kernels == [1]
-    # The 3rd image still runs the helpers' own resolution (and its import-unsloth retry).
+    # Left None so the third image still runs the helpers' own resolution.
     assert diffusion_patch_backend._HELPERS is None
 
 
@@ -257,7 +255,7 @@ def test_warm_inductor_key_never_raises(monkeypatch):
 
 
 def test_a_load_that_compiles_inline_starts_the_side_warm_up_after_the_cache_begins():
-    """The first render compiles inline: workers and keys warm while the rest of the load runs."""
+    """The first render compiles inline, so warm-up starts once the cache has begun."""
     tree = ast.parse(DIFFUSION.read_text(encoding = "utf-8"))
     load = _function(tree, "DiffusionBackend", "load_pipeline")
     starts = [line for n, line in _bg_calls(load) if n == "start_deferred_prewarm"]

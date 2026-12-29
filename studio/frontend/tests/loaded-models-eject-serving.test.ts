@@ -47,6 +47,22 @@ test("a kept model unloads by its checkpoint and leaves the active one", async (
   );
 });
 
+test("ejecting New chat's model from another chat leaves New chat without it", async () => {
+  for (const [newChatModel, after] of [
+    [KEPT, ""],
+    [ACTIVE, ACTIVE],
+  ]) {
+    stub.resetStub({
+      active: ACTIVE,
+      loaded: [ACTIVE, "kept-b"],
+      servingCheckpoints: [ACTIVE, KEPT],
+    });
+    stub.state.newChatModel = newChatModel;
+    assert.deepEqual(await ejectLoadedModel(servingRow()), { status: "ejected" });
+    assert.equal(stub.state.newChatModel, after);
+  }
+});
+
 test("a kept model already gone unloads nothing", async () => {
   stub.resetStub({
     active: ACTIVE,
@@ -56,6 +72,34 @@ test("a kept model already gone unloads nothing", async () => {
   assert.deepEqual(await ejectLoadedModel(servingRow()), {
     status: "alreadyFree",
   });
+  assert.deepEqual(stub.state.unloads, []);
+});
+
+test("a kept quant whose twin was unloaded first still unloads", async () => {
+  // Alone, the backend reports the repo without its quant.
+  stub.resetStub({
+    loaded: ["org/A-GGUF"],
+    servingCheckpoints: ["org/A-GGUF"],
+    servingQuants: ["Q8_0"],
+  });
+  const row = {
+    ...servingRow(),
+    id: "chat:org/A-GGUF:Q8_0",
+    name: "org/A-GGUF",
+    servingCheckpoint: "org/A-GGUF:Q8_0",
+  };
+  assert.deepEqual(await ejectLoadedModel(row), { status: "ejected" });
+  assert.deepEqual(
+    stub.state.unloads.map((u) => u.model_path),
+    ["org/A-GGUF:Q8_0"],
+  );
+
+  stub.resetStub({
+    loaded: ["org/A-GGUF"],
+    servingCheckpoints: ["org/A-GGUF"],
+    servingQuants: ["Q4_K_M"],
+  });
+  assert.deepEqual(await ejectLoadedModel(row), { status: "alreadyFree" });
   assert.deepEqual(stub.state.unloads, []);
 });
 

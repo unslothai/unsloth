@@ -3,6 +3,7 @@
 
 """Masked-diffusion recipes reproduce each family's published loss code on the same batch and seed."""
 
+import copy
 import os
 import re
 from types import SimpleNamespace
@@ -18,8 +19,6 @@ PAD_ID = 5
 
 
 class _Bidirectional(torch.nn.Module):
-    """Every position sees the whole row, so a wrong mask or fill changes every logit."""
-
     def __init__(self, mask_token_id = MASK_ID):
         super().__init__()
         torch.manual_seed(0)
@@ -103,8 +102,7 @@ def _llada_reference(
     return torch.sum(token_loss / answer_lengths[masked_indices]) / input_ids.shape[0]
 
 
-# Dream src/trainer/fsdp_sft_trainer.py _compute_loss_and_backward + src/diffllm/gen_utils.q_sample,
-# with the default config (time_reweighting "original", no token reweighting, treat_eos_as_one off).
+# Dream src/trainer/fsdp_sft_trainer.py loss + src/diffllm/gen_utils.q_sample, default config.
 def _dream_reference(model, input_ids, loss_mask, mask_id):
     t = torch.rand((input_ids.shape[0],), dtype = torch.float)
     u = torch.rand_like(input_ids, dtype = torch.float)
@@ -118,8 +116,7 @@ def _dream_reference(model, input_ids, loss_mask, mask_id):
     return torch.sum(loss) / torch.sum(t_mask)
 
 
-# Nemotron-Labs-Diffusion modeling_nemotron_labs_diffusion.py forward_process + bidirectional loss branch;
-# the (sum, count) pair it returns is divided by the trainer, as global_loss_avg does on one rank.
+# Nemotron-Labs-Diffusion forward_process + bidirectional loss; the trainer divides (sum, count).
 def _nemotron_reference(
     model,
     input_ids,
@@ -547,7 +544,7 @@ print("TINY_OK", trainer.diffusion_profile.name, round(first, 4), round(last, 4)
 """
 
 
-# Real remote code, tiny random weights: UNSLOTH_DIFFUSION_TINY_DIR/<name> built from the published config and code.
+# UNSLOTH_DIFFUSION_TINY_DIR/<name>: tiny random weights built from the published config and code.
 _TINY = os.environ.get("UNSLOTH_DIFFUSION_TINY_DIR")
 
 
@@ -583,14 +580,16 @@ class _WithHead(_Bidirectional):
 
 @pytest.mark.parametrize("name", ["llada", "dream", "nemotron_labs_diffusion"])
 def test_hidden_state_loss_matches_dense_logits(name):
+    from unsloth.models.diffusion_loss import fusable_head
+
     # The fused path swaps the head for its input and projects per chunk; it must equal the logits path.
     inputs, _ = _batch()
     fused, dense = _WithHead(), _Bidirectional()
     dense.load_state_dict(fused.state_dict())
     fused_loss, _ = _ours(name, fused, inputs, 3)
     dense_loss, _ = _ours(name, dense, inputs, 3)
-    assert fused.__dict__["_unsloth_diffusion_fused_head"] == (fused.head, fused.head)
-    assert "forward" not in vars(fused.head)  # the swap is undone
+    assert fusable_head(fused, fused) is fused.head
+    assert "forward" not in vars(fused.head)
     torch.testing.assert_close(fused_loss, dense_loss, rtol = 1e-6, atol = 1e-6)
     fused_loss.backward()
     dense_loss.backward()
@@ -612,13 +611,66 @@ def test_dream_zero_noise_level_is_finite(monkeypatch):
 
 
 def test_fused_head_rechecked_after_head_is_replaced():
-    # A head wrapped after the first loss call (e.g. PEFT modules_to_save) must not reuse the cached decision.
+    # A head wrapped after the first loss call (e.g. PEFT modules_to_save) must take the dense path.
     from unsloth.models.diffusion_loss import fusable_head
 
     model = _WithHead()
     assert fusable_head(model, model) is model.head
     model.head = torch.nn.Sequential(model.head)
     assert fusable_head(model, model) is None
+
+
+def test_output_head_hook_installed_after_first_loss():
+    from accelerate.hooks import ModelHook, add_hook_to_module
+
+    class Softcap(ModelHook):
+        def post_forward(self, module, output):
+            return 0.5 * torch.tanh(output / 0.5)
+
+    inputs, _ = _batch()
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    _ours("llada", fused, inputs, 3)
+    for model in (fused, dense):
+        add_hook_to_module(model.head, Softcap())
+    forward = fused.head.forward
+
+    loss, _ = _ours("llada", fused, inputs, 3)
+    expected, _ = _ours("llada", dense, inputs, 3)
+    torch.testing.assert_close(loss, expected)
+    loss.backward()
+    expected.backward()
+    torch.testing.assert_close(fused.head.weight.grad, dense.head.weight.grad)
+    assert fused.head.forward is forward
+
+
+@pytest.mark.parametrize("kind", ["forward_hook", "forward_pre_hook", "instance_forward"])
+def test_output_head_wrapped_after_first_loss_takes_the_dense_path(kind):
+    from unsloth.models.diffusion_loss import fusable_head
+
+    softcap = lambda out: 0.5 * torch.tanh(out / 0.5)
+    inputs, _ = _batch()
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    _ours("llada", fused, inputs, 3)
+    for model in (fused, dense):
+        if kind == "forward_hook":
+            model.head.register_forward_hook(lambda m, a, out: softcap(out))
+        elif kind == "forward_pre_hook":
+            model.head.register_forward_pre_hook(lambda m, a: (softcap(a[0]),))
+        else:
+            model.head.forward = lambda x, f = model.head.forward: softcap(f(x))
+    forward = vars(fused.head).get("forward")
+    assert fusable_head(fused, fused) is None
+
+    loss, _ = _ours("llada", fused, inputs, 3)
+    expected, _ = _ours("llada", dense, inputs, 3)
+    torch.testing.assert_close(loss, expected)
+    loss.backward()
+    expected.backward()
+    for (n, a), b in zip(fused.named_parameters(), dense.parameters()):
+        torch.testing.assert_close(a.grad, b.grad, msg = n)
+    assert vars(fused.head).get("forward") is forward
 
 
 def _window_trainer(model, world = 1):
@@ -660,3 +712,166 @@ def test_nemotron_accumulation_window_matches_one_batch():
     assert trainer.compute_loss(model, samples[0]).item() == pytest.approx(
         trainer.diffusion_profile.compute_loss(model, samples[0], None)[0].item()
     )
+
+
+def _ddp(model, tmp_path):
+    import torch.distributed as dist
+
+    if not dist.is_available() or not dist.is_gloo_available():
+        pytest.skip(
+            reason = "torch built without the gloo backend (needed for a one-rank CPU process group)"
+        )
+    store = dist.FileStore(str(tmp_path / "store"), 1)
+    dist.init_process_group("gloo", store = store, rank = 0, world_size = 1)
+    return torch.nn.parallel.DistributedDataParallel(model)
+
+
+@pytest.mark.parametrize("name", ["llada", "nemotron_labs_diffusion"])
+def test_ddp_frozen_head_never_builds_full_logits(name, tmp_path, monkeypatch):
+    import torch.distributed as dist
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from unsloth.models import diffusion_loss
+
+    # 16-row chunks, so a [B, T, V] tensor can only come from the dense logits route.
+    monkeypatch.setattr(diffusion_loss, "_CHUNK_BYTES", 1)
+    inputs, _ = _batch()
+    rows = inputs["input_ids"].numel()
+
+    class Watch(TorchDispatchMode):
+        full = 0
+
+        def __torch_dispatch__(
+            self,
+            func,
+            types,
+            args = (),
+            kwargs = None,
+        ):
+            out = func(*args, **(kwargs or {}))
+            for t in out if isinstance(out, (tuple, list)) else (out,):
+                if isinstance(t, torch.Tensor) and t.dim() and t.shape[-1] == VOCAB:
+                    Watch.full += t.numel() >= rows * VOCAB
+            return out
+
+    fused, dense = _WithHead(), _Bidirectional()
+    dense.load_state_dict(fused.state_dict())
+    for model in (fused, dense):
+        model.head.requires_grad_(False)
+    try:
+        wrapped = _ddp(fused, tmp_path)
+        with Watch():
+            loss, _ = _ours(name, wrapped, inputs, 3)
+            loss.backward()
+        assert Watch.full == 0
+        assert diffusion_loss.fusable_head(wrapped, fused) is fused.head
+        assert "forward" not in vars(fused.head)
+
+        expected, _ = _ours(name, dense, inputs, 3)
+        expected.backward()
+        torch.testing.assert_close(loss, expected, rtol = 1e-6, atol = 1e-6)
+        for (n, a), b in zip(fused.named_parameters(), dense.parameters()):
+            if b.grad is not None:
+                torch.testing.assert_close(a.grad, b.grad, rtol = 1e-5, atol = 1e-6, msg = n)
+
+        # A trainable head would get its gradient outside the forward DDP traced: keep logits.
+        fused.head.requires_grad_(True)
+        assert diffusion_loss.fusable_head(wrapped, fused) is None
+    finally:
+        dist.destroy_process_group()
+
+
+def test_sharded_wrappers_keep_the_dense_route():
+    from unsloth.models.diffusion_loss import fusable_head
+
+    model = _WithHead()
+    model.head.requires_grad_(False)
+    for wrapper in ("FullyShardedDataParallel", "DeepSpeedEngine"):
+        outer = type(wrapper, (torch.nn.Module,), {})()
+        outer.module = model
+        assert fusable_head(outer, model) is None
+
+
+def test_every_evaluation_scores_the_same_noise(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    from tokenizers import Tokenizer, models
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3ForCausalLM
+    from unsloth.models.diffusion_trainer import DiffusionConfig, DiffusionTrainer
+
+    config = Qwen3Config(
+        vocab_size = VOCAB,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        eos_token_id = EOS_ID,
+    )
+    config.architectures, config.mask_token_id = ["LLaDAModelLM"], MASK_ID
+    vocab = {f"w{i}": i for i in range(VOCAB)}
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = Tokenizer(models.WordLevel(vocab, unk_token = "w0")),
+        pad_token = f"w{PAD_ID}",
+        eos_token = f"w{EOS_ID}",
+    )
+    row = list(range(10, 26))
+    rows = datasets.Dataset.from_list([{"input_ids": row, "labels": row}] * 4)
+
+    def make_trainer(**evaluation):
+        torch.manual_seed(0)
+        return DiffusionTrainer(
+            model = Qwen3ForCausalLM(copy.deepcopy(config)),  # the trainer sets its pad token
+            processing_class = tokenizer,
+            train_dataset = rows,
+            eval_dataset = rows,
+            args = DiffusionConfig(
+                output_dir = str(tmp_path),
+                max_steps = 3,
+                learning_rate = 1e-2,
+                save_strategy = "no",
+                use_cpu = True,
+                bf16 = False,
+                fp16 = False,
+                report_to = "none",
+                remove_unused_columns = False,
+                dataset_kwargs = {"skip_prepare_dataset": True},
+                **evaluation,
+            ),
+        )
+
+    # Persistent workers draw from the random stream in the first evaluation only.
+    trainer = make_trainer(dataloader_num_workers = 1, dataloader_persistent_workers = True)
+    training_noise = torch.get_rng_state()
+    losses = {trainer.evaluate()["eval_loss"] for _ in range(3)}
+    assert len(losses) == 1  # nothing was trained in between
+    trainer.predict(rows)
+    assert torch.equal(torch.get_rng_state(), training_noise)
+
+    trained = []
+    for evaluation in ({}, dict(eval_strategy = "steps", eval_steps = 1, eval_on_start = True)):
+        trainer = make_trainer(**evaluation)
+        trainer.train()
+        trained.append(torch.cat([p.detach().flatten() for p in trainer.model.parameters()]))
+    assert torch.equal(*trained)  # evaluating does not change the training
+
+
+def test_evaluation_keeps_the_stream_of_every_data_parallel_card(monkeypatch):
+    import contextlib
+    from unsloth.models.diffusion_trainer import DiffusionTrainer
+
+    forked = []
+
+    @contextlib.contextmanager
+    def fork_rng(devices, device_type):
+        forked.extend(devices)
+        yield
+
+    monkeypatch.setattr(torch.random, "fork_rng", fork_rng)
+    monkeypatch.setattr(torch, "manual_seed", lambda seed: None)
+    monkeypatch.setattr(DiffusionTrainer.__bases__[0], "evaluation_loop", lambda self: None)
+    trainer = DiffusionTrainer.__new__(DiffusionTrainer)
+    trainer.model = torch.nn.Linear(2, 2)
+    trainer.args = SimpleNamespace(device = torch.device("cuda:0"), n_gpu = 2, seed = 0)
+    trainer.evaluation_loop()
+    assert {str(d) for d in forked} == {"cuda:0", "cuda:1"}

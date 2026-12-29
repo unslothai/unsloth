@@ -3,7 +3,6 @@
 
 import type { RecipePayload } from "@/features/recipe-studio";
 
-// Templates are fetched under a same-origin CSP; small JSON files must not become data: URLs.
 const structuredOutputsJinjaUrl = new URL(
   "./structured-outputs-jinja.json?no-inline",
   import.meta.url,
@@ -35,6 +34,11 @@ const booksAndDocumentsUrl = new URL(
   import.meta.url,
 ).href;
 
+const productPhotosUrl = new URL(
+  "./product-photos.json?no-inline",
+  import.meta.url,
+).href;
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value);
 }
@@ -63,17 +67,12 @@ function coerceRecipePayload(value: unknown): RecipePayload {
   }
 
   const recipe: RecipePayload["recipe"] = {
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_providers: toRecordArray(recipeSource.model_providers),
-    // biome-ignore lint/style/useNamingConvention: api schema
     mcp_providers: toRecordArray(recipeSource.mcp_providers),
-    // biome-ignore lint/style/useNamingConvention: api schema
     model_configs: toRecordArray(recipeSource.model_configs),
-    // biome-ignore lint/style/useNamingConvention: api schema
     seed_config: isRecord(recipeSource.seed_config)
       ? recipeSource.seed_config
       : undefined,
-    // biome-ignore lint/style/useNamingConvention: api schema
     tool_configs: toRecordArray(recipeSource.tool_configs),
     columns: toRecordArray(recipeSource.columns),
     processors: toRecordArray(recipeSource.processors),
@@ -84,7 +83,6 @@ function coerceRecipePayload(value: unknown): RecipePayload {
     run: {
       rows: 5,
       preview: true,
-      // biome-ignore lint/style/useNamingConvention: api schema
       output_formats: ["jsonl"],
     },
     ui: {
@@ -165,5 +163,12 @@ export const LEARNING_RECIPES: LearningRecipeDef[] = [
     description:
       "Extract ebooks, PDFs and Office files into a text dataset for continued pretraining.",
     loadPayload: () => loadPayloadFromUrl(booksAndDocumentsUrl),
+  },
+  {
+    id: "product-photos",
+    title: "Product Photos",
+    description:
+      "Generate a product photo per row with a local image model and sampled subjects and styles.",
+    loadPayload: () => loadPayloadFromUrl(productPhotosUrl),
   },
 ];

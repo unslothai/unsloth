@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Packed W4A8 / W6A8 (grouped-scale 4 / 6-bit codes, fp8 steps, channel scale, ConvRot): codec, writer, loader."""
-
 from __future__ import annotations
 
 import json
@@ -19,7 +17,7 @@ from core.inference.diffusion_convrot import build_convrot_hadamard  # noqa: E40
 
 from .test_diffusion_comfy_quant import DIM, GROUP, _conf, _convert, _save, _sfm, _Tiny  # noqa: E402
 
-# A 16-level table of the kind 4-bit files carry (sorted, inside [-1, 1]).
+# 16 levels as 4-bit files carry them: sorted, inside [-1, 1].
 BOOK = torch.tensor(
     [
         -0.98,
@@ -43,7 +41,7 @@ BOOK = torch.tensor(
 
 
 def _reference_int8(qdata, s_rel, codebook, group, bits):
-    """Straight from the format description, one column at a time (independent of the vectorised decode)."""
+    """Decodes straight from the format description, independent of the vectorised decode."""
     raw = qdata.view(torch.uint8).to(torch.int64)
     rows, groups = s_rel.shape
     k = groups * group
@@ -210,11 +208,11 @@ def test_scan_accepts_grouped_layers_as_int8_convrot(tmp_path, fmt, group, book,
         fmt,
     )
     assert scan.counts() == {fmt: 1}
-    assert cq.comfy_prequant_scheme(scan) is None  # never mistaken for a hosted int8 prequant
+    assert cq.comfy_prequant_scheme(scan) is None
 
 
 def test_scan_fills_the_format_defaults(tmp_path):
-    # {"format": "asym_w4a8_int8"} alone (as some files declare it): group 16, ConvRot group 256
+    # A bare format declaration defaults to group 16 and ConvRot group 256.
     path, _w, t = _grouped_file(tmp_path, gi.ASYM_W4A8, book = BOOK)
     raw = safetensors_torch.load_file(path)
     raw["a.comfy_quant"] = _conf(format = gi.ASYM_W4A8)
@@ -250,7 +248,7 @@ def test_scan_refuses_a_malformed_grouped_layer(tmp_path, mutate, match):
 
 @pytest.fixture
 def grouped_file(tmp_path, monkeypatch):
-    """``_Tiny`` as a W6A8 file (fused qkv, as single files store it) plus the dense model it came from."""
+    """qkv is fused, as single files store it."""
     monkeypatch.setattr(cq, "_mapping", lambda cls: (_convert, _sfm()))
     torch.manual_seed(5)
     dense = _Tiny()
@@ -330,14 +328,12 @@ def test_packed_keep_holds_the_file_bytes_and_matches_the_dense_layer(grouped_fi
     path, dense, tensors = grouped_file
     model = _load(path, int8_backend = "native", grouped_packed = True)
     info = model._unsloth_comfy_quant
-    # q / k / v / out of both blocks stay packed; the z-image int8 filter leaves adaLN dense, as for int8 files
+    # The z-image int8 filter leaves adaLN dense.
     assert info["grouped_packed"] == 8 and info["dequantized"] == 2
     block = model.blocks[1]
     assert gi.is_grouped_linear(block.to_k)
     qkv = tensors["blocks.1.qkv.weight"]
-    assert torch.equal(
-        block.to_k.weight_packed, qkv[DIM : 2 * DIM]
-    )  # the file's own bytes, row-split
+    assert torch.equal(block.to_k.weight_packed, qkv[DIM : 2 * DIM])
     assert torch.equal(
         block.to_k.weight_s_rel,
         tensors["blocks.1.qkv.weight_s_rel"][DIM : 2 * DIM].view(torch.uint8),
@@ -369,9 +365,7 @@ def test_packed_wanted_rule(monkeypatch):
     cuda = type("T", (), {"device": "cuda"})()
     cpu = type("T", (), {"device": "cpu"})()
     monkeypatch.delenv(gi.GROUPED_PACKED_ENV, raising = False)
-    assert (
-        gi.grouped_packed_wanted(cuda, "torchao") is True
-    )  # video (the default caller) keeps packed codes
+    assert gi.grouped_packed_wanted(cuda, "torchao") is True  # video is the default caller
     assert gi.grouped_packed_wanted(cuda, None) is False  # no int8 runtime: decode at load
     assert gi.grouped_packed_wanted(cpu, "native") is False
     assert gi.grouped_packed_wanted(cuda, "torchao", lora = True) is False
@@ -388,9 +382,7 @@ def test_resident_estimate_prices_packed_int8_and_dense(tmp_path):
     packed = cq.comfy_resident_mib(path, keep_int8 = True, keep_fp8 = False, grouped_packed = True)
     unpacked = cq.comfy_resident_mib(path, keep_int8 = True, keep_fp8 = False)
     dense = cq.comfy_resident_mib(path, keep_int8 = False, keep_fp8 = False, compute_bytes = 4)
-    assert (
-        packed == unpacked == dense == 1
-    )  # all under a MiB; the byte-level split is checked below
+    assert packed == unpacked == dense == 1
     scan = cq.scan_comfy_quant(path)
     assert scan.layers["a"].packed_bits == 6
 
@@ -514,12 +506,12 @@ def test_forced_packed_is_priced_packed_without_an_int8_runtime(tmp_path):
     packed = cq.comfy_resident_mib(path, grouped_packed = True, **kw)
     dense = cq.comfy_resident_mib(path, **kw)
     int8 = cq.comfy_resident_mib(path, keep_int8 = True, keep_fp8 = False)
-    assert packed == 4  # 3 MiB of codes + 256 KiB of steps + the row scales, rounded up
+    assert packed == 4  # MiB: 3 of codes + 0.25 of steps + row scales, rounded up
     assert int8 == 5 and dense == 17
 
 
 def test_a_dequantized_layer_the_family_keeps_fp32_widens_to_fp32(grouped_file):
-    # MiniMax-H3: a packed head the int8 filter skips (96 rows) dequantizes, and the family keeps it float32
+    # The int8 filter skips this 96-row head, so it dequantizes; MiniMax-H3 keeps it float32.
     path, _dense, tensors = grouped_file
     model = cq.load_comfy_quant_transformer(
         _Tiny,
@@ -549,9 +541,9 @@ def test_image_loads_decode_at_load_unless_memory_tight(monkeypatch):
     assert choice(cuda, None, image = True, tight = True) == (False, "no_int8_runtime")
     assert choice(cpu, "native", image = True, tight = True) == (False, "not_cuda")
     assert choice(cuda, "native", image = True, tight = True, lora = True) == (False, "lora")
-    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "1")  # forced packed: images too
+    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "1")
     assert choice(cuda, "torchao", image = True) == (True, "env_on")
-    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "0")  # kill switch: video decodes too
+    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "0")
     assert choice(cuda, "torchao") == (False, "env_off")
     assert choice(cuda, "native", image = True, tight = True) == (False, "env_off")
 
@@ -570,7 +562,7 @@ def test_status_reports_which_form_ran(grouped_file):
     assert form["form"] == "decoded_at_load" and form["reason"] == "image_resident"
     assert gi.grouped_packed_layers(decoded) == 0
     assert "decoded to int8 at load" in gi.grouped_form_note(decoded)
-    dense = _load(path, int8_backend = None)  # no int8 runtime: the loader's own rule, bf16 weights
+    dense = _load(path, int8_backend = None)
     form = gi.grouped_form_status(dense)
     assert form["form"] == "dequantized" and form["reason"] == "not_cuda"
     assert (
@@ -581,13 +573,13 @@ def test_status_reports_which_form_ran(grouped_file):
 def test_race_keeps_the_incumbent_inside_the_margin():
     win = gi.race_winner
     assert win({"int8": 10.0, "dense": 12.0}) == "int8"
-    assert win({"int8": 10.0, "dense": 9.0}) == "dense"  # the incumbents race as before
+    assert win({"int8": 10.0, "dense": 9.0}) == "dense"
     assert (
         win({"int8": 10.0, "dense": 12.0, "fused": 9.9}) == "int8"
     )  # 1% faster: inside the margin
-    assert win({"int8": 10.0, "dense": 12.0, "fused": 9.7}) == "fused"  # 3% faster
+    assert win({"int8": 10.0, "dense": 12.0, "fused": 9.7}) == "fused"
     assert win({"int8": 10.0, "dense": 12.0, "fused": 9.7, "int8r": 9.0}) == "int8r"
-    assert win({"fused": 3.0}) == "fused"  # an incumbent that could not run loses
+    assert win({"fused": 3.0}) == "fused"
 
 
 def _cpu_layer(bits = 6):
@@ -627,7 +619,6 @@ def test_forward_dispatches_the_raced_route(monkeypatch):
         monkeypatch.setattr(layer, "_race", lambda x, route = route: route)
         layer(x)
         assert calls == [want], route
-    # a fused verdict whose bucket holds a row count no tile covers runs the int8 route, and is counted as such
     monkeypatch.setattr(layer, "_fused_covers", lambda x: False)
     before = gi.grouped_call_counts()
     calls.clear()
@@ -637,7 +628,6 @@ def test_forward_dispatches_the_raced_route(monkeypatch):
     after = gi.grouped_call_counts()
     assert after["int8"] - before["int8"] == 1 and after["fused"] == before["fused"]
     monkeypatch.setattr(layer, "_fused_covers", lambda x: True)
-    # a route whose card decision went away (kill switch / failed probe) falls back to the int8 route
     layer._fused_ok = False
     calls.clear()
     monkeypatch.setattr(layer, "_race", lambda x: "fused")
@@ -659,14 +649,11 @@ def test_race_candidates_follow_the_card_decisions(monkeypatch):
     assert names() == ["int8", "dense", "fused"]
     layer._tuned = False  # sm_8x on Triton >= 3.8: the rotation kernel feeds torch._int_mm
     assert names() == ["int8", "dense", "fused", "int8r"]
-    layer._rotq = False  # no fused act quant: neither added route
+    layer._rotq = False
     assert names() == ["int8", "dense"]
     layer._tuned, layer._rotq, layer._fused_ok = True, True, False
     assert names() == ["int8", "dense"]
-    assert [r for r, _ in layer._routes(x.half())] == [
-        "int8",
-        "dense",
-    ]  # added routes are bf16 only
+    assert [r for r, _ in layer._routes(x.half())] == ["int8", "dense"]
 
 
 def test_card_decisions_are_cached_and_honour_the_kill_switches(monkeypatch):
@@ -695,7 +682,7 @@ def test_card_decisions_are_cached_and_honour_the_kill_switches(monkeypatch):
 
 
 def test_load_time_card_decision_arms_every_route(monkeypatch):
-    # the loader decides at load (a compiled forward never probes): all three, not only the tuned GEMM
+    # The loader decides all three routes at load, as a compiled forward never probes.
     monkeypatch.setattr(gi, "_tuned_on", lambda i: True)
     monkeypatch.setattr(gi, "_rotq_on", lambda i: True)
     monkeypatch.setattr(gi, "_fused_on", lambda i: False)
@@ -704,12 +691,12 @@ def test_load_time_card_decision_arms_every_route(monkeypatch):
     gi.decide_on_card(layer, 0)
     assert (layer._tuned, layer._rotq, layer._fused_ok) == (True, True, False)
     monkeypatch.setattr(gi, "_rotq_on", lambda i: False)
-    gi.decide_on_card(layer, 0)  # made once: a later call keeps the decision
+    gi.decide_on_card(layer, 0)
     assert layer._rotq is True
 
 
 def test_fused_route_only_where_a_tile_covers_the_rows(monkeypatch):
-    layer = _cpu_layer()  # 6-bit, K = 512
+    layer = _cpu_layer()
     layer._tuned, layer._rotq, layer._fused_ok = True, True, True
     rule = (64, (64, 64, 128, 8, 4, 3, 2, 0), (6,))
     monkeypatch.setitem(gi._FUSED, None, (rule,))  # a CPU tensor's device index
@@ -717,9 +704,7 @@ def test_fused_route_only_where_a_tile_covers_the_rows(monkeypatch):
     big = torch.randn(65, 512, dtype = torch.bfloat16)
     assert layer._fused_covers(small) and "fused" in [r for r, _ in layer._routes(small)]
     assert not layer._fused_covers(big) and "fused" not in [r for r, _ in layer._routes(big)]
-    monkeypatch.setitem(
-        gi._FUSED, None, ((64, rule[1], (4,)),)
-    )  # a 4-bit-only rule skips a 6-bit layer
+    monkeypatch.setitem(gi._FUSED, None, ((64, rule[1], (4,)),))
     assert not layer._fused_covers(small)
     monkeypatch.setitem(gi._FUSED, None, None)
     assert not layer._fused_covers(small)
@@ -754,7 +739,7 @@ def test_int8_epilogue_kernel_declines_what_it_does_not_cover():
 
     acc = torch.zeros(32, 16, dtype = torch.int32)
     xs, ws = torch.ones(32), torch.ones(16)
-    assert int8_epilogue_triton(acc, xs, ws, None) is None  # CPU: the eager reference runs
+    assert int8_epilogue_triton(acc, xs, ws, None) is None
     assert int8_epilogue_triton(acc.float(), xs, ws, None) is None
 
 
@@ -773,7 +758,7 @@ def test_memory_tight_images_stay_packed_only_on_a_tuned_int8_arch(monkeypatch):
         False,
         "memory_tight_untuned_arch",
     )
-    assert gi.grouped_packed_choice(cuda, "native") == (True, "video")  # video keeps packed codes
+    assert gi.grouped_packed_choice(cuda, "native") == (True, "video")
     cap[0] = (12, 0)  # RTX PRO 6000: tuned tile
     assert gi.grouped_packed_choice(cuda, "native", image = True, tight = True) == (
         True,
@@ -781,5 +766,141 @@ def test_memory_tight_images_stay_packed_only_on_a_tuned_int8_arch(monkeypatch):
     )
     cap[0] = (10, 0)  # B200: stock cuBLAS, no tuned tile
     assert gi.grouped_packed_choice(cuda, "native", image = True, tight = True)[0] is False
-    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "1")  # forced packed still wins
+    monkeypatch.setenv(gi.GROUPED_PACKED_ENV, "1")
     assert gi.grouped_packed_choice(cuda, "native", image = True, tight = True) == (True, "env_on")
+
+
+def _decode_spy(monkeypatch):
+    rows = []
+    real = gi.decode_int8_torch
+
+    def spy(qdata, *args, **kwargs):
+        rows.append(int(qdata.shape[0]))
+        return real(qdata, *args, **kwargs)
+
+    monkeypatch.setattr(gi, "decode_int8_torch", spy)
+    return rows
+
+
+def test_packed_keep_decodes_only_the_layers_that_do_not_stay_packed(grouped_file, monkeypatch):
+    path, _dense, tensors = grouped_file
+    rows = _decode_spy(monkeypatch)
+    model = _load(path, int8_backend = "native", grouped_packed = True)
+    decoded = sum(rows)
+    info = model._unsloth_comfy_quant
+    assert info["grouped_packed"] == 8 and info["dequantized"] == 2
+    assert decoded == 2 * (2 * DIM)
+    for b, block in enumerate(model.blocks):
+        assert torch.equal(
+            block.adaLN_modulation[0].weight,
+            _expected_dense(tensors, f"blocks.{b}.adaLN_modulation.0"),
+        )
+        assert torch.equal(
+            block.to_k.weight_packed, tensors[f"blocks.{b}.qkv.weight"][DIM : 2 * DIM]
+        )
+
+
+def test_decode_at_load_still_decodes_every_packed_layer(grouped_file, monkeypatch):
+    path, _dense, _tensors = grouped_file
+    rows = _decode_spy(monkeypatch)
+    model = _load(path, int8_backend = "native", grouped_packed = False)
+    assert model._unsloth_comfy_quant.get("grouped_packed", 0) == 0
+    assert sum(rows) == 2 * (3 * DIM + DIM + 2 * DIM)
+
+
+def _swap_key_map(key, shape):
+    if ".qkv." in key:
+        stem, leaf = key.rsplit(".qkv.", 1)
+        return [
+            (f"{stem}.{p}.{leaf}", [(i * DIM, DIM)]) for i, p in enumerate(("to_q", "to_k", "to_v"))
+        ]
+    if ".adaLN_modulation.0." in key:
+        return [(key, [(DIM, DIM), (0, DIM)])]
+    return [(key.replace(".out.", ".to_out."), None)]
+
+
+@pytest.mark.parametrize("keep", [True, False])
+def test_key_mapped_packed_load_decodes_reordered_rows_exactly(grouped_file, monkeypatch, keep):
+    path, _dense, tensors = grouped_file
+    rows = _decode_spy(monkeypatch)
+    model = _load(path, int8_backend = "native", grouped_packed = keep, key_map = _swap_key_map)
+    decoded = sum(rows)
+    info = model._unsloth_comfy_quant
+    assert info.get("grouped_packed", 0) == (8 if keep else 0)
+    assert decoded == 2 * ((2 * DIM) if keep else (3 * DIM + DIM + 2 * DIM))
+    for b, block in enumerate(model.blocks):
+        ada = _expected_dense(tensors, f"blocks.{b}.adaLN_modulation.0")
+        assert torch.equal(block.adaLN_modulation[0].weight, torch.cat([ada[DIM:], ada[:DIM]]))
+        qkv = _expected_dense(tensors, f"blocks.{b}.qkv")
+        assert torch.equal(block.to_v.weight, qkv[2 * DIM :])
+
+
+def test_contiguous_guard_never_reads_a_packed_layers_weight(monkeypatch):
+    from core.inference.diffusion_transformer_quant import guard_contiguous_activations
+
+    layer = _cpu_layer()
+    rows = _decode_spy(monkeypatch)
+    assert guard_contiguous_activations(torch.nn.Sequential(layer)) == 0
+    assert rows == []
+
+
+def _split_qkv_convert(
+    checkpoint = None,
+    config = None,
+    **_kwargs,
+):
+    ckpt = dict(checkpoint)
+    for stem in {k.rsplit(".qkv_a.", 1)[0] for k in ckpt if ".qkv_a." in k}:
+        for leaf in ("weight", "bias"):
+            ckpt[f"{stem}.qkv.{leaf}"] = torch.cat(
+                [ckpt.pop(f"{stem}.qkv_a.{leaf}"), ckpt.pop(f"{stem}.qkv_b.{leaf}")]
+            )
+    return _convert(checkpoint = ckpt, config = config)
+
+
+def test_weight_mixing_packed_and_int8_rows_decodes_only_its_packed_rows(tmp_path, monkeypatch):
+    from .test_diffusion_comfy_quant import _int8
+
+    monkeypatch.setattr(cq, "_mapping", lambda cls: (_split_qkv_convert, _sfm()))
+    torch.manual_seed(6)
+    dense = _Tiny()
+    cut = DIM + DIM // 2
+    tensors = {}
+    for b, block in enumerate(dense.blocks):
+        qkv = torch.cat([block.to_q.weight, block.to_k.weight, block.to_v.weight]).detach()
+        bias = torch.cat([block.to_q.bias, block.to_k.bias, block.to_v.bias]).detach()
+        for name, weight in (
+            (f"blocks.{b}.qkv_a", qkv[:cut]),
+            (f"blocks.{b}.out", block.to_out.weight.detach()),
+            (f"blocks.{b}.adaLN_modulation.0", block.adaLN_modulation[0].weight.detach()),
+        ):
+            for suffix, value in gi.quantize_grouped(weight, gi.W6A8).items():
+                tensors[f"{name}{suffix or '.weight'}"] = value
+            tensors[f"{name}.comfy_quant"] = gi.declaration_tensor(gi.grouped_declaration(gi.W6A8))
+        q, s = _int8(qkv[cut:], GROUP)
+        tensors[f"blocks.{b}.qkv_b.weight"], tensors[f"blocks.{b}.qkv_b.weight_scale"] = q, s
+        tensors[f"blocks.{b}.qkv_b.comfy_quant"] = _conf(
+            format = "int8_tensorwise", convrot = True, convrot_groupsize = GROUP
+        )
+        tensors[f"blocks.{b}.qkv_a.bias"], tensors[f"blocks.{b}.qkv_b.bias"] = (
+            bias[:cut],
+            bias[cut:],
+        )
+        tensors[f"blocks.{b}.out.bias"] = block.to_out.bias.detach().clone()
+        tensors[f"blocks.{b}.adaLN_modulation.0.bias"] = (
+            block.adaLN_modulation[0].bias.detach().clone()
+        )
+    tensors["norm.weight"] = dense.norm.weight.detach().clone()
+    tensors["norm.bias"] = dense.norm.bias.detach().clone()
+    path = _save(tmp_path / "mixed.safetensors", tensors)
+
+    reference = _load(path, int8_backend = "native", grouped_packed = False)
+    rows = _decode_spy(monkeypatch)
+    model = _load(path, int8_backend = "native", grouped_packed = True)
+    assert sum(rows) == 2 * (DIM // 2 + 2 * DIM)
+    assert model._unsloth_comfy_quant["grouped_packed"] == 4
+    for got, want in zip(model.blocks, reference.blocks):
+        assert hasattr(got.to_q, "weight_packed") and not hasattr(got.to_k, "weight_packed")
+        for leaf in ("to_q", "to_k", "to_v", "to_out"):
+            assert torch.equal(getattr(got, leaf).weight, getattr(want, leaf).weight), leaf
+        assert torch.equal(got.adaLN_modulation[0].weight, want.adaLN_modulation[0].weight)

@@ -1,4 +1,4 @@
-"""Unsloth install-root inference must not crash under hostile filesystem conditions (PermissionError/OSError swallowed; custom root kept when resolve() fails)."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 from __future__ import annotations
 
@@ -17,16 +17,13 @@ STORAGE_ROOTS = REPO_ROOT / "studio" / "backend" / "utils" / "paths" / "storage_
 LLAMA_CPP = REPO_ROOT / "studio" / "backend" / "core" / "inference" / "llama_cpp.py"
 
 
-# storage_roots.py imports `loggers` from studio/backend, so put it on sys.path explicitly.
 _BACKEND = REPO_ROOT / "studio" / "backend"
 if str(_BACKEND) not in sys.path:
     sys.path.insert(0, str(_BACKEND))
 
 
 def _backend_imports(monkeypatch):
-    """storage_roots imports the backend's `loggers` and `utils` by bare name. Another test can leave a
-    different `utils` in sys.modules (tests/utils, once a test module put tests/ on sys.path), and that
-    one then answers `from utils.native_path_leases import ...`. Drop the foreign ones for this test."""
+    """Another test may leave a foreign `utils` in sys.modules that would answer the backend's imports."""
     monkeypatch.syspath_prepend(str(_BACKEND))
     for name in list(sys.modules):
         if name.split(".")[0] not in ("utils", "loggers"):
@@ -47,7 +44,7 @@ def _load(name: str, path: Path, monkeypatch):
 
 
 def test_a_foreign_utils_left_by_another_test_does_not_answer(tmp_path, monkeypatch):
-    # The xdist worker state behind #15159's red: tests/utils registered as the top-level `utils`.
+    # Reproduces #15159: tests/utils registered as the top-level `utils`.
     foreign = tmp_path / "utils"
     foreign.mkdir()
     (foreign / "__init__.py").write_text("", encoding = "utf-8")
@@ -75,7 +72,6 @@ def test_infer_studio_home_swallows_permission_error(tmp_path, monkeypatch):
 
 
 def test_infer_studio_home_refuses_the_docker_app_dir(tmp_path, monkeypatch):
-    """Inference must decline the Docker app dir, else studio.db and auth/ land in the container layer."""
     app = tmp_path / "unsloth-studio-app"
     venv = app / "unsloth_studio"
     venv.mkdir(parents = True)
@@ -91,13 +87,11 @@ def test_infer_studio_home_refuses_the_docker_app_dir(tmp_path, monkeypatch):
     assert mod._infer_studio_home_from_venv() == app, "sentinel-gated inference broke"
     monkeypatch.setenv("UNSLOTH_STUDIO_APP", str(app))
     assert mod._infer_studio_home_from_venv() is None
-    # Any other app dir is not a match, so a bare-metal install keeps its inference.
     monkeypatch.setenv("UNSLOTH_STUDIO_APP", str(tmp_path / "elsewhere"))
     assert mod._infer_studio_home_from_venv() == app
 
 
 def test_studio_root_does_not_crash_on_permission_error(tmp_path, monkeypatch):
-    """studio_root() falls through to the legacy default on a restricted filesystem."""
     candidate = tmp_path / "fake_root"
     venv = candidate / "unsloth_studio"
     venv.mkdir(parents = True)
@@ -112,7 +106,6 @@ def test_studio_root_does_not_crash_on_permission_error(tmp_path, monkeypatch):
 
 
 def _method_body(src: str, name: str) -> str:
-    """Whole method body (def to next sibling def at the same indent)."""
     start = src.index(f"def {name}")
     indent = " " * (start - src.rfind("\n", 0, start) - 1)
     nxt = src.find(f"\n{indent}def ", start + 1)
@@ -120,9 +113,6 @@ def _method_body(src: str, name: str) -> str:
 
 
 def test_kill_orphan_catches_oserror_from_studio_root():
-    """Cleanup must not crash when studio_root() raises. _kill_orphaned_servers
-    resolves the install root through the shared _resolved_studio_root_and_is_legacy()
-    classifier, which swallows (ImportError, OSError, ValueError) on the probe."""
     src = LLAMA_CPP.read_text(encoding = "utf-8")
     assert "LlamaCppBackend._resolved_studio_root_and_is_legacy()" in _method_body(
         src, "_kill_orphaned_servers"
@@ -142,11 +132,8 @@ def _exec_search_roots_block(
     resolve_raises: bool,
     master: Path | None = None,
 ) -> list[Path]:
-    """Run _find_llama_server_binary's search_roots derivation -- plus the shared
-    _resolved_studio_root_and_is_legacy() classifier it delegates to -- with a
-    controlled studio_root() and resolve(), without importing the heavy module."""
     src = LLAMA_CPP.read_text(encoding = "utf-8")
-    # End at the next sibling def so a docstring mentioning a decorator cannot truncate it.
+    # End at the next sibling so a docstring mentioning a decorator cannot truncate it.
     helper_start = src.index("def _resolved_studio_root_and_is_legacy")
     indent = " " * (helper_start - src.rfind("\n", 0, helper_start) - 1)
     nxt_def = src.find(f"\n{indent}def ", helper_start + 1)
@@ -196,7 +183,6 @@ def test_search_roots_keeps_custom_when_resolve_fails(tmp_path):
     custom = tmp_path / "custom_studio"
     custom.mkdir()
     roots = _exec_search_roots_block(home = home, studio_root_value = custom, resolve_raises = True)
-    # On resolve() failure the fallback is direct equality, so the custom root must remain.
     assert custom / "llama.cpp" in roots, f"custom root dropped on resolve() failure: {roots}"
     assert (
         home / ".unsloth" / "llama.cpp"
@@ -204,7 +190,6 @@ def test_search_roots_keeps_custom_when_resolve_fails(tmp_path):
 
 
 def test_search_roots_follow_the_master_root(tmp_path):
-    # llama.cpp is a sibling of studio/ there; a failing resolve() must not drop the master root.
     home = tmp_path / "home"
     home.mkdir()
     master = tmp_path / "portable"
@@ -224,3 +209,16 @@ def test_search_roots_default_mode_uses_legacy_only(tmp_path):
     legacy.mkdir(parents = True)
     roots = _exec_search_roots_block(home = home, studio_root_value = legacy, resolve_raises = False)
     assert roots == [home / ".unsloth" / "llama.cpp"]
+
+
+def test_the_windows_shim_may_be_the_cmd_alone(tmp_path, monkeypatch):
+    sys.modules.pop("sr_cmd_shim", None)
+    mod = _load("sr_cmd_shim", STORAGE_ROOTS, monkeypatch)
+    home = tmp_path / "home"
+    (home / "unsloth_studio").mkdir(parents = True)
+    (home / "bin").mkdir()
+    monkeypatch.setattr(sys, "prefix", str(home / "unsloth_studio"))
+    monkeypatch.setattr(mod, "os", types.SimpleNamespace(name = "nt", environ = {}))
+    assert mod._infer_studio_home_from_venv_uncached() is None
+    (home / "bin" / "unsloth.cmd").write_text("@echo off", encoding = "utf-8")
+    assert mod._infer_studio_home_from_venv_uncached() == home

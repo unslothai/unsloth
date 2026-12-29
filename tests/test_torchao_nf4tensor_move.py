@@ -1,18 +1,5 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-#
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#
-#     http://www.apache.org/licenses/LICENSE-2.0
-#
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
-
-"""Old nf4tensor path aliased by a meta path finder appended last, so a torchao that ships it wins."""
 
 import subprocess
 import sys
@@ -25,7 +12,6 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def _make_torchao(root: Path, *, old: bool, new: bool):
-    """A minimal torchao package with either layout, or neither."""
     pkg = root / "torchao"
     (pkg / "dtypes").mkdir(parents = True, exist_ok = True)
     (pkg / "__init__.py").write_text("__version__ = '0.18.0'\n", encoding = "utf-8")
@@ -51,7 +37,7 @@ def _make_torchao(root: Path, *, old: bool, new: bool):
 
 
 def _run(root: Path, body: str):
-    """Loads import_fixes by file path in a subprocess, so unsloth's full GPU init never runs."""
+    """Loaded by path in a subprocess so unsloth's GPU init never runs."""
     script = textwrap.dedent(f"""
         import sys, importlib.util
         sys.path.insert(0, {str(root)!r})
@@ -67,7 +53,6 @@ def _run(root: Path, body: str):
 
 
 def test_the_new_layout_is_reachable_under_the_old_name(tmp_path):
-    """The actual fix: torchao 0.18, torchtune's import works anyway."""
     _make_torchao(tmp_path, old = False, new = True)
     r = _run(
         tmp_path,
@@ -81,7 +66,6 @@ def test_the_new_layout_is_reachable_under_the_old_name(tmp_path):
 
 
 def test_without_the_fix_that_import_fails(tmp_path):
-    """The premise. Without it the test above could pass on any torchao."""
     _make_torchao(tmp_path, old = False, new = True)
     r = _run(
         tmp_path,
@@ -97,7 +81,6 @@ def test_without_the_fix_that_import_fails(tmp_path):
 
 
 def test_an_older_torchao_still_gets_its_own_module(tmp_path):
-    """Appended last; on torchao < 0.18 the real module must win or working code gets swapped."""
     _make_torchao(tmp_path, old = True, new = True)
     r = _run(
         tmp_path,
@@ -111,7 +94,6 @@ def test_an_older_torchao_still_gets_its_own_module(tmp_path):
 
 
 def test_neither_layout_still_raises(tmp_path):
-    """An empty alias would turn a clear ModuleNotFoundError into a later AttributeError."""
     _make_torchao(tmp_path, old = False, new = False)
     r = _run(
         tmp_path,
@@ -128,7 +110,6 @@ def test_neither_layout_still_raises(tmp_path):
 
 
 def test_it_is_idempotent(tmp_path):
-    """`import unsloth` twice, or a re-import, must not stack finders."""
     _make_torchao(tmp_path, old = False, new = True)
     r = _run(
         tmp_path,
@@ -144,7 +125,7 @@ def test_it_is_idempotent(tmp_path):
 
 
 def test_no_torchao_means_no_finder(tmp_path):
-    """No finder is appended without torchao; site-packages is pruned, as tmp_path cannot hide torchao."""
+    """site-packages is pruned, as tmp_path cannot hide an installed torchao."""
     r = _run(
         tmp_path,
         """
@@ -163,8 +144,6 @@ def test_no_torchao_means_no_finder(tmp_path):
 
 
 def test_it_does_not_import_torchao_eagerly(tmp_path):
-    """Calling the fix must not drag torchao into every `import unsloth`,
-    which on some builds is seconds and a CUDA probe."""
     _make_torchao(tmp_path, old = False, new = True)
     r = _run(
         tmp_path,
@@ -178,14 +157,12 @@ def test_it_does_not_import_torchao_eagerly(tmp_path):
 
 
 def test_it_is_wired_into_the_init_sequence():
-    """A fix nobody calls is not a fix."""
     src = (ROOT / "unsloth" / "_gpu_init.py").read_text(encoding = "utf-8")
     assert "fix_torchao_nf4tensor_move," in src, "not imported"
     assert "fix_torchao_nf4tensor_move()" in src, "not called"
 
 
 def test_the_real_environment_is_left_alone():
-    """With torchao still shipping the old path, the fix must not redirect a working import."""
     # Run in a child: once unsloth is imported the alias makes the new layout read as old.
     p = subprocess.run(
         [
@@ -227,7 +204,7 @@ if __name__ == "__main__":
 
 
 def test_the_relocated_module_keeps_its_own_specification(tmp_path):
-    """The shipped module must keep its own __spec__, or reload runs the alias's no-op loader."""
+    """The shipped module needs its own __spec__, or reload runs the alias's no-op loader."""
     _make_torchao(tmp_path, old = False, new = True)
     r = _run(
         tmp_path,
@@ -248,7 +225,7 @@ def test_the_relocated_module_keeps_its_own_specification(tmp_path):
 
 
 def test_the_mlx_branch_installs_the_alias_too():
-    """MLX skips _gpu_init.py: xcodec2 dies on old path; checked from source since mlx-only."""
+    """MLX skips _gpu_init.py, so its branch is checked from source."""
     import ast
 
     src = (ROOT / "unsloth" / "__init__.py").read_text(encoding = "utf-8")

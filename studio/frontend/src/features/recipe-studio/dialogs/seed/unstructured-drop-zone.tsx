@@ -114,7 +114,7 @@ export function UnstructuredDropZone({
         let updatedStatus: FileEntry["status"] = "error";
         let updatedError: string | undefined;
         try {
-          // Leases are short-lived, so mint one per upload, not at drop time.
+          // Leases are short-lived, so mint one per upload.
           const source =
             candidate.source instanceof File
               ? candidate.source
@@ -207,7 +207,7 @@ export function UnstructuredDropZone({
   // Tauri suppresses webview drop events, so a plain onDrop is dead on desktop.
   const { ref: dropRef, dragging: isDragOver, dragHandlers } = useNativeFileDrop({
     onFiles: handleFiles,
-    // A seed corpus can be hundreds of MB, so the backend redeems the signed path itself.
+    // A seed corpus can be huge, so the backend redeems the signed path itself.
     onNativeIntents: (intents) =>
       uploadCandidates(
         intents.map((intent) => ({
@@ -239,8 +239,7 @@ export function UnstructuredDropZone({
   return (
     <div className="space-y-2">
       <div
-        // Stays hit-testable while disabled: pointer-events-none would hide it from
-        // elementFromPoint, so a native drop falls through to the window instead of reporting busy.
+        // No pointer-events-none while disabled: a native drop would fall through to the window.
         className={`nodrag flex flex-col items-center justify-center rounded-xl border-2 border-dashed px-4 py-6 text-center transition-colors ${
           isDragOver
             ? "border-ring-strong bg-wash-5"

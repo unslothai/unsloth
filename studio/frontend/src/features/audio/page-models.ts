@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Which Audio page lists a model. Free of React so the node test runner can load it directly.
-
 import {
   AUDIO_CPP_SEP_AUDIO_TYPE,
   audioCppModelFor,
@@ -38,7 +36,6 @@ export interface PageCatalogEntry {
 
 export interface PageModelPrefs {
   isMac: boolean;
-  /** /api/inference/audio/catalog rows keyed by lower-case id. */
   catalog?: ReadonlyMap<string, PageCatalogEntry>;
 }
 
@@ -52,7 +49,6 @@ const PAGES: readonly AudioWorkflowId[] = [
   "transcribe",
 ];
 
-// Only the audio runtime runs these, so their seed lists hold audio.cpp rows alone.
 const AUDIO_CPP_ONLY_PAGES: ReadonlySet<AudioWorkflowId> = new Set([
   "clone",
   "edit",
@@ -60,9 +56,8 @@ const AUDIO_CPP_ONLY_PAGES: ReadonlySet<AudioWorkflowId> = new Set([
   "separate",
 ]);
 
-/** Folder names in the order a page lists them; the rest keep their seed order. */
 export const PAGE_ORDER: Partial<Record<AudioWorkflowId, readonly string[]>> = {
-  clone: ["Qwen3-TTS-12Hz-0.6B-Base-GGUF", "VoxCPM2-GGUF", "Chatterbox-GGUF"],
+  clone: ["Ming-3.0-TTS-0.5B-GGUF", "VoxCPM2-GGUF", "Qwen3-TTS-12Hz-0.6B-Base-GGUF"],
   convert: CONVERT_MODEL_ORDER,
   edit: ["DotTTS-Edit-GGUF", "Vevo2-GGUF", "FireRedAudio-GGUF"],
   separate: [
@@ -80,11 +75,6 @@ export const PAGE_ORDER: Partial<Record<AudioWorkflowId, readonly string[]>> = {
   ],
 };
 
-// Music keeps its seed order in the picker; only the empty-state picks are named.
-const RECOMMENDED_MUSIC_MODELS = [
-  "ACE-Step1.5-GGUF",
-  "Stable-Audio-3-Small-Music-GGUF",
-];
 
 const known = (workflows: readonly string[]) =>
   PAGES.filter((page) => workflows.includes(page));
@@ -96,8 +86,6 @@ function catalogEntry(
   return prefs.catalog?.get(id.trim().toLowerCase().replace(/\/+$/, ""));
 }
 
-// Hub rows carry no workflows before download, so the name hints and a permissive last step
-// apply to them; seed rows fall back to Speak, as every non-catalog seed is a speech model.
 function pagesFor(
   row: PageModelRow,
   prefs: PageModelPrefs,
@@ -108,8 +96,7 @@ function pagesFor(
   }
   const entry = catalogEntry(row.id, prefs);
   if (entry?.supported) return known(entry.workflows);
-  // An unsupported entry can mean the backend could not tell the family yet, so it hides only
-  // rows the bundled seed does not know.
+  // An unsupported entry may just mean an unknown family, so seed rows are not hidden.
   if (entry && !audioCppModelFor(row.id) && !audioTaskFor(row.id)) return [];
   if (row.audioType === AUDIO_CPP_SEP_AUDIO_TYPE) return ["separate"];
   // MiniMax Music 3 is tagged text-to-speech on the Hub.
@@ -135,15 +122,6 @@ function pagesFor(
   return hubRow ? PAGES.filter((page) => page !== "separate") : ["speak"];
 }
 
-/** The pages a row may list on: backend workflows, then the fetched catalog, then the seed. */
-export function allowedPages(
-  row: PageModelRow,
-  prefs: PageModelPrefs,
-): AudioWorkflowId[] {
-  return [...pagesFor(row, prefs, true)];
-}
-
-/** The picker's row filter for `page`. */
 export function rowOnPage(
   page: AudioWorkflowId,
   row: PageModelRow,
@@ -152,7 +130,7 @@ export function rowOnPage(
   return pagesFor(row, prefs, true).includes(page);
 }
 
-function runsOnMac(row: PageModelRow, prefs: PageModelPrefs): boolean {
+export function runsOnMac(row: PageModelRow, prefs: PageModelPrefs): boolean {
   return (
     macTtsCatalogChoiceIsRunnable(row.id) ||
     isAudioRuntimeGguf(row.id, row.audioType) ||
@@ -165,7 +143,6 @@ function rankIn(order: readonly string[], id: string): number {
   return index === -1 ? order.length : index;
 }
 
-/** The seed or catalog rows `page` lists, in its order. */
 export function pageModels<T extends PageModelRow>(
   page: AudioWorkflowId,
   rows: readonly T[],
@@ -189,52 +166,8 @@ export function pageModels<T extends PageModelRow>(
     .map(({ row }) => row);
 }
 
-const RECOMMENDED_SPEAK_MODELS = [
-  "Kokoro-82M-GGUF",
-  "Chatterbox-Turbo-GGUF",
-  "VibeVoice-1.5B-GGUF",
-];
+const GGUF_SUFFIX = /-GGUF$/i;
 
-/** Up to three GGUF picks the audio runtime loads, never a Safetensors checkpoint. */
-export function emptyStateModels<T extends PageModelRow>(
-  page: AudioWorkflowId,
-  rows: readonly T[],
-  prefs: PageModelPrefs,
-): T[] {
-  const gguf = pageModels(page, rows, prefs).filter((row) =>
-    isAudioRuntimeGguf(row.id, row.audioType),
-  );
-  const named =
-    page === "speak"
-      ? RECOMMENDED_SPEAK_MODELS
-      : page === "music"
-        ? RECOMMENDED_MUSIC_MODELS
-        : null;
-  const picks = named
-    ? gguf
-        .filter((row) => rankIn(named, row.id) < named.length)
-        .sort((a, b) => rankIn(named, a.id) - rankIn(named, b.id))
-    : [];
-  return (picks.length > 0 ? picks : gguf).slice(0, 3);
-}
-
-/** The two models a page's footer note offers. */
-export function recommendedPageModels<T extends PageModelRow>(
-  page: AudioWorkflowId,
-  rows: readonly T[],
-  prefs: PageModelPrefs,
-): T[] {
-  const listed = pageModels(page, rows, prefs);
-  if (page !== "music") return listed.slice(0, 2);
-  return listed
-    .filter(
-      (row) =>
-        rankIn(RECOMMENDED_MUSIC_MODELS, row.id) <
-        RECOMMENDED_MUSIC_MODELS.length,
-    )
-    .sort(
-      (a, b) =>
-        rankIn(RECOMMENDED_MUSIC_MODELS, a.id) -
-        rankIn(RECOMMENDED_MUSIC_MODELS, b.id),
-    );
+export function pickLabel(name: string): string {
+  return name.replace(GGUF_SUFFIX, "");
 }

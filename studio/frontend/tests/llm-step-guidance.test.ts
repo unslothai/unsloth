@@ -10,13 +10,13 @@ import {
   MIN_SUGGESTED_STEPS,
   llmStepGuidance,
   planDataParallelSize,
+  rowsAfterAutomaticEvalHoldout,
   runDataParallelSize,
   trainedRowCount,
 } from "../src/features/training/lib/step-guidance.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 test("one pass is ceil(rows / (batch x grad accum)) steps", () => {
-  // the default 4 x 8 = 32 rows per step
   assert.deepEqual(llmStepGuidance(10_000, 4, 8), {
     rows: 10_000,
     effectiveBatch: 32,
@@ -64,6 +64,33 @@ test("the trained rows follow the inclusive train slice", () => {
   assert.equal(trainedRowCount(0), null);
 });
 
+test("an automatic eval holdout shrinks the one-pass recommendation", () => {
+  const text = {
+    isAudioModel: false,
+    isVisionModel: false,
+    isDatasetAudio: false,
+    trainingMethod: "lora",
+    datasetFormat: "auto",
+  } as const;
+  const audio = { ...text, isAudioModel: true, isDatasetAudio: true };
+  const audioVlm = { ...audio, isVisionModel: true };
+  assert.equal(
+    llmStepGuidance(rowsAfterAutomaticEvalHoldout(48, text, false), 1, 1)?.suggestedSteps,
+    32,
+  );
+  assert.equal(
+    llmStepGuidance(rowsAfterAutomaticEvalHoldout(48, audio, false), 1, 1)?.suggestedSteps,
+    48,
+  );
+  assert.equal(rowsAfterAutomaticEvalHoldout(48, audioVlm, false), 48);
+  assert.equal(rowsAfterAutomaticEvalHoldout(48, audioVlm, true), 32);
+  assert.equal(rowsAfterAutomaticEvalHoldout(48, { ...audioVlm, isDatasetAudio: false }, false), 32);
+  assert.equal(rowsAfterAutomaticEvalHoldout(32, { ...text, datasetFormat: "raw" }, false), 32);
+  assert.equal(rowsAfterAutomaticEvalHoldout(32, { ...text, trainingMethod: "cpt" }, false), 32);
+  assert.equal(rowsAfterAutomaticEvalHoldout(1, text, false), 1);
+  assert.equal(rowsAfterAutomaticEvalHoldout(20_000, text, false), 19_872);
+});
+
 test("the stored default is untouched: guidance only", () => {
   assert.equal(DEFAULT_HYPERPARAMS.maxSteps, 60);
   const hook = readSrc(
@@ -87,7 +114,8 @@ test("the row count comes from the dataset check and is never persisted", () => 
 test("the Max Steps field shows the hint and applies it only on click", () => {
   const params = readSrc("features/studio/sections/params-section.tsx");
   assert.match(params, /data-testid="llm-step-guidance"/);
-  assert.match(params, /llmStepGuidance\(\s*trainedRowCount\(/);
+  assert.match(params, /store.evalSteps > 0\s*\? rowsAfterAutomaticEvalHoldout\(slicedRows, store, isMlx\)/);
+  assert.match(params, /llmStepGuidance\(\s*trainingRows,/);
   assert.match(
     params,
     /onClick=\{\(\) =>\s*store\.setMaxSteps\(stepGuidance\.suggestedSteps\)/,
@@ -96,13 +124,11 @@ test("the Max Steps field shows the hint and applies it only on click", () => {
 });
 
 test("data-parallel replicas multiply the per-device batch", () => {
-  // 10k rows, 4 x 8 per device on 4 DDP replicas = 128 rows per step.
   const ddp = llmStepGuidance(10_000, 4, 8, 4);
   assert.equal(ddp?.effectiveBatch, 128);
   assert.equal(ddp?.passSteps, 79);
   assert.equal(llmStepGuidance(10_000, 4, 8, 1)?.passSteps, 313);
   assert.equal(llmStepGuidance(10_000, 4, 8)?.passSteps, 313);
-  // An unknown replica count withholds the hint instead of overestimating it.
   assert.equal(llmStepGuidance(10_000, 4, 8, null), null);
   assert.equal(llmStepGuidance(10_000, 4, 8, 0), null);
   assert.equal(llmStepGuidance(10_000, 4, 8, Number.NaN), null);
@@ -148,7 +174,6 @@ test("the run's replicas: 1 off multi-GPU hosts, the plan's on one, else unknown
     }),
     1,
   );
-  // No multi-GPU routes on the backend: one process.
   for (const status of ["unsupported", "error"]) {
     assert.equal(
       runDataParallelSize({
@@ -175,7 +200,6 @@ test("the run's replicas: 1 off multi-GPU hosts, the plan's on one, else unknown
     }),
     2,
   );
-  // Multi-GPU host with no plan yet, or a refused one: withheld.
   assert.equal(
     runDataParallelSize({
       capabilitiesStatus: "ready",
@@ -216,7 +240,6 @@ test("a plan for an older GPU selection gives no replicas until the new plan lan
   const base = { capabilitiesStatus: "ready", gpuCount: 4, plan: ddp4 };
   assert.equal(runDataParallelSize({ ...base, planFresh: true }), 4);
   assert.equal(runDataParallelSize({ ...base, planFresh: false }), null);
-  // Single-GPU hosts never wait on a plan.
   assert.equal(
     runDataParallelSize({
       capabilitiesStatus: "ready",

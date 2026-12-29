@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""_torchao_nodist must work on a torch without torch.distributed, as on AMD's Windows ROCm wheels."""
+"""torch.distributed is absent on AMD's Windows ROCm wheels."""
 
 import importlib.util
 import json
@@ -146,8 +146,7 @@ def test_noop_where_torch_distributed_exists():
 
 
 def test_gpu_init_runs_the_fix_before_anything_imports_torchao():
-    """The torch symbol-skew fix must come first (torchao 0.18 on torch < 2.10), and the shim
-    must precede vllm's probe and unsloth_zoo, both of which import transformers."""
+    """The symbol-skew fix runs first; the shim precedes vllm's probe and unsloth_zoo, which import transformers."""
     src = (_SHIM.parent / "_gpu_init.py").read_text(encoding = "utf-8")
     order = [
         src.index("\nfix_torchao_torch_symbol_skew()"),

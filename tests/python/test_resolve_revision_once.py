@@ -3,6 +3,7 @@
 """One revision resolve per load: transformers >= 5.18 sends a repo_info request from every from_pretrained."""
 
 import ast
+import types
 from pathlib import Path
 
 import pytest
@@ -138,7 +139,10 @@ def test_transformers_without_resolve_revision_is_unchanged(monkeypatch):
 
 
 @needs_resolved
-def test_config_probe_pins_transformers_loaders_only(resolver):
+@pytest.mark.parametrize("answered", [True, False])
+def test_config_probes_share_one_pinned_revision(resolver, monkeypatch, answered):
+    # Not answered: the commit is the disk cache's, and PEFT would call a newer file missing.
+    monkeypatch.setattr(loader_utils, "_env_says_offline", lambda: False)
     seen = {"transformers": [], "peft": []}
 
     def config_loader(name, **kwargs):
@@ -153,6 +157,9 @@ def test_config_probe_pins_transformers_loaders_only(resolver):
     peft_loader.__module__ = "peft.config"
 
     def load():
+        if answered:
+            info = types.SimpleNamespace(sha = SHA, siblings = [])
+            loader_utils._load_model_info("org/model", ask = lambda *args, **where: info)
         for _ in range(2):
             loader_utils._memo_config_probe(config_loader, "org/model", token = None, revision = None)
         loader_utils._memo_config_probe(peft_loader, "org/model", token = None, revision = None)
@@ -163,7 +170,8 @@ def test_config_probe_pins_transformers_loaders_only(resolver):
     _in_load(load)
     assert len(seen["transformers"]) == 2
     assert all(isinstance(r, ResolvedRevision) for r in seen["transformers"])
-    assert seen["peft"] == [None] and type(seen["peft"][0]) is type(None)
+    assert len(seen["peft"]) == 1
+    assert seen["peft"][0] is (seen["transformers"][0] if answered else None)
     assert len(resolver) == 1
 
 
@@ -194,7 +202,6 @@ def test_config_probe_pins_a_wrapped_transformers_classmethod(resolver):
 
 @needs_resolved
 def test_real_resolve_revision_signature(tmp_path, monkeypatch):
-    """The real transformers helper with the cache-only path Unsloth passes through (no network)."""
     from huggingface_hub.file_download import repo_folder_name
 
     refs = tmp_path / repo_folder_name(repo_id = "org/model", repo_type = "model") / "refs"

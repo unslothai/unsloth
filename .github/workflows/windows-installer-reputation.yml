@@ -1,0 +1,141 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+# Re-check released installers: a cloud verdict can flip after publishing (#25581).
+
+name: Windows installer reputation
+
+on:
+  schedule:
+    - cron: '23 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: 'Release to check (empty: the latest release)'
+        type: string
+        default: ''
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+    paths:
+      - '.github/workflows/windows-installer-reputation.yml'
+      - '.github/scripts/Test-InstallerLaunch.ps1'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  start:
+    if: >-
+      (github.event_name != 'schedule' || github.repository == 'unslothai/unsloth')
+      && (github.event_name != 'pull_request' || !github.event.pull_request.draft)
+    name: ${{ matrix.guard }} (${{ matrix.machine }})
+    # Machines can hang for good with Smart App Control on, so only the verdict job decides red.
+    continue-on-error: true
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { guard: Defender, machine: 1, os: windows-latest, sac: false }
+          # Smart App Control only exists on Windows 11, which GitHub hosts on Arm64 only.
+          - { guard: Smart App Control, machine: 1, os: windows-11-arm, sac: true }
+          - { guard: Smart App Control, machine: 2, os: windows-11-arm, sac: true }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+
+      - name: Download the released installers
+        id: get
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $dir = Join-Path $env:RUNNER_TEMP 'installers'
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          # lint-allow: AV006 keeps the downloads out of quarantine; the check starts copies from Downloads
+          Add-MpPreference -ExclusionPath $dir
+          $tag = $env:RELEASE_TAG
+          if (-not $tag) { $tag = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" --jq .tag_name }
+          gh release download $tag --repo $env:GITHUB_REPOSITORY --pattern 'Unsloth-Desktop-Windows*.exe' --dir $dir
+          if ($LASTEXITCODE) { throw "could not download the installers of $tag" }
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "dir=$dir" >> $env:GITHUB_OUTPUT
+
+      - name: Start them like a user would
+        shell: pwsh
+        env:
+          TAG: ${{ steps.get.outputs.tag }}
+          DIR: ${{ steps.get.outputs.dir }}
+        run: |
+          New-Item -ItemType Directory -Force -Path report | Out-Null
+          $files = @(Get-ChildItem $env:DIR -Filter *.exe | ForEach-Object FullName)
+          $more = @{}
+          if ($${{ matrix.sac }}) { $more = @{ SmartAppControl = $true; Recheck = 3; Install = ($files | Where-Object { $_ -like '*Windows-ARM64.exe' }) } }
+          .github/scripts/Test-InstallerLaunch.ps1 -Path $files -Report report/verdict.json @more
+          $code = $LASTEXITCODE
+          if (Test-Path report/verdict.json) { $env:TAG | Set-Content report/tag.txt }
+          exit $code
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: verdict-${{ matrix.sac && 'sac' || 'defender' }}-${{ matrix.machine }}
+          path: report/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  verdict:
+    needs: start
+    if: always() && needs.start.result != 'skipped'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: verdict-*
+          path: reports
+      - name: Refused anywhere?
+        shell: python
+        run: |
+          import json, os, pathlib, sys
+          rows, tag = {}, ""
+          for f in sorted(pathlib.Path("reports").rglob("verdict.json")):
+              tag = (f.parent / "tag.txt").read_text(encoding="utf-8-sig").strip()
+              for r in json.loads(f.read_text(encoding="utf-8-sig")):
+                  key = (r["guard"], r["file"])
+                  # "Allowed" while Smart App Control refused nothing at all says nothing.
+                  if not r["proven"] and not r["refused"]:
+                      continue
+                  if key not in rows or r["refused"]:
+                      rows[key] = r
+          out = [f"## {tag or 'Not checked'}", ""]
+          for guard in ("Defender", "Smart App Control"):
+              if not any(g == guard for g, _ in rows):
+                  out += [f"**Not checked:** {guard} was not working on any runner this time.", ""]
+                  print(f"::warning::{guard} did not work on any runner, so nothing was checked with it")
+          if rows:
+              out += ["| Guard | Installer | Starts | Reason | SHA-256 |", "| --- | --- | --- | --- | --- |"]
+              for (guard, name), r in sorted(rows.items()):
+                  out.append(f"| {guard} | {name} | {'**refused**' if r['refused'] else 'yes'} | {r['reason']} | {r['sha256']} |")
+          refused = [k for k, r in rows.items() if r["refused"]]
+          if refused:
+              out += ["", "Windows is refusing this release for new installs and in-app updates.", "",
+                  "1. Report each refused file at https://www.microsoft.com/en-us/wdsi/filesubmission (signed in, **Software developer**, **Incorrectly detected**). This clears Defender and Smart App Control.",
+                  "2. Until it is cleared, make the previous release the latest one: the download links and the updater follow `releases/latest`."]
+              for guard, name in refused:
+                  print(f"::error::{guard} refuses to start {name}")
+          text = "\n".join(out)
+          print(text)
+          with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as f:
+              f.write(text + "\n")
+          sys.exit(bool(refused))

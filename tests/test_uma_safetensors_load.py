@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Tests the UMA safetensors fast load; the gate is read at wrapper time, so off means passthrough."""
-
 from __future__ import annotations
 
 import importlib.util
@@ -18,6 +16,7 @@ from real_accelerator import (
 torch = pytest.importorskip("torch")
 safetensors_torch = pytest.importorskip("safetensors.torch")
 import safetensors  # noqa: E402
+from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 _MODULE_PATH = Path(__file__).resolve().parent.parent / "unsloth" / "models" / "_uma_safetensors.py"
 
@@ -37,8 +36,6 @@ def uma():
 
 @pytest.fixture()
 def force_uma(uma, monkeypatch):
-    """Force the UMA gate on (or off) and keep the lru_cache from sticking."""
-
     def _set(on):
         monkeypatch.setenv("UNSLOTH_FORCE_UMA", "1" if on else "0")
         uma.is_integrated_unified_memory_gpu.cache_clear()
@@ -102,8 +99,6 @@ def test_is_cuda_target_torch_device(uma):
 
 
 def test_wrapper_passes_through_off_uma(uma, force_uma, monkeypatch):
-    """Gate OFF: every call -- including CUDA targets -- passes straight through
-    to the real safe_open (the gate is evaluated lazily inside the wrapper)."""
     force_uma(False)
     sentinel = object()
     calls = []
@@ -121,9 +116,7 @@ def test_wrapper_passes_through_off_uma(uma, force_uma, monkeypatch):
 
 
 def test_patch_install_does_not_evaluate_gate(uma, monkeypatch):
-    """Installing the wrapper must NOT query the integrated-GPU property -- that
-    would init CUDA at ``import unsloth`` (fork-unsafe, and before the Spark
-    allocator config is set)."""
+    """Install must not query the GPU: that inits CUDA at import (fork-unsafe, pre-Spark config)."""
 
     def _boom():
         raise AssertionError("gate must not be evaluated at install time")
@@ -262,6 +255,8 @@ def test_cuda_target_keeps_the_clone_on_rocm_or_keep_mmap(uma, force_uma, monkey
     calls = []
     force_uma(True)
     monkeypatch.setattr(torch.version, "hip", hip, raising = False)
+    if not hip:
+        drop_rocm_tag(monkeypatch, torch)
     fake_mu = _install_fake_modeling_utils(monkeypatch, _recording_open(calls))
     uma.patch_unified_memory_safetensors_load()
     kwargs = {"_unsloth_keep_mmap": True} if keep else {}

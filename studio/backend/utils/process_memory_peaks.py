@@ -1,21 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Peak memory of the current process, for the training run record and status API.
-
-Every value is in bytes, or None when this host cannot measure it:
-
-- ``gpu_peak_allocated_bytes``: ``torch.cuda.max_memory_allocated`` summed over every device
-  visible to this process (tensors the caching allocator handed out).
-- ``gpu_peak_reserved_bytes``: ``torch.cuda.max_memory_reserved`` summed the same way (what the
-  allocator held from the driver, so it is at least the allocated peak).
-- ``gpu_device_count``: how many devices the two sums cover.
-- ``host_peak_rss_bytes``: peak resident set (Linux / macOS ``ru_maxrss``; Windows peak working set).
-- ``host_peak_commit_bytes``: Windows only, peak committed (pagefile-backed) private memory.
-
-Training runs in its own spawned worker per run, so a process peak is that run's peak. The CUDA
-peak counters are never reset here: the live offload panel reads the same counters.
-"""
+"""Process peak memory in bytes; None when unmeasurable."""
 
 from __future__ import annotations
 
@@ -30,21 +16,91 @@ MEMORY_PEAK_FIELDS = (
 )
 
 
-def _gpu_peaks(torch_module: Any = None) -> tuple[Optional[int], Optional[int], Optional[int]]:
-    # Never import torch just to measure: the MLX worker has no torch, and an import costs seconds.
-    torch = torch_module if torch_module is not None else sys.modules.get("torch")
-    cuda = getattr(torch, "cuda", None)
+# Per-process running maxima; one spawned worker per run makes them per run.
+_banked_cuda: dict[int, tuple[int, int]] = {}
+_mps_peak: list[Optional[int]] = [None, None]
+_tree_rss_peak: list[Optional[int]] = [None]
+
+
+def _max_opt(a: Optional[int], b: Optional[int]) -> Optional[int]:
+    if a is None:
+        return b
+    return a if b is None else max(a, b)
+
+
+def _resolve_torch(torch_module: Any) -> Any:
+    # Never import torch just to measure: the MLX worker has none, and imports are slow.
+    return torch_module if torch_module is not None else sys.modules.get("torch")
+
+
+def _cuda_device_peaks(cuda: Any) -> Optional[list[tuple[int, int]]]:
+    if cuda is None or not cuda.is_available():
+        return None
+    count = int(cuda.device_count())
+    if count <= 0:
+        return None
+    peaks = []
+    for i in range(count):
+        allocated = int(cuda.max_memory_allocated(i))
+        reserved = int(cuda.max_memory_reserved(i))
+        banked = _banked_cuda.get(i)
+        if banked is not None:
+            allocated, reserved = max(allocated, banked[0]), max(reserved, banked[1])
+        peaks.append((allocated, reserved))
+    return peaks
+
+
+def bank_gpu_peaks(torch_module: Any = None) -> None:
+    """Call before reset_peak_memory_stats so the CUDA peaks survive it."""
     try:
-        if cuda is None or not cuda.is_available():
-            return None, None, None
-        count = int(cuda.device_count())
-        if count <= 0:
-            return None, None, None
-        allocated = sum(int(cuda.max_memory_allocated(i)) for i in range(count))
-        reserved = sum(int(cuda.max_memory_reserved(i)) for i in range(count))
-        return allocated, reserved, count
+        peaks = _cuda_device_peaks(getattr(_resolve_torch(torch_module), "cuda", None))
+    except Exception:
+        return
+    for i, value in enumerate(peaks or ()):
+        _banked_cuda[i] = value
+
+
+def _mps_peaks(torch: Any) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    backend = getattr(getattr(torch, "backends", None), "mps", None)
+    mps = getattr(torch, "mps", None)
+    if backend is None or mps is None or not backend.is_available():
+        return None, None, None
+    allocated = int(mps.current_allocated_memory())
+    reserved = int(mps.driver_allocated_memory())
+    _mps_peak[0] = _max_opt(_mps_peak[0], allocated)
+    _mps_peak[1] = _max_opt(_mps_peak[1], reserved)
+    return _mps_peak[0], _mps_peak[1], 1
+
+
+def _gpu_peaks(torch_module: Any = None) -> tuple[Optional[int], Optional[int], Optional[int]]:
+    torch = _resolve_torch(torch_module)
+    try:
+        peaks = _cuda_device_peaks(getattr(torch, "cuda", None))
+        if peaks is not None:
+            return sum(a for a, _ in peaks), sum(r for _, r in peaks), len(peaks)
     except Exception:
         return None, None, None
+    try:
+        return _mps_peaks(torch)
+    except Exception:
+        return None, None, None
+
+
+def _tree_rss() -> Optional[int]:
+    try:
+        import psutil
+
+        me = psutil.Process()
+        total = int(me.memory_info().rss)
+        for child in me.children(recursive = True):
+            try:
+                total += int(child.memory_info().rss)
+            except Exception:
+                continue
+    except Exception:
+        return _tree_rss_peak[0]
+    _tree_rss_peak[0] = _max_opt(_tree_rss_peak[0], total)
+    return _tree_rss_peak[0]
 
 
 def _windows_peaks() -> tuple[Optional[int], Optional[int]]:
@@ -106,16 +162,19 @@ def _posix_peak_rss() -> Optional[int]:
 
 
 def host_peaks() -> tuple[Optional[int], Optional[int]]:
-    """(peak RSS bytes, peak commit bytes); commit is only measured on Windows."""
     if sys.platform == "win32":
         return _windows_peaks()
     return _posix_peak_rss(), None
 
 
-def process_memory_peaks(torch_module: Any = None) -> Optional[dict]:
-    """This process's memory peaks so far, or None when nothing could be measured."""
+def process_memory_peaks(
+    torch_module: Any = None, *, include_children: bool = False
+) -> Optional[dict]:
+    """include_children also counts live descendants' sampled RSS in the host peak."""
     allocated, reserved, count = _gpu_peaks(torch_module)
     rss, commit = host_peaks()
+    if include_children:
+        rss = _max_opt(rss, _tree_rss())
     peaks = {
         "gpu_peak_allocated_bytes": allocated,
         "gpu_peak_reserved_bytes": reserved,
@@ -129,7 +188,7 @@ def process_memory_peaks(torch_module: Any = None) -> Optional[dict]:
 
 
 def merge_memory_peaks(current: Optional[dict], incoming: Any) -> Optional[dict]:
-    """Field-wise max of two samples, so a late or partial sample never lowers a recorded peak."""
+    """Field-wise max, so a late or partial sample never lowers a recorded peak."""
     if not isinstance(incoming, dict):
         return current
     merged = dict(current or {})
@@ -145,29 +204,35 @@ def merge_memory_peaks(current: Optional[dict], incoming: Any) -> Optional[dict]
     return merged
 
 
-# Terminal events: the last chance to record a peak, e.g. the OOM that ends a run or a final save.
 _TERMINAL_EVENT_TYPES = frozenset({"error", "complete"})
 
 
 class PeakStampingQueue:
-    """Wraps the worker's event queue so every terminal event carries a fresh sample.
+    """Stamps memory_peaks on terminal (or event_types) events lacking them."""
 
-    Error events are emitted from many places (load failures, OOMs, security refusals) and the MLX
-    completion path sends its own events, so stamping them here keeps every exit covered. Events that
-    already carry ``memory_peaks`` are passed through unchanged.
-    """
-
-    def __init__(self, queue: Any):
+    def __init__(
+        self,
+        queue: Any,
+        *,
+        event_types: frozenset = _TERMINAL_EVENT_TYPES,
+        include_children: bool = False,
+    ):
         self._queue = queue
+        self._event_types = event_types
+        self._include_children = include_children
 
     def put(self, event: Any, *args: Any, **kwargs: Any) -> Any:
         if (
             isinstance(event, dict)
-            and event.get("type") in _TERMINAL_EVENT_TYPES
+            and event.get("type") in self._event_types
             and event.get("memory_peaks") is None
         ):
             try:
-                peaks = process_memory_peaks()
+                peaks = (
+                    process_memory_peaks(include_children = True)
+                    if self._include_children
+                    else process_memory_peaks()
+                )
             except Exception:
                 peaks = None
             if peaks is not None:
@@ -175,6 +240,10 @@ class PeakStampingQueue:
         return self._queue.put(event, *args, **kwargs)
 
     def __getattr__(self, name: str) -> Any:
-        if name == "_queue":  # not set yet (e.g. while unpickling): avoid recursing
+        if name in (
+            "_queue",
+            "_event_types",
+            "_include_children",
+        ):  # Not set while unpickling: avoid recursion.
             raise AttributeError(name)
         return getattr(self._queue, name)

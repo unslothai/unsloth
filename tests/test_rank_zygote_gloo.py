@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""tests/_shared/rank_zygote.py: a forked rank ends up as a spawned rank would.
-
-Each case runs a driver with UNSLOTH_TEST_RANK_ZYGOTE=0 and =1 and compares the ranks' import-time state."""
-
 import json
 import multiprocessing
 import os
@@ -20,15 +16,14 @@ CONFTEST = os.path.join(REPO, "tests", "conftest.py")
 
 pytestmark = [
     pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "fd passing / memfd: Linux"),
-    # One worker runs `runs`: three at once ran a 16 GB runner out of memory.
+    # One worker: three at once exhaust a 16 GB runner.
     pytest.mark.xdist_group("rank_zygote"),
-    # Two drivers importing unsloth take minutes on a busy runner, over the shard's 330 s.
+    # Two unsloth imports can exceed 330 s on a busy runner.
     pytest.mark.timeout(900),
 ]
 
 
 def _fingerprint():
-    """The state a gloo rank harness builds on, after it ran the conftest and imported unsloth."""
     import warnings
 
     import torch
@@ -52,7 +47,7 @@ def _fingerprint():
         for k, v in sorted(os.environ.items())
         if k.startswith(keep) and not k.startswith("UNSLOTH_TEST_RANK_ZYGOTE")
     }
-    # Written from a set: its order follows the process's string hash seed, which differs per spawned rank too.
+    # Built from a set, so order varies per rank.
     env["UNSLOTH_IGNORED_TOKENIZER_NAMES"] = sorted(
         env.get("UNSLOTH_IGNORED_TOKENIZER_NAMES", "").split("\n")
     )
@@ -66,11 +61,10 @@ def _fingerprint():
         "unsloth_file": os.path.realpath(unsloth.__file__),
         "parent": multiprocessing.parent_process() is not None,
         "inheriting_flag_seen": _INHERITING,
-        "str_hash": hash("rank zygote"),  # compared across ranks, not across runs
+        "str_hash": hash("rank zygote"),
     }
 
 
-# What a test module of a gloo harness records at import in a rank (they set CUDA_VISIBLE_DEVICES from it).
 _INHERITING = bool(getattr(multiprocessing.current_process(), "_inheriting", False))
 
 
@@ -80,18 +74,44 @@ def _rank_via_conftest(
     env,
     out,
     import_first = None,
+    group_first = False,
 ):
-    """The harness pattern: rank variables and the test's env, then the conftest by path, then unsloth."""
     os.environ.update(RANK = str(rank), WORLD_SIZE = str(world), LOCAL_RANK = str(rank))
+    # Both GPU-hiding styles must reuse the zygote's import.
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    if rank == 1:
+        os.environ["ZE_AFFINITY_MASK"] = "-1"
     os.environ.update(env)
-    if import_first:
-        __import__(import_first)
+    if group_first:
+        import datetime
+
+        import torch.distributed as dist
+
+        rendezvous = (
+            {"init_method": "env://"}
+            if group_first == ("env",)
+            else {"store": dist.FileStore(out.rsplit("_", 1)[0] + ".store", world)}
+        )
+        dist.init_process_group(
+            "gloo",
+            rank = rank,
+            world_size = world,
+            timeout = datetime.timedelta(seconds = 120),
+            **rendezvous,
+        )
+    for name in [import_first] if isinstance(import_first, str) else import_first or ():
+        __import__(name)
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_tp_conftest", CONFTEST)
     spec.loader.exec_module(importlib.util.module_from_spec(spec))
+    fingerprint = _fingerprint()
+    if group_first:
+        import torch.distributed as dist
+        dist.barrier()
+        dist.destroy_process_group()
     with open(out, "w", encoding = "utf-8") as f:
-        json.dump(_fingerprint(), f, sort_keys = True)
+        json.dump(fingerprint, f, sort_keys = True)
 
 
 def _rank_exit(code, queue):
@@ -104,20 +124,22 @@ def _rank_exit(code, queue):
 
 
 def _drive(tmp, cases):
-    """Runs in a fresh interpreter (the pytest process of a shard): spawns the ranks of each case."""
     sys.path.insert(0, os.path.join(HERE, "_shared"))
     import importlib.util
 
     spec = importlib.util.spec_from_file_location("_drive_conftest", CONFTEST)
-    spec.loader.exec_module(
-        importlib.util.module_from_spec(spec)
-    )  # installs the zygote when enabled
+    spec.loader.exec_module(importlib.util.module_from_spec(spec))
     ctx = multiprocessing.get_context("spawn")
     report = {}
-    for name, (env, import_first) in cases.items():
+    for name, (env, import_first, *group_first) in cases.items():
+        if env.get("MASTER_PORT") == "0":
+            from _rendezvous_port import free_port
+            env = {**env, "MASTER_PORT": str(free_port())}
         outs = [os.path.join(tmp, f"{name}_{r}.json") for r in range(2)]
         procs = [
-            ctx.Process(target = _rank_via_conftest, args = (r, 2, env, outs[r], import_first))
+            ctx.Process(
+                target = _rank_via_conftest, args = (r, 2, env, outs[r], import_first, *group_first)
+            )
             for r in range(2)
         ]
         for p in procs:
@@ -142,21 +164,38 @@ def _drive(tmp, cases):
         json.dump(report, f, sort_keys = True)
 
 
-# The first ranks of a kind run as plain spawns under an observer; later ones of the same kind fork.
 CASES = {
     "plain": ({}, None),
     "tp_layout": (
         {"UNSLOTH_TP_SIZE": "2"},
         None,
-    ),  # same function: forked from a zygote keyed by the layout
+    ),
     "plain_again": ({}, None),
-    "imports_first": ({}, "transformers"),  # a new kind (its string argument): observed
-    # The rank imports transformers itself before the conftest, so its zygote stops short of the conftest.
+    "imports_first": ({}, "transformers"),
     "imports_first_again": ({}, "transformers"),
 }
 
+# After a rendezvous the peer holds a connection, so a fork must re-execute there.
+GROUP_CASES = {
+    "group_first": ({}, ["transformers"], True),
+    "group_first_env": (
+        {"MASTER_ADDR": "127.0.0.1", "MASTER_PORT": "0"},
+        ["transformers"],
+        ("env",),
+    ),
+}
+# A FileStore re-executes at the group; env:// at the rendezvous.
+GROUP_REEXEC = {
+    "group_first": "a process group before the conftest",
+    "group_first_env": "a rendezvous before the conftest",
+}
 
-def _run(tmp_path, zygote):
+
+def _run(
+    tmp_path,
+    zygote,
+    names = None,
+):
     tmp = tmp_path / f"zygote{zygote}"
     tmp.mkdir()
     stats = tmp / "stats"
@@ -164,14 +203,20 @@ def _run(tmp_path, zygote):
     env.update(
         UNSLOTH_TEST_RANK_ZYGOTE = str(zygote),
         UNSLOTH_TEST_RANK_ZYGOTE_STATS = str(stats),
-        UNSLOTH_TEST_RANK_ZYGOTE_HOT = "0",  # a zygote from the first rank of a kind on, to keep this short
+        UNSLOTH_TEST_RANK_ZYGOTE_HOT = "0",
         CUDA_VISIBLE_DEVICES = "",
         PYTHONPATH = os.pathsep.join(p for p in (HERE, REPO, env.get("PYTHONPATH")) if p),
-        UNSLOTH_TEST_RANK_ZYGOTE_MAX = "4",  # a fixed cap, whatever the shard's worker count
+        UNSLOTH_TEST_RANK_ZYGOTE_MAX = "4",
+        UNSLOTH_TEST_RANK_ZYGOTE_MIN_FREE_GB = "0",
     )
     for name in ("PYTEST_XDIST_TESTRUNUID", "PYTEST_XDIST_WORKER", "PYTEST_XDIST_WORKER_COUNT"):
-        env.pop(name, None)  # its own learning, not the observations of the shard around it
-    code = f"import test_rank_zygote_gloo as t; t._drive({str(tmp)!r}, t.CASES)"
+        env.pop(name, None)
+    cases = (
+        "t.CASES"
+        if names is None
+        else f"{{k: {{**t.CASES, **t.GROUP_CASES}}[k] for k in {names!r}}}"
+    )
+    code = f"import test_rank_zygote_gloo as t; t._drive({str(tmp)!r}, {cases})"
     proc = subprocess.run(
         [sys.executable, "-c", code],
         env = env,
@@ -210,7 +255,6 @@ def test_a_forked_rank_reports_what_a_spawned_rank_does(runs):
 
 
 def test_two_ranks_hash_strings_differently(runs):
-    """Spawned ranks draw their own hash seeds, so set order can differ between ranks; forked ones too."""
     if os.environ.get("PYTHONHASHSEED", "random") != "random":
         pytest.skip("PYTHONHASHSEED fixes one seed for every process")
     for report in runs[:2]:
@@ -220,8 +264,6 @@ def test_two_ranks_hash_strings_differently(runs):
 
 
 def test_the_env_layout_reaches_the_import(runs):
-    """UNSLOTH_TP_SIZE is read while unsloth imports (it installs the tensor parallel Trainer hook), so the
-    layout case must differ from the plain one in both runs, not only where the zygote was skipped."""
     spawned, forked, _ = runs
     for report in (spawned, forked):
         assert (
@@ -233,14 +275,29 @@ def test_the_env_layout_reaches_the_import(runs):
 def test_the_zygote_path_is_taken(runs):
     _, _, summary = runs
     counts, reasons = summary["counts"], summary["reasons"]
-    # imports_first's 2 ranks import transformers before the conftest, so they respawn.
-    assert counts["hit"] >= 4, summary
-    assert counts["start"] >= 8, summary
-    assert counts["respawn"] <= 2, summary
+    why = (counts, reasons)
+    assert counts["hit"] >= 4, why
+    assert counts["start"] >= 8, why
+    assert counts["respawn"] <= 2, why
     assert set(reasons) <= {
         "spawned: observed",
         "imported transformers before the conftest",
-    }, summary
+    }, why
+
+
+@pytest.mark.parametrize("name", sorted(GROUP_CASES))
+def test_a_rank_that_rendezvouses_before_the_conftest_re_executes_first(tmp_path, name):
+    names = ("plain", "plain_again", name)
+    spawned, _ = _run(tmp_path, 0, names)
+    forked, summary = _run(tmp_path, 1, names)
+    assert spawned[name]["codes"] == [0, 0], spawned[name]
+    assert forked[name]["codes"] == [0, 0], forked[name]
+    for rank in range(2):
+        got, want = (dict(r[name]["ranks"][rank]) for r in (forked, spawned))
+        got.pop("str_hash"), want.pop("str_hash")
+        assert got == want, rank
+    assert summary["reasons"].get(GROUP_REEXEC[name]) == 2, summary
+    assert "imported transformers before the conftest" not in summary["reasons"], summary
 
 
 def test_exit_codes_exceptions_and_queues_come_back(runs):

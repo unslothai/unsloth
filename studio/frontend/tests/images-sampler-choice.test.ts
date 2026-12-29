@@ -65,7 +65,7 @@ test("the Images page sends, restores and shows the sampler only where the model
   assert.match(page, /\.\.\.samplerRequestFields\(samplerOptions, samplerChoice\)/);
   assert.match(page, /samplerOptions\.length > 1 && \(/);
   assert.match(page, /scheduleType: image\.schedule_type \?\? AUTOMATIC_SCHEDULE/);
-  assert.match(page, /if \(samplerOptions\.length > 0\) changeSamplerChoice\(restoredChoice\);\s*else setRestoredSampler\(restoredChoice\);/);
+  assert.match(page, /if \(samplerOptions\.length > 0 && recipeModelToReload\(image, status, ggufQuantLabel\) === null\) changeSamplerChoice\(restoredChoice\);\s*else setRestoredSampler\(restoredChoice\);/);
   // Consumed by the first Generate that has the model's options, then stored for that model only.
   assert.match(page, /setRestoredSampler\(null\);\s*setSamplerChoices\(\(all\) => withSamplerChoice\(all, samplerModelKey, samplerChoice\)\)/);
   assert.match(page, /restoredSampler \?\? samplerChoices\[samplerModelKey\]/);

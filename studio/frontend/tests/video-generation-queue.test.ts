@@ -1,15 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// A busy engine queues a video submit server-side instead of answering 409; the page shows the
-// wait, lets the user cancel it, and resumes it after a reload.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
 import type { VideoQueueJob } from "../src/features/video/api.ts";
 import {
   oldestQueuedVideo,
+  recoverVideoJob,
   progressIsForVideo,
   queuedVideoLabel,
   queuedVideoNext,
@@ -37,7 +35,6 @@ test("the queued label shows the place and the ETA rounded up to minutes", () =>
   assert.equal(queuedVideoLabel(1, 61), "Queued #1, about 2 min");
   assert.equal(queuedVideoLabel(3, 59), "Queued #3, less than a minute");
   assert.equal(queuedVideoLabel(3, 0), "Queued #3, less than a minute");
-  // Unknown ETA drops the ETA part; unknown place drops the number.
   assert.equal(queuedVideoLabel(4, null), "Queued #4");
   assert.equal(queuedVideoLabel(null, null), "Queued");
   assert.equal(queuedVideoLabel(null, 300), "Queued, about 5 min");
@@ -46,7 +43,7 @@ test("the queued label shows the place and the ETA rounded up to minutes", () =>
 test("a queue poll keeps waiting, starts, fails or clears", () => {
   const queued = queuedVideoNext([job("other", "queued"), job("v1", "queued", { queue_position: 2, eta_seconds: 90 })], "v1");
   assert.deepEqual(queued, { kind: "queued", job: { videoId: "v1", position: 2, etaSeconds: 90 } });
-  // Gone from the list means it renders now: switch to generate-progress.
+  // Gone from the list means it renders now.
   assert.deepEqual(queuedVideoNext([job("other", "queued")], "v1"), { kind: "started" });
   assert.deepEqual(queuedVideoNext([], "v1"), { kind: "started" });
   assert.deepEqual(
@@ -90,10 +87,41 @@ test("after a reload a job caught starting is resumed too, and its start keeps b
   assert.equal(queuedVideoNext(jobs, "starting").kind, "queued");
 });
 
+test("a tab refresh keeps its own queued clip while another clip is rendering", async () => {
+  const rendering = { active: true, phase: "running", step: 3, total: 10, video_id: "tab-A" };
+  const recovered = await recoverVideoJob("tab-B", async (id) => {
+    assert.equal(id, "tab-B");
+    return rendering;
+  }, async () => [job("tab-B", "queued", { queue_position: 2 })]);
+  assert.deepEqual(recovered, {
+    kind: "queued",
+    job: { videoId: "tab-B", position: 2, etaSeconds: null },
+  });
+});
+
+test("a failed progress read still finds the saved clip in the queue", async () => {
+  const recovered = await recoverVideoJob("tab-B", async () => {
+    throw new Error("503");
+  }, async () => [job("tab-B", "queued", { queue_position: 2 })]);
+  assert.deepEqual(recovered, {
+    kind: "queued",
+    job: { videoId: "tab-B", position: 2, etaSeconds: null },
+  });
+});
+
+test("a batch member resumes its own progress without adopting the parent", async () => {
+  const progress = { active: true, phase: "running", step: 3, total: 10, video_id: "member" };
+  let probe = 0;
+  const recovered = await recoverVideoJob("member", async () =>
+    probe++ === 0 ? { ...progress, video_id: "batch-parent" } : progress,
+  async () => [job("unrelated", "queued")]);
+  assert.deepEqual(recovered, { kind: "progress", progress });
+});
+
 test("Cancel while rendering names the followed clip, so a successor of the account is never stopped", () => {
   const page = readSrc("features/video/video-page.tsx");
-  assert.match(page, /cancelVideoGeneration\(\s*queuedVideoId \?\? genVideoId\.current \?\? undefined,?\s*\)/);
-  assert.doesNotMatch(page, /cancelVideoGeneration\(queuedVideoId \?\? undefined\)/);
+  assert.match(page, /stopFollowed\(queuedVideoId \?\? genVideoId\.current \?\? undefined\)/);
+  assert.doesNotMatch(page, /cancelVideoGeneration\((queuedVideoId \?\? undefined)?\)/);
 });
 
 test("a progress record tagged with another job is not ours", () => {
@@ -150,7 +178,7 @@ test("the progress poll asks for its own clip by id, so a successor's record can
   await api.getVideoGenerateProgress();
   assert.equal(calls[1].path, "/api/inference/video/generate-progress");
   const page = readSrc("features/video/video-page.tsx");
-  assert.match(page, /const p = await getVideoGenerateProgress\(genVideoId\.current \?\? undefined\);/);
+  assert.match(page, /const p = await getVideoGenerateProgress\(videoId \?\? undefined\);/);
 });
 
 test("the queue route returns the account's jobs", async () => {
@@ -163,17 +191,27 @@ test("the queue route returns the account's jobs", async () => {
 
 test("the page queues on submit, cancels by id and resumes the queue on mount", () => {
   const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /storeVideoJob\(accepted\.video_id\)/);
+  assert.match(page, /recoverVideoJob\(savedJob, getProgress, getQueue\)/);
   assert.match(page, /if \(accepted\.status === "queued" && accepted\.video_id\) \{\s*startQueuePoll\(/);
-  assert.match(page, /startGenPoll\(accepted\.video_id \?\? null\);/);
-  assert.match(page, /const queued = oldestQueuedVideo\(await getVideoQueue\(\)\);/);
-  assert.match(page, /if \(next\.kind === "started"\) \{\s*startGenPoll\(job\.videoId\);/);
-  assert.match(page, /queuedVideoLabel\(queuedVideo\.position, queuedVideo\.etaSeconds\)/);
+  assert.match(page, /startGenPoll\(accepted\.video_id \?\? null, provider\);/);
+  assert.match(page, /const queued = oldestQueuedVideo\(await getQueue\(\)\);/);
+  assert.match(page, /if \(next\.kind === "started"\) \{\s*startGenPoll\(job\.videoId, job\.provider \?\? null\);/);
+  assert.match(page, /queuedVideoLabel\(queued\.position, queued\.etaSeconds\)[\s\S]*<RunWall[\s\S]*progress=\{genProgress\}[\s\S]*queued=\{queuedVideo\}/);
+});
+
+test("Generate waits for tab recovery, and stale probes cannot change the current view", () => {
+  const page = readSrc("features/video/video-page.tsx");
+  assert.match(page, /disabled=\{recoveringVideo \|\| /);
+  assert.match(page, /getVideoGenerateProgress\(id, signal\)/);
+  assert.match(page, /if \(signal\.aborted\) return;\s*if \(recovery\.kind/);
+  assert.match(page, /if \(!disposed\) setRecoveringVideo\(false\);/);
 });
 
 test("a new Generate drops the finished clip's id, and a Cancel during the POST stops the clip it creates", () => {
   const page = readSrc("features/video/video-page.tsx");
   // Reset before the POST, so a Cancel in flight never names the previous clip.
-  assert.match(page, /genVideoId\.current = null;\s*admitting\.current = true;[\s\S]*?accepted = await generateVideo\(/);
+  assert.match(page, /genVideoId\.current = null;\s*admitting\.current = true;[\s\S]*?accepted = await send\(/);
   // Cancel while admitting waits for the new id instead of sending a stale or bare one.
   assert.match(page, /if \(admitting\.current\) \{[\s\S]*?cancelOnAdmit\.current = true;\s*return;/);
   assert.match(page, /if \(cancelOnAdmit\.current\) \{[\s\S]*?await cancelVideoGeneration\(accepted\.video_id\);/);

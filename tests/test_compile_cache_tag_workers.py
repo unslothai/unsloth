@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Compile workers must key autotune results with this process's cache_key_tag. CPU only."""
-
 import ast
 import importlib.util
 import os
@@ -50,7 +48,7 @@ def _kernel(tmp_path):
 
 
 def _worker_autotune_key(env):
-    """The autotune key a fresh interpreter (as an Inductor compile worker is) computes."""
+    """A fresh interpreter computes the key as an Inductor compile worker does."""
     code = (
         "from torch._inductor.runtime.autotune_cache import AutotuneCache;"
         "print(AutotuneCache._prepare_key('/x/ckernel.py'))"
@@ -105,7 +103,7 @@ def test_worker_and_parent_autotune_keys_match(clean_tag, tmp_path):
     parent = AutotuneCache._prepare_key("/x/ckernel.py")
     env = dict(os.environ)
     assert _worker_autotune_key(env) == parent
-    # Without the environment copy (the old behaviour) the worker keys under the empty tag.
+    # Without the environment copy the worker keys under the empty tag.
     env.pop(_ENV)
     assert _worker_autotune_key(env) != parent
 

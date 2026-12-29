@@ -1,9 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// On Device takes Discover's filter panel for capabilities, keeps format and sort as
-// dropdowns (with MLX and Studio's own trained and exported models), and icon-only folder and cleanup buttons.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 

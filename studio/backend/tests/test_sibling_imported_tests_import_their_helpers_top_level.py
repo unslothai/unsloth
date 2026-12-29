@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A test module other tests import top-level must not need its package for its own helpers.
-
-Several tests put this directory on ``sys.path`` and run ``from test_diffusion_backend import ...``. That
-imports the file as a top-level module with no parent package, so a bare ``from ._helper import x`` in it
-raises ``ImportError: attempted relative import with no known parent package`` and every importer fails to
-collect. The relative import has to sit in a ``try`` whose ``except ImportError`` imports the helper top-level.
-"""
+"""Unguarded relative imports in sibling-imported tests break collection."""
 
 from __future__ import annotations
 
@@ -18,8 +12,7 @@ _TESTS = Path(__file__).resolve().parent
 
 
 def _statements(tree: ast.Module):
-    """Every node except expressions and what lies below them. Imports are statements and an
-    expression never contains a statement, so this finds the same imports as ast.walk."""
+    """Expressions never contain statements."""
     stack = [tree]
     while stack:
         node = stack.pop()
@@ -42,7 +35,6 @@ def _sibling_imports(tree: ast.Module) -> set[str]:
 
 
 def _bare_relative_imports(tree: ast.Module) -> list[int]:
-    """Top-level relative imports not guarded by a try whose handler catches ImportError."""
     guarded = set()
     for node in tree.body:
         if isinstance(node, ast.Try) and any(
@@ -58,8 +50,6 @@ def _bare_relative_imports(tree: ast.Module) -> list[int]:
 
 
 def test_modules_imported_top_level_import_their_helpers_without_a_package():
-    # One parse per file, keeping only what the checks need: holding every tree at once cost
-    # most of this test's time in allocation and garbage collection.
     siblings, relative = {}, {}
     for path in _TESTS.glob("test_*.py"):
         tree = ast.parse(path.read_text(encoding = "utf-8"))

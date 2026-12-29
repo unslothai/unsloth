@@ -54,6 +54,7 @@ import {
   useChatRuntimeStore,
 } from "@/features/chat/stores/chat-runtime-store";
 import { useRagToolDisabled } from "@/features/chat/hooks/use-rag-tool-disabled";
+import { pickedKbIds } from "@/features/chat/utils/rag-source";
 import type { ProjectAttachmentTarget } from "@/features/chat/utils/project-attachment-target";
 import {
   chatHistoryClearBoundary,
@@ -64,6 +65,7 @@ import {
   attachmentFileKind,
   isPastedTextFile,
   isThreadIncognito,
+  setChatUploads,
   subscribeChatHistoryUpdated,
 } from "@/features/chat";
 import {
@@ -82,6 +84,7 @@ import {
 import {
   announceProjectSourcesUpdated,
   invalidateProjectSources,
+  listKnowledgeBaseDocuments,
   listKnowledgeBases,
   subscribeKnowledgeBasesChanged,
   listProjectDocuments,
@@ -105,9 +108,9 @@ import {
   KnowledgeBaseDialog,
 } from "./knowledge-base-dialog";
 import {
-  RAG_SOURCE_UPLOAD_ACCEPT,
-  SUPPORTED_SOURCES_HINT,
-  isSupportedSourceName,
+  RAG_LIBRARY_UPLOAD_ACCEPT,
+  SUPPORTED_LIBRARY_SOURCES_HINT,
+  isSupportedLibrarySourceName,
 } from "./source-drop-policy";
 import { RagDocumentTrigger } from "./rag-document-trigger";
 import { fetchSourceFile } from "./source-file";
@@ -121,15 +124,15 @@ import {
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
 import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
-import { linkedFolderDocumentsSummary } from "./source-folder-copy";
+import { linkedFolderDocumentsSummary, unreadPagesNote } from "./source-folder-copy";
 
-function useKnowledgeBaseName(kbId: string | null): string | null {
+function useKnowledgeBaseNames(kbIds: string): string[] {
   // Keyed by id: a drop during a switch must not name one KB and add to another.
-  const [known, setKnown] = useState<{ kbId: string; name: string | null } | null>(
+  const [known, setKnown] = useState<{ kbIds: string; names: string[] } | null>(
     null,
   );
   useEffect(() => {
-    if (!kbId) return;
+    if (!kbIds) return;
     let cancelled = false;
     let latest = 0;
     const load = () => {
@@ -137,7 +140,10 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       listKnowledgeBases()
         .then((rows) => {
           if (cancelled || request !== latest) return;
-          setKnown({ kbId, name: rows.find((kb) => kb.id === kbId)?.name ?? null });
+          const names = kbIds
+            .split(" ")
+            .flatMap((id) => rows.find((kb) => kb.id === id)?.name ?? []);
+          setKnown({ kbIds, names });
         })
         .catch(() => {
           // A failed refetch says nothing about the KB.
@@ -149,14 +155,29 @@ function useKnowledgeBaseName(kbId: string | null): string | null {
       cancelled = true;
       unsubscribe();
     };
-  }, [kbId]);
-  return known !== null && known.kbId === kbId ? known.name : null;
+  }, [kbIds]);
+  return known?.kbIds === kbIds ? known.names : NO_NAMES;
+}
+const NO_NAMES: string[] = [];
+
+function KnowledgeBaseIndexingWatch({
+  kbId,
+  onChange,
+}: {
+  kbId: string;
+  onChange: (kbId: string, active: boolean) => void;
+}) {
+  const lister = useCallback(() => listKnowledgeBaseDocuments(kbId), [kbId]);
+  const { hasIndexing, loading } = useRagDocuments({ type: "kb", kbId }, lister);
+  const active = hasIndexing || loading;
+  useEffect(() => {
+    onChange(kbId, active);
+  }, [kbId, active, onChange]);
+  useEffect(() => () => onChange(kbId, false), [kbId, onChange]);
+  return null;
 }
 
-/**
- * The thread id can arrive before its row write lands, and upload_thread_document does not
- * check the thread; only a definitive miss blocks the upload.
- */
+/** The thread id can precede its row write, and upload_thread_document does not check the thread. */
 async function requireStoredThread(threadId: string): Promise<void> {
   if (isThreadIncognito(threadId)) return;
   let stored: Awaited<ReturnType<typeof ensureStoredChatThread>>;
@@ -174,12 +195,9 @@ async function requireStoredThread(threadId: string): Promise<void> {
   }
 }
 
-/** row data avoids stale activeProjectId; undefined blocks attachments. */
-/** retries chat row reads before leaving the project unresolved. */
 const PROJECT_LOOKUP_RETRIES = 3;
 
-/** Read from the chat's own row: activeProjectId still names the old project mid-navigation.
- * `undefined` while unresolved. */
+/** Read from the chat's row, as activeProjectId is stale mid-navigation; undefined while unresolved. */
 function useThreadProjectId(
   threadId: string | null,
 ): string | null | undefined {
@@ -211,15 +229,12 @@ function useThreadProjectId(
       record(thread.projectId ?? null, thread.modifiedAt ?? 0);
     });
     void (async () => {
-      // A failed read is not proof of no project, and recording one would file
-      // the next attachment into the chat. Retry, then leave it unresolved:
-      // nothing re-runs this until the chat changes or its row is announced.
+      // A failed read is not proof of no project; recording it misfiles the next attachment.
       for (let attempt = 0; attempt < PROJECT_LOOKUP_RETRIES; attempt += 1) {
         try {
           const thread = await getStoredChatThread(threadId);
           if (cancelled || announced) return;
-          // No row yet: initialize() does not await the write, so the composer's
-          // project is the answer that row is about to record.
+          // No row yet: initialize() does not await the write, so use the composer's project.
           const projectId = thread
             ? (thread.projectId ?? null)
             : useChatRuntimeStore.getState().activeProjectId;
@@ -248,9 +263,8 @@ function useThreadProjectId(
 }
 
 function isRagIndexable(file: File): boolean {
-  // Pasted text and annotations are not documents.
   if (isPastedTextFile(file) || annotationsOfFile(file)) return false;
-  return isSupportedSourceName(file.name);
+  return isSupportedLibrarySourceName(file.name);
 }
 
 function isProcessing(doc: TrackedDocument): boolean {
@@ -269,12 +283,11 @@ function ProjectBadge() {
   );
 }
 
-// Inline 16px: the font-scaled size-4 is 15px, an odd inset that sits off centre in the 32px circle.
+// Inline 16px: the font-scaled size-4 is 15px and sits off centre in the 32px circle.
 const HEADER_ICON = { width: 16, height: 16 } as const;
 
 const CompactCardsContext = createContext(false);
 
-/** The chat the files bar last showed, across remounts. */
 let panelThreadItemId: string | null = null;
 
 function HeaderTip({ label, children }: { label: string; children: ReactElement }) {
@@ -356,11 +369,9 @@ function LinkedFolderCard({
   );
 }
 
-// Same cap as composer attachment previews; bigger files keep the icon.
 const MAX_THUMBNAIL_BYTES = 10 * 1024 * 1024;
 const THUMBNAIL_CACHE_BYTES = 48 * 1024 * 1024;
-// Source files fetched for card thumbnails, by document id, so a re-render or a return to the chat
-// does not download them again. Insertion order doubles as LRU order.
+// Map insertion order doubles as LRU order.
 const thumbnailFiles = new Map<string, Promise<File | null>>();
 const thumbnailSizes = new Map<string, number>();
 let thumbnailBytes = 0;
@@ -385,7 +396,6 @@ function loadThumbnailFile(doc: TrackedDocument): Promise<File | null> {
   thumbnailFiles.set(doc.id, pending);
   void pending.then((file) => {
     if (thumbnailFiles.get(doc.id) !== pending) return;
-    // A failure is not remembered, so the next mount tries again.
     if (file === null) {
       forgetThumbnail(doc.id);
       return;
@@ -404,8 +414,6 @@ type Thumbnail =
   | { kind: "image"; url: string }
   | { kind: "file"; file: File; preview: AttachmentPreview };
 
-/** The card's thumbnail while the card is on screen; off screen it lets go of the file, which the
- * byte-capped cache may still hold for its return. */
 function useDocumentThumbnail(
   doc: TrackedDocument,
   enabled: boolean,
@@ -448,7 +456,7 @@ function useDocumentThumbnail(
       cancelled = true;
       if (objectUrl) URL.revokeObjectURL(objectUrl);
     };
-    // The id names the stored file; the rest of the row changes with progress frames.
+    // The id names the stored file; other row fields change with progress frames.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc.id, enabled, visible]);
   return enabled ? thumbnail : null;
@@ -493,7 +501,6 @@ function DocumentCard({
   const ready = doc.status === "completed" && !pending;
   const [slot, setSlot] = useState<HTMLDivElement | null>(null);
   const thumbnail = useDocumentThumbnail(doc, ready && !compact, slot);
-  // Every indexed file opens: RagDocumentTrigger picks the browser, the viewer or a new tab.
   const canOpen = ready;
   const preview =
     thumbnail?.kind === "image" ? (
@@ -519,6 +526,9 @@ function DocumentCard({
     disabled: !canOpen,
     title:
       doc.error ??
+      (doc.unreadPages?.length
+        ? `${doc.filename}: ${unreadPagesNote(doc.unreadPages)}`
+        : null) ??
       (shared
         ? `${doc.filename}: shared with every chat in this project`
         : doc.filename),
@@ -541,7 +551,6 @@ function DocumentCard({
         compact ? "top-1/2 right-1.5 -translate-y-1/2" : "top-1.5 right-1.5",
       )}
     >
-      {/* Inline 12px: the font-scaled svg size rules give 11.25px, an odd inset that sits off centre. */}
       <HugeiconsIcon icon={Cancel01Icon} className="stroke-[2.5px]" style={{ width: 12, height: 12 }} />
     </button>
   ) : null;
@@ -686,7 +695,6 @@ function AddFilesCard({
   );
 }
 
-/** Card above the composer: a header with controls over a strip of the chat's files. */
 function ChatFilesPanel({
   icon,
   title,
@@ -704,22 +712,19 @@ function ChatFilesPanel({
   icon: typeof Folder02Icon;
   title: string;
   titleSuffix?: string;
-  /** Shown in a tooltip on the file count. */
   info?: string;
   count?: string;
   note?: ReactNode;
   headerControls?: ReactNode;
   onClose?: () => void;
   closeLabel?: string;
-  /** Handles browser and desktop drops on the panel. Unset, drops fall through to the composer. */
+  /** Unset, drops fall through to the composer. */
   onDropItems?: (items: RagUploadItem[]) => void;
-  /** Set while the panel can't take files: a drop is still claimed and refused with this. */
   dropDisabledReason?: string;
   children?: ReactNode;
 }) {
   const collapsed = useChatPreferencesStore((s) => s.filesPanelCollapsed);
   const setCollapsed = useChatPreferencesStore((s) => s.setFilesPanelCollapsed);
-  // Show all leaves the saved collapse alone, so Show less returns to the cards it started from.
   const [showAll, setShowAll] = useState(false);
   const compact = collapsed || showAll;
   const stripRef = useRef<HTMLDivElement>(null);
@@ -735,7 +740,7 @@ function ChatFilesPanel({
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(el);
-    // Adding a card or swapping cards for pills does not resize the strip.
+    // Adding cards or swapping them for pills does not resize the strip.
     const mutations = new MutationObserver(measure);
     mutations.observe(el, { childList: true, subtree: true });
     return () => {
@@ -743,12 +748,12 @@ function ChatFilesPanel({
       mutations.disconnect();
     };
   }, [measure]);
-  // Drops here are indexed; elsewhere they attach to the message. The page handler skips
-  // prevented drops, and the desktop's window-wide handler skips registered targets.
+  // The page handler skips prevented drops; the desktop window handler skips registered targets.
   const ignoreDrop = useCallback(() => {}, []);
   const { dragging, dropProps, nativeDropTarget } = useSourceDrop({
     onItems: onDropItems ?? ignoreDrop,
     disabledReason: dropDisabledReason,
+    allowMedia: true,
   });
   const acceptsDrop = Boolean(onDropItems);
   const heading = (
@@ -782,7 +787,6 @@ function ChatFilesPanel({
         />
         {heading}
         {count && info ? (
-          // Only resting on the count opens it, and it shuts on leaving: it must not linger over the cards.
           <Tooltip delayDuration={300} disableHoverableContent={true}>
             <TooltipTrigger asChild={true}>
               <span
@@ -808,7 +812,6 @@ function ChatFilesPanel({
             <HeaderTip label={compact ? "Expand files" : "Collapse files"}>
               <button
                 type="button"
-                // A narrow glyph: 4px from Add files reads as crowded next to the X.
                 className="unsloth-files-panel-icon-btn ml-3"
                 onClick={() => {
                   setCollapsed(!compact);
@@ -818,7 +821,6 @@ function ChatFilesPanel({
                 aria-label={compact ? "Expand files" : "Collapse files"}
               >
                 <HugeiconsIcon
-                  // The panel opens upward from the composer, so up expands and down collapses.
                   icon={compact ? ChevronUpStandardIcon : ChevronDownStandardIcon}
                   strokeWidth={1.75}
                   style={HEADER_ICON}
@@ -897,8 +899,6 @@ const ATTACHMENT_TARGETS: {
   },
 ];
 
-/** Picks whether new attachments go to the project (shared with every chat in it)
- * or to this chat alone. Only a project chat has the choice. */
 function AttachmentTargetMenu({
   disabled,
   sharesWithProject,
@@ -912,7 +912,6 @@ function AttachmentTargetMenu({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild={true}>
-        {/* Caret and resting fill so it reads as a picker. */}
         <button
           type="button"
           disabled={disabled}
@@ -941,7 +940,6 @@ function AttachmentTargetMenu({
             onSelect={() => onSelect(target.value)}
             className="items-start"
           >
-            {/* Icon aligns with the title line. */}
             <span className="flex h-[1lh] shrink-0 items-center">
               <HugeiconsIcon
                 icon={target.icon}
@@ -955,7 +953,6 @@ function AttachmentTargetMenu({
                 {target.description}
               </span>
             </span>
-            {/* Tick centred on the row. */}
             <HugeiconsIcon
               icon={Tick02Icon}
               strokeWidth={2}
@@ -973,9 +970,13 @@ function AttachmentTargetMenu({
 
 export function ThreadDocumentsBar({
   threadId,
+  besideProjectId,
+  besideThreadId = null,
   onIndexingChange,
 }: {
   threadId: string | null;
+  besideProjectId?: string | null;
+  besideThreadId?: string | null;
   onIndexingChange?: (active: boolean) => void;
 }) {
   const ragEnabled = useChatRuntimeStore((s) => s.ragEnabled);
@@ -996,7 +997,6 @@ export function ThreadDocumentsBar({
   );
   const aui = useAui();
 
-  // materialize locally; append() reuses the id without a mid-upload remount.
   const [materializedId, setMaterializedId] = useState<string | null>(null);
   const effectiveThreadId = threadId ?? materializedId;
   const initPromiseRef = useRef<Promise<string> | null>(null);
@@ -1008,7 +1008,7 @@ export function ThreadDocumentsBar({
     if (!threadId) {
       return;
     }
-    // A plain send creates the chat too; hand it the earlier choice, or the next chat inherits it.
+    // A plain send creates the chat too; adopt the pending attachment target, or the next chat inherits it.
     if (!hadThreadId) {
       useChatRuntimeStore.getState().adoptPendingProjectAttachmentTarget(threadId);
     }
@@ -1017,22 +1017,20 @@ export function ThreadDocumentsBar({
     initPromiseRef.current = null;
   }, [threadId]);
 
-  // Adoption removes the pending key, so this drops only a choice nobody claimed.
   useEffect(
     () => () =>
       useChatRuntimeStore.getState().clearPendingProjectAttachmentTarget(),
     [],
   );
 
-  const threadProjectId = useThreadProjectId(effectiveThreadId);
+  const ownProjectId = useThreadProjectId(effectiveThreadId);
+  const threadProjectId = besideProjectId === undefined ? ownProjectId : besideProjectId;
   const projectUnresolved = threadProjectId === undefined;
   const ragUnavailable = useRagAvailabilityStore((s) => s.isUnavailable());
-  // Retrieval keeps the project beside a KB (#9485), so it is always watched for indexing.
+  // Retrieval keeps the project beside a KB (#9485), so watch it for indexing even then.
   const watchedProjectId = ragUnavailable ? null : (threadProjectId ?? null);
   const projectId =
     ragEnabled && ragSource.type === "kb" ? null : watchedProjectId;
-  // This chat's own choice if it made one, otherwise the saved default. Keeps a
-  // pick in one chat from redirecting every other chat in the project.
   const projectAttachmentTarget =
     projectAttachmentTargetByThread[
       effectiveThreadId ?? PENDING_CHAT_ATTACHMENT_KEY
@@ -1058,12 +1056,31 @@ export function ThreadDocumentsBar({
     canRetry,
   } = useRagDocuments(
     effectiveThreadId && ragEnabled && ragSource.type === "thread"
-      ? { type: "thread", threadId: effectiveThreadId }
+      ? {
+          type: "thread",
+          threadId: effectiveThreadId,
+          // A retry uploads under this scope.
+          temporary: isThreadIncognito(effectiveThreadId),
+        }
       : null,
     lister,
   );
 
-  // Retrieval already combines both scopes (core/rag/tool.py).
+  const besideLister = useCallback(
+    () => (besideThreadId ? listThreadDocuments(besideThreadId) : Promise.resolve([])),
+    [besideThreadId],
+  );
+  const {
+    documents: besideDocuments,
+    hasIndexing: besideIndexing,
+    loading: besideListLoading,
+  } = useRagDocuments(
+    besideThreadId && ragEnabled && ragSource.type === "thread"
+      ? { type: "thread", threadId: besideThreadId }
+      : null,
+    besideLister,
+  );
+
   const projectLister = useCallback(
     () =>
       watchedProjectId
@@ -1085,24 +1102,51 @@ export function ThreadDocumentsBar({
     projectLister,
   );
 
-  // Tell the composer whether any doc is still indexing, so it can hold a queued send until
-  // retrieval covers them (Composer.enqueueSend). A KB or RAG off leaves only the project watched,
-  // which reads false without one. From the hooks, not the rows: work started in the Sources panel is
-  // in flight before either instance has a row for it, and a job already running on a reopened
-  // project arrives with the first list, so hold until that lands. Both scopes hold on their first
-  // list, for the same reason: reopening a chat whose own attachment was still indexing lists
-  // nothing until it lands either.
+  const kbIds = useMemo(
+    () => (ragEnabled ? pickedKbIds(ragSource) : []),
+    [ragEnabled, ragSource],
+  );
+  const watchedKbId = ragUnavailable ? null : (kbIds[0] ?? null);
+  const [busyKbs, setBusyKbs] = useState<string[]>([]);
+  const noteKbIndexing = useCallback((kbId: string, active: boolean) => {
+    setBusyKbs((busy) =>
+      busy.includes(kbId) === active
+        ? busy
+        : active
+          ? [...busy, kbId]
+          : busy.filter((id) => id !== kbId),
+    );
+  }, []);
+  const kbLister = useCallback(
+    () =>
+      watchedKbId
+        ? listKnowledgeBaseDocuments(watchedKbId)
+        : Promise.resolve([]),
+    [watchedKbId],
+  );
+  const { hasIndexing: kbIndexing, loading: kbListLoading } = useRagDocuments(
+    watchedKbId ? { type: "kb", kbId: watchedKbId } : null,
+    kbLister,
+  );
+
+  // Hold queued sends while any scope is indexing or on its first list.
   const hasIndexing =
-    threadIndexing || threadListLoading || projectIndexing || projectListLoading;
+    threadIndexing ||
+    threadListLoading ||
+    projectIndexing ||
+    projectListLoading ||
+    kbIndexing ||
+    kbListLoading ||
+    busyKbs.length > 0 ||
+    besideIndexing ||
+    besideListLoading;
   useEffect(() => {
     onIndexingChange?.(hasIndexing);
   }, [hasIndexing, onIndexingChange]);
   useEffect(() => () => onIndexingChange?.(false), [onIndexingChange]);
 
-  // Ref-deduped so a double-click cannot start two threads.
   const ensureThreadId = useCallback((): Promise<string> => {
-    // Only initialize when the id belongs to the current uninitialized item; mid-navigation that
-    // would create and attach to the wrong chat.
+    // Mid-navigation, initializing for another item's id would attach to the wrong chat.
     const currentItem = aui.threadListItem().getState();
     if (
       effectiveThreadId &&
@@ -1128,11 +1172,10 @@ export function ThreadDocumentsBar({
         useChatRuntimeStore
           .getState()
           .adoptPendingProjectAttachmentTarget(remoteId, claim);
-        // A clear that landed while the row write was in flight is deleting this thread.
+        // A history clear during the row write is deleting this thread.
         if (chatHistoryClearBoundary.capture() !== clearGeneration) {
           throw new Error("Chat history was cleared");
         }
-        // An older request can still finish after the component moved to another thread.
         if (initGenerationRef.current === generation) {
           setMaterializedId(remoteId);
         }
@@ -1148,7 +1191,6 @@ export function ThreadDocumentsBar({
     return pending;
   }, [aui, effectiveThreadId]);
 
-  // The sources probe caches for 30s, so invalidate both sides.
   const attach = useCallback(
     (items: Parameters<typeof upload>[0]) => {
       if (sharesWithProject && projectId) {
@@ -1159,18 +1201,21 @@ export function ThreadDocumentsBar({
         );
         return;
       }
-      void upload(items, async () => ({
-        type: "thread",
-        threadId: await ensureThreadId(),
-      }));
+      void upload(items, async () => {
+        const threadId = await ensureThreadId();
+        return {
+          type: "thread",
+          threadId,
+          ...(isThreadIncognito(threadId) ? { temporary: true } : {}),
+        };
+      });
     },
     [ensureThreadId, projectId, sharesWithProject, upload, uploadToProject],
   );
 
-  // Keyed by the list item id, stable while a new chat materializes, so only a real switch drops the queue.
+  // The list item id is stable while a new chat materializes.
   const threadItemId = useAuiState(({ threadListItem }) => threadListItem.id);
-  // A hidden panel comes back in the next chat. Keyed outside the component: sending the first
-  // message moves the composer, which remounts this bar in the same chat.
+  // Tracked outside the component: the first send remounts this bar in the same chat.
   useEffect(() => {
     if (panelThreadItemId !== null && panelThreadItemId !== threadItemId) {
       useChatRuntimeStore.getState().setRagPanelHidden(false);
@@ -1182,8 +1227,10 @@ export function ThreadDocumentsBar({
     uploading || projectUploading,
     `${threadItemId}:${projectId ?? ""}`,
   );
+  const uploads = queued > 0 ? "queued" : uploading || projectUploading ? "uploading" : null;
+  useEffect(() => setChatUploads(threadItemId, uploads), [threadItemId, uploads]);
+  useEffect(() => () => setChatUploads(threadItemId, null), [threadItemId]);
 
-  // Only files added or dropped here are indexed; composer attachments stay with the message.
   const attachIndexable = useCallback(
     (files: File[]) => {
       const indexable = files.filter(isRagIndexable);
@@ -1193,7 +1240,7 @@ export function ThreadDocumentsBar({
           skipped === 1
             ? `"${files.find((file) => !isRagIndexable(file))?.name}" can't be searched`
             : `${skipped} files can't be searched`,
-          { description: SUPPORTED_SOURCES_HINT },
+          { description: SUPPORTED_LIBRARY_SOURCES_HINT },
         );
       }
       if (indexable.length > 0) {
@@ -1203,11 +1250,9 @@ export function ThreadDocumentsBar({
     [queueAttach],
   );
   const pickFiles = useCallback(() => {
-    openFilePicker(RAG_SOURCE_UPLOAD_ACCEPT, attachIndexable);
+    openFilePicker(RAG_LIBRARY_UPLOAD_ACCEPT, attachIndexable);
   }, [attachIndexable]);
 
-  // Desktop drops land in the native-intent store because the drop listener lives on
-  // the chat page; only the chat that received the OS drop may drain its batch.
   const nativeAttachmentTargetKey = useNativeAttachmentTargetKey();
   const [kbDialogFocus, setKbDialogFocus] = useState<KnowledgeBaseFocus | null>(
     null,
@@ -1222,9 +1267,7 @@ export function ThreadDocumentsBar({
       offers.clear();
     };
   }, []);
-  const activeKbName = useKnowledgeBaseName(
-    ragEnabled && ragSource.type === "kb" ? ragSource.kbId : null,
-  );
+  const kbNames = useKnowledgeBaseNames(kbIds.join(" "));
   const hasPendingAttachments = useNativeIntentStore((s) =>
     Boolean(
       nativeAttachmentTargetKey &&
@@ -1243,19 +1286,21 @@ export function ThreadDocumentsBar({
     if (intents.length === 0) {
       return;
     }
-    if (ragEnabled && ragSource.type === "kb") {
-      const kbId = ragSource.kbId;
+    if (kbIds.length > 0) {
+      const kbId = kbIds.length === 1 ? (kbIds[0] ?? null) : null;
       const files =
         intents.length === 1
           ? `"${intents[0].displayLabel}"`
           : `${intents.length} files`;
-      const target = activeKbName
-        ? `"${activeKbName}"`
-        : "this chat's knowledge base";
+      const target = !kbId
+        ? "one of this chat's knowledge bases"
+        : kbNames.length
+          ? `"${kbNames[0]}"`
+          : "this chat's knowledge base";
       const expiresAt = Math.min(...intents.map((intent) => intent.path.expiresAtMs));
       const offer = toast(`Add ${files} to ${target}?`, {
         description:
-          "This chat retrieves from that knowledge base, not from files dropped in the chat.",
+          "This chat retrieves from its knowledge bases, not from files dropped in the chat.",
         duration: Number.isFinite(expiresAt)
           ? Math.max(8_000, expiresAt - EXPIRY_GRACE_MS - Date.now())
           : Infinity,
@@ -1282,14 +1327,12 @@ export function ThreadDocumentsBar({
     nativeAttachmentTargetKey,
     attach,
     ragEnabled,
-    ragSource,
-    activeKbName,
+    kbIds,
+    kbNames,
     setRagSource,
     setRagEnabled,
   ]);
 
-  // Removing a project source here deletes it for every chat, beside a chat card
-  // whose X is undoable. Confirm, as the Sources tab and Settings do.
   const [removingShared, setRemovingShared] = useState<RagDocument | null>(null);
 
   const projectGroups = useMemo(
@@ -1308,13 +1351,13 @@ export function ThreadDocumentsBar({
       <LinkedFolderCard name={folderNames.get(folderId)} docs={docs} />
     </div>
   ));
-  const fileCount = documents.length + (projectId ? projectDocuments.length : 0);
+  const fileCount =
+    documents.length + besideDocuments.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
     useChatRuntimeStore.getState().setRagPanelFileCount(fileCount);
   }, [fileCount]);
   const countSuffix = fileCount === 1 ? "1 file" : `${fileCount} files`;
-  // Every branch, always the first fragment child: an "Add" must open after the source
-  // moves, and deleting the active KB in it must not remount it.
+  // Keep first in every branch's fragment, so a source move or deleting the active KB never remounts the dialog.
   const kbDialog = (
     <KnowledgeBaseDialog
       open={kbDialogFocus !== null}
@@ -1332,26 +1375,41 @@ export function ThreadDocumentsBar({
     />
   );
 
-  if (ragEnabled && ragSource.type === "kb") {
-    const kbId = ragSource.kbId;
+  if (kbIds.length > 0) {
+    const watchers = (ragUnavailable ? [] : kbIds.slice(1)).map((id) => (
+      <KnowledgeBaseIndexingWatch key={id} kbId={id} onChange={noteKbIndexing} />
+    ));
     if (ragPanelHidden) {
-      return kbDialog;
+      return (
+        <>
+          {kbDialog}
+          {watchers}
+        </>
+      );
     }
     return (
       <>
         {kbDialog}
+        {watchers}
         {/* Keyed per mode: the strip's observers attach on mount, and this one has no strip. */}
         <ChatFilesPanel
           key="kb"
           icon={FileSearchIcon}
-          title={activeKbName ? `Knowledge base: ${activeKbName}` : "Knowledge base"}
+          title={[
+            kbIds.length > 1 ? `${kbIds.length} knowledge bases` : "Knowledge base",
+            kbNames.join(", "),
+          ]
+            .filter(Boolean)
+            .join(": ")}
           onClose={() => setRagPanelHidden(true)}
           closeLabel="Hide files"
           headerControls={
             <button
               ref={kbChipRef}
               type="button"
-              onClick={() => setKbDialogFocus({ kbId })}
+              onClick={() =>
+                setKbDialogFocus({ kbId: kbIds.length === 1 ? (kbIds[0] ?? null) : null })
+              }
               className="unsloth-files-panel-action"
             >
               Manage files
@@ -1361,8 +1419,6 @@ export function ThreadDocumentsBar({
       </>
     );
   }
-  // project sources stay visible with Docs off because retrieval uses them; thread scope is inert.
-  // Hiding keeps retrieval; turning on Chat with files or opening another chat shows them again.
   if (!ragEnabled) {
     return (
       <>
@@ -1405,10 +1461,9 @@ export function ThreadDocumentsBar({
     );
   }
 
-  // Block attachments until the chat's project is known; the scope stays locked until the queue drains.
   const busy = projectUnresolved;
   const scopeLocked = busy || uploading || projectUploading || queued > 0;
-  // Still claim a drop while busy, or it falls through and attaches to the message instead.
+  // Claim drops while busy, or they fall through and attach to the message.
   const busyReason = busy
     ? "Still loading this chat's project. Try again in a moment."
     : undefined;
@@ -1425,7 +1480,7 @@ export function ThreadDocumentsBar({
         title="Chat with files"
         titleSuffix="(RAG)"
         count={countSuffix}
-        info="Add or drop documents, spreadsheets, slides, e-books, email or code. The model searches them as you chat and cites what it uses."
+        info="Add or drop documents, spreadsheets, slides, e-books, email, code, images or videos. The model searches them as you chat and cites what it uses."
         onDropItems={queueAttach}
         dropDisabledReason={busyReason}
         onClose={() => setRagPanelHidden(true)}
@@ -1442,7 +1497,6 @@ export function ThreadDocumentsBar({
         }
         headerControls={
           <>
-            {/* Only a project chat has two scopes to choose between. */}
             {projectId ? (
               <AttachmentTargetMenu
                 disabled={scopeLocked}
@@ -1472,7 +1526,6 @@ export function ThreadDocumentsBar({
           </>
         }
       >
-        {/* project sources precede thread sources because they outlive the chat. */}
         {folderCards}
         {projectGroups.loose.map((doc) => (
           <div
@@ -1487,7 +1540,7 @@ export function ThreadDocumentsBar({
                 (doc.id.startsWith("pending_") && doc.status !== "failed")
                   ? undefined
                   : doc.status === "failed"
-                    ? // Never indexed, so no other chat loses anything: no confirmation.
+                    ? // Never indexed, so no confirmation is needed.
                       () => void removeFromProject(doc.id)
                     : () => setRemovingShared(doc)
               }
@@ -1502,6 +1555,14 @@ export function ThreadDocumentsBar({
                   : undefined
               }
             />
+          </div>
+        ))}
+        {besideDocuments.map((doc) => (
+          <div
+            key={`beside:${doc.id}`}
+            className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+          >
+            <DocumentCard doc={doc} shared={false} />
           </div>
         ))}
         {documents.map((doc) => (

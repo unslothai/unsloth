@@ -1,4 +1,4 @@
-"""Honour map_eos_token=False, except gemma_chatml and gemma2_chatml, which rename <eos> regardless."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import ast
 import os
@@ -17,7 +17,6 @@ def _source():
 
 
 def _resolution_statements():
-    """The `if ...: map_eos_token = ...` statements inside get_chat_template, in source order."""
     tree = ast.parse(_source())
     func = next(
         node
@@ -57,7 +56,6 @@ def _resolve(
     token_mapping = None,
     eos_token = "<eos>",
 ):
-    """Run the shipped resolution statements over one (caller, template) combination."""
     module = ast.Module(body = _resolution_statements(), type_ignores = [])
     logger = _FakeLogger()
     namespace = {
@@ -74,7 +72,6 @@ def _resolve(
 
 
 def test_explicit_map_eos_token_false_is_honored():
-    # A template asking for eos mapping must not override an explicit opt-out.
     resolved, _ = _resolve(map_eos_token = False, yes_map_eos_token = True)
     assert resolved is False
 
@@ -86,8 +83,7 @@ def test_other_map_eos_token_combinations_are_unchanged():
 
 
 def test_opt_out_is_refused_when_the_template_rewrites_the_vocab():
-    # gemma_chatml / gemma2_chatml: <|im_end|> exists only because <eos> is renamed to it,
-    # so the opt-out cannot be honored.
+    # gemma_chatml renames <eos> to <|im_end|>, so the opt-out cannot be honored.
     resolved, messages = _resolve(
         map_eos_token = False,
         yes_map_eos_token = True,
@@ -99,8 +95,7 @@ def test_opt_out_is_refused_when_the_template_rewrites_the_vocab():
 
 
 def test_opt_out_is_refused_when_eos_token_is_not_the_renamed_piece():
-    # gemma-3-270m/1b-it ship eos_token "<end_of_turn>" yet gemma_chatml still renames <eos>;
-    # keying on tokenizer.eos_token would re-add <eos> past the embeddings.
+    # gemma-3 may ship eos_token "<end_of_turn>"; keying on it would re-add <eos> past the embeddings.
     resolved, messages = _resolve(
         map_eos_token = False,
         yes_map_eos_token = True,
@@ -112,7 +107,6 @@ def test_opt_out_is_refused_when_eos_token_is_not_the_renamed_piece():
 
 
 def test_a_template_veto_still_wins_over_the_refusal():
-    # A template that does not want eos mapping keeps map_eos_token = False even with a mapping.
     resolved, messages = _resolve(
         map_eos_token = True,
         yes_map_eos_token = False,
@@ -135,7 +129,6 @@ def test_opt_out_still_honored_when_the_template_leaves_the_vocab_alone():
 
 
 def test_shipped_templates_still_have_the_shape_the_guard_keys_on():
-    """The guard keys on a template's token_mapping, not its name, so pin that shape."""
     namespace = {}
     for node in ast.parse(_source()).body:
         if isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
@@ -147,7 +140,6 @@ def test_shipped_templates_still_have_the_shape_the_guard_keys_on():
     assert mapping["<eos>"] == stop_word == "<|im_end|>"
 
 
-# Runs the real vocab surgery on an in-memory word-level fast tokenizer (no download/GPU).
 GEMMA_CHATML_MAPPING = {"<start_of_turn>": "<|im_start|>", "<eos>": "<|im_end|>"}
 STOP_WORD = "<|im_end|>"
 VOCAB = {
@@ -163,7 +155,6 @@ VOCAB = {
 
 
 def _vocab_surgery_block():
-    """The `if not is_fast_tokenizer: ... elif token_mapping ... elif map_eos_token ...` chain."""
     tree = ast.parse(_source())
     func = next(
         node
@@ -198,9 +189,7 @@ def _tiny_fast_tokenizer():
 
 
 def _map_tokens(monkeypatch, map_eos_token, token_mapping):
-    """Run the shipped surgery over a fresh tiny tokenizer and hand back the result."""
-    # Stub fix_sentencepiece_tokenizer as identity: importing it drags in GPU-bound unsloth,
-    # and it returns the tokenizer unchanged without a tokenizer.model.
+    # Identity stub: the real import drags in GPU-bound unsloth.
     package = types.ModuleType("_unsloth_map_eos_stub")
     package.__path__ = []
     tokenizer_utils = types.ModuleType("_unsloth_map_eos_stub.tokenizer_utils")
@@ -240,7 +229,6 @@ def test_forced_mapping_renames_eos_in_the_vocab_and_takes_eos_token_with_it(mon
 
 
 def test_honoring_the_opt_out_here_would_leave_the_tokenizer_without_an_eos(monkeypatch):
-    """Why the guard refuses the opt-out for this shape, rather than an argument about it."""
     tokenizer = _map_tokens(monkeypatch, map_eos_token = False, token_mapping = GEMMA_CHATML_MAPPING)
     vocab = tokenizer.get_vocab()
 
@@ -271,7 +259,6 @@ def test_mapping_on_the_plain_stop_word_path_still_swaps_eos_for_the_stop_word(m
     assert vocab[STOP_WORD] == VOCAB["<eos>"]
     assert tokenizer.eos_token == STOP_WORD
     assert tokenizer.eos_token_id == vocab[STOP_WORD]
-    # The other three specials are re-passed by hand on this path.
     assert (tokenizer.bos_token, tokenizer.pad_token, tokenizer.unk_token) == (
         "<bos>",
         "<pad>",

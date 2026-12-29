@@ -1,13 +1,5 @@
+# SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
-# Licensed under the Apache License, Version 2.0 (the "License");
-# you may not use this file except in compliance with the License.
-# You may obtain a copy of the License at
-#     http://www.apache.org/licenses/LICENSE-2.0
-# Unless required by applicable law or agreed to in writing, software
-# distributed under the License is distributed on an "AS IS" BASIS,
-# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
-# See the License for the specific language governing permissions and
-# limitations under the License.
 
 from .llama import *
 from .llama import (
@@ -19,6 +11,8 @@ from .llama import (
     _LazyDeviceScratch,
 )
 from .._gc_passes import collect_garbage
+from . import _decode_graphs
+from ._accelerate_onload import onload_offloaded, release_offloaded
 from ._utils import __version__
 from ._utils import move_to_device, per_layer_device, refresh_moved_layer_devices, DEVICE_TYPE
 from unsloth_zoo.utils import _get_dtype, Version
@@ -60,9 +54,6 @@ except:
             f"to obtain the latest transformers build, then restart this session."
         )
 
-from unsloth.models._attn_mask_compat import (
-    _prepare_4d_causal_attention_mask_for_sdpa,
-)
 
 # For Pytorch 2.1.1
 try:
@@ -108,6 +99,8 @@ def _gemma2_flash_decode(Q, K_cache, V_cache, kv_seq_len, leftpad, scale, softca
 
 def _flash_decode_usable(config, hidden_states, attention_mask):
     if not _FLASH_DECODE or hidden_states.dtype not in (torch.float16, torch.bfloat16):
+        return False
+    if hidden_states.is_cpu:
         return False
     if attention_mask is not None and attention_mask.dim() != 2:
         return False
@@ -203,7 +196,7 @@ def Gemma2Attention_fast_forward(
         else isinstance(causal_mask, bool) and causal_mask is True
     )
 
-    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None
+    use_flash = HAS_FLASH_ATTENTION_SOFTCAPPING and attention_mask is None and not Q.is_cpu
 
     if use_flash:
         window = (-1, -1)
@@ -496,8 +489,7 @@ def Gemma2Attention_fast_forward_inference(
 
     # Manual matmul: SDPA has no softcapping.
     Qn *= self.scalar
-    # (Q * scalar) @ K beats (Q @ K) * scalar for stopping overflows; see ggerganov/llama.cpp#7805 (comment 2153349963).
-    # Grouped query attention: the KV heads are read in place, not repeated per query head.
+    # Scale Q before Q @ K to avoid overflow; see llama.cpp#7805
     A = _gqa_decode_scores(Qn, Knn, self.attention[:, :, :, :cached_len])
 
     # Softcapping must happen BEFORE the mask is applied.
@@ -533,6 +525,7 @@ def Gemma2Model_fast_forward_inference(
         DEVICE_COUNT,
         # Shape only: under FSDP2 block streaming this is still a DTensor; empty_like would copy that.
         lambda device: torch.empty(norm_weight.shape, dtype = torch.float32, device = device),
+        self.model.layers,
     )
     input_ids = input_ids[:, : self.max_seq_length]
     hidden_states = self.model.embed_tokens(input_ids)
@@ -558,14 +551,14 @@ def Gemma2Model_fast_forward_inference(
         SWA = None
         GA = None
     elif bsz != 1 or masked_keys:
-        SWA = _prepare_4d_causal_attention_mask_for_sdpa(
+        SWA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
             seq_len,
             sliding_window = self.config.sliding_window,
         )
-        GA = _prepare_4d_causal_attention_mask_for_sdpa(
+        GA = _decode_graphs.step_sdpa_mask(
             attention_mask,
             (bsz, q_len),
             hidden_states,
@@ -587,6 +580,7 @@ def Gemma2Model_fast_forward_inference(
     for idx, decoder_layer in enumerate(self.model.layers):
         if block_swap is not None:
             block_swap.enter(idx)
+        onloaded = onload_offloaded(decoder_layer)
         # For pipeline parallelism every tensor must be on the same device; this movement happens once per GPU in PP.
         layer_device, device_index = per_layer_device(decoder_layer)
         hidden_states, position_ids = move_to_device(layer_device, hidden_states, position_ids)
@@ -636,6 +630,7 @@ def Gemma2Model_fast_forward_inference(
         )
         hidden_states += residual
 
+        release_offloaded(onloaded)
         if block_swap is not None:
             block_swap.leave(idx)
         next_decoder_cache.append(present_key_value)
@@ -685,7 +680,9 @@ class FastGemma2Model(FastLlamaModel):
         correct_dtype = None,
     ):
         # Gemma does not downcast RoPE.
-        model, tokenizer = patch_model_and_tokenizer(
+        from .fsdp2_load import patch_loaded_model
+
+        model, tokenizer = patch_loaded_model(
             model, tokenizer, downcast_rope = False, correct_dtype = correct_dtype
         )
 

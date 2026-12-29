@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Runs the REASONING_JS settle loop in node, because it decides when the span census is read."""
-
 from __future__ import annotations
 
 import json
@@ -134,7 +132,6 @@ def run_settle(
     click_ms: float = 0.0,
     close_unmount_frame: int = 0,
 ) -> dict:
-    """Run the SHIPPED `REASONING_JS` against a page with a late flip and a later mount."""
     exe = _node()
     cfg = {
         "panes": PANES,
@@ -166,7 +163,6 @@ def run_settle(
 
 
 def test_a_slow_state_flip_does_not_bank_quiet_frames_before_it():
-    """The span census must not be read on the frame the open state flips, before its spans have mounted."""
     out = run_settle(flip_frame = 6, mount_done_frame = 40)
     assert out["spansOpen"] != SPANS_BEFORE, (
         "the span census was read on the frame the state flipped, before the content it counts "
@@ -179,14 +175,12 @@ def test_a_slow_state_flip_does_not_bank_quiet_frames_before_it():
 
 
 def test_the_streak_requires_that_many_frames_after_the_flip():
-    """The quiet window is measured from the flip, so the read lands after the mount finishes."""
     out = run_settle(flip_frame = 6, mount_done_frame = 40)
     assert out["openFrames"] >= 40 + SETTLE_QUIET_FRAMES
     assert out["quietFramesRequired"] == SETTLE_QUIET_FRAMES
 
 
 def test_a_census_that_never_goes_quiet_is_withheld_with_a_reason():
-    """Silence beats a confident wrong answer: no number, and a reason naming the budget."""
     # Budget is 8000ms / 16ms = 500 frames.
     out = run_settle(flip_frame = 6, mount_done_frame = 100_000)
     assert out["spansOpen"] is None
@@ -197,7 +191,6 @@ def test_a_census_that_never_goes_quiet_is_withheld_with_a_reason():
 
 
 def test_a_state_that_is_never_reached_says_so_instead():
-    """The other censoring reason, so the two failures are not reported as one."""
     out = run_settle(flip_frame = 100_000, mount_done_frame = 100_001)
     assert out["openCensored"] is True
     assert "never reached" in out["openCensoredReason"]
@@ -205,7 +198,6 @@ def test_a_state_that_is_never_reached_says_so_instead():
 
 
 def test_a_page_that_is_already_settled_still_returns_promptly():
-    """An already-settled page must still return promptly and uncensored, not be refused."""
     out = run_settle(flip_frame = 1, mount_done_frame = 2, spans_static = True)
     assert out["openCensored"] is False
     assert out["spansOpen"] == SPANS_BEFORE
@@ -213,7 +205,6 @@ def test_a_page_that_is_already_settled_still_returns_promptly():
 
 
 def test_losing_the_state_restarts_the_streak():
-    """Dropping below the target restarts the quiet streak, so frames it did not hold are not banked."""
     out = run_settle(
         flip_frame = 2,
         mount_done_frame = 3,
@@ -226,7 +217,7 @@ def test_losing_the_state_restarts_the_streak():
 
 
 def test_the_timing_includes_the_click_dispatch_it_names():
-    """open_ms includes the click dispatch and settle wait, or slower handlers look faster."""
+    """open_ms must include the click dispatch, or slower handlers look faster."""
     out = run_settle(flip_frame = 2, mount_done_frame = 3, spans_static = True, click_ms = 40.0)
     dispatch = PANES * 40.0
     assert out["openDispatchMs"] == dispatch
@@ -239,7 +230,7 @@ def test_the_timing_includes_the_click_dispatch_it_names():
 
 
 def test_the_state_reached_mark_shares_the_timing_origin():
-    """`open_state_reached_ms` is quoted against `open_ms`, so it cannot start from a later zero."""
+    """open_state_reached_ms is quoted against open_ms, so both need the same zero."""
     out = run_settle(flip_frame = 3, mount_done_frame = 20, click_ms = 25.0)
     dispatch = PANES * 25.0
     assert out["openStateReachedMs"] >= dispatch, (
@@ -249,12 +240,10 @@ def test_the_state_reached_mark_shares_the_timing_origin():
     assert out["openStateReachedMs"] <= out["openMs"]
 
 
-# Collapse keeps children mounted until the exit animation ends (Radix Presence, or the grid arm
-# until transitionend / 250 ms backstop), so a frozen span count is not a finished close.
+# Collapsed children stay mounted until the exit animation ends; a stable span count isn't enough.
 
 
 def test_a_collapse_is_not_settled_while_its_panes_are_still_mounted():
-    """A collapse is not settled while its panes are still mounted, so close_ms waits for the unmount."""
     out = run_settle(flip_frame = 1, mount_done_frame = 2, close_unmount_frame = 12)
     assert out["closeCensored"] is False
     assert out["closeFrames"] >= 12 + SETTLE_QUIET_FRAMES, (
@@ -265,7 +254,6 @@ def test_a_collapse_is_not_settled_while_its_panes_are_still_mounted():
 
 
 def test_the_close_bias_does_not_depend_on_the_paint_interval():
-    """Close timing reaches the unmount at any paint interval, so slow and fast pages are comparable."""
     fast_page = run_settle(flip_frame = 1, mount_done_frame = 2, close_unmount_frame = 20)
     slow_page = run_settle(flip_frame = 1, mount_done_frame = 2, close_unmount_frame = 2)
     assert fast_page["closeFrames"] >= 20 + SETTLE_QUIET_FRAMES
@@ -274,7 +262,6 @@ def test_the_close_bias_does_not_depend_on_the_paint_interval():
 
 
 def test_a_collapse_that_never_tears_down_is_censored_and_says_which_half_failed():
-    """A collapse that never tears down is censored, and the reason names the still-mounted panes."""
     out = run_settle(flip_frame = 1, mount_done_frame = 2, close_unmount_frame = 100_000)
     assert out["closeCensored"] is True
     assert out["closeMs"] is None
@@ -282,7 +269,6 @@ def test_a_collapse_that_never_tears_down_is_censored_and_says_which_half_failed
 
 
 def test_an_instant_teardown_still_returns_promptly():
-    """The control. The fix must not turn the cheap case into a censored one."""
     out = run_settle(flip_frame = 1, mount_done_frame = 2, close_unmount_frame = 0)
     assert out["closeCensored"] is False
     assert out["closeFrames"] <= 1 + SETTLE_QUIET_FRAMES + 1

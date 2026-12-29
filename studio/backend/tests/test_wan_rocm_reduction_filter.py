@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Wan2.2-TI2V-5B pins inductor's reduction-config filter on gfx1151 (Strix Halo), so one seed renders one clip in
-every fresh Studio process there.
-
-Two reduction kernels of its compiled block get an R0_BLOCK 2048 and a 4096 config that sum in different orders, and
-a cold-cache process benchmarked them on near-equal timings: fresh gfx1151 processes rendered one seed into up to four
-clips (the frames matched exactly the two kernels' picks). With the filter every process matched bitwise. The opt-in is keyed on
-the ROCm gfx name, so NVIDIA (already bit-exact) and other AMD archs keep inductor's pick."""
+"""Two inductor reduction kernels sum in different orders; the filter keeps seeds deterministic."""
 
 from __future__ import annotations
 
@@ -32,13 +26,13 @@ def _family(name):
 
 
 def _on_rocm(monkeypatch, arch):
-    """A ROCm torch whose current device reports ``arch`` (gcnArchName carries the feature suffix)."""
+    """gcnArchName carries the feature suffix."""
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.version, "hip", "7.13.99004", raising = False)
     monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
     props = types.SimpleNamespace(gcnArchName = f"{arch}:sramecc-:xnack-", major = 11, minor = 5)
     monkeypatch.setattr(torch.cuda, "get_device_properties", lambda *a, **k: props)
-    # A ROCm device answers a capability too: it must never be read as an NVIDIA one.
+    # ROCm also answers a capability; never read it as NVIDIA.
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (11, 5))
 
 
@@ -66,23 +60,27 @@ def test_wan_ti2v_5b_pins_the_filter_on_gfx1151(monkeypatch):
 
 
 @pytest.mark.parametrize("arch", ["gfx1100", "gfx1201", "gfx942", "gfx90a"])
-def test_wan_ti2v_5b_keeps_inductor_pick_on_other_amd_archs(monkeypatch, arch):
+def test_wan_ti2v_5b_pins_the_filter_on_other_amd_archs(monkeypatch, arch):
     _on_rocm(monkeypatch, arch)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    assert cc.family_filters_reductions(_family(_WAN)) is True
 
 
 @pytest.mark.parametrize("cap", [(7, 5), (8, 0), (8, 9), (9, 0), (10, 0), (12, 0), None])
-def test_wan_ti2v_5b_keeps_inductor_pick_on_nvidia(monkeypatch, cap):
+def test_wan_ti2v_5b_pins_the_filter_on_nvidia(monkeypatch, cap):
     monkeypatch.setattr(cc, "_device_capability", lambda: cap)
     monkeypatch.setattr(cc, "_rocm_gfx_arch", lambda: None, raising = False)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    fam = _family(_WAN)
+    assert cc.family_filters_reductions(fam) is True
+    assert _filter_reaching_compile(monkeypatch, fam) is True
 
 
 def test_cuda_arch_lists_never_match_a_rocm_device(monkeypatch):
-    # FLUX.1 / Qwen-Image list CUDA capabilities only: a gfx1151 card stays on inductor's pick.
     _on_rocm(monkeypatch, "gfx1151")
-    for name in ("flux.1", "qwen-image", "z-image"):
+    for name in ("flux.1", "qwen-image"):
         assert cc.family_filters_reductions(_family(name)) is False
+    assert cc.family_filters_reductions(_family("z-image")) is True
+    _on_rocm(monkeypatch, "gfx1100")
+    assert cc.family_filters_reductions(_family("z-image")) is False
 
 
 def test_gfx_names_match_case_and_suffix_insensitively(monkeypatch):
@@ -124,4 +122,5 @@ def test_unreadable_rocm_device_pins_nothing(monkeypatch):
         raise RuntimeError("no device")
 
     monkeypatch.setattr(torch.cuda, "get_device_properties", boom)
-    assert cc.family_filters_reductions(_family(_WAN)) is False
+    fam = types.SimpleNamespace(filter_reduction_configs_archs = ("gfx1151",))
+    assert cc.family_filters_reductions(fam) is False

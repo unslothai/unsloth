@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { searchTerms } from "../../../lib/search-match.ts";
+
 export const CHAT_SEARCH_TABS = [
   "all",
   "chats",
@@ -10,6 +12,9 @@ export const CHAT_SEARCH_TABS = [
 ] as const;
 export type ChatSearchTab = (typeof CHAT_SEARCH_TABS)[number];
 export type ChatSearchKind = Exclude<ChatSearchTab, "all">;
+export const CHAT_SEARCH_KINDS = CHAT_SEARCH_TABS.filter(
+  (tab): tab is ChatSearchKind => tab !== "all",
+);
 
 export interface ChatSearchRow {
   key: string;
@@ -23,11 +28,76 @@ export const ALL_TAB_GROUP_LIMIT = 5;
 export const RECENT_ROW_LIMIT = 5;
 
 export function queryTokens(search: string): string[] {
-  return search.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  return searchTerms(search);
 }
 
 export function haystackMatches(haystack: string, tokens: string[]): boolean {
   return tokens.every((token) => haystack.includes(token));
+}
+
+export function serverTerms(search: string): string[] {
+  return [...new Set(queryTokens(search))];
+}
+
+export interface UnloadedChatMatches {
+  terms: string[];
+  byTerm: { user: ReadonlySet<string>; other: ReadonlySet<string> }[];
+}
+
+export function answersSearch(
+  { terms }: UnloadedChatMatches,
+  search: string,
+): boolean {
+  return terms.join(" ") === serverTerms(search).join(" ");
+}
+
+/** Stands in for the answer while a word is typed on or deleted. */
+export function nearlyAnswersSearch(
+  { terms }: UnloadedChatMatches,
+  search: string,
+): boolean {
+  const answered = terms.join(" ");
+  const asked = serverTerms(search).join(" ");
+  return asked.startsWith(answered) || answered.startsWith(asked);
+}
+
+interface SearchableChat {
+  userSearchText: string;
+  searchText: string;
+  unloadedThreadIds?: string[];
+}
+
+export function selectVisibleChats<T extends SearchableChat>(
+  items: T[],
+  search: string,
+  unloaded?: UnloadedChatMatches,
+): [userHits: T[], replyHits: T[]] {
+  const tokens = queryTokens(search);
+  if (tokens.length === 0) {
+    return [items, []];
+  }
+  const serverMatches = (ids: string[], text: string, userOnly: boolean) =>
+    unloaded !== undefined &&
+    unloaded.byTerm.length > 0 &&
+    unloaded.byTerm.every(
+      ({ user, other }, i) =>
+        text.includes(unloaded.terms[i]) ||
+        ids.some((id) => user.has(id) || (!userOnly && other.has(id))),
+    );
+  const matches = (it: T, text: string, userOnly: boolean) =>
+    haystackMatches(text, tokens) ||
+    (it.unloadedThreadIds !== undefined &&
+      serverMatches(it.unloadedThreadIds, text, userOnly));
+  const userHits: T[] = [];
+  const replyHits: T[] = [];
+  for (const it of items) {
+    if (matches(it, it.userSearchText, true)) {
+      userHits.push(it);
+    } else if (matches(it, it.searchText, false)) {
+      replyHits.push(it);
+    }
+  }
+  return [userHits, replyHits];
 }
 
 export function filterRows<T extends ChatSearchRow>(rows: T[], search: string): T[] {

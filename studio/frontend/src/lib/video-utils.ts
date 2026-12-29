@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/** llama-server decodes via ffmpeg. Extensions included because MIME is unreliable for mkv/mov. */
 export const VIDEO_ACCEPT =
   "video/mp4,video/x-m4v,video/quicktime,video/webm,video/x-matroska,video/x-msvideo,video/mpeg,video/x-ms-wmv,video/x-flv,video/3gpp,video/3gpp2,video/ogg,video/mp2t,.mp4,.m4v,.mov,.webm,.mkv,.avi,.mpg,.mpeg,.wmv,.flv,.3gp,.3g2,.ogv,.m2ts";
 
-// Matches _MAX_VIDEO_B64_CHARS in the backend so the composer does not accept a refused clip.
-// Its base64 (~341M chars) stays under V8's 2^29 - 24 string length limit.
+// Matches _MAX_VIDEO_B64_CHARS; base64 must fit V8's string limit.
 const MAX_VIDEO_SIZE_MB = 256;
 export const MAX_VIDEO_SIZE = MAX_VIDEO_SIZE_MB * 1024 * 1024;
 export const MAX_VIDEO_SIZE_LABEL = `${MAX_VIDEO_SIZE_MB}MB`;
@@ -17,7 +15,7 @@ export function getVideoSizeError(size: number): string | null {
     : null;
 }
 
-// Mirrors the extension table in native_intents.rs (parity-tested).
+// Mirrors native_intents.rs (parity-tested).
 const VIDEO_MIME_BY_EXTENSION: Record<string, string> = {
   ".mp4": "video/mp4",
   ".m4v": "video/x-m4v",
@@ -38,7 +36,7 @@ const VIDEO_MIME_BY_EXTENSION: Record<string, string> = {
 const VIDEO_EXTENSIONS = Object.keys(VIDEO_MIME_BY_EXTENSION);
 const VIDEO_MIME_RE = /^video\//i;
 
-/** The request builder drops non-^video/ parts, so trust the extension if the type is not video. */
+/** The request builder drops non-video/ MIME parts. */
 export function videoMimeForFile(file: File): string {
   return VIDEO_MIME_RE.test(file.type) ? file.type : videoMimeForName(file.name);
 }
@@ -55,7 +53,7 @@ export function isVideoFile(file: { name: string; type: string }): boolean {
   if (VIDEO_MIME_RE.test(file.type)) {
     return true;
   }
-  // The extension fallback claims .3gp, which recordings share; a track read has already decided.
+  // A track read's audio/* wins over the .3gp extension.
   if (/^audio\//i.test(file.type)) {
     return false;
   }
@@ -63,7 +61,6 @@ export function isVideoFile(file: { name: string; type: string }): boolean {
   return VIDEO_EXTENSIONS.some((ext) => name.endsWith(ext));
 }
 
-/** Mirrors `bmff_box_payloads` in native_path_policy.rs. */
 function bmffBoxPayloads(data: Uint8Array, wanted: string): Uint8Array[] {
   const payloads: Uint8Array[] = [];
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -116,7 +113,7 @@ function tracksInMoov(moov: Uint8Array, found: BmffTracks): void {
   }
 }
 
-/** Mirrors `is_audio_only_3gp` in native_path_policy.rs. */
+/** Mirrors native_path_policy.rs. */
 export function isAudioOnly3gpBytes(raw: Uint8Array): boolean {
   const found: BmffTracks = { audio: false, video: false };
   for (const moov of bmffBoxPayloads(raw, "moov")) {
@@ -125,12 +122,9 @@ export function isAudioOnly3gpBytes(raw: Uint8Array): boolean {
   return found.audio && !found.video;
 }
 
-// A track table is kilobytes; larger is not one, and reading it defeats the box walk.
 const MAX_MOOV_BYTES = 8 * 1024 * 1024;
-// Real containers have a handful of top-level boxes; thousands means malformed.
 const MAX_TOP_LEVEL_BOXES = 64;
 
-/** Reads only `moov` via slices, so classifying never holds the whole clip in memory. */
 async function read3gpTracks(file: File): Promise<BmffTracks> {
   const found: BmffTracks = { audio: false, video: false };
   let offset = 0;
@@ -175,12 +169,11 @@ async function read3gpTracks(file: File): Promise<BmffTracks> {
   return found;
 }
 
-/** Extension only: MIME comes from the same ambiguous extension and a size cap drifts per surface. */
 export function needsAttachmentTrackInspection(file: File): boolean {
   return /\.(3gp|m?ts)$/i.test(file.name);
 }
 
-/** Mirrors `is_mpeg_transport_stream` in native_path_policy.rs. */
+/** Mirrors native_path_policy.rs. */
 export function isMpegTransportStreamBytes(head: Uint8Array): boolean {
   return [
     [0, 188],
@@ -190,7 +183,6 @@ export function isMpegTransportStreamBytes(head: Uint8Array): boolean {
   );
 }
 
-/** Recordings and clips share .3gp, so read BMFF handlers and restamp as native readers do. */
 export async function classifiedAttachmentFile(file: File): Promise<File> {
   if (!needsAttachmentTrackInspection(file)) {
     return file;
@@ -218,7 +210,7 @@ export async function classifiedAttachmentFile(file: File): Promise<File> {
   } catch {
     return file;
   }
-  // Both directions: a platform mapping .3gp to audio/3gpp says so for clips too.
+  // A platform may report .3gp clips as audio/3gpp.
   const corrected = tracks.video
     ? "video/3gpp"
     : tracks.audio
@@ -233,7 +225,6 @@ export async function classifiedAttachmentFile(file: File): Promise<File> {
   });
 }
 
-/** One file at a time so a multi-file drop never holds more than one container's boxes. */
 export async function classifiedAttachmentFiles(
   files: FileList | readonly File[],
 ): Promise<File[]> {

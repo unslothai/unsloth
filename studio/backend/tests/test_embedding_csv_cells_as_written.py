@@ -16,6 +16,11 @@ from unittest.mock import MagicMock  # noqa: E402
 
 import pytest  # noqa: E402
 
+try:  # noqa: E402
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
+
 _STUBBED: list[str] = []
 
 
@@ -79,6 +84,7 @@ def run_embedding(monkeypatch, tmp_path):
             is_bfloat16_supported = lambda: False,
         ),
     )
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(
         sys.modules,
         "sentence_transformers",

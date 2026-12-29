@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 int8 / fp8 denoisers where torchao's runtime does not run (Ampere fp8, ROCm, MPS, stubbed torchao):
-the file's codes go to the 1-byte ``NativeWeightOnlyLinear`` twin by the image path's rules instead of widening to
-the 40 GB bf16 model. ``UNSLOTH_H3_NATIVE_QUANT=0`` restores the torchao-only refusal."""
-
 from __future__ import annotations
 
 import os
@@ -26,8 +22,7 @@ def _storage_device(target: Any) -> bool:
 
 
 def h3_comfy_backends(target: Any, base_repo: Optional[str] = None) -> dict:
-    """``load_comfy_quant_transformer`` backends for an H3 file: torchao, else the native twin, else (fp8) storage.
-    None / False = no runtime: the load refuses rather than dequantize to 40 GB bf16."""
+    """H3 comfy-quant backends; None / False means no runtime: the load refuses, not dequantizes to 40 GB bf16."""
     from .diffusion_comfy_quant import comfy_fp8_backend, comfy_fp8_storage, comfy_int8_backend
 
     int8 = comfy_int8_backend(target, H3_FAMILY, base_repo)
@@ -46,7 +41,6 @@ def h3_comfy_backends(target: Any, base_repo: Optional[str] = None) -> dict:
 
 
 def h3_fp8_storage(target: Any, base_repo: Optional[str] = None) -> bool:
-    """The planner's view of ``h3_comfy_backends``: stored fp8 is priced at 1 byte."""
     try:
         return bool(h3_comfy_backends(target, base_repo)["fp8_storage"])
     except Exception:  # noqa: BLE001 -- unanswerable: priced widened, as before
@@ -54,9 +48,7 @@ def h3_fp8_storage(target: Any, base_repo: Optional[str] = None) -> bool:
 
 
 def h3_hosted_fp8_storage_host(target: Any) -> bool:
-    """The host half of :func:`h3_hosted_fp8_native`, without the torchao probe: a bf16 CUDA card that can hold the
-    hosted fp8 codes stored. Where torchao's fp8 GEMM failed, an explicit H3 fp8 load runs this way, so a cached fp8
-    probe failure does not refuse it. Never raises."""
+    """Skips the torchao probe, so a cached fp8 probe failure does not refuse an explicit H3 fp8 load."""
     if not h3_native_quant_enabled() or getattr(target, "device", None) != "cuda":
         return False
     try:
@@ -69,7 +61,6 @@ def h3_hosted_fp8_storage_host(target: Any) -> bool:
 
 
 def h3_hosted_fp8_native(target: Any, base_repo: Optional[str] = None) -> bool:
-    """Hosted fp8 checkpoint as stored fp8: a CUDA card where torchao's fp8 runtime does not run (below sm_89)."""
     if not h3_hosted_fp8_storage_host(target):
         return False
     try:
@@ -83,7 +74,6 @@ def h3_hosted_fp8_native(target: Any, base_repo: Optional[str] = None) -> bool:
 
 
 def _fp8_parts(weight: Any) -> Optional[tuple]:
-    """``(codes, per-row float32 scale)`` of a per-row / per-tensor ``Float8Tensor``, else None."""
     import torch
 
     if type(weight).__name__ != "Float8Tensor":
@@ -105,8 +95,6 @@ def _fp8_parts(weight: Any) -> Optional[tuple]:
 
 
 def h3_hosted_fp8_to_native(model: Any, logger: Any = None) -> int:
-    """Rebuild every ``Float8Tensor`` Linear as a stored-fp8 twin (same codes and per-row scales). Raises
-    ``ValueError`` on a layout the twin cannot hold: it could not run here."""
     import torch
 
     from .diffusion_comfy_quant import FP8_STORED_ATTR

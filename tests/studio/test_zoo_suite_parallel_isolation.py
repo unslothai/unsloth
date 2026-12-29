@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Guards the zoo split: all three pins must still run, and both Core jobs must share an environment."""
 
 from __future__ import annotations
 
@@ -38,7 +37,6 @@ ISOLATED = [
 
 ZOO_MARKER = "--dist loadfile tests/"
 
-# Zoo fixed its stub for trainable_parameters(); it passes on CPU, so it runs in serial mlx.
 MLX_FORMERLY_DESELECTED = (
     "tests/test_mlx_finetune_last_n_layers.py::"
     "test_get_peft_model_passes_finetune_last_n_layers_through"
@@ -46,7 +44,6 @@ MLX_FORMERLY_DESELECTED = (
 
 
 def _commands() -> list[str]:
-    """Every `python -m pytest ...` invocation, line continuations resolved."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     joined = re.sub(r"\\\s*\n\s*", " ", text)
     return [
@@ -66,21 +63,19 @@ def _zoo_parallel() -> str:
 
 
 def _zoo_mlx_group() -> str:
-    """Return the serial MLX group command."""
     hits = [c for c in _commands() if "$mlx_group" in c]
     assert len(hits) == 1, f"expected exactly one serial mlx group run, found {len(hits)}"
     return hits[0]
 
 
 def _zoo_serial(path: str) -> str:
-    """Return the dedicated rerun command for one isolated file."""
     hits = [c for c in _commands() if "-n 4" not in c and path in c]
     assert len(hits) == 1, f"expected exactly one serial rerun naming {path}, found {len(hits)}"
     return hits[0]
 
 
 def test_the_zoo_suite_actually_runs_in_parallel() -> None:
-    """If the -n is dropped the ignores below become pure test deletion."""
+    """If -n is dropped, the ignores below become pure test deletion."""
     cmd = _zoo_parallel()
     assert "--dist loadfile" in cmd, (
         "the parallel zoo run does not use --dist loadfile. 34 of the 236 zoo test files "
@@ -104,7 +99,7 @@ def test_an_isolated_file_is_ignored_by_the_parallel_run(path: str, reason: str)
 
 @pytest.mark.parametrize("path,reason", ISOLATED, ids = lambda v: v.split("/")[-1])
 def test_an_isolated_file_still_runs_serially(path: str, reason: str) -> None:
-    """The silent half. An ignore with no rerun deletes the tests and stays green."""
+    """An ignore with no rerun deletes the tests and stays green."""
     assert path in _zoo_serial(path), (
         f"{path} is ignored from the parallel run but never run again. Its tests are "
         f"simply not executed, and nothing else in CI would say so."
@@ -113,7 +108,6 @@ def test_an_isolated_file_still_runs_serially(path: str, reason: str) -> None:
 
 @pytest.mark.parametrize("path,reason", ISOLATED, ids = lambda v: v.split("/")[-1])
 def test_the_serial_rerun_is_not_itself_parallel(path: str, reason: str) -> None:
-    """Rerunning these under xdist would reproduce exactly what it exists to avoid."""
     assert "-n " not in _zoo_serial(path), (
         f"the serial rerun of {path} passes -n, which puts it back in the parallel "
         f"session whose ordering is what breaks it"
@@ -121,7 +115,6 @@ def test_the_serial_rerun_is_not_itself_parallel(path: str, reason: str) -> None
 
 
 def test_the_serial_reruns_tolerate_an_empty_collection() -> None:
-    """Treat pytest exit 5 from a module-level skip as non-fatal."""
     for path, _ in ISOLATED:
         assert "_keep" in _zoo_serial(path), (
             f"the rerun of {path} feeds its status straight into rc, so a module-level "
@@ -134,7 +127,6 @@ def test_the_serial_reruns_tolerate_an_empty_collection() -> None:
 
 @pytest.mark.parametrize("path,reason", ISOLATED, ids = lambda v: v.split("/")[-1])
 def test_an_isolated_file_does_not_share_its_rerun(path: str, reason: str) -> None:
-    """Give every contaminating file its own process."""
     cmd = _zoo_serial(path)
     others = [other for other, _ in ISOLATED if other != path and other in cmd]
     assert not others, (
@@ -144,7 +136,6 @@ def test_an_isolated_file_does_not_share_its_rerun(path: str, reason: str) -> No
 
 
 def test_the_deselects_survive_on_the_parallel_run() -> None:
-    """Keep each deselect with the command that owns its file."""
     cmd = _zoo_parallel()
     assert (
         cmd.count("--deselect") == 1
@@ -153,7 +144,6 @@ def test_the_deselects_survive_on_the_parallel_run() -> None:
 
 
 def test_the_mlx_group_runs_the_last_n_layers_test() -> None:
-    """A deselect of a test that passes hides it; this one passes on CPU since the zoo fix."""
     group = _zoo_mlx_group()
     assert MLX_FORMERLY_DESELECTED not in group, (
         f"{MLX_FORMERLY_DESELECTED} is deselected again, but it passes in the serial mlx "
@@ -162,7 +152,7 @@ def test_the_mlx_group_runs_the_last_n_layers_test() -> None:
 
 
 def test_the_mlx_family_leaves_the_parallel_run_as_a_glob() -> None:
-    """Exclude all MLX tests because their partial shims contaminate workers."""
+    """MLX tests' partial shims contaminate workers."""
     assert "--ignore-glob='tests/test_mlx_*.py'" in _zoo_parallel(), (
         "the parallel zoo run no longer excludes the mlx family as a glob, so the next "
         "test_mlx_*.py added upstream goes back to poisoning whichever file follows it"
@@ -170,7 +160,6 @@ def test_the_mlx_family_leaves_the_parallel_run_as_a_glob() -> None:
 
 
 def test_the_mlx_group_runs_serially_and_skips_the_per_file_three() -> None:
-    """The group is serial on purpose, and must not double-run the per-file isolated mlx."""
     assert (
         "-n " not in _zoo_mlx_group()
     ), "the mlx group runs under xdist, which is the arrangement it exists to avoid"
@@ -187,7 +176,7 @@ def test_the_mlx_group_runs_serially_and_skips_the_per_file_three() -> None:
 
 
 def test_an_empty_mlx_group_stops_the_step_instead_of_collecting_everything() -> None:
-    """An empty unquoted mlx glob collects all of rootdir silently; the step must stop instead."""
+    """An empty unquoted mlx glob silently collects all of rootdir."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     assert 'if [ -z "$mlx_group" ]' in text, (
         "nothing checks that the mlx group glob matched anything, so an empty glob "
@@ -206,7 +195,6 @@ def _job(jid: str) -> dict:
 
 
 def _job_commands(jid: str) -> list[str]:
-    """Every `python -m pytest ...` invocation inside one job, continuations resolved."""
     found = []
     for step in _job(jid)["steps"]:
         joined = re.sub(r"\\\s*\n\s*", " ", str(step.get("run", "")))
@@ -219,7 +207,6 @@ def _job_commands(jid: str) -> list[str]:
 
 
 def _preamble(jid: str) -> list[dict]:
-    """The steps up to and including the shared setup action, which every job repeats."""
     out: list[dict] = []
     for step in _job(jid)["steps"]:
         out.append(step)
@@ -232,7 +219,6 @@ def _preamble(jid: str) -> list[dict]:
 
 
 def test_the_zoo_suite_runs_beside_core_and_not_inside_it() -> None:
-    """The point of the split. Back inside `consolidated` it is 7.6 min of serial wait."""
     inside = [c for c in _job_commands("consolidated") if ZOO_MARKER in c]
     assert not inside, (
         f"the zoo suite is running inside the `consolidated` cell again ({inside}), so "
@@ -245,7 +231,6 @@ def test_the_zoo_suite_runs_beside_core_and_not_inside_it() -> None:
 
 
 def test_the_zoo_job_runs_every_zoo_step_that_left_the_cell() -> None:
-    """Two steps moved. A move that drops one is a silent deletion of its tests."""
     zoo = " \n".join(_job_commands("consolidated-zoo"))
     assert "_zoo_apply_fused_lm_head_shim.py" in zoo, (
         "unsloth_zoo.compiler.test_apply_fused_lm_head moved out of the consolidated "
@@ -260,7 +245,6 @@ def test_the_zoo_job_runs_every_zoo_step_that_left_the_cell() -> None:
 
 @pytest.mark.parametrize("jid", CORE_JOBS)
 def test_both_halves_of_core_run_the_same_three_combos(jid: str) -> None:
-    """Coverage is '3 pins x the same suite'. A matrix that drifts quietly ends that."""
     expected = _doc()["jobs"]["consolidated"]["strategy"]["matrix"]["combo"]
     assert [c["id"] for c in expected] == [
         "t4576-trl0latest",
@@ -276,15 +260,13 @@ def test_both_halves_of_core_run_the_same_three_combos(jid: str) -> None:
 
 
 def test_both_halves_of_core_share_one_install_preamble() -> None:
-    """The per-job preamble steps must match across both Core jobs, or the zoo job tests another stack."""
     a, b = (_preamble(jid) for jid in CORE_JOBS)
     assert len(a) == len(b), (
         f"the two Core jobs run {len(a)} and {len(b)} preamble steps. They install the "
         f"same environment, so their preambles have to be the same steps in the same order"
     )
     for left, right in zip(a, b):
-        # The pip cache restore is compared whole, name included: consolidated-zoo
-        # borrows consolidated's entry read-only (see test_pip_cache_naming.py).
+        # consolidated-zoo borrows consolidated's pip cache read-only (see test_pip_cache_naming.py).
         assert left == right, (
             f"the Core preambles have drifted at step "
             f"{left.get('name') or left.get('uses')!r}:\n  consolidated:      {left}\n"
@@ -293,7 +275,7 @@ def test_both_halves_of_core_share_one_install_preamble() -> None:
 
 
 def test_both_halves_of_core_share_one_environment_and_one_runner() -> None:
-    """The env and runs-on must match: ubuntu-latest queues far longer than other Ubuntu labels."""
+    """ubuntu-latest queues far longer than other Ubuntu labels."""
     a, b = (_job(jid) for jid in CORE_JOBS)
     assert a["env"] == b["env"], (
         f"the two Core jobs no longer share a job-level env:\n  only in consolidated: "
@@ -308,7 +290,6 @@ def test_both_halves_of_core_share_one_environment_and_one_runner() -> None:
 
 
 def test_the_shared_preamble_is_not_also_inlined() -> None:
-    """A caller that re-adds an install step is how one definition becomes two."""
     body = "\n".join(str(step.get("run", "")) for jid in CORE_JOBS for step in _job(jid)["steps"])
     for marker in ("pip install -e .", "download.pytorch.org/whl/cpu", "git clone"):
         assert marker not in body, (
@@ -323,7 +304,7 @@ def test_the_shared_preamble_is_not_also_inlined() -> None:
 
 
 def test_a_skipped_isolated_file_is_named_in_the_log() -> None:
-    """Isolated files must be named in the log: exit 5 is tolerated for skips and no-collects."""
+    """Exit 5 is tolerated, so each isolated file must be named in the log."""
     text = WORKFLOW.read_text(encoding = "utf-8")
     for path, _ in ISOLATED:
         assert f'_keep "$?" {path}' in text, (

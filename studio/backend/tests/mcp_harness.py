@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Serve a Studio MCP server behind the real gate in front of a fake Studio, so tool tests drive the whole path (gate, caller, forwarder) without a GPU or the real routes. Built fresh per test: at the fastmcp floor an http_app's session manager runs once per instance."""
+"""Build per test: at the fastmcp floor an http_app session manager runs only once per instance."""
 
 from __future__ import annotations
 
@@ -10,6 +10,7 @@ import base64
 import builtins
 import inspect
 import json
+import re
 import secrets
 import time
 from contextlib import contextmanager
@@ -32,7 +33,7 @@ from studio_mcp.gate import StudioMcpGate
 TEST_TOKEN = "sk-unsloth-test"
 MCP_HEADERS = {"Accept": "application/json, text/event-stream"}
 SENTINEL_ROOTS = ["/srv/mcp-sentinel-host", "C:\\mcp-sentinel"]
-# Client kwargs for TestClient: a loopback agent may name host paths, a remote one may not.
+# Loopback callers may name host paths; remote ones may not.
 LOCAL = {"base_url": "http://127.0.0.1:8888", "client": ("127.0.0.1", 50000)}
 REMOTE = {"base_url": "http://192.168.1.20:8888", "client": ("192.0.2.7", 50000)}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
@@ -40,7 +41,7 @@ JPEG = b"\xff\xd8\xff\xe0" + b"\x00" * 32
 WEBP = b"RIFF\x00\x00\x00\x00WEBPVP8 " + b"\x00" * 32
 WAV = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 64
 WHISPER = "openai/whisper-small"
-# /load and /unload failures that arrive late, inside a padded 200.
+# /load and /unload failures arrive late, inside a padded 200.
 DEFERRED = [
     {"status_code": 409, "detail": "Another model is loading"},
     {"status_code": 500, "detail": "RuntimeError: CUDA out of memory"},
@@ -93,7 +94,7 @@ RUN_CHECKPOINTS = {
 def fake_studio(
     routes: Optional[dict[tuple[str, str], Any]] = None, *, fallback: Any = None
 ) -> FastAPI:
-    """A Studio stand-in. A callable handler gets ``(request, body)`` and returns a Response or JSON; any other value is the answer itself. Every call is recorded in ``app.state.calls`` as ``(method, path, headers, body)``, and its query string in ``app.state.queries`` as ``(method, path, query)``. With ``fallback``, every other route answers it, so nothing the tool calls goes unrecorded."""
+    """Callables get (request, body); other values are answers; fallback takes unmatched routes."""
     app = FastAPI()
     app.state.calls = []
     app.state.queries = []
@@ -121,14 +122,11 @@ def fake_studio(
 
 
 def sequence(*answers: Any) -> Callable[..., Any]:
-    """A handler giving each answer in turn; the last one repeats."""
     left = list(answers)
     return lambda request, body: left.pop(0) if len(left) > 1 else left[0]
 
 
 def slow(answer: Any, seconds: float) -> Callable[..., Any]:
-    """A handler that gives ``answer`` after ``seconds``."""
-
     async def handler(request: Request, body: bytes) -> Any:
         await asyncio.sleep(seconds)
         return answer
@@ -170,7 +168,6 @@ def _post_call(
     headers: Optional[dict],
     meta: Optional[dict] = None,
 ) -> list[dict]:
-    """POST one ``tools/call``; returns every SSE ``data:`` message."""
     params = {"name": name, "arguments": args or {}, **({"_meta": meta} if meta else {})}
     sent = {**MCP_HEADERS, **(headers or {})}
     if token is not None:
@@ -192,12 +189,10 @@ def call_tool(
     token: Optional[str] = TEST_TOKEN,
     headers: Optional[dict] = None,
 ) -> dict:
-    """``tools/call`` over the streamable HTTP transport; returns the JSON-RPC ``result`` (or ``error``)."""
     return _outcome(_post_call(client, name, args, token, headers)[-1])
 
 
 def poison(payload: Any) -> Any:
-    """Suffix every string with both sentinel host paths, so a leak shows up wherever it comes from."""
     if isinstance(payload, str):
         return f"{payload} {SENTINEL_ROOTS[0]}/x {SENTINEL_ROOTS[1]}\\x"
     if isinstance(payload, dict):
@@ -217,9 +212,7 @@ def run_tool(
     fallback: Any = None,
     **client: Any,
 ) -> tuple[dict, FastAPI]:
-    """Serve the Studio MCP server in front of ``studio`` (a fake_studio, or its routes and ``fallback``) and call one tool; returns ``(result, studio)``."""
     from mcp_server import create_studio_mcp
-
     studio = studio if isinstance(studio, FastAPI) else fake_studio(studio, fallback = fallback)
     with TestClient(served(create_studio_mcp(), studio, monkeypatch = monkeypatch), **client) as http:
         return call_tool(http, name, args, headers = headers), studio
@@ -232,7 +225,6 @@ def call_with_progress(
     args: dict,
     token: str = "p",
 ) -> tuple[list[dict], dict]:
-    """Call a tool with a progress token; returns the progress notifications' params and the final result."""
     from mcp_server import create_studio_mcp
 
     with TestClient(served(create_studio_mcp(), studio, monkeypatch = monkeypatch)) as http:
@@ -246,11 +238,15 @@ def call_to(studio: FastAPI, path: str) -> tuple:
 
 
 def bodies(studio: FastAPI, path: str) -> list[Any]:
-    return [json.loads(c[3]) for c in studio.state.calls if c[1] == path]
+    """Checks each chat load's load_request_id and strips it."""
+    sent = [json.loads(c[3]) for c in studio.state.calls if c[1] == path]
+    if path == "/api/inference/load":
+        for body in sent:
+            assert re.fullmatch(r"[0-9a-f]{32}", body.pop("load_request_id"))
+    return sent
 
 
 def media_load_bodies(studio: FastAPI, path: str) -> list[Any]:
-    """The bodies of an image or video load, each checked to name its load and shown without that id."""
     sent = bodies(studio, path)
     for body in sent:
         token = body.pop("load_token", None)
@@ -265,7 +261,6 @@ def queries(studio: FastAPI, path: str) -> list[dict[str, str]]:
 
 
 def form(studio: FastAPI, path: str) -> dict[str, tuple[Optional[str], bytes]]:
-    """The multipart fields of the first call to ``path``, as ``{name: (filename, data)}``."""
     from email.parser import BytesParser
     from email.policy import default
 
@@ -308,7 +303,6 @@ WAV_INPUT = {"data_base64": b64(WAV), "filename": "a.wav"}
 
 
 def make_caller(*, cloudflare_url: Optional[str] = None, **fields: Any) -> Caller:
-    # As the gate would admit a loopback agent; fields override any part.
     defaults = {
         "token": TEST_TOKEN,
         "account_id": "owner",
@@ -349,14 +343,13 @@ def register_export_job(
 
 
 def run_export_job(monkeypatch: Any, studio: FastAPI, args: dict) -> tuple[dict, Optional[dict]]:
-    """Serve ``studio``, start export_model, then poll get_job until the job settles; returns ``(started, job)``."""
     from mcp_server import create_studio_mcp
     with TestClient(served(create_studio_mcp(), studio, monkeypatch = monkeypatch)) as http:
         started = call_tool(http, "export_model", args)
         if started.get("isError"):
             return started, None
         job_id = started["structuredContent"]["job_id"]
-        # By time, not a fixed count: back-to-back polls can beat the background job on a slow host.
+        # Poll by time: a fixed count can outrun the background job on a slow host.
         deadline = time.monotonic() + 30.0
         while True:
             job = call_tool(http, "get_job", {"kind": "export", "id": job_id})
@@ -367,7 +360,7 @@ def run_export_job(monkeypatch: Any, studio: FastAPI, args: dict) -> tuple[dict,
 
 @contextmanager
 def session(monkeypatch: Any, studio: FastAPI) -> Iterator[Callable[..., dict]]:
-    """One served MCP server for several calls, so a background job one call starts is still there for the next."""
+    """One server for several calls, so a started job survives to the next."""
     from mcp_server import create_studio_mcp
     with TestClient(served(create_studio_mcp(), studio, monkeypatch = monkeypatch)) as http:
         yield lambda name, args = None: call_tool(http, name, args)
@@ -404,7 +397,6 @@ def _reset_auth_caches() -> None:
 
 @pytest.fixture
 def isolated_auth(tmp_path, monkeypatch):
-    """An empty auth database of this test's own, with the MCP switch env unset and every cache reset."""
     from auth import storage
     from utils.mcp_access import ENV_FORCE
 
@@ -442,7 +434,6 @@ def owner_auth(isolated_auth):
 
 @pytest.fixture
 def file_spy(monkeypatch):
-    """Records every way the tool could open or inspect a file."""
     touched = []
 
     def spy(kind: str, real: Callable) -> Callable:

@@ -181,3 +181,29 @@ def test_an_unrecorded_floor_keeps_the_old_ceiling_behaviour(tmp_path):
     compat = _load_compat(tmp_path)
     assert compat.min_version() is None
     assert Path(compat.sidecar_for("4.56.2")).name == "t_4_57_6"
+
+
+def test_without_vllm_the_gate_still_imports_transformers_hub_kernels(sidecar_block: str):
+    # A sidecar whose transformers cannot import is broken with or without vLLM.
+    assert "import transformers.integrations.hub_kernels" in sidecar_block
+
+
+def test_each_sidecar_carries_its_matched_hub_kernels(sidecar_block: str):
+    # The base kernels rejects transformers<=5.12's revision-less LayerRepository (#24582).
+    assert (
+        '"transformers[kernels,hub-kernels]==${TFV}"' in sidecar_block
+    ), "the pin resolve must include the kernels extra (hub-kernels on 4.x)"
+    assert 'KNV="$(pin kernels)"' in sidecar_block
+    assert (
+        '${KNV:+"kernels==${KNV}"}' in sidecar_block
+    ), "the resolved kernels must be installed into the sidecar"
+
+
+def test_vllm_is_pinned_exactly(dockerfile: str):
+    pin = re.search(r"^ARG VLLM_VERSION=(\S+)$", dockerfile, re.M)
+    assert pin and re.fullmatch(r"\d+\.\d+\.\d+", pin.group(1)), (
+        "vLLM must be pinned to an exact release so a new release cannot move "
+        "the image (and its verified sidecar set) without a deliberate bump"
+    )
+    assert '"vllm==${VLLM_VERSION}"' in dockerfile
+    assert not re.search(r"^\s*vllm \\$", dockerfile, re.M), "no unpinned `vllm` requirement"

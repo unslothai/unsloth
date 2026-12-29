@@ -1,16 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Process-wide state one test changes does not leak into the next test on the same xdist worker.
-
-1. The diffusers attention backend.
-
-diffusers' ``ModelMixin.set_attention_backend`` also sets the process-wide active backend, which every
-processor without a backend of its own dispatches to. ``test_diffusion_flux3_strided_attn.py`` set
-``_native_cudnn`` that way, and every later CPU forward on the xdist worker failed with "No viable backend
-for scaled_dot_product_attention" (13 tests in test_diffusion_minimax_h3_image.py, 3 in
-test_diffusion_flux3_qk_rope.py). The two tests below run in order on one worker: the first leaves another
-backend active the way diffusers sets it, the second fails unless conftest put it back in between.
-"""
 
 from __future__ import annotations
 
@@ -31,7 +20,6 @@ def test_a_test_leaves_another_backend_active():
         if registry._active_backend == dispatch.AttentionBackendName._NATIVE_CUDNN
         else dispatch.AttentionBackendName._NATIVE_CUDNN
     )
-    # set_active_backend is what ModelMixin.set_attention_backend calls.
     registry.set_active_backend(_SEEN["other"])
     assert registry.get_active_backend()[0] == _SEEN["other"]
 

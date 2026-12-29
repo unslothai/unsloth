@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""expert_parallel_loading of 16-bit and pre-quantized bnb 4-bit MoE checkpoints (gloo CPU, 2 ranks, fp32)."""
 
 import functools
 import multiprocessing
@@ -20,8 +19,9 @@ import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
+from transformers5_loading import require_core_model_loading  # noqa: E402
 
-pytest.importorskip("transformers.core_model_loading")
+require_core_model_loading()
 
 REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
 STACKS = ("mlp.experts.gate_up_proj", "mlp.experts.down_proj")
@@ -103,6 +103,19 @@ def _step(epn, model, rank, world, mesh, vocab):
     return float(value), grads
 
 
+def _save_refused(model):
+    """save_pretrained before apply returns (message or "ran", destination contents)."""
+    dest = tempfile.mkdtemp()
+    with open(os.path.join(dest, "keep.txt"), "w") as f:
+        f.write("x")
+    try:
+        model.save_pretrained(dest)
+        said = "ran"
+    except RuntimeError as exc:
+        said = str(exc)
+    return said, sorted(os.listdir(dest))
+
+
 def _case_sharded_16bit(rank, world, tmp):
     import torch.distributed as dist
     from torch.distributed.device_mesh import init_device_mesh
@@ -141,6 +154,7 @@ def _case_sharded_16bit(rank, world, tmp):
         out["unapplied_forward"] = "ran"
     except RuntimeError as exc:
         out["unapplied_forward"] = str(exc)
+    out["unapplied_save"] = _save_refused(model)
 
     ref, model, full = _lora(_load(ckpt)), _lora(model), _lora(full)
     lora = lambda m: {k: p.detach().clone() for k, p in m.named_parameters() if "lora_" in k}  # noqa: E731
@@ -152,6 +166,7 @@ def _case_sharded_16bit(rank, world, tmp):
     out["ref"] = _step(epn, ref, rank, world, None, vocab)
     out["full"] = _step(epn, full, rank, world, mesh, vocab)
     out["sharded"] = _step(epn, model, rank, world, mesh, vocab)
+    out["applied_holds"] = tpn._holds_unapplied_shards(model)
     return out
 
 
@@ -180,8 +195,7 @@ _ZOO_PATCHES = (
 
 
 def _per_expert_4bit_checkpoint(path):
-    """The unsloth/*-bnb-4bit layout (a transformers 4.x save): nf4 Linear weights and one nf4 tensor per expert
-    projection; lm_head, embeddings, norms and the router 16-bit."""
+    """unsloth/*-bnb-4bit layout: nf4 Linears and per-expert tensors; lm_head, embeddings, norms, router 16-bit."""
     import bitsandbytes as bnb
     from safetensors.torch import save_file
     from transformers import BitsAndBytesConfig, Qwen3MoeConfig, Qwen3MoeForCausalLM
@@ -229,7 +243,7 @@ def _per_expert_4bit_checkpoint(path):
 
 
 def _dequantized_experts_forward(model, tpn):
-    """W4A16 as zoo's bnb4 experts backend: the 4-bit stacks dequantized for the call, then transformers' forward."""
+    """W4A16 like zoo's bnb4 experts backend: dequantize the 4-bit stacks, then run transformers' forward."""
     import bitsandbytes as bnb
 
     cls = type(tpn.moe_blocks_with_experts(model)[0].experts)
@@ -249,7 +263,7 @@ def _dequantized_experts_forward(model, tpn):
         finally:
             self._parameters.update(saved)
 
-    # zoo packs only the stacks of an experts forward it routes: keep transformers' wrapper visible to it.
+    # zoo packs only stacks of an experts forward it routes, so keep transformers' wrapper visible to it.
     cls.forward = functools.update_wrapper(forward, prior)
     cls._test_4bit = True
 
@@ -326,8 +340,10 @@ def _case_prequantized_per_expert(rank, world, tmp):
     out["models"] = len(state["models"])
     out["stats"] = dict(model.__dict__.get("_unsloth_tp_load_stats") or {})
     out["held"] = _stack_bytes(model)
+    out["unapplied_save"] = _save_refused(model)
     model = lora(model)
     out["sharded"] = _step(epn, model, rank, world, mesh, _Q4["vocab_size"])
+    out["applied_holds"] = tpn._holds_unapplied_shards(model)
     have = _snapshot_4bit(model)
     out["compared"] = len(want)
     out["diffs"] = sorted(
@@ -360,7 +376,7 @@ def _worker(rank, world, tmp, case, kwargs):
     )
     try:
         res = globals()[case](rank, world, tmp, **kwargs)
-    except BaseException as exc:  # a rank must report, not vanish
+    except BaseException as exc:
         import traceback
         res = {"error": f"{type(exc).__name__}: {exc}"[:600] + traceback.format_exc()[-4000:]}
     torch.save(res, os.path.join(tmp, f"result_{rank}.pt"))
@@ -404,6 +420,8 @@ def test_ep_sharded_16bit_load_keeps_only_local_experts_and_matches_full_load():
             r["stats"]["sharded_expert_stacks"] > 0 and r["stats"]["quantized_on_load"] is False
         ), r["stats"]
         assert "apply_expert_parallel" in r["unapplied_forward"], r["unapplied_forward"]
+        assert "apply_expert_parallel" in r["unapplied_save"][0], r["unapplied_save"]
+        assert r["unapplied_save"][1] == ["keep.txt"] and r["applied_holds"] is False, r
         # PEFT sized and seeded the expert LoRA from the whole stack, as on one GPU.
         assert r["lora_equal"]
         assert r["sharded"][0] == r["full"][0], (r["sharded"][0], r["full"][0])
@@ -419,7 +437,7 @@ def test_ep_sharded_16bit_load_keeps_only_local_experts_and_matches_full_load():
 
 
 def test_ep_prequantized_per_expert_4bit_load_keeps_only_local_experts():
-    """unsloth/*-bnb-4bit checkpoints store one 4-bit tensor per expert; zoo stacks them as [E, n, 1] bytes."""
+    """unsloth/*-bnb-4bit stores one 4-bit tensor per expert; zoo stacks them as [E, n, 1] bytes."""
     results = _spawn("_case_prequantized_per_expert")
     assert all(r is not None and "error" not in r for r in results), results
     for r in results:
@@ -427,6 +445,8 @@ def test_ep_prequantized_per_expert_4bit_load_keeps_only_local_experts():
         assert r["models"] == 1 and r["stats"].get("prequantized"), r
         assert r["stats"]["sharded_expert_stacks"] == 4, r["stats"]
         assert r["held"] * 2 == r["full_bytes"], (r["held"], r["full_bytes"])
+        assert "apply_expert_parallel" in r["unapplied_save"][0], r["unapplied_save"]
+        assert r["unapplied_save"][1] == ["keep.txt"] and r["applied_holds"] is False, r
         assert r["compared"] == 12 and not r["diffs"], r["diffs"]
         assert r["sharded"][0] == r["full"][0]
         got, want = r["sharded"][1], r["full"][1]

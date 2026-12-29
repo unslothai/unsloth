@@ -3,7 +3,7 @@
 
 import { authFetch } from "@/features/auth";
 import { refreshDeviceTypeAfterSystemInfo } from "@/config/env";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { disposableTimeoutSignal } from "../features/hub/lib/abort-signals";
 import {
   isReadingStale,
@@ -23,26 +23,46 @@ export interface GpuDevice {
   memory_total_gb?: number;
   vram_used_gb?: number;
   vram_free_gb?: number;
+  vram_free_bytes?: number;
   vram_utilization_pct?: number | null;
   shared_memory?: boolean;
-  /** A unified host pool (ROCm APU): a total, but not a VRAM ceiling. */
+  /** A unified pool is not a VRAM ceiling. */
   unified_memory?: boolean;
-  /** Host-backed part of the shared pool; the rest is reserved GPU memory. */
   shared_memory_host_backed_gb?: number | null;
-  /** Apple only (MLX, or the "metal" GGUF inventory): Metal's recommendedMaxWorkingSetSize. Absent elsewhere and on older backends. */
+  vram_dedicated_gb?: number | null;
+  no_torch_kernels?: boolean;
+  no_llama_kernels?: boolean;
   metal_working_set_gb?: number | null;
-  /** Live readings from the same probe as vram_used_gb; absent where the backend has none. */
   gpu_utilization_pct?: number | null;
   temperature_c?: number | null;
   power_draw_w?: number | null;
   power_limit_w?: number | null;
+  pcie_link_width?: number;
+  pcie_link_gen?: number;
+  /** Inference inventory only. true/false: proven; else unknown. */
+  is_displayed_gpu?: boolean | null;
+}
+
+export interface GpuDropout {
+  name: string;
+  pci_id: string;
+  /** Unix seconds. */
+  lost_at: number;
+  returned_at: number | null;
 }
 
 export interface SystemGpuInfo {
   available: boolean;
   backend?: string;
-  /** Windows ROCm only, when no single device's usage could be attributed (#7452). */
   vram_used_gb_aggregate?: number | null;
+  mismatch?: object | null;
+  physical_devices?: {
+    vendor?: string;
+    index?: number;
+    name?: string | null;
+    memory_total_gb?: number | null;
+  }[];
+  dropouts?: GpuDropout[];
   gguf_gpu_ids_supported?: boolean;
   backend_cuda_visible_devices?: string | null;
   parent_visible_gpu_ids?: number[];
@@ -54,27 +74,37 @@ export { aggregateGpuMemoryTotalGb } from "./gpu-vram";
 
 export interface SystemInfoResponse {
   memory_refreshed?: boolean;
-  /** Client-side. Check before rendering a host verdict, or the placeholder reads as fact. */
+  /** Client-set: check before showing host verdicts. */
   status: SystemInfoStatus;
   stale?: boolean;
   platform: string;
   python_version: string;
   device_backend: "cuda" | "rocm" | "cpu" | "mlx" | "xpu";
-  /** Absent on older backends. */
+  image_gguf_vulkan?: boolean;
   dense_quant_supported?: boolean;
-  /** Best first. Absent on older backends, where readers default to []. */
   dense_quant_schemes?: string[];
-  /** Absent on older backends, where readers treat it as off. */
+  slow_media_rows?: Record<string, boolean>;
+  media_gguf_max_gb?: Record<string, number>;
+  media_cards?: Record<
+    string,
+    {
+      dense_quant_supported?: boolean;
+      dense_quant_schemes?: string[];
+      slow_media_rows?: Record<string, boolean>;
+    }
+  >;
   nvfp4_diffusion?: boolean;
-  /** Prequantized LLM checkpoint formats ("fp8", "nvfp4") every card runs natively. Absent on older backends. */
   checkpoint_quant_formats?: string[];
-  /** Checkpoint kinds that load but run dequantized to 16-bit here ("fp8_rowwise"). Absent on older backends. */
   checkpoint_quant_dequant_only?: string[];
-  /** Windows: an existing home older than the managed torch. Null or absent otherwise. */
+  int8_full_finetuning?: boolean;
+  /** null: pending; {}: nothing gated. */
+  lora_precision_support?: Partial<
+    Record<"fp8_lora" | "gguf_int8_base", { supported: boolean; reason: string | null }>
+  > | null;
   repair_recommendation?: RepairRecommendation | null;
-  /** Whether group offload can stream torchao weights. Absent on older backends. */
   quantised_streaming?: boolean;
-  /** GiB VRAM / GiB available RAM per lower-cased repo id. Absent on older backends. */
+  media_capabilities_pending?: boolean;
+  /** Lowercase repo ids; GiB; absent on older backends. */
   diffusers_offload_tiers?: Record<
     string,
     Array<{
@@ -93,25 +123,25 @@ export interface SystemInfoResponse {
   memory: {
     total_gb: number;
     available_gb: number;
+    media_load_frees_gb?: number;
     percent_used: number;
     process_used_mb: number;
     process_tree_used_mb?: number;
+    swap_total_gb?: number;
+    swap_used_gb?: number;
   };
   disk: {
     total_gb: number;
     free_gb: number;
     percent_used: number;
   };
-  /** null or absent when it is the system disk. */
   models_disk?: {
     total_gb: number;
     free_gb: number;
     percent_used: number;
   } | null;
   gpu: SystemGpuInfo;
-  /** Differs from `gpu` when llama.cpp uses Vulkan. */
   inference_gpu?: SystemGpuInfo;
-  /** null where no counter reports the NPU (Linux, no supported NPU). */
   npu_load_percent?: number | null;
   ml_packages: {
     torch?: string;
@@ -125,15 +155,16 @@ let cachedSystem: SystemInfoResponse | null = null;
 let systemFetchPromise: Promise<SystemInfoResponse | null> | null = null;
 let systemFetchGpuMaxAgeMs: number | undefined;
 let systemFetchProbesMedia = false;
+let systemFetchProbesLoraPrecision = false;
 const systemSubscribers = new Set<(data: SystemInfoResponse) => void>();
 let vulkanRetrySubscribers = 0;
 let vulkanRetryId: number | null = null;
 let vulkanRetryAttempt = 0;
 let vulkanRetryDeferred = false;
-// A hung request must not hold systemFetchPromise, which every refreshMemory caller awaits.
+// Hung requests must not hold systemFetchPromise.
 const SYSTEM_FETCH_TIMEOUT_MS = 15_000;
 
-const DEFAULT_SYSTEM: SystemInfoResponse = {
+export const DEFAULT_SYSTEM: SystemInfoResponse = {
   status: "pending",
   platform: "Unknown",
   python_version: "Unknown",
@@ -191,7 +222,6 @@ function scheduleVulkanRetry(): void {
       vulkanRetrySubscribers,
     )
   ) {
-    // Cancel the pending cold-start retry once discovery succeeds.
     if (vulkanRetryId !== null) {
       window.clearTimeout(vulkanRetryId);
       vulkanRetryId = null;
@@ -221,6 +251,7 @@ export function systemUrl(
   refreshMemory: boolean,
   gpuMaxAgeMs?: number,
   probeMedia = false,
+  probeLoraPrecision = false,
 ): string {
   const params = new URLSearchParams();
   if (refreshMemory) params.set("refresh_memory", "true");
@@ -228,6 +259,8 @@ export function systemUrl(
   if (gpuMaxAgeMs !== undefined && Number.isFinite(gpuMaxAgeMs) && gpuMaxAgeMs > 0) {
     params.set("gpu_max_age", String(gpuMaxAgeMs / 1000));
   }
+  // Backend's default probe spawns a torch-importing process.
+  if (!probeLoraPrecision) params.set("probe_lora_precision", "false");
   const query = params.toString();
   return query ? `/api/system?${query}` : "/api/system";
 }
@@ -237,38 +270,58 @@ export async function fetchSystemInfo({
   refreshMemory = false,
   gpuMaxAgeMs,
   probeMedia = false,
+  probeLoraPrecision = false,
+  fresh = false,
 }: {
   force?: boolean;
   refreshMemory?: boolean;
-  /** The backend clamps to 1-10 s. */
+  /** Backend clamps to 1-10 s. */
   gpuMaxAgeMs?: number;
   probeMedia?: boolean;
+  probeLoraPrecision?: boolean;
+  /** Never joins an in-flight read: it may predate the caller's change. */
+  fresh?: boolean;
 } = {}): Promise<SystemInfoResponse | null> {
   if (systemFetchPromise) {
-    // A pending fetch with a looser GPU bound would hand a fast poll the 10 s cache.
+    // Pending fetches with looser GPU bounds give fast polls the 10 s cache.
     const looser =
       gpuMaxAgeMs !== undefined &&
       (systemFetchGpuMaxAgeMs === undefined || systemFetchGpuMaxAgeMs > gpuMaxAgeMs);
-    if (!refreshMemory && !looser && (!probeMedia || systemFetchProbesMedia)) {
+    if (
+      !refreshMemory &&
+      !fresh &&
+      !looser &&
+      (!probeMedia || systemFetchProbesMedia) &&
+      (!probeLoraPrecision || systemFetchProbesLoraPrecision)
+    ) {
       return systemFetchPromise;
     }
-    // A resident-memory refresh, fresher GPU read or media probe needs more than an ordinary snapshot.
     await systemFetchPromise;
-    return fetchSystemInfo({ force, refreshMemory, gpuMaxAgeMs, probeMedia });
+    return fetchSystemInfo({
+      force: force || fresh,
+      refreshMemory,
+      gpuMaxAgeMs,
+      probeMedia,
+      probeLoraPrecision,
+    });
   }
-  if (!force && !refreshMemory && !probeMedia && cachedSystem) {
+  const wantsLoraPrecision =
+    probeLoraPrecision && cachedSystem?.lora_precision_support === null;
+  if (!force && !fresh && !refreshMemory && !probeMedia && !wantsLoraPrecision && cachedSystem) {
     refreshDeviceTypeAfterSystemInfo({ detectHardware: true });
     return cachedSystem;
   }
 
   systemFetchGpuMaxAgeMs = gpuMaxAgeMs;
   systemFetchProbesMedia = probeMedia;
+  systemFetchProbesLoraPrecision = probeLoraPrecision;
   systemFetchPromise = (async () => {
     const timeout = disposableTimeoutSignal(SYSTEM_FETCH_TIMEOUT_MS);
     try {
-      const res = await authFetch(systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia), {
-        signal: timeout.signal,
-      });
+      const res = await authFetch(
+        systemUrl(refreshMemory, gpuMaxAgeMs, probeMedia, probeLoraPrecision),
+        { signal: timeout.signal },
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
 
@@ -282,6 +335,7 @@ export async function fetchSystemInfo({
       timeout.dispose();
       systemFetchPromise = null;
       systemFetchProbesMedia = false;
+      systemFetchProbesLoraPrecision = false;
       scheduleVulkanRetry();
     }
   })();
@@ -289,19 +343,38 @@ export async function fetchSystemInfo({
   return systemFetchPromise;
 }
 
+/** Retry until answered: first probe's import can outlast its request. */
+export async function probeMediaCapabilities(
+  signal: AbortSignal,
+  retryMs = 1000,
+): Promise<void> {
+  for (let attempt = 0; !signal.aborted; attempt++) {
+    const info = await fetchSystemInfo(
+      attempt % 4 === 0 ? { probeMedia: true } : { force: true },
+    );
+    if (info && info.media_capabilities_pending !== true) return;
+    await new Promise((resolve) =>
+      setTimeout(resolve, retryMs * 2 ** Math.min(attempt, 2)),
+    );
+  }
+}
+
 interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
-  gpuFollowsPoll?: boolean;
+  probeLoraPrecision?: boolean;
+  revision?: number;
 }
 
 export function useSystemInfo({
   pollMs,
   enabled = true,
-  gpuFollowsPoll = false,
+  probeLoraPrecision = false,
+  revision = 0,
 }: UseSystemInfoOptions = {}): SystemInfoResponse {
   const [systemInfo, setSystemInfo] = useState<SystemInfoResponse>(cachedSystem ?? DEFAULT_SYSTEM);
   const [failedPolls, setFailedPolls] = useState(0);
+  const readRevision = useRef(revision);
 
   useEffect(() => {
     if (!enabled) return;
@@ -310,15 +383,18 @@ export function useSystemInfo({
     let inFlight = false;
     let timeoutId: number | null = null;
 
-    // A placeholder takes any published read; a real reading is left to this hook's poll.
     const unsubscribe = subscribeSystemInfo((info) => {
       if (cancelled) return;
       setSystemInfo((previous) => (previous.status === "ready" ? previous : info));
     });
 
-    const update = (force: boolean) => {
+    const update = (force: boolean, fresh = false) => {
       inFlight = true;
-      void fetchSystemInfo({ force, gpuMaxAgeMs: gpuFollowsPoll ? pollMs : undefined })
+      void fetchSystemInfo({
+        force,
+        fresh,
+        probeLoraPrecision,
+      })
         .then((info) => {
           if (cancelled) return;
           setFailedPolls((previous) => nextFailedPolls(previous, info !== null));
@@ -350,7 +426,8 @@ export function useSystemInfo({
       update(true);
     };
 
-    update(Boolean(pollMs));
+    update(Boolean(pollMs), readRevision.current !== revision);
+    readRevision.current = revision;
     if (pollMs) document.addEventListener("visibilitychange", onVisibilityChange);
     return () => {
       cancelled = true;
@@ -358,7 +435,7 @@ export function useSystemInfo({
       if (timeoutId !== null) window.clearTimeout(timeoutId);
       document.removeEventListener("visibilitychange", onVisibilityChange);
     };
-  }, [enabled, pollMs, gpuFollowsPoll]);
+  }, [enabled, pollMs, probeLoraPrecision, revision]);
 
   const stale = enabled && isReadingStale(systemInfo.status, failedPolls, Boolean(pollMs));
   return useMemo(

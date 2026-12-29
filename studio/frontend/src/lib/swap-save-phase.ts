@@ -1,13 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// While an Images or Video load POST is pending, load-progress says only that the chat context is
-// saving for this load; other phases describe the previous model, so ready or null is not the end.
+// Only the saving phase counts, not ready or null.
 
 export const SAVING_CHAT_CONTEXT = "saving_chat_context";
 
-/** Calls onSaving on each tick that reports the save, and ignores every other phase.
- *  stop() is idempotent and drops a read still in flight. */
+export const WAITING_FOR_PREVIOUS_LOAD = "waiting_for_previous_load";
+
 export function watchSavingPhase(
   read: (signal: AbortSignal) => Promise<{ phase: unknown }>,
   onSaving: () => void,
@@ -26,7 +25,7 @@ export function watchSavingPhase(
       const progress = await read(controller.signal);
       if (!stopped && progress?.phase === SAVING_CHAT_CONTEXT) onSaving();
     } catch {
-      // A failed read says nothing about the save; try again next tick.
+      // Retry next tick.
     }
     if (inFlight === controller) inFlight = null;
     if (!stopped) timer = setTimeout(() => void tick(), intervalMs);
@@ -43,7 +42,11 @@ export function watchSavingPhase(
   };
 }
 
-/** Whether a load-progress phase is a load still running (every nonterminal phase, the chat-context save included). */
 export function isLoadInFlightPhase(phase: unknown): boolean {
-  return phase === "downloading" || phase === "finalizing" || phase === SAVING_CHAT_CONTEXT;
+  return (
+    phase === "downloading" ||
+    phase === "finalizing" ||
+    phase === SAVING_CHAT_CONTEXT ||
+    phase === WAITING_FOR_PREVIOUS_LOAD
+  );
 }

@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A managed account's library item id or diffusion run record must not make Studio touch a
-share path (on Windows any stat of one is an outbound SMB sign-in with the service account)."""
+"""On Windows any stat of a share path is an outbound SMB sign-in by the service account."""
 
 from __future__ import annotations
 
@@ -56,7 +55,6 @@ def test_managed_model_id_share_never_touched(share_probes):
 
 
 def test_owner_model_id_unchanged(share_probes):
-    # The owner path keeps its old behaviour (it resolves, then fails the root check).
     assert run_as(OWNER, library.fingerprint, f"model:training:{SHARE}") is None
     assert share_probes
 
@@ -74,6 +72,5 @@ def test_managed_run_record_share_not_scanned(monkeypatch, tmp_path):
         out = run_as(ALICE, dts._resume_fields, record_dir, status = "error")
         assert out["can_resume"] is False
     assert seen == []
-    # Owner records are scanned exactly as before.
     assert run_as(OWNER, dts._resume_fields, SHARE, status = "error")["can_resume"] is True
     assert seen == [(SHARE, None)]

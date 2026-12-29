@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 import re
+from types import SimpleNamespace
 
 import pytest
 from real_accelerator import has_real_cuda
@@ -354,7 +355,9 @@ def test_bf16_checkpoint_loads_exactly(tmp_path, hub_cache):
     view = mf.prepare_mistral_format_checkpoint(str(source))
     assert view is not None and mf.is_mistral_format_view(view)
     assert str(hub_cache.parent) in view
-    assert not any(n.endswith(".safetensors") for n in os.listdir(view))
+    # transformers >= 5.27 refuses absolute shard paths.
+    shards = [n for n in os.listdir(view) if n.endswith(".safetensors")]
+    assert shards and all(os.path.samefile(os.path.join(view, n), source / n) for n in shards)
     assert mf.prepare_mistral_format_checkpoint(str(source)) == view
 
     with mf._mistral_format_conversions():
@@ -441,6 +444,96 @@ def test_index_shards_outside_the_repo_are_refused(tmp_path, hub_cache, shard):
     with open(src / "consolidated.safetensors.index.json", "w") as f:
         json.dump({"weight_map": {k: shard for k in tensors}}, f)
     assert mf.prepare_mistral_format_checkpoint(str(src)) is None
+
+
+@pytest.mark.parametrize(
+    "shard", ["../victim.safetensors", "a/../../victim.safetensors", "/tmp/victim.safetensors"]
+)
+def test_link_into_view_refuses_names_outside_the_view(tmp_path, shard):
+    # The helper removes whatever sits at its target, so it must not trust its caller's check.
+    view = tmp_path / "view"
+    view.mkdir()
+    victim = tmp_path / "victim.safetensors"
+    victim.write_bytes(b"keep")
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    with pytest.raises(ValueError, match = "leaves the checkpoint view"):
+        mf._link_shard_into_view(str(view), shard, str(source))
+    assert victim.read_bytes() == b"keep"
+    assert (
+        mf._link_shard_into_view(str(view), "sub/ok.safetensors", str(source))
+        == "sub/ok.safetensors"
+    )
+    assert (view / "sub" / "ok.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_resolves_a_relative_source(tmp_path, monkeypatch):
+    # A relative cache_dir gives relative snapshot paths; the link must not resolve against the view.
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / "cache").mkdir()
+    (tmp_path / "cache" / "shard.safetensors").write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    name = mf._link_shard_into_view(str(view), "shard.safetensors", "cache/shard.safetensors")
+    assert name == "shard.safetensors"
+    assert (view / "shard.safetensors").read_bytes() == b"weights"
+
+
+def test_link_into_view_keeps_a_hard_link_and_replaces_a_stale_entry(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+    (view / "shard.safetensors").write_bytes(b"stale")
+    real_symlink = os.symlink
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+
+    def no_remove(path):
+        raise AssertionError(f"removed {path}")
+
+    # A second rank finds the hard link already in place and leaves it alone.
+    monkeypatch.setattr(mf.os, "remove", no_remove)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert os.path.samefile(view / "shard.safetensors", source)
+    monkeypatch.setattr(mf.os, "symlink", real_symlink)
+
+
+def test_link_into_view_leaves_no_temp_link_when_another_rank_linked_first(tmp_path, monkeypatch):
+    source = tmp_path / "source.safetensors"
+    source.write_bytes(b"weights")
+    view = tmp_path / "view"
+    view.mkdir()
+
+    def no_symlink(*args, **kwargs):
+        raise OSError("symlinks unavailable")
+
+    monkeypatch.setattr(mf.os, "symlink", no_symlink)
+    real_samefile = os.path.samefile
+    seen = []
+
+    def racing_samefile(a, b):
+        # The other rank links the shard right after this rank's first check.
+        if not seen:
+            seen.append(1)
+            os.link(source, view / "shard.safetensors")
+            return False
+        return real_samefile(a, b)
+
+    monkeypatch.setattr(mf.os.path, "samefile", racing_samefile)
+    assert (
+        mf._link_shard_into_view(str(view), "shard.safetensors", str(source)) == "shard.safetensors"
+    )
+    assert sorted(os.listdir(view)) == ["shard.safetensors"]
 
 
 def test_redirect_retries_with_the_view(monkeypatch):
@@ -792,6 +885,76 @@ def test_view_downloads_honour_cache_dir(tmp_path, monkeypatch):
     )
     assert mf.prepare_mistral_format_checkpoint("org/repo", cache_dir = str(tmp_path)) is None
     assert seen == [str(tmp_path)]
+
+
+@pytest.mark.parametrize("api_up", [True, False])
+@pytest.mark.parametrize("shard", ["consolidated.safetensors", "weights/part-1.safetensors"])
+def test_tokenizer_files_are_asked_for_only_when_the_snapshot_lacks_them(
+    tmp_path, hub_cache, monkeypatch, shard, api_up
+):
+    import huggingface_hub
+
+    root = tmp_path / "snapshot"
+    (root / shard).parent.mkdir(parents = True)
+    (root / shard).write_bytes(b"weights")
+    (root / "params.json").write_text("{}")
+    (root / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": shard}})
+    )
+    remote = {"tokenizer.json": "the tokenizer"}
+    asked = []
+
+    def hf_hub_download(repo, name, **kwargs):
+        asked.append(name)
+        if name in remote:
+            (root / name).write_text(remote[name])
+        if not (root / name).is_file():
+            raise FileNotFoundError(name)
+        return str(root / name)
+
+    listed = []
+
+    def snapshot_download(repo, **kwargs):
+        listed.append((kwargs["token"], kwargs["revision"], kwargs["local_files_only"]))
+        assert set(mf._TOKENIZER_FILES) <= set(kwargs["allow_patterns"])
+        if api_up:
+            (root / "tokenizer.json").write_text(remote["tokenizer.json"])
+        return str(root)
+
+    def model_info(repo, **kwargs):
+        assert (kwargs["token"], kwargs["revision"]) == ("tok", "r1")
+        if not api_up:
+            raise OSError("429")
+        names = [shard, "params.json", *remote]
+        return SimpleNamespace(siblings = [SimpleNamespace(rfilename = n) for n in names])
+
+    monkeypatch.setattr(huggingface_hub, "model_info", model_info)
+    monkeypatch.setattr(huggingface_hub, "hf_hub_download", hf_hub_download)
+    monkeypatch.setattr(huggingface_hub, "snapshot_download", snapshot_download)
+    monkeypatch.setattr(mf, "mistral_params_to_mistral4_config", lambda params: {"a": 1})
+    view = mf.prepare_mistral_format_checkpoint("org/repo", token = "tok", revision = "r1")
+    with open(os.path.join(view, "tokenizer.json")) as f:
+        assert f.read() == "the tokenizer"
+    assert listed == [("tok", "r1", False)]
+    assert asked[:2] == ["params.json", "consolidated.safetensors.index.json"]
+    assert sorted(asked[2:]) == ([] if api_up else sorted(mf._TOKENIZER_FILES))
+
+
+def test_view_without_a_tokenizer_is_not_reused_once_the_tokenizer_exists(
+    tmp_path, hub_cache, monkeypatch
+):
+    monkeypatch.setattr(mf, "mistral_params_to_mistral4_config", lambda params: {"a": 1})
+    (tmp_path / "src" / "weights").mkdir(parents = True)
+    (tmp_path / "src" / "weights" / "part-1.safetensors").write_bytes(b"weights")
+    (tmp_path / "src" / "params.json").write_text("{}")
+    (tmp_path / "src" / "consolidated.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"w": "weights/part-1.safetensors"}})
+    )
+    view = mf.prepare_mistral_format_checkpoint(str(tmp_path / "src"))
+    assert not os.path.exists(os.path.join(view, "tokenizer.json"))
+    (tmp_path / "src" / "tokenizer.json").write_text("the tokenizer")
+    view = mf.prepare_mistral_format_checkpoint(str(tmp_path / "src"))
+    assert os.path.isfile(os.path.join(view, "tokenizer.json"))
 
 
 def test_adapter_retry_on_a_view_base_refuses_fast_inference(tmp_path, monkeypatch):

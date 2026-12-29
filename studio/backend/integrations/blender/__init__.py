@@ -2,8 +2,6 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-"""Studio-managed Blender MCP integration."""
-
 import sys
 from pathlib import Path
 

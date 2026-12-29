@@ -1,13 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""UNSLOTH_FSDP2=1 shards natively inside the Trainer only. A custom loop's own Accelerator
-(accelerator.prepare(model, optimizer) on an unsharded model) keeps accelerate's FSDP2, as before
-native FSDP2, instead of a plain DDP wrap: fsdp2_launch.install_raw_accelerator_fsdp2_fallback
-exports the accelerate FSDP2 launch env for it. A Trainer's accelerator, an explicit
-UNSLOTH_FSDP2_BACKEND, an explicit plugin, a CPU run, an already initialized AcceleratorState and an
-already natively sharded model are left alone. CPU only: accelerate is replaced by a recorder."""
-
 import os
 import sys
 import types
@@ -71,7 +64,6 @@ def test_custom_loop_accelerator_gets_accelerate_fsdp2(launch):
     assert os.environ["FSDP_VERSION"] == "2"
     assert os.environ["FSDP_AUTO_WRAP_POLICY"] == "TRANSFORMER_BASED_WRAP"
     assert os.environ["FSDP_STATE_DICT_TYPE"] == "FULL_STATE_DICT"
-    # From here on the process is the accelerate FSDP2 backend, also for a later Trainer.
     assert not launch.module.unsloth_fsdp2_native_requested()
 
 

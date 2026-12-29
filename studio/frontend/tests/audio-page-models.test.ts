@@ -7,7 +7,7 @@ import test from "node:test";
 import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { allowedPages, emptyStateModels, pageModels, recommendedPageModels, rowOnPage } =
+const { pageModels, pickLabel, rowOnPage } =
   await import("../src/features/audio/page-models.ts");
 const { audioModelsForTask } = await import("../src/features/audio/catalog.ts");
 const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } = await import(
@@ -34,6 +34,9 @@ const ids = (
   prefs: Prefs,
   rows = SEED,
 ) => pageModels(page, rows, prefs).map((row) => row.id);
+const PAGES = ["speak", "clone", "edit", "convert", "music", "separate", "transcribe"] as const;
+const pagesOf = (row: Parameters<typeof rowOnPage>[1], prefs: Prefs) =>
+  PAGES.filter((page) => rowOnPage(page, row, prefs));
 const folder = (id: string) => id.split("/").pop();
 
 test("each page lists the seed models whose catalog entry runs there, in the page's order", () => {
@@ -51,9 +54,9 @@ test("each page lists the seed models whose catalog entry runs there, in the pag
     );
   }
   assert.deepEqual(ids("clone", { isMac: false }).slice(0, 3).map(folder), [
-    "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
+    "Ming-3.0-TTS-0.5B-GGUF",
     "VoxCPM2-GGUF",
-    "Chatterbox-GGUF",
+    "Qwen3-TTS-12Hz-0.6B-Base-GGUF",
   ]);
   assert.equal(folder(ids("separate", { isMac: false })[0]), "HTDemucs-GGUF");
   assert.equal(folder(ids("edit", { isMac: false })[0]), "DotTTS-Edit-GGUF");
@@ -62,16 +65,6 @@ test("each page lists the seed models whose catalog entry runs there, in the pag
   assert.deepEqual(
     music,
     SEED.filter((row) => music.includes(row.id)).map((row) => row.id),
-  );
-  assert.deepEqual(
-    recommendedPageModels("music", SEED, { isMac: false }).map((r) =>
-      folder(r.id),
-    ),
-    ["ACE-Step1.5-GGUF", "Stable-Audio-3-Small-Music-GGUF"],
-  );
-  assert.equal(
-    recommendedPageModels("clone", SEED, { isMac: false }).length,
-    2,
   );
 });
 
@@ -132,21 +125,21 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
     catalog: catalog({ [kokoro]: { workflows: ["clone"] } }),
   };
   assert.deepEqual(
-    allowedPages({ id: kokoro, audioWorkflows: ["music"] }, prefs),
+    pagesOf({ id: kokoro, audioWorkflows: ["music"] }, prefs),
     ["music"],
   );
-  assert.deepEqual(allowedPages({ id: kokoro }, prefs), ["clone"]);
+  assert.deepEqual(pagesOf({ id: kokoro }, prefs), ["clone"]);
   assert.deepEqual(
-    allowedPages({ id: kokoro, task: "text-to-speech" }, { isMac: false }),
+    pagesOf({ id: kokoro, task: "text-to-speech" }, { isMac: false }),
     ["speak"],
   );
   const mio = "x/MioTTS-GGUF";
   assert.deepEqual(
-    allowedPages({ id: mio, task: "text-to-speech" }, { isMac: false }),
+    pagesOf({ id: mio, task: "text-to-speech" }, { isMac: false }),
     ["clone"],
   );
   assert.deepEqual(
-    allowedPages(
+    pagesOf(
       { id: mio, task: "text-to-speech" },
       {
         isMac: false,
@@ -157,13 +150,34 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
   );
 });
 
+test("a VibeVoice Hub row lists on Speak and Clone, VibeVoice-ASR on Transcribe", () => {
+  const hub = { isMac: false };
+  assert.deepEqual(
+    pagesOf(
+      { id: "audio-cpp/VibeVoice-7B-GGUF", task: "text-to-speech" },
+      hub,
+    ),
+    ["speak", "clone"],
+  );
+  assert.deepEqual(
+    pagesOf(
+      {
+        id: "audio-cpp/VibeVoice-ASR-GGUF",
+        task: "automatic-speech-recognition",
+      },
+      hub,
+    ),
+    ["transcribe"],
+  );
+});
+
 test("an unsupported catalog model lands on no page", () => {
   const prefs = {
     isMac: false,
     catalog: catalog({ [NEW_ID]: { workflows: [] } }),
   };
   assert.deepEqual(
-    allowedPages({ id: NEW_ID, task: "text-to-speech" }, prefs),
+    pagesOf({ id: NEW_ID, task: "text-to-speech" }, prefs),
     [],
   );
   for (const page of ["speak", "clone", "music", "transcribe"] as const) {
@@ -211,7 +225,7 @@ test("the Audio page builds its picker lists from pageModels and the catalog hoo
   );
   assert.match(
     page,
-    /rowOnPage\(pageWorkflow, row, pagePrefs\),\s*\[pageWorkflow, pagePrefs\]/,
+    /rowOnPage\(pageWorkflow, row, pagePrefs\) && ownKind\(row\),\s*\[pageWorkflow, pagePrefs, ownKind\]/,
   );
   assert.match(page, /pageWorkflow === "edit"\s*\?\s*undefined/);
   assert.match(page, /moreModels=\{selectorMoreModels\}/);
@@ -221,23 +235,8 @@ test("the Audio page builds its picker lists from pageModels and the catalog hoo
   );
 });
 
-test("an empty output pane offers GGUF models only, and Speak and Music name theirs", () => {
-  const picks = (page: Parameters<typeof pageModels>[0], isMac = false) =>
-    emptyStateModels(page, SEED, { isMac }).map((row) => row.id.split("/").pop());
-  assert.deepEqual(picks("speak"), [
-    "Kokoro-82M-GGUF",
-    "Chatterbox-Turbo-GGUF",
-    "VibeVoice-1.5B-GGUF",
-  ]);
-  assert.deepEqual(picks("music"), [
-    "ACE-Step1.5-GGUF",
-    "Stable-Audio-3-Small-Music-GGUF",
-  ]);
-  for (const isMac of [false, true]) {
-    for (const page of ["speak", "clone", "edit", "convert", "music", "separate"] as const) {
-      const offered = picks(page, isMac);
-      assert.ok(offered.length > 0 && offered.length <= 3, `${page}: ${offered.join(", ")}`);
-      for (const name of offered) assert.match(String(name), /-GGUF$/, `${page}: ${name}`);
-    }
-  }
+test("a model's name leaves out its file format", () => {
+  assert.equal(pickLabel("HTDemucs-GGUF"), "HTDemucs");
+  assert.equal(pickLabel("BS-RoFormer-ep368-GGUF"), "BS-RoFormer-ep368");
+  assert.equal(pickLabel("Kokoro-82M"), "Kokoro-82M");
 });

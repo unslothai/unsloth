@@ -4,18 +4,25 @@
 import { create } from "zustand";
 import { AUTH_SESSION_CLEARED_EVENT } from "@/features/auth";
 
-// "Edit image" from the Library: the Images page may mount on navigation or already be mounted
-// off-route, so the source image waits here until the page takes it.
+export type ImageEditTool = "transform" | "inpaint" | "extend" | "upscale" | "reference";
+
+// The Images page may mount later or sit off-route, so the source waits here until taken.
+interface ImageEditSource {
+  dataUrl: string;
+  galleryId?: string;
+  tool?: ImageEditTool;
+}
+
 interface ImageEditHandoffState {
-  pending: string | null;
-  offer: (dataUrl: string) => void;
-  take: () => string | null;
+  pending: ImageEditSource | null;
+  offer: (dataUrl: string, galleryId?: string, tool?: ImageEditTool) => void;
+  take: () => ImageEditSource | null;
 }
 
 export const useImageEditHandoffStore = create<ImageEditHandoffState>(
   (set, get) => ({
     pending: null,
-    offer: (pending) => set({ pending }),
+    offer: (dataUrl, galleryId, tool) => set({ pending: { dataUrl, galleryId, tool } }),
     take: () => {
       const pending = get().pending;
       if (pending) set({ pending: null });

@@ -6,10 +6,11 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import vm from "node:vm";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 import type { ThreadMessage } from "@assistant-ui/react";
 
 import type { MessageRecord } from "../src/features/chat/types.ts";
+import { copyJson } from "../src/features/chat/utils/json-values.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const PROVIDER = readSrc("features/chat/runtime-provider.tsx");
@@ -70,7 +71,7 @@ function loadStoredMessageToRunMessage(): (record: MessageRecord) => ThreadMessa
     "function foldHash(",
   );
   return run(source, "globalThis.__fn = storedMessageToRunMessage;", {
-    structuredClone,
+    copyJson,
     Date,
   });
 }

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The path resolver must work with only structlog, and seeding must create no studio.db
-# (get_app_setting creates one). Needs uv.
+# SPDX-License-Identifier: AGPL-3.0-only
+# Seeding must create no studio.db.
 set -u
 REPO="${1:-$(CDPATH= cd -P -- "$(dirname "$0")/../.." && pwd -P)}"
 if ! command -v uv >/dev/null 2>&1; then

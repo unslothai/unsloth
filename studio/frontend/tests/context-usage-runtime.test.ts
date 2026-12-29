@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import type { ThreadMessage } from "@assistant-ui/react";
-import ts from "@typescript/typescript6";
+import ts from "./helpers/typescript.mjs";
 
 import { isExternalModelId } from "../src/features/chat/external-providers.ts";
 import { contextUsageReasoningKey } from "../src/features/chat/utils/context-usage-reasoning.ts";
@@ -92,7 +92,7 @@ function harness(name = "ThreadContextUsageRecount") {
     toolsEnabled: false,
     supportsTools: true,
     supportsBuiltinImageGeneration: false,
-    imageToolsEnabled: false,
+    createImageEnabled: false,
     localImageModelReady: false,
     localVideoModelReady: false,
     reasoningKey: undefined as string | undefined,
@@ -117,6 +117,7 @@ function harness(name = "ThreadContextUsageRecount") {
       scriptAccess: "ask" as "ask" | "never",
     },
     browserToolSelections: [] as unknown[],
+    globalPrompt: { systemPrompt: "", systemVariables: "" },
   };
   const writes: Array<savedUsage.BranchContextUsage | null> = [];
   const refs: Array<{ current: unknown }> = [];
@@ -159,6 +160,10 @@ function harness(name = "ThreadContextUsageRecount") {
       }, storeSource),
     }, refreshSource),
     useChatRuntimeStore,
+    useCreateImageStore: (selector: (snapshot: { enabled: boolean }) => unknown) =>
+      selector({ enabled: state.createImageEnabled }),
+    useGlobalSystemPromptStore: (selector: (snapshot: typeof world.globalPrompt) => unknown) =>
+      selector(world.globalPrompt),
     useBrowserAgentStore,
     browserAgentToolsForTurn,
     useAui: () => aui,
@@ -180,8 +185,8 @@ function harness(name = "ThreadContextUsageRecount") {
     },
     setActiveBranchReader: (reader: typeof branchReader) => { branchReader = reader; },
     messagesContainImage: () => world.image,
-    findLatestUserAudioBase64: () => world.audio ? "audio" : null,
-    findLatestUserVideoBase64: () => world.video ? "video" : null,
+    hasUncountableChatAudio: () => world.audio,
+    hasUncountableChatVideo: () => world.video,
   });
   const render = () => {
     hookIndex = 0;
@@ -279,7 +284,7 @@ test("changing reasoning after opening a legacy chat estimates and recounts its 
   assert.equal(h.world.recounts.length, 1);
 });
 
-for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
+for (const setting of ["systemPrompt", "globalSystemPrompt", "chatTemplate", "tools"] as const) {
   test(`returning to a saved reasoning mode recounts after ${setting} changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -293,6 +298,8 @@ for (const setting of ["systemPrompt", "chatTemplate", "tools"] as const) {
     h.render();
     if (setting === "systemPrompt") {
       h.state.params.systemPrompt = "Updated instructions";
+    } else if (setting === "globalSystemPrompt") {
+      h.world.globalPrompt = { ...h.world.globalPrompt, systemPrompt: "Answer in English." };
     } else if (setting === "chatTemplate") {
       h.state.loadedChatTemplateOverride = "updated-template";
     } else {
@@ -373,7 +380,7 @@ for (const browserEnabled of [false, true]) {
   });
 }
 
-for (const setting of ["imageToolsEnabled", "localImageModelReady", "localVideoModelReady"] as const) {
+for (const setting of ["createImageEnabled", "localImageModelReady", "localVideoModelReady"] as const) {
   test(`local media ${setting} changes invalidate saved usage when thinking changes`, () => {
     const h = harness();
     const enabled = contextUsageReasoningKey({ enable_thinking: true });
@@ -381,7 +388,7 @@ for (const setting of ["imageToolsEnabled", "localImageModelReady", "localVideoM
     h.state.reasoningKey = enabled;
     h.state.contextUsage = usage(84, enabled);
     h.world.thread.messages = [reply(h.state.contextUsage)];
-    h.state.imageToolsEnabled = true;
+    h.state.createImageEnabled = true;
     h.state.localImageModelReady = true;
     h.render();
     const saved = h.state.contextUsage;
@@ -410,7 +417,7 @@ for (const unavailable of ["disabled", "unsupported", "hosted"] as const) {
     h.state.reasoningKey = enabled;
     h.state.contextUsage = usage(84, enabled);
     h.world.thread.messages = [reply(h.state.contextUsage)];
-    h.state.imageToolsEnabled = unavailable !== "disabled";
+    h.state.createImageEnabled = unavailable !== "disabled";
     h.state.supportsTools = unavailable !== "unsupported";
     h.state.supportsBuiltinImageGeneration = unavailable === "hosted";
     h.render();
@@ -652,4 +659,32 @@ test("the registered branch belongs to the active thread and must finish loading
   assert.equal(h.readBranch(), h.world.thread.messages);
   h.world.thread.isLoading = true;
   assert.equal(h.readBranch(), null);
+});
+
+test("a run that ends before its last text arrives is estimated from the whole reply", () => {
+  const h = harness();
+  const tip = (text: string, running: boolean) => ({
+    ...reply(usage(0)),
+    content: [{ type: "text", text }],
+    status: running ? { type: "running" } : { type: "complete", reason: "stop" },
+    metadata: { ...reply(usage(0)).metadata, custom: {} },
+  }) as ThreadMessage;
+  h.state.params.checkpoint = "external::provider::model";
+  h.state.contextUsage = { ...usage(7), estimated: true };
+  h.world.thread.messages = [tip("", true)];
+  h.render();
+  assert.equal(h.state.contextUsage?.totalTokens, 7, "the figure moved as the reply started");
+  h.state.runningByThreadId = { "thread-a": true };
+  h.render();
+  // The run is over, but the thread still holds what it had before the last publish.
+  h.state.runningByThreadId = {};
+  h.world.thread.messages = [tip("x".repeat(400), true)];
+  h.render();
+  h.world.thread.messages = [tip("x".repeat(800), false)];
+  h.render();
+  assert.equal(h.state.contextUsage?.totalTokens, 200);
+  assert.equal(h.state.contextUsage?.estimated, true);
+  const writes = h.writes.length;
+  h.render();
+  assert.equal(h.writes.length, writes, "nothing changed, so nothing is priced again");
 });

@@ -13,9 +13,22 @@ from threading import Event, current_thread
 from types import ModuleType, SimpleNamespace
 
 import pytest
+from own_thread_clock import patch_own_clock
+
+try:
+    from ._muon_stand_in import use_muon_stand_in
+except ImportError:
+    from _muon_stand_in import use_muon_stand_in
 
 from core.training import decision_trainer as decision
-from utils.account_context import AccountContext, bind_account, current_account_id, reset_account
+from utils.account_context import (
+    OWNER,
+    AccountContext,
+    bind_account,
+    current_account_id,
+    reset_account,
+    run_as,
+)
 
 
 def _no_stop():
@@ -131,6 +144,7 @@ def fake_decision_runtime(monkeypatch):
     unsloth.FastDecisionModel = model
     unsloth.is_bfloat16_supported = lambda: False
     monkeypatch.setitem(sys.modules, "unsloth", unsloth)
+    use_muon_stand_in(monkeypatch)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     transformers = ModuleType("transformers")
     transformers.TrainingArguments = object
@@ -138,6 +152,7 @@ def fake_decision_runtime(monkeypatch):
     trainer = ModuleType("core.training.trainer")
     trainer._drop_hf_stdout_callbacks = lambda *_a: None
     trainer._hf_stdout_progress_disabled = lambda: True
+    trainer._set_wandb_env = lambda *_a: None
     trainer.normalize_gradient_checkpointing = lambda value: value
     monkeypatch.setitem(sys.modules, "core.training.trainer", trainer)
     worker = ModuleType("core.training.worker")
@@ -228,6 +243,38 @@ def _decision_config(**overrides):
     }
 
 
+@pytest.mark.parametrize("managed", [True, False])
+def test_decision_rows_see_the_managed_decoder_guard(request, monkeypatch, managed):
+    from utils.security import dataset_media
+
+    audio = pytest.importorskip("datasets.features.audio").Audio
+    request.getfixturevalue("fake_decision_runtime")
+    monkeypatch.setattr(sys, "meta_path", sys.meta_path.copy())
+
+    def fallback(*args, **kwargs):
+        raise AssertionError("unexpected decode")
+
+    monkeypatch.setattr(audio, "decode_example", fallback)
+
+    def inspect_decoder(*args):
+        decoder = audio.decode_example
+        assert bool(getattr(decoder, dataset_media._MARK, False)) == managed
+        assert getattr(decoder, "__wrapped__", decoder) is fallback
+        raise RuntimeError("row acquisition reached")
+
+    monkeypatch.setattr(decision, "_load_rows", inspect_decoder)
+    account = AccountContext("a" * 32, "alice") if managed else OWNER
+    with pytest.raises(RuntimeError, match = "row acquisition reached"):
+        run_as(
+            account,
+            decision._run,
+            Queue(),
+            Queue(),
+            _decision_config(local_datasets = ["fixture"]),
+            "unused-output",
+        )
+
+
 def test_unusable_local_rows_fail_before_the_model_is_touched(fake_decision_runtime, tmp_path):
     model_api, worker = fake_decision_runtime
     touched = []
@@ -270,6 +317,55 @@ def test_unusable_hub_rows_end_a_model_download_in_progress(fake_decision_runtim
         release.set()
         while decision._abandoned_downloads:
             decision._abandoned_downloads.pop().join(3)
+
+
+# Expected = transformers 5.22.1 TrainingArguments.get_warmup_steps.
+@pytest.mark.parametrize(
+    "ratio, max_steps, expected",
+    [(0.05, 10, 1), (0.03, 15, 1), (0.1, 25, 3), (0.1, 45, 5), (0.15, 30, 5)],
+)
+def test_warmup_ratio_rounds_up_like_transformers(
+    fake_decision_runtime, monkeypatch, ratio, max_steps, expected
+):
+    model_api, _ = fake_decision_runtime
+    seen = {}
+
+    class ReachedArguments(Exception):
+        pass
+
+    def training_arguments(**arguments):
+        seen.update(arguments)
+        raise ReachedArguments
+
+    monkeypatch.setattr(sys.modules["transformers"], "TrainingArguments", training_arguments)
+    torch_cuda = SimpleNamespace(is_available = lambda: False)
+    monkeypatch.setattr(sys.modules["torch"], "cuda", torch_cuda, raising = False)
+    monkeypatch.setattr(decision, "_load_rows", lambda *_a: ([{"state": "row"}], None))
+    monkeypatch.setattr(decision, "_is_mlx", lambda: False)
+    model_api.from_pretrained = lambda *_a, **_kw: (object(), object())
+    model_api.build_dataset = lambda *_a: (
+        [{"state": "row"}],
+        {"total": 1, "skipped": 0, "reason": None, "json_text_states": 0},
+    )
+    model_api.split_holdout = lambda items, seed: (items, [])
+    config = _decision_config(
+        batch_size = 1,
+        gradient_accumulation_steps = 1,
+        max_steps = max_steps,
+        num_epochs = 1,
+        learning_rate = 1e-4,
+        weight_decay = 0.0,
+        lr_scheduler_type = "linear",
+        optim = "adamw_torch",
+        warmup_steps = None,
+        warmup_ratio = ratio,
+        max_grad_norm = None,
+        eval_steps = None,
+        enable_wandb = False,
+    )
+    with pytest.raises(ReachedArguments):
+        decision._run(Queue(), Queue(), config, "unused-output")
+    assert seen["warmup_steps"] == expected
 
 
 def test_json_text_states_warn_before_no_decisions(fake_decision_runtime, monkeypatch):
@@ -461,7 +557,7 @@ def _frontend_regex(name):
 
 def test_preparing_rows_reports_counted_dataset_progress(monkeypatch):
     clock = iter(range(0, 10_000, 2))
-    monkeypatch.setattr(decision.time, "monotonic", lambda: next(clock))
+    patch_own_clock(monkeypatch, decision.time, "monotonic", lambda: next(clock))
     messages, stops = [], []
     rows = decision._ProgressRows(
         [{"state": i} for i in range(5)],

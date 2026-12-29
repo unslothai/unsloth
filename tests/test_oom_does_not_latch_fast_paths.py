@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""One OOM near the memory ceiling must not turn a fast path off for the rest of the process, and checkpoint control
-flow must not read as a kernel failure. Each test injects the error once, then the next call takes the fast path.
-CPU only: every module is loaded by file path, so no accelerator is needed."""
-
 import ast
 import importlib.util
 import os
@@ -12,6 +8,8 @@ import sys
 import types
 
 import pytest
+from kernel_copy import load_kernel_copy
+from torch_version_tag import drop_rocm_tag  # noqa: E402
 
 torch = pytest.importorskip("torch")
 
@@ -32,15 +30,12 @@ def _oom():
 
 
 def _compile_oom():
-    # What Dynamo raises when the OOM happens while Inductor compiles or autotunes the graph.
+    # Dynamo raises this when an OOM happens while Inductor compiles or autotunes.
     from torch._dynamo.exc import BackendCompilerFailed
     try:
         return BackendCompilerFailed(lambda *a: None, _oom(), None)
     except TypeError:  # older signature without first_useful_frame
         return BackendCompilerFailed(lambda *a: None, _oom())
-
-
-# Block compile: BackendCompilerFailed wrapping an OOM must not demote the block.
 
 
 def _toy_class():
@@ -82,14 +77,10 @@ def test_block_compile_oom_while_compiling_does_not_demote(monkeypatch):
         layer(x)
     assert isinstance(getattr(error.value, "inner_exception", None), torch.OutOfMemoryError)
     assert layer._unsloth_block_mode == M._FIRST_MODE
-    # The next call compiles the block in its first mode again.
     out = layer(x)
     assert calls[-1] == M._FIRST_MODE
     torch.testing.assert_close(out, layer.proj(x) + x)
     assert layer._unsloth_block_mode == M._FIRST_MODE
-
-
-# Block compile: an OOM in the band kernel's self check must not cache "not ready" on the layer.
 
 
 def test_band_kernel_self_check_oom_is_not_cached(monkeypatch):
@@ -123,14 +114,12 @@ def test_band_kernel_self_check_oom_is_not_cached(monkeypatch):
     monkeypatch.setitem(sys.modules, "unsloth.kernels.large_head_attention", lh)
     monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *a, **k: False)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     hidden = types.SimpleNamespace(is_cuda = True, device = torch.device("cuda", 0))
     assert M._band_kernel_ready(layer, hidden) is False
     assert "_unsloth_band_kernel_ready" not in layer.__dict__
     assert M._band_kernel_ready(layer, hidden) is True
     assert layer.__dict__["_unsloth_band_kernel_ready"] == ("cuda:0", True)
-
-
-# GRPO no-grad PrefixGrouper: an OOM skips PG for this batch only.
 
 
 def _pg_handler():
@@ -165,22 +154,20 @@ def test_prefix_grouper_nograd_oom_does_not_disable_it(monkeypatch, make_error, 
     }
     exec(code, namespace)
     assert namespace["_pg_use"] is False and namespace["_pg_result"] is None
-    # The gate the next batch reads: still off only after a real failure.
     assert getattr(model, "_unsloth_prefix_grouper_nograd_disabled", False) is latched
-
-
-# large_head_attention: checkpoint control flow must propagate and keep the kernel on.
 
 
 def _large_head(monkeypatch):
     pytest.importorskip("triton")
-    LH = _load("kernels/large_head_attention.py", "_u_large_head_attention_oom")
+    path = os.path.join(_ROOT, "kernels", "large_head_attention.py")
+    LH = load_kernel_copy(path, "_u_large_head_attention_oom")
     monkeypatch.setattr(LH, "_enabled", lambda: True)
     monkeypatch.setattr(LH, "_shapes_qualify", lambda q, k, v: True)
     monkeypatch.setattr(LH, "_is_capturing", lambda device: False)
     monkeypatch.setattr(LH, "_dense_intervals", lambda B, S, causal, device: (None, None))
     monkeypatch.setattr(LH, "_self_check", lambda device, dtype, head_dim = 512: True)
     monkeypatch.setattr(torch.version, "hip", None)
+    drop_rocm_tag(monkeypatch, torch)
     return LH
 
 
@@ -216,9 +203,6 @@ def test_large_head_checkpoint_control_flow_propagates(monkeypatch, error_name):
     assert LH._SELF_CHECK[key] is True and seen == []
     out, _ = router(module, q, kv, kv, None)
     assert isinstance(out, torch.Tensor) and seen == []
-
-
-# Gemma2 softcapping attention: control flow and an OOM while compiling must not latch eager.
 
 
 @pytest.mark.parametrize("make_error", ["stop", "checkpoint", "compile_oom"])

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""CPU-only tests for the opt-in DiT block swap: request parsing, gating, planning and the compile wiring."""
-
 from __future__ import annotations
 
 import types
@@ -68,7 +66,6 @@ def test_gating(monkeypatch):
     assert "CUDA" in bs.block_swap_error("auto", "bf16", "cpu", True)
     for mode in ("nf4", "mxfp8"):
         assert "bf16" in bs.block_swap_error("auto", mode, "cuda", True)
-    # int8 streams as the default W8A8 base; the weight-only opt-out cannot stream.
     monkeypatch.delenv(bs._INT8_TRAIN_ENV, raising = False)
     assert bs.block_swap_error("auto", "int8", "cuda", True) is None
     monkeypatch.setenv(bs._INT8_TRAIN_ENV, "weight-only")
@@ -82,7 +79,6 @@ def test_plan_explicit_count_spreads_over_both_lists():
     plan = bs.plan_swap([[340] * 19, [141] * 38], 21)
     assert sum(len(p) for p in plan) == 21
     assert len(plan[0]) == 7 and len(plan[1]) == 14
-    # Spread placement ends at each list's last block, never the first.
     assert plan[0][-1] == 18 and plan[1][-1] == 37 and 0 not in plan[0]
     assert all(len(set(p)) == len(p) for p in plan)
 
@@ -170,7 +166,7 @@ def test_auto_upgrades_only_the_int8_band(monkeypatch):
     import importlib.util
 
     monkeypatch.delenv(dit.AUTO_BLOCK_SWAP_ENV, raising = False)
-    # The swap replaces the eager weight-only int8 base; the compiled W8A8 default keeps int8 (tested below).
+    # Weight-only int8 is what the swap replaces; the compiled W8A8 default keeps int8.
     monkeypatch.setenv(dit.INT8_TRAIN_ENV, "weight-only")
     monkeypatch.setattr(dit, "torch_is_rocm", lambda: False)
     monkeypatch.setattr(dit, "_device_is_integrated", lambda d: False)
@@ -181,7 +177,6 @@ def test_auto_upgrades_only_the_int8_band(monkeypatch):
         lambda n, *a: object() if n == "unsloth_zoo.block_swap" else real(n, *a),
     )
     assert dit._auto_block_swap_wanted(_auto_cfg(), "int8", "cuda")
-    # nf4 (the base does not fit), bf16 (it fits) and explicit precisions are unchanged.
     for picked in ("nf4", "bf16", "fp8"):
         assert not dit._auto_block_swap_wanted(_auto_cfg(), picked, "cuda")
     assert not dit._auto_block_swap_wanted(_auto_cfg(base_precision = "int8"), "int8", "cuda")
@@ -201,7 +196,6 @@ def test_auto_keeps_int8_without_zoo_block_swap(monkeypatch):
     import importlib.util
 
     monkeypatch.delenv(dit.AUTO_BLOCK_SWAP_ENV, raising = False)
-    # The swap replaces the eager weight-only int8 base; the compiled W8A8 default keeps int8 (tested below).
     monkeypatch.setenv(dit.INT8_TRAIN_ENV, "weight-only")
     monkeypatch.setattr(dit, "torch_is_rocm", lambda: False)
     monkeypatch.setattr(dit, "_device_is_integrated", lambda d: False)
@@ -215,8 +209,7 @@ def test_auto_keeps_int8_without_zoo_block_swap(monkeypatch):
 
 @pytest.mark.parametrize("avail_gib, wanted", [(64, True), (16, False), (None, False)])
 def test_auto_swap_needs_host_ram_for_the_dense_base(monkeypatch, avail_gib, wanted):
-    # The swapped base loads dense on the host (the int8 path it replaces streams): a 12 GB base needs
-    # 12 * 1.3 + 4 GiB available, and an unreadable reading keeps int8.
+    # The swapped base loads dense on host: 12 GB needs 12 * 1.3 + 4 GiB free; unreadable RAM keeps int8.
     import types
 
     import core.inference.diffusion_prequant_cache as pc
@@ -224,7 +217,6 @@ def test_auto_swap_needs_host_ram_for_the_dense_base(monkeypatch, avail_gib, wan
     import importlib.util
 
     monkeypatch.delenv(dit.AUTO_BLOCK_SWAP_ENV, raising = False)
-    # The swap replaces the eager weight-only int8 base; the compiled W8A8 default keeps int8 (tested below).
     monkeypatch.setenv(dit.INT8_TRAIN_ENV, "weight-only")
     monkeypatch.setattr(dit, "torch_is_rocm", lambda: False)
     monkeypatch.setattr(dit, "_device_is_integrated", lambda d: False)
@@ -243,8 +235,7 @@ def test_auto_swap_needs_host_ram_for_the_dense_base(monkeypatch, avail_gib, wan
 
 
 def test_auto_keeps_compiled_w8a8_int8_over_the_bf16_swap(monkeypatch):
-    """Auto's int8 band trains the compiled W8A8 base (faster than the bf16 swap); the swap still replaces int8 when
-    that base would not run compiled W8A8: weight-only opt-out, compile off, or no int8 GEMM on the card."""
+    """Auto keeps compiled W8A8 int8 over the swap, unless that base would not run compiled."""
     import importlib.util
 
     monkeypatch.delenv(dit.AUTO_BLOCK_SWAP_ENV, raising = False)
@@ -271,13 +262,12 @@ def test_auto_keeps_compiled_w8a8_int8_over_the_bf16_swap(monkeypatch):
         )
 
     assert not dit._auto_block_swap_wanted(q21(), "int8", "cuda")
-    # A family whose compiled W8A8 base was not measured keeps main's swap.
+    # A family whose compiled W8A8 base is unmeasured still gets the swap.
     assert dit._auto_block_swap_wanted(
         _auto_cfg(resolved_family = "flux.1", compile_transformer = "auto", train_steps = 10),
         "int8",
         "cuda",
     )
-    # The compile helper's own gates decide: compile off, or no toolchain, keeps the swap.
     assert dit._auto_block_swap_wanted(q21(compile_transformer = "off"), "int8", "cuda")
     monkeypatch.setattr(dit, "_compile_toolchain_missing", lambda: "no C++ compiler")
     assert dit._auto_block_swap_wanted(q21(), "int8", "cuda")
@@ -290,7 +280,7 @@ def test_auto_keeps_compiled_w8a8_int8_over_the_bf16_swap(monkeypatch):
 
 
 def test_swapping_checkpoints_every_block_even_with_partial_mode(monkeypatch):
-    # UNSLOTH_DIFFUSION_GC_MODE=partial checkpoints every Nth block; with swapped blocks every block must be.
+    # Partial GC mode checkpoints every Nth block; swapped blocks must each be checkpointed.
     import core.training.diffusion_train_common as common
 
     monkeypatch.setenv(common.GC_MODE_ENV, "partial")
@@ -317,8 +307,7 @@ def test_swapping_checkpoints_every_block_even_with_partial_mode(monkeypatch):
 
 
 def test_an_explicit_off_from_the_api_overrides_the_env(monkeypatch):
-    """The start route forwards block_swap as a string; "off" or "0" must not fall back to UNSLOTH_DIT_BLOCK_SWAP,
-    while an omitted field (the config default) still does."""
+    """A string off or 0 must not fall back to the env; an omitted field still does."""
     monkeypatch.setenv(bs.BLOCK_SWAP_ENV, "auto")
     base = {"base_model": "x", "data_dir": "d", "output_dir": "o"}
     for off in ("off", "0"):

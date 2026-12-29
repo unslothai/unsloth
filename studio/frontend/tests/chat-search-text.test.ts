@@ -154,6 +154,24 @@ test("the search index reads messages a few threads per request", async () => {
   assert.ok(build.items.every((i) => i.searchText.endsWith(`note ${i.id}`)));
 });
 
+test("retiring a search stops queued reads and leaves the index incomplete", async () => {
+  const threads = Array.from({ length: 45 }, (_, i) => ({
+    id: `t${i}`,
+    title: "Old account",
+    createdAt: i,
+  }));
+  const messagesByThread = new Map<string, unknown[]>();
+  let reads = 0;
+  messagesByThread.get = () => {
+    reads++;
+    return [];
+  };
+  configureChatSearchHistoryStub({ threads, messagesByThread, batchFails: true });
+  const build = await buildChatSearchIndex(() => reads > 0);
+  assert.equal(reads, 20);
+  assert.deepEqual(build, { complete: false, items: [] });
+});
+
 test("a failed chunk falls back without dropping the others", async () => {
   const threads = Array.from({ length: 45 }, (_, i) => ({
     id: `t${i}`,

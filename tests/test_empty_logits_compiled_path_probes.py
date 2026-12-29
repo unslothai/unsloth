@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The zoo's generated code has its own EmptyLogits, which must not claim __dataclass_fields__."""
-
 from __future__ import annotations
 
 import ast
@@ -15,7 +13,7 @@ from packaging.version import Version
 from torch.distributed.utils import _apply_to_tensors
 
 
-# Not tensor dunders: those are bound as real instance attributes and never reach `__getattr__`.
+# No tensor dunders: real instance attributes never reach `__getattr__`.
 PROTOCOL_DUNDERS = (
     "__dataclass_fields__",
     "__fields__",
@@ -25,7 +23,7 @@ PROTOCOL_DUNDERS = (
     "__dataclass_params__",
 )
 
-# The sentinel as unsloth_zoo 2026.9.4 generated it, so the probes have teeth on every machine.
+# Sentinel as unsloth_zoo 2026.9.4 generated it, so probes can fail anywhere.
 PRE_FIX_SENTINEL_SOURCE = """
 LOGITS_ERROR_STRING = "Unsloth: Logits are empty, set UNSLOTH_RETURN_LOGITS"
 def raise_logits_error(*args, **kwargs): raise NotImplementedError(LOGITS_ERROR_STRING)
@@ -43,13 +41,12 @@ class EmptyLogits:
 """
 
 
-# The first unsloth_zoo release with a fixed sentinel. Not read from the pyproject floor: the pin
-# once sat on the broken 2026.9.4. Older zoos skip, and the canary below keeps them honest.
+# Not read from the pyproject floor, which once pinned a broken zoo.
 ZOO_RELEASE_WITH_GENERATED_SENTINEL_FIX = Version("2026.9.5")
 
 
 def _installed_zoo() -> tuple[Path, Version]:
-    spec = importlib.util.find_spec("unsloth_zoo")  # locates without importing: no GPU needed
+    spec = importlib.util.find_spec("unsloth_zoo")  # no import, so no GPU
     if spec is None or not spec.submodule_search_locations:
         pytest.skip("unsloth_zoo is not installed")
     compiler = Path(spec.submodule_search_locations[0]) / "compiler.py"
@@ -64,7 +61,6 @@ def _installed_zoo() -> tuple[Path, Version]:
 
 
 def _generated_sentinel_source(compiler: Path) -> str:
-    """The sentinel slice of `_cross_entropy_code`, pulled out of the file as text."""
     module = ast.parse(compiler.read_text())
     for node in module.body:
         if isinstance(node, ast.Assign) and any(
@@ -111,7 +107,6 @@ def test_the_generated_sentinel_does_not_claim_a_protocol_dunder(generated_senti
 
 
 def test_the_fsdp2_output_cast_leaves_the_generated_sentinel_alone(generated_sentinel):
-    """`_apply_to_tensors` is what FSDP2 mixed precision runs over every forward's outputs."""
     outputs = {"loss": torch.tensor(1.0), "logits": generated_sentinel}
     cast = _apply_to_tensors(lambda tensor: tensor.to(torch.bfloat16), outputs)
     assert cast["loss"].dtype is torch.bfloat16
@@ -119,7 +114,6 @@ def test_the_fsdp2_output_cast_leaves_the_generated_sentinel_alone(generated_sen
 
 
 def test_the_generated_sentinel_still_absorbs_the_to_call(generated_sentinel):
-    """accelerate calls `.to(device)` on outputs, so `to` stays special-cased ahead of the guard."""
     assert generated_sentinel.to("cpu") is None
 
 
@@ -130,7 +124,6 @@ def test_an_ordinary_attribute_on_the_generated_sentinel_still_explains_itself(g
 
 
 def test_these_probes_fail_on_the_sentinel_zoo_used_to_generate():
-    """Pre-fix copy must trip both probes, so a zoo that dropped the fix cannot look green."""
     stale = _build(PRE_FIX_SENTINEL_SOURCE)
     assert hasattr(stale, "__dataclass_fields__")
     with pytest.raises(TypeError, match = "replace"):

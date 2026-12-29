@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Free of app imports so the node test runner can load it.
+// No app imports, so the node test runner can load it.
 
 export const AUDIO_CPP_REPO = "audio-cpp/audio.cpp-gguf";
 
 export const AUDIO_CPP_TTS_AUDIO_TYPE = "audiocpp_tts";
 export const AUDIO_CPP_MUSIC_AUDIO_TYPE = "audiocpp_music";
-/** Source separation (HTDemucs, RoFormers). Mirrors AUDIO_CPP_SEP_AUDIO_TYPE in audio_cpp_models.py. */
+/** Source separation; mirrors AUDIO_CPP_SEP_AUDIO_TYPE in audio_cpp_models.py. */
 export const AUDIO_CPP_SEP_AUDIO_TYPE = "audiocpp_sep";
 export const AUDIO_CPP_AUDIO_TYPES: ReadonlySet<string> = new Set([
   AUDIO_CPP_TTS_AUDIO_TYPE,
@@ -17,17 +17,17 @@ export const AUDIO_CPP_AUDIO_TYPES: ReadonlySet<string> = new Set([
 
 export type AudioCppTask = "tts" | "music" | "asr" | "sep";
 
-/** What Separate offers a model for. Mirrors SeparationSpec.goal in audio_cpp_models.py. */
+/** Mirrors SeparationSpec.goal in audio_cpp_models.py. */
 export type SeparationGoal = "stems" | "speakers" | "voice" | "restore";
 
 export const SEPARATION_GOAL_LABELS: Readonly<Record<SeparationGoal, string>> = {
-  stems: "Split stems",
+  stems: "Split into parts",
   voice: "Isolate voice",
   restore: "Restore or upscale",
   speakers: "Split speakers",
 };
 
-/** Mirrors AudioWorkflowId; spelled out to keep this file import-free. */
+/** Mirrors AudioWorkflowId; this file stays import-free. */
 export type AudioCppWorkflow =
   | "speak"
   | "clone"
@@ -38,30 +38,24 @@ export type AudioCppWorkflow =
   | "transcribe";
 
 export interface AudioCppModel {
-  /** Hub repo id, or `${AUDIO_CPP_REPO}/<folder>` for a package in the shared repo. */
   id: string;
   task: AudioCppTask;
   workflows?: readonly AudioCppWorkflow[];
-  /** ASR only: primary language codes; absent means multilingual. */
+  /** ASR only; absent means multilingual. */
   languages?: readonly string[];
-  /** uses eSpeak-ng phonemization, absent from upstream runtime bundles. */
+  /** eSpeak-ng is absent from upstream runtime bundles. */
   needsEspeak?: boolean;
-  stems?: readonly string[];
-  /** Separate only: what it is for; absent means stems. */
+  /** Absent means stems. */
   goal?: SeparationGoal;
-  /** Extra picker search terms for a capability the name does not show. */
   keywords?: readonly string[];
 }
 
-/** the `audio_cpp_runtime` block of `/api/inference/audio/stt/status`. */
 export interface AudioCppRuntimeStatus {
   available: boolean;
   espeak: boolean;
   backend: string | null;
   release_tag: string | null;
-  /** update target tag; null for unmanaged or unknown runtimes. */
   expected_tag?: string | null;
-  /** managed runtime differs from the target; absent on older servers. */
   outdated?: boolean;
 }
 
@@ -102,7 +96,7 @@ const VOXTRAL_LANGUAGES = [
   "hi",
   "ko",
 ] as const;
-// Primaries of audio.cpp model_specs/nemotron_asr.json, plus "no", the picker's code for nb/nn.
+// "no" is added as the picker's code for nb/nn.
 const NEMOTRON_ASR_LANGUAGES = [
   "ar",
   "bg",
@@ -169,13 +163,13 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   { id: folder("Breeze-TTS-2-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("DotTTS-MF-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("DotTTS-SOAR-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  // Speak only: its spec lists clone, but from a short reference clip it may not keep the voice.
+  // Speak only: short-clip cloning may not keep the voice.
   { id: folder("DramaBox-GGUF"), task: "tts" },
   { id: folder("Higgs-Audio-v3-TTS-4B-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Irodori-TTS-500M-v3-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Irodori-TTS-600M-v3-VoiceDesign-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("Irodori-TTS-v4-Small-GGUF"), task: "tts", workflows: ["speak", "clone"] },
-  { id: folder("KugelAudio-0-Open-GGUF"), task: "tts" },
+  { id: folder("KugelAudio-0-Open-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("MOSS-TTS-Local-v1.5-GGUF"), task: "tts", workflows: ["speak", "clone"] },
   { id: folder("MOSS-VoiceGenerator-GGUF"), task: "tts" },
   { id: folder("MagpieTTS-Multilingual-357M-GGUF"), task: "tts" },
@@ -185,6 +179,7 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   {
     id: folder("VibeVoice-1.5B-GGUF"),
     task: "tts",
+    workflows: ["speak", "clone"],
     keywords: ["multi-speaker", "multiple speakers", "dialogue", "conversation", "podcast"],
   },
   { id: folder("VoxCPM1-GGUF"), task: "tts", workflows: ["speak", "clone"] },
@@ -196,6 +191,8 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   { id: folder("IndexTTS2.5-GGUF"), task: "tts", workflows: ["clone"] },
   { id: folder("MioTTS-1.7B-GGUF"), task: "tts", workflows: ["clone"] },
   { id: folder("Qwen3-TTS-12Hz-1.7B-Base-GGUF"), task: "tts", workflows: ["clone"] },
+  { id: "audio-cpp/Ming-3.0-TTS-0.5B-GGUF", task: "tts", workflows: ["speak", "clone"] },
+  { id: "audio-cpp/ACE-Music-V1-Flash-GGUF", task: "music" },
   { id: "audio-cpp/MiniMax-Music3-GGUF", task: "music" },
   { id: "audio-cpp/Yue2-3B-GGUF", task: "music" },
   { id: folder("ACE-Step1.5-GGUF"), task: "music" },
@@ -209,33 +206,27 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     id: folder("HTDemucs-GGUF"),
     task: "sep",
     workflows: ["separate"],
-    stems: ["vocals", "drums", "bass", "other"],
   },
   {
     id: folder("BS-RoFormer-ep368-GGUF"),
     task: "sep",
     workflows: ["separate"],
-    stems: ["vocals", "instrumental"],
   },
   {
     id: folder("HTDemucs-6stems-GGUF"),
     task: "sep",
     workflows: ["separate"],
-    stems: ["vocals", "drums", "bass", "guitar", "piano", "other"],
   },
   {
     id: folder("Mel-Band-RoFormer-GGUF"),
     task: "sep",
     workflows: ["separate"],
-    stems: ["vocals", "instrumental"],
   },
-  // A community repo the runtime's voice_isolator spec downloads from.
   {
     id: "Etherll/voice-isolator-GGUF",
     task: "sep",
     workflows: ["separate"],
     goal: "voice",
-    stems: ["voice"],
     keywords: ["noise", "denoise", "clean", "enhance"],
   },
   {
@@ -243,7 +234,6 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "sep",
     workflows: ["separate"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["noise", "denoise", "clean", "speech"],
   },
   {
@@ -251,7 +241,6 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "sep",
     workflows: ["separate"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["music", "mp3", "compression"],
   },
   {
@@ -259,7 +248,6 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "sep",
     workflows: ["separate"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["upscale", "super-resolution", "48 kHz"],
   },
   {
@@ -267,10 +255,9 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "sep",
     workflows: ["separate"],
     goal: "restore",
-    stems: ["restored"],
     keywords: ["upscale", "super-resolution", "48 kHz"],
   },
-  // Its SS file splits two speakers; the SE and SR files clean and upscale speech.
+  // SS splits two speakers; SE and SR clean and upscale speech.
   {
     id: folder("MossFormer2-GGUF"),
     task: "sep",
@@ -295,9 +282,13 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
     task: "asr",
     languages: NEMOTRON_ASR_LANGUAGES,
   },
-  // Diarizes; Transcribe offers it for the Speakers switch.
   { id: folder("MOSS-Transcribe-Diarize-GGUF"), task: "asr" },
   { id: folder("Citrinet-ASR-GGUF"), task: "asr", languages: ENGLISH },
+  {
+    id: folder("Cohere-Transcribe-2-GGUF"),
+    task: "asr",
+    languages: COHERE_TRANSCRIBE_LANGUAGES,
+  },
   {
     id: folder("Cohere-Transcribe-GGUF"),
     task: "asr",
@@ -326,9 +317,9 @@ export const AUDIO_CPP_MODELS: readonly AudioCppModel[] = [
   },
 ];
 
-/** Shared-repo folders the pickers leave out, and why. The nightly catalog check warns on a folder in neither list (the backend catalog lists it). */
+/** Shared-repo folders the pickers leave out, and why; the nightly check warns on folders in neither list. */
 export const AUDIO_CPP_UNOFFERED_FOLDERS: Readonly<Record<string, string>> = {
-  // Offer it on Transcribe once the Hub's main branch carries it (only on spec-refresh-v0.9.2 for now).
+  // Offer on Transcribe once the Hub's main branch has it.
   "VibeVoice-ASR-Streaming-7B-GGUF": "not on the Hub's main branch yet",
   "Smart-Turn-v3-GGUF": "needs a newer audio runtime",
   "AST-AudioSet-GGUF": "needs a newer audio runtime",
@@ -348,8 +339,7 @@ export const AUDIO_CPP_UNOFFERED_FOLDERS: Readonly<Record<string, string>> = {
   "Samsone-GGUF": "describes audio rather than transcribing it",
 };
 
-// Families the backend marks speaks=False (audio_cpp_models.FAMILIES), by repo name: Hub rows
-// carry no backend workflows before download. Chatterbox-Turbo is its own family and speaks.
+// Mirrors speaks=False in audio_cpp_models.FAMILIES.
 const CLONE_ONLY_FAMILY_HINT =
   /miotts|vevo-?2|fireredtts-?3|firered-?audio|indextts-?2|cosyvoice-?3|confucius-?4|echo-?tts|f5-?tts|chatterbox(?!-?turbo)|qwen3-?tts[^/]*-base/i;
 
@@ -357,14 +347,14 @@ export function isCloneOnlyFamilyId(id: string | null | undefined): boolean {
   return CLONE_ONLY_FAMILY_HINT.test(id ?? "");
 }
 
-const SPEAK_AND_CLONE_FAMILY_HINT = /fish-?(audio|speech)|openaudio/i;
+const SPEAK_AND_CLONE_FAMILY_HINT =
+  /fish-?(audio|speech)|openaudio|vibevoice(?!-?asr)/i;
 
 export function isSpeakAndCloneFamilyId(id: string | null | undefined): boolean {
   return SPEAK_AND_CLONE_FAMILY_HINT.test(id ?? "");
 }
 
-// Families that clone and convert (chatterbox, vevo2) and the convert-only ones (rvc, seed_vc,
-// meanvc2, tone_color_vc), by repo name the way the backend's family_from_names reads it.
+// Matches repo names the way the backend's family_from_names does.
 const CLONE_AND_CONVERT_FAMILY_HINT = /vevo[-_]?2|chatterbox(?![-_]?turbo)/i;
 const CONVERT_ONLY_FAMILY_HINT = /rvc|seed[-_]?vc|meanvc[-_]?2|tone[-_]?color/i;
 
@@ -376,7 +366,6 @@ export function isConvertOnlyFamilyId(id: string | null | undefined): boolean {
   return CONVERT_ONLY_FAMILY_HINT.test(id ?? "");
 }
 
-/** Settings > Voice keys; the backend maps each to its folder id (and variant). */
 export interface AudioCppDictationModel {
   key: string;
   id: string;
@@ -444,10 +433,8 @@ export function audioCppDisplayName(id: string): string {
   return trimmed.split("/").pop() || trimmed;
 }
 
-// A trailing quant tag on a GGUF file stem: `-q8_0`, `-Q4_K_M`, `-f16`.
 const FILE_STEM_QUANT = /[-_.](?:i?q\d\w*|bf16|f16|f32)$/i;
 
-/** An older clip's model label (a GGUF file stem such as `kokoro-82m-q8_0`) as its catalog folder name. */
 export function audioCppNameForFileStem(stem: string): string | null {
   const base = stem.trim().toLowerCase().replace(FILE_STEM_QUANT, "");
   if (!base || base === stem.trim().toLowerCase()) return null;
@@ -458,7 +445,6 @@ export function audioCppNameForFileStem(stem: string): string | null {
   return null;
 }
 
-/** Hub path of an umbrella folder (`<repo>/tree/main/<Folder>`); null for any other id. */
 export function audioCppHubPath(id: string): string | null {
   if (!isAudioCppFolderId(id)) {
     return null;
@@ -477,7 +463,6 @@ export function audioCppDictationModelFor(
   return text ? (DICTATION_BY_KEY.get(text) ?? null) : null;
 }
 
-/** Served by the audio runtime rather than llama-server, as far as the picker can tell. */
 export function isAudioRuntimeGguf(
   id: string | null | undefined,
   audioType?: string | null,
@@ -502,11 +487,12 @@ export function audioCppWorkflowsFor(
   return model.workflows ?? [TASK_WORKFLOW[model.task]];
 }
 
-export function audioCppModelSpeaks(id: string | null | undefined): boolean {
-  const model = audioCppModelFor(id);
-  return !model || audioCppWorkflowsFor(model).includes("speak");
-}
-
-/** Music length the backend clamps to, whatever max_tokens asks for. */
 export const AUDIO_CPP_MUSIC_MIN_SECONDS = 5;
-export const AUDIO_CPP_MUSIC_MAX_SECONDS = 240;
+export const AUDIO_CPP_MUSIC_MAX_SECONDS = 600;
+
+export function speaksInCopiedVoices(id: string): boolean {
+  const model = audioCppModelFor(id);
+  if (!model) return isSpeakAndCloneFamilyId(id);
+  const can = audioCppWorkflowsFor(model);
+  return can.includes("speak") && can.includes("clone");
+}

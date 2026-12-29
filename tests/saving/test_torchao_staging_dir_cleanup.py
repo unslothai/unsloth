@@ -45,7 +45,9 @@ def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
             raise RuntimeError("failed save")
 
     class Adapter:
-        pass
+        # The merged QAT-LoRA export check walks model.modules(); a real PeftModel has them.
+        def modules(self):
+            return iter(())
 
     def merge_adapter(**kwargs):
         assert not kwargs["push_to_hub"]
@@ -55,7 +57,11 @@ def test_torchao_staging_is_cleaned_without_touching_the_user_directory(
         assert Path(path) == staging[0]
         if failure == "reload":
             raise RuntimeError("failed reload")
-        return SimpleNamespace(save_pretrained = write_quantized, push_to_hub = write_quantized)
+        return SimpleNamespace(
+            modules = lambda: iter(()),
+            save_pretrained = write_quantized,
+            push_to_hub = write_quantized,
+        )
 
     torchao = ModuleType("torchao")
     torchao.quantize_ = lambda *args: None

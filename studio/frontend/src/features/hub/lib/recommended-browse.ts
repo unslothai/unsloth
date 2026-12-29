@@ -5,24 +5,32 @@ import type { HfModelResult } from "../hooks/use-hub-model-search";
 import { ownerOf, repoOf } from "./format";
 import {
   hasRecommendedCheckpointLikes,
-  matchesRecommended,
+  recommendedLikes,
+  runsRecommendedFormat,
 } from "./format-filters";
 import { resolveOwnerProviderLogo } from "./provider-logos";
 
-// Under Recommended, iconless models (no provider logo, e.g. Ornith, Inkling) show once they clear this many likes.
 const MIN_ICONLESS_MODEL_LIKES = 30;
 
 export function matchesRecommendedBrowse(
   result: HfModelResult,
   quantFormats: readonly string[],
   browsing = true,
+  runsMlx = false,
+  loadsCpuCheckpoints = false,
 ): boolean {
+  const runnable = runsRecommendedFormat(
+    result,
+    quantFormats,
+    runsMlx,
+    loadsCpuCheckpoints,
+  );
   return (
     (!browsing ||
       ((resolveOwnerProviderLogo(ownerOf(result.id), repoOf(result.id)) !==
         null ||
-        (result.likes ?? 0) >= MIN_ICONLESS_MODEL_LIKES) &&
+        recommendedLikes(result.likes) >= MIN_ICONLESS_MODEL_LIKES) &&
         hasRecommendedCheckpointLikes(result))) &&
-    matchesRecommended(result, quantFormats)
+    runnable
   );
 }

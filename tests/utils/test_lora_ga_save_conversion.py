@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+import copy
 import json
 import os
 import shutil
@@ -94,7 +95,7 @@ def test_saved_adapter_reloads_on_original_base(trained, tmp_path):
 
 
 def test_embedding_targets_keep_their_rank(tmp_path):
-    # PEFT gives the embedding a default init; doubling only the global r would break its reload.
+    # PEFT default-inits the embedding, so doubling only the global r would break reload.
     model = _lora_ga_model(seed = 3407, extra_targets = ["embed_tokens"])
     _train(model)
     reference = _logits(model)
@@ -123,13 +124,29 @@ def test_empty_adapter_selection_saves_nothing(trained, tmp_path):
     assert not (tmp_path / "adapter_config.json").exists()
 
 
+def _target_weights(model):
+    merged = copy.deepcopy(model).merge_and_unload().state_dict()
+    return {
+        k: v
+        for k, v in merged.items()
+        if k.endswith(("q_proj.weight", "v_proj.weight", "down_proj.weight"))
+    }
+
+
 def test_native_save_is_the_bug(trained, tmp_path):
-    model, reference = trained
-    model.save_pretrained.__wrapped__(tmp_path)
-    reloaded = PeftModel.from_pretrained(_base(), tmp_path, torch_device = "cpu")
-    assert (
-        _logits(reloaded) - reference
-    ).abs().max() > 1e-3  # 30x the tolerance the converted save meets
+    # Compare weights, not logits: the tiny model's logits barely move.
+    model, _ = trained
+    want = _target_weights(model)
+    errors = {}
+    for kind, save in (
+        ("native", model.save_pretrained.__wrapped__),
+        ("converted", model.save_pretrained),
+    ):
+        save(tmp_path / kind)
+        reloaded = PeftModel.from_pretrained(_base(), tmp_path / kind, torch_device = "cpu")
+        got = _target_weights(reloaded)
+        errors[kind] = max((got[k] - w).abs().max().item() for k, w in want.items())
+    assert errors["converted"] < 1e-6 and errors["native"] > 1e-4, errors
 
 
 def test_trainer_state_dict_save_is_converted(trained, tmp_path):
@@ -156,9 +173,7 @@ def test_resume_into_live_model_restores_rank_r(trained, tmp_path, as_path):
 def test_resume_in_fresh_run_rebases_onto_saved_init(trained, tmp_path):
     model, reference = trained
     model.save_pretrained(tmp_path)
-    fresh = _lora_ga_model(
-        seed = 7
-    )  # svd_lowrank draws differ: another B0 @ A0 subtracted from the base
+    fresh = _lora_ga_model(seed = 7)  # svd_lowrank draws differ per seed.
     model_init = next(m for m in model.modules() if hasattr(m, "_unsloth_initial_lora"))
     fresh_init = next(m for m in fresh.modules() if hasattr(m, "_unsloth_initial_lora"))
     assert not torch.equal(
@@ -182,7 +197,7 @@ def test_wrapping_is_idempotent(tmp_path):
 
     model = _lora_ga_model(seed = 3407)
     inner = model.save_pretrained
-    # patch_saving_functions rebinds save_pretrained around the wrapper with types.MethodType.
+    # patch_saving_functions rebinds save_pretrained around the wrapper with MethodType.
     model.save_pretrained = types.MethodType(lambda self, *a, **k: inner(*a, **k), model)
     outer = model.save_pretrained
     snapshot_residual_lora_init(model, "lora_ga")
@@ -220,6 +235,5 @@ def test_trainer_checkpoints_resume_and_reload(tmp_path):
     reference = train(_lora_ga_model(seed = 3407))
     plain = PeftModel.from_pretrained(_base(), tmp_path / "checkpoint-4", torch_device = "cpu")
     torch.testing.assert_close(_logits(plain), reference, atol = 1e-4, rtol = 1e-4)
-    # A fresh run draws another LoRA-GA init, then resumes steps 3-4 from the converted checkpoint.
     resumed = train(_lora_ga_model(seed = 7), resume = str(tmp_path / "checkpoint-2"))
     torch.testing.assert_close(resumed, reference, atol = 1e-3, rtol = 1e-3)

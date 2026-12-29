@@ -67,6 +67,90 @@ def test_t2v_keeps_the_requested_canvas(size):
     assert (width, height) == size
 
 
+def _coded_picture(
+    width: int,
+    height: int,
+    *,
+    turned: bool = False,
+) -> str:
+    """Red grows with x and green with y, so what is left of the picture can be read off the frame."""
+    import numpy as np
+    from PIL import Image
+
+    x = np.linspace(0, 255, width)[None].repeat(height, 0)
+    y = np.linspace(0, 255, height)[:, None].repeat(width, 1)
+    img = Image.fromarray(np.stack([x, y, x * 0], -1).round().astype(np.uint8))
+    buf = io.BytesIO()
+    if turned:
+        exif = Image.Exif()
+        exif[0x0112] = 6
+        img = img.transpose(Image.Transpose.ROTATE_90)
+        img.save(buf, "JPEG", quality = 98, subsampling = 0, exif = exif)
+    else:
+        img.save(buf, "PNG")
+    return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
+
+
+def _stretch(frame, source: tuple[int, int]) -> float:
+    import numpy as np
+
+    pixels = np.asarray(frame).astype(np.float64)
+    height, width = pixels.shape[:2]
+    rows, cols = slice(height // 4, -height // 4), slice(width // 4, -width // 4)
+    kx = np.polyfit(np.arange(width)[cols], pixels[rows, cols, 0].mean(0), 1)[0] / 255
+    ky = np.polyfit(np.arange(height)[rows], pixels[rows, cols, 1].mean(1), 1)[0] / 255
+    factor = (1 / (kx * source[0])) / (1 / (ky * source[1]))
+    return max(factor, 1 / factor)
+
+
+@pytest.mark.parametrize("turned", [False, True])
+@pytest.mark.parametrize(
+    "source, canvas",
+    [
+        ((1600, 1200), (1024, 768)),
+        ((1200, 1600), (768, 1024)),
+        ((1200, 1200), (768, 768)),
+        ((1080, 1920), (768, 1344)),
+        ((1920, 1080), (1344, 768)),
+    ],
+)
+def test_a_start_frame_without_a_size_keeps_its_shape(source, canvas, turned):
+    picture = _coded_picture(*source, turned = turned)
+    first, last, width, height, _ = VideoBackend._resolve_keyframes(
+        H3, "fl2va", picture, picture, None, None
+    )
+    assert (width, height) == canvas
+    # The start frame is stretched on, the end frame is centre-cropped: both now show the whole picture.
+    assert _stretch(first, source) < 1.03 and _stretch(last, source) < 1.03
+
+
+def test_a_picture_past_four_to_one_takes_the_widest_trained_canvas():
+    first, _, width, height, _ = VideoBackend._resolve_keyframes(
+        H3, "fl2va", _coded_picture(2400, 400), None, None, None
+    )
+    assert (width, height) == first.size and width / height == pytest.approx(4, rel = 0.03)
+
+
+def test_the_page_is_told_to_match_a_picked_keyframe(monkeypatch):
+    from core.inference import video as video_module
+
+    backend = VideoBackend()
+    backend._state = video_module._VideoLoadState(
+        pipe = None,
+        family = H3,
+        repo_id = H3.base_repo,
+        base_repo = H3.base_repo,
+        device = "cpu",
+        dtype = "float32",
+        kind = "pipeline",
+        h3_task = "fl2va",
+    )
+    defaults = backend.status()["defaults"]
+    assert defaults["keyframe_keeps_canvas"] and defaults["keyframe_match_source"]
+    monkeypatch.setenv("UNSLOTH_H3_START_SHAPE", "0")
+    assert not backend.status()["defaults"]["keyframe_match_source"]
+
+
 def test_omitted_size_keeps_the_reference_default_canvas():
     first, _, width, height, _ = VideoBackend._resolve_keyframes(
         H3, None, _picture(1920, 1080), None, None, None

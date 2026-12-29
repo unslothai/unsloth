@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import base64
+import logging
 import io
 import threading
 
@@ -153,6 +154,7 @@ def _server_with(popen, client):
 def test_start_becomes_ready_when_capabilities_200(patched, caplog):
     patched.setattr(srv, "_verbose_native_logs", lambda: False)
     caplog.set_level("INFO", logger = srv.__name__)
+    patched.setattr(srv, "logger", logging.getLogger(srv.__name__))
     popen = _FakePopen(lines = ["loading model", "listening on: http://127.0.0.1:1"])
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)
     client = _FakeClient(get = lambda url: _Resp(200, {"model": {"path": "/m/z.gguf"}}))
@@ -343,6 +345,31 @@ def test_drain_routes_lines_to_step_listener_and_tail(patched):
     assert s._tail[-1] == "done"
 
 
+@pytest.mark.parametrize(
+    ("places", "expected"),
+    [((), None), (("MTL0", "MTL0"), True), (("disk", "MTL0"), False), (("MTL0", "cpu"), False)],
+)
+def test_the_start_plan_says_whether_the_weights_stay_on_the_device(patched, places, expected):
+    s = SdCppServer("/bin/sd-server")
+    lines = [
+        f"[I]     {name:<12} params   3497 MiB, compute reserve  2048 MiB -> compute MTL0, params {place} --- backend_fit.cpp:213"
+        for name, place in zip(("DiT", "VAE"), places)
+    ]
+    s._drain_stdout(_FakePopen(lines = ["[I] auto-fit plan:", *lines], exit_code = 0))
+    assert s.weights_on_device is expected
+
+
+@pytest.mark.parametrize(("phase", "dropped"), [("VAE decoding", True), ("denoising", False)])
+def test_the_log_says_when_a_decode_dropped_the_model(patched, phase, dropped):
+    s = SdCppServer("/bin/sd-server")
+    line = (
+        f"[I] released 2517.14 MB of idle weights from RAM before {phase} (needs 3890.12 MB: 94.57 MB weights + "
+        "3283.55 MB compute; 3011.40 MB available; SD_TE_RELEASE=0 keeps them) --- model_manager.cpp:1926"
+    )
+    s._drain_stdout(_FakePopen(lines = [line], exit_code = 0))
+    assert s.model_dropped is dropped
+
+
 def test_stop_is_idempotent_and_terminates(patched):
     popen = _FakePopen()
     patched.setattr(srv.subprocess, "Popen", lambda *a, **k: popen)
@@ -421,6 +448,23 @@ def test_img_gen_abandons_when_cancel_not_honored(patched):
     assert not s.is_alive()
 
 
+def test_each_new_preview_is_delivered_once(patched):
+    jobs = [
+        {"status": "generating", "preview": {"step": step, "pass": 0, "b64_json": "QQ=="}}
+        for step in (1, 1, 2)
+    ]
+    done = {"images": [{"index": 0, "b64_json": _png_b64(9)}]}
+    jobs.append({"status": "completed", "result": done})
+    client = _FakeClient(
+        post = lambda url, json: _Resp(202, {"id": "jobP"}), get = lambda url: _Resp(200, jobs.pop(0))
+    )
+    seen = []
+    _server_with(_FakePopen(), client).img_gen(
+        {"prompt": "x"}, on_preview = lambda p: seen.append(p["step"]), poll_interval = 0.0
+    )
+    assert seen == [1, 2]
+
+
 def test_img_gen_non_dict_submit_json_raises(patched):
     popen = _FakePopen()
     s = _server_with(popen, _FakeClient(post = lambda url, json: _Resp(202, ["not", "a", "dict"])))
@@ -467,9 +511,7 @@ def test_start_aborted_by_concurrent_stop(patched):
 
 
 def test_diagnostic_tail_keeps_the_reason_not_just_the_backtrace():
-    """What a Metal host produces: the abort prints its cause, then ggml_print_backtrace fills the
-    buffer with stack frames. Taking the last N lines reported addresses and no cause, so the
-    failure was undiagnosable from the message alone."""
+    """ggml prints the cause before a backtrace long enough to fill the tail."""
     lines = [
         "loading model from flux-2-klein-4b-Q2_K.gguf",
         "ggml_metal_op_encode: error: unsupported op 'SOME_OP'",

@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
-"""The mHC projection and the router logits are fp32 in the reference (model.py:819, 953-956); an fp16 autocast
-region must not run them as fp16 matmuls (the unnormalised mHC projection overflows fp16 before the RMS scale)."""
 
 import types
 
@@ -25,7 +23,7 @@ def _hc(width = 64, hc = 4):
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_hyper_connection_mixes_are_fp32_under_autocast(dtype):
     module = _hc()
-    # flattened width 256, entries 300: the unnormalised projection is 76800 (> fp16 max), normalised 256.
+    # The unnormalised projection is 76800 (> fp16 max), the normalised one 256.
     x = torch.full((1, 2, 4, 64), 300.0, requires_grad = True)
     reference = module(x)
     with torch.autocast("cpu", dtype = dtype):
@@ -51,8 +49,8 @@ def test_router_logits_are_fp32_under_autocast():
     with torch.no_grad():
         router.weight.normal_()
     x = torch.randn(16, 64)
-    weights, indices = router(x)
+    _, weights, indices = router(x)
     with torch.autocast("cpu", dtype = torch.float16):
-        weights16, indices16 = router(x)
+        _, weights16, indices16 = router(x)
     assert torch.equal(indices16, indices)
     torch.testing.assert_close(weights16, weights, rtol = 0, atol = 0)

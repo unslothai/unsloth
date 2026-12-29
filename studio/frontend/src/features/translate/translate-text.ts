@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import {
+  type NameSpelling,
+  nameGuide,
+  referenceBlock,
+} from "./translate-names.ts";
+
 export const TRANSLATE_TONES = ["default", "formal", "casual"] as const;
 export type TranslateTone = (typeof TRANSLATE_TONES)[number];
 
@@ -13,6 +19,10 @@ export type TranslatePromptOptions = {
   mode: TranslateMode;
   tone: TranslateTone;
   custom?: string | null;
+  keepNames?: boolean;
+  /** null means automatic. */
+  sourceCode?: string | null;
+  names?: readonly NameSpelling[];
 };
 
 export const TARGET_PLACEHOLDER = "{target_language}";
@@ -62,7 +72,7 @@ function styleOf({ mode, tone }: TranslatePromptOptions): string | null {
 
 export type TranslateMessage = { role: "user"; content: string };
 
-/** Hy-MT's model-card prompts name only the target: naming the source can make Hy-MT3 reply in the source language. */
+/** Naming the source can make Hy-MT3 reply in the source language. */
 export function hyMtInstruction(options: TranslatePromptOptions): string {
   if (options.custom) return fillPlaceholders(options.custom, options);
   const style = styleOf(options);
@@ -71,7 +81,6 @@ export function hyMtInstruction(options: TranslatePromptOptions): string {
     : `Translate the following text into ${options.targetName}. Note that you should only output the translated result without any additional explanation:`;
 }
 
-/** For a general chat model, which answers a bare question instead of translating it. */
 export function generalInstruction(options: TranslatePromptOptions): string {
   if (options.custom) return fillPlaceholders(options.custom, options);
   const style = styleOf(options);
@@ -93,10 +102,15 @@ export function hyMtMessages(
   text: string,
   options: TranslatePromptOptions,
 ): TranslateMessage[] {
-  return [{ role: "user", content: `${hyMtInstruction(options)}\n\n${text}` }];
+  return [
+    {
+      role: "user",
+      content: `${referenceBlock(options.names)}${hyMtInstruction(options)}\n\n${text}`,
+    },
+  ];
 }
 
-/** One user turn with the text in tags: a system prompt plus bare text reads as a request to acknowledge. */
+/** A system prompt plus bare text reads as a request to acknowledge. */
 export function generalMessages(
   text: string,
   options: TranslatePromptOptions,
@@ -104,12 +118,12 @@ export function generalMessages(
   return [
     {
       role: "user",
-      content: `${generalInstruction(options)}\n\n<source>\n${text}\n</source>`,
+      content: `${generalInstruction(options)}${nameGuide(options.names)}\n\n<source>\n${text}\n</source>`,
     },
   ];
 }
 
-/** Only a reasoning block that opens the reply: tags further in are the translation's own. */
+/** Only a leading reasoning block: later tags belong to the translation. */
 export function stripLeadingReasoning(raw: string): string {
   const text = raw.trimStart();
   if (!/^<think>/i.test(text)) return raw;
@@ -122,11 +136,18 @@ export type TranslateChunk = {
   after: string;
 };
 
-// Hy-MT2 1.8B drops whole paragraphs from passages near 1,600 characters; 1,000 keeps them.
+// Hy-MT2 1.8B drops paragraphs near 1,600 characters; 1,000 keeps them.
 export const TRANSLATE_CHUNK_CHARS = 1000;
 
-const SENTENCE_END = /[.!?;。！？；…]["'”’)\]]*\s+|[。！？；]/g;
-const LINE_END = /[.!?;。！？；…]["'”’)\]]*[^\S\n]*\n\s*|\n\s*\n\s*/g;
+const CLOSE = String.raw`["'”’)\]」』）]*`;
+const SENTENCE_END = new RegExp(
+  String.raw`[.!?;。！？；…]${CLOSE}\s+|[。！？；]${CLOSE}`,
+  "g",
+);
+const LINE_END = new RegExp(
+  String.raw`[.!?;。！？；…]${CLOSE}[^\S\n]*\n\s*|\n\s*\n\s*`,
+  "g",
+);
 const MID_LINE_END = new RegExp(
   `(?<!^[^\\S\\n]*\\d+)(?:${SENTENCE_END.source})`,
   "gm",
@@ -166,7 +187,6 @@ function splitLongLine(line: string, limit: number): TranslateChunk[] {
       const space = rest.lastIndexOf(" ", limit);
       cut = space > limit / 2 ? space + 1 : limit;
     }
-    // Never between the two halves of a surrogate pair: each half alone is a broken character.
     if (cut > 1 && /[\uD800-\uDBFF]/.test(rest[cut - 1])) cut -= 1;
     const piece = rest.slice(0, cut);
     const text = piece.trimEnd();
@@ -235,4 +255,33 @@ export function restoreChunkWhitespace(
   );
   const trail = chunk.text.slice(chunk.text.trimEnd().length);
   return lead + translated.trim() + trail + chunk.after;
+}
+
+const UNSPACED = String.raw`[\p{Script=Han}\u3000-\u30ff\uff00-\uffef]`;
+const CLOSERS = String.raw`["'”’)\]…—]*`;
+const UNSPACED_END = new RegExp(`${UNSPACED}${CLOSERS}$`, "u");
+const UNSPACED_GAP = new RegExp(`(${UNSPACED}${CLOSERS})[^\\S\\n]+$`, "u");
+const UNSPACED_START = new RegExp(`^${UNSPACED}`, "u");
+// `$`-anchored regexes scan the whole string, and this runs per streamed token.
+const TAIL = 64;
+
+export function joinPassage(
+  output: string,
+  piece: string,
+  previous: TranslateChunk | undefined,
+  current: TranslateChunk,
+): string {
+  const head = output.slice(0, Math.max(0, output.length - TAIL));
+  const tail = output.slice(head.length);
+  const before = previous ? (previous.text + previous.after).slice(-TAIL) : "";
+  if (UNSPACED_START.test(piece))
+    return UNSPACED_GAP.test(before) && UNSPACED_START.test(current.text)
+      ? output + piece
+      : head + tail.replace(UNSPACED_GAP, "$1") + piece;
+  const gap =
+    UNSPACED_END.test(before) &&
+    /\S$/.test(tail) &&
+    /^\S/.test(piece) &&
+    !UNSPACED_END.test(tail);
+  return output + (gap ? " " : "") + piece;
 }

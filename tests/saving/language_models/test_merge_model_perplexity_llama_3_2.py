@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: AGPL-3.0-only
 # tests/saving scripts run their whole body at import, so skip collection unless opted in.
 import sys as _sys
 from pathlib import Path as _Path

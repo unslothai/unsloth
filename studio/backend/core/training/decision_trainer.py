@@ -57,8 +57,7 @@ _abandoned_downloads: list[threading.Thread] = []
 
 
 def end_abandoned_download(event_queue: Any) -> None:
-    # Shutdown joins the hub executor threads, so the worker would keep downloading and refuse the next run.
-    # Only a worker process owns its exit; the in-process MLX adapter passes a plain queue from a thread.
+    # Worker processes only (not in-process MLX): shutdown joins hub threads, so the download would continue.
     owns_process = (
         hasattr(event_queue, "join_thread")
         and threading.current_thread() is threading.main_thread()
@@ -201,22 +200,22 @@ def _read_local_rows(
     return [row for row in rows if isinstance(row, dict)]
 
 
-def _hold_audio(rows: list[dict]) -> None:
-    # The audio files an S3 download rewrote rows to name are deleted with it, before training reads them.
+def _hold_audio(rows: list[dict], downloaded: frozenset[str]) -> None:
+    # Read only this download's audio, before cleanup deletes it; other manifest paths are bucket content.
     for row in rows:
         audio = row.get("audio")
         if audio is None:
             continue
         clips = audio if isinstance(audio, list) else [audio]
-        held = [_held_clip(clip) for clip in clips]
+        held = [_held_clip(clip, downloaded) for clip in clips]
         row["audio"] = held if isinstance(audio, list) else held[0]
 
 
-def _held_clip(clip):
-    # The rewrite leaves a plain path string or a {"path"} dict naming the download.
-    if isinstance(clip, str) and os.path.isabs(clip) and os.path.isfile(clip):
+def _held_clip(clip, downloaded: frozenset[str]):
+    if isinstance(clip, str) and clip in downloaded and os.path.isfile(clip):
         return {"bytes": Path(clip).read_bytes(), "path": clip}
-    if isinstance(clip, dict) and clip.get("bytes") is None and clip.get("path"):
+    path = clip.get("path") if isinstance(clip, dict) else None
+    if isinstance(path, str) and clip.get("bytes") is None and path in downloaded:
         if os.path.isfile(clip["path"]):
             clip["bytes"] = Path(clip["path"]).read_bytes()
     return clip
@@ -260,7 +259,7 @@ def _load_rows(
             raise _Stopped("Training cancelled") from None
         try:
             rows = _read_local_rows(download.files, load_dataset, warn)
-            _hold_audio(_sliced(rows, config))
+            _hold_audio(_sliced(rows, config), download.audio_paths)
         finally:
             download.cleanup()
     elif config.get("hf_dataset"):
@@ -583,13 +582,17 @@ def run_decision_training(event_queue: Any, stop_queue: Any, config: dict) -> No
 
 def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> None:
     from core.import_guards import ensure_real_packages
+    from utils.security.dataset_media import restore_after_unsloth_import
 
     ensure_real_packages("unsloth_zoo", "unsloth")
     from unsloth import DecisionTrainer, FastDecisionModel, is_bfloat16_supported
 
+    restore_after_unsloth_import()
+
     import torch
     from huggingface_hub.errors import LocalEntryNotFoundError
     from transformers import TrainingArguments
+    from unsloth.optimizers.muon import build_training_args
 
     from core.systemone import laya_runtime
     from core.systemone.catalog import Checkpoint
@@ -597,8 +600,10 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     from core.training.trainer import (
         _drop_hf_stdout_callbacks,
         _hf_stdout_progress_disabled,
+        _set_wandb_env,
         normalize_gradient_checkpointing,
     )
+    from core.training.training import _optimizer_overrides
     from core.training.worker import (
         _create_embedding_progress_callback,
         _download_decision_checkpoint,
@@ -774,15 +779,14 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         "report_to": "none",
         "disable_tqdm": _hf_stdout_progress_disabled(),
         "warmup_steps": config["warmup_steps"]
-        or round((config["warmup_ratio"] or 0.0) * total_steps),
+        or math.ceil((config["warmup_ratio"] or 0.0) * total_steps),
         "save_strategy": "no",
     }
     if max_steps > 0:
         arguments["max_steps"] = max_steps
     else:
         arguments["num_train_epochs"] = epochs
-    if config["max_grad_norm"] is not None:
-        arguments["max_grad_norm"] = config["max_grad_norm"]
+    arguments.update(_optimizer_overrides(config))
     if eval_items:
         if evaluation_enabled(config["eval_steps"]):
             arguments.update(eval_strategy = "steps", eval_steps = float(config["eval_steps"]))
@@ -801,9 +805,8 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
         try:
             import wandb
 
-            if config.get("wandb_token"):
-                os.environ["WANDB_API_KEY"] = config["wandb_token"]
-            wandb.init(project = config.get("wandb_project") or "unsloth-training")
+            _set_wandb_env(config)
+            wandb.init(project = os.environ["WANDB_PROJECT"])
             report_to.append("wandb")
         except Exception as exc:
             warn(f"Weights & Biases logging is off: {exc}")
@@ -824,7 +827,7 @@ def _run(event_queue: Any, stop_queue: Any, config: dict, output_dir: str) -> No
     _emit_output_dir(event_queue, output_dir)
     trainer = DecisionTrainer(
         model = model,
-        args = TrainingArguments(**arguments),
+        args = build_training_args(TrainingArguments, **arguments),
         train_dataset = items,
         eval_dataset = eval_items or None,
         processing_class = tokenizer,

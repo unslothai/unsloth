@@ -13,12 +13,6 @@ import { isTouchClick } from "@/components/ui/touch-click";
 
 const TOOLTIP_CONTENT = '[data-slot="tooltip-content"]';
 
-/**
- * Mounts an autohidden action bar while focus is inside the message, via the same
- * `message.setIsHovering` flag the library's mouseenter/mouseleave writes. Two writers share one
- * flag, so this covers both crossings: pointer leaving with focus inside (`reassert`), and focus
- * leaving with the pointer still over (defers to the library's mouseleave).
- */
 export function useActionBarFocusReveal() {
   const aui = useAui();
   const rootRef = useRef<HTMLDivElement | null>(null);
@@ -27,8 +21,7 @@ export function useActionBarFocusReveal() {
   const popupObserverRef = useRef<MutationObserver | null>(null);
   const onCardRef = useRef(false);
 
-  // The More menu is portaled outside the message, so focus in it counts as engaged. Scoped to the
-  // action bar: open disclosures also carry aria-expanded and would hold the bar every frame.
+  // The portaled More menu counts as engaged; matching any aria-expanded disclosure would hold the bar.
   const openPopupTrigger = useCallback(
     () =>
       rootRef.current?.querySelector(
@@ -54,7 +47,6 @@ export function useActionBarFocusReveal() {
     popupObserverRef.current = null;
   }, []);
 
-  /** Defer clearing until focus settles; observe popup closure instead of polling. */
   const scheduleClear = useCallback(
     (restart: boolean) => {
       if (clearFrameRef.current !== null || popupObserverRef.current !== null) {
@@ -69,7 +61,6 @@ export function useActionBarFocusReveal() {
         if (active && el.contains(active)) return;
         const trigger = openPopupTrigger();
         if (trigger) {
-          // Watch closure or removal without waking for streamed content.
           const observer = new MutationObserver(() => {
             if (
               el.contains(trigger) &&
@@ -105,13 +96,11 @@ export function useActionBarFocusReveal() {
     [aui, openPopupTrigger, cancelPendingClear],
   );
 
-  // onFocus/onBlur on a container are focusin/focusout in React, so they give focus-within.
   const handleFocus = useCallback(
     (event: ReactFocusEvent<HTMLDivElement>) => {
       const el = rootRef.current;
       const target = event.target as Node | null;
       if (el && target && !el.contains(target)) {
-        // Portaled focus must keep the pending popup-close check.
         scheduleClear(false);
         return;
       }
@@ -131,8 +120,7 @@ export function useActionBarFocusReveal() {
   useEffect(() => {
     const el = rootRef.current;
     if (!el) return;
-    // From an effect on purpose: it registers after the library's mouseleave, so both writes land in
-    // one dispatch and React never renders the intermediate `false`.
+    // Registered after mouseleave so one dispatch batches both writes.
     let release: ((event: PointerEvent) => void) | null = null;
     const stopRelease = () => {
       if (release) document.removeEventListener("pointermove", release, true);
@@ -140,8 +128,7 @@ export function useActionBarFocusReveal() {
       onCardRef.current = false;
     };
     const reassert = (event: MouseEvent) => {
-      // A hoverable tooltip card (the reply stats) is portaled out of the message: keep the bar
-      // mounted while the pointer is on it, then clear once the pointer lands outside both.
+      // A portaled tooltip card keeps the bar until the pointer leaves both.
       const into = event.relatedTarget as Element | null;
       if (!into?.closest?.(TOOLTIP_CONTENT)) {
         if (focusWithinRef.current && isEngaged()) aui.message().setIsHovering(true);
@@ -176,7 +163,6 @@ export function useActionBarFocusReveal() {
 }
 
 function focusMessageOnTouch(event: ReactMouseEvent<HTMLDivElement>) {
-  // Touch has no hover: focus the message tab stop on a prose tap, not stealing actions.
   if (event.defaultPrevented || !isTouchClick(event)) return;
   const target = event.target as Element;
   if (!event.currentTarget.contains(target)) return;

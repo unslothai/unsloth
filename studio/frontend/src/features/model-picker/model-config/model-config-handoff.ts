@@ -14,6 +14,7 @@ import {
   isStandaloneGgufPath,
   modelDisplayName,
   residentModelIdMatches,
+  withoutNamedQuant,
 } from "./model-identity";
 import { adoptLegacyConfigKey } from "./per-model-config";
 
@@ -24,7 +25,6 @@ export interface ModelConfigHandoffRequest {
   id: string;
   displayName?: string;
   meta: ModelSelectorChangeMeta;
-  /** Section or field the Run settings page opens on. */
   focus?: ModelConfigFocus;
   standalone?: boolean;
 }
@@ -59,12 +59,31 @@ export function createModelConfigHandoffRequestId(
   }
 }
 
+/** A bare HF snapshot is keyed by repo id, a standalone .gguf by bare path. */
+export function settingsKeyedPick(
+  id: string,
+  meta: ModelSelectorChangeMeta,
+): { id: string; meta: ModelSelectorChangeMeta } {
+  const standalone = isStandaloneGgufPath(id);
+  const ggufVariant = standalone ? undefined : meta.ggufVariant;
+  const repoId = cachedRepoConfigId(id, ggufVariant);
+  if (repoId) {
+    return { id: repoId, meta: { ...meta, ggufVariant, source: "hub", loadId: id } };
+  }
+  return {
+    id: withoutNamedQuant(id, ggufVariant),
+    meta: standalone ? { ...meta, ggufVariant, isGguf: true } : meta,
+  };
+}
+
 export function modelConfigTarget(
   id: string,
   meta: ModelSelectorChangeMeta,
   displayName?: string,
+  exportTag?: string,
 ): ModelPickTarget {
   const name = displayName?.trim() || modelDisplayName(id);
+  const tag = [exportTag?.trim(), meta.ggufVariant].filter(Boolean).join(" · ");
   const isGguf = meta.isGguf ?? Boolean(meta.ggufVariant);
   const separateLoadId =
     meta.source === "hub" && Boolean(meta.loadId?.trim()) && meta.loadId !== id
@@ -73,7 +92,8 @@ export function modelConfigTarget(
   const loadId = separateLoadId ?? id;
   return {
     id: loadId,
-    displayName: meta.ggufVariant ? `${name} · ${meta.ggufVariant}` : name,
+    displayName: tag ? `${name} · ${tag}` : name,
+    ...(exportTag?.trim() ? { nameTag: { name, tag } } : {}),
     ggufVariant: meta.ggufVariant ?? null,
     isGguf,
     apiLoadable: apiAutoSwitchMayLoad([id, loadId], meta.isLora),
@@ -106,7 +126,7 @@ export function residentModelConfigTarget({
   isLora: boolean;
   contextLength: number | null;
 }): ModelPickTarget {
-  // /status labels a standalone .gguf with a quant; other entry points key settings by the bare path.
+  // /status labels a standalone .gguf with a quant; settings are keyed by the bare path.
   const settingsGgufVariant = isStandaloneGgufPath(modelId)
     ? null
     : ggufVariant;

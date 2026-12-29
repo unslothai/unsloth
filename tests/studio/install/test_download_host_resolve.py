@@ -1,5 +1,4 @@
-"""Routing of iter_resolved_published_releases between the download-host fast
-path and the GitHub API enumeration; all I/O monkeypatched."""
+# SPDX-License-Identifier: AGPL-3.0-only
 
 import importlib.util
 import json

@@ -569,8 +569,7 @@ test("a content-free replay delta still reaches the message", () => {
 test("a per-call thought signature forces a publish", () => {
   const source = withoutComments(ADAPTER);
 
-  // Gemini rejects the next turn without the per-call signature, and updating an existing call
-  // sets no addedToolCall.
+  // Gemini needs the per-call signature.
   const update = source.indexOf("const prevExtra =");
   assert.notEqual(update, -1, "the existing-call update path is gone");
   const window = source.slice(update, update + 1400);
@@ -648,4 +647,18 @@ test("a cap-forced publish does not arm a second frame or timer", () => {
     assert.equal(scheduled.frames.length, 1, "the cap re-armed a frame");
     assert.equal(scheduled.timers.length, 1, "the cap re-armed a timer");
   });
+});
+
+test("hold after a publish asks for a trailing publish at the next reopen (#20376)", async () => {
+  let reopened: Promise<void> | null = null;
+  withStubbedScheduling(({ frames }) => {
+    const canPublish = createStreamPublishGate();
+    assert.equal(canPublish(1), true);
+    assert.equal(canPublish.heldUntilReopen(), null, "nothing held after a publish");
+    canPublish.hold();
+    reopened = canPublish.heldUntilReopen();
+    assert.ok(reopened, "a held publish must wait for the reopen");
+    frames.shift()?.();
+  });
+  await reopened;
 });

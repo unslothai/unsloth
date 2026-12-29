@@ -3,15 +3,14 @@
 
 import { type NpuCompat, type NpuTag, npuFit } from "../../npu/compat.ts";
 
-// Mirrors SOURCE_QUANTS in backend core/export/q4nx.py; any other quant is dequantized and rounded again.
+// Mirrors SOURCE_QUANTS in backend core/export/q4nx.py.
 const DIRECT_QUANTS = ["q4_0", "q4_1", "q4_k_m"];
-// Only the q4k converter unpacks Q4_K, for q4k_architectures; q4nx rounds Q4_K_M again.
+// Only the q4k converter unpacks Q4_K; q4nx re-quantizes Q4_K_M.
 const Q4K_ARCHITECTURES = ["qwen35", "qwen35moe"];
-// Q4_0 and Q4_1 blocks are packed as is, so only the layout the converter config reads works: Q4_0
-// here, Q4_1 on every other q4nx architecture, Q4_K on the q4k ones. The backend refuses the rest.
+// Q4_0/Q4_1 blocks are packed as is; the backend refuses mismatched layouts.
 const Q4_0_ARCHITECTURES = ["qwen2", "lfm2"];
 
-// modelInfo fields for a typed repo. "gguf" is outside the SDK's expandable-key type but is forwarded to expand= as is.
+// The SDK types omit "gguf", but expand= forwards it.
 export const Q4NX_INFO_FIELDS = ["tags", "gguf"] as unknown as "tags"[];
 
 export interface Q4nxVariant {
@@ -19,12 +18,10 @@ export interface Q4nxVariant {
   quant: string;
 }
 
-/** The quant's last path segment: a listed HF cache folder keys its variants by path (`snapshots/<sha>/m-Q4_1`). */
 export function q4nxQuantLabel(quant: string): string {
   return quant.trim().split(/[\\/]/).pop() ?? "";
 }
 
-// Matches the bare token or a stem ending in it ("Qwen3-0.6B-Q4_1"), not "IQ4_0" or "UD-Q4_K_XL".
 function directRank(quant: string): number {
   const label = q4nxQuantLabel(quant).toLowerCase();
   const i = DIRECT_QUANTS.findIndex(
@@ -33,33 +30,28 @@ function directRank(quant: string): number {
   return i === -1 ? DIRECT_QUANTS.length : i;
 }
 
-/** "by-architecture": Q4_K_M of a file whose architecture is not known yet. "mismatch": blocks the model reads in another layout. */
 export type Q4nxPacking = "direct" | "by-architecture" | "requantized" | "mismatch";
 
-// Only names whose layout differs from the Q4_1 default; a Qwen2.5-VL is qwen2vl, which reads Q4_1.
 const NAME_ARCHITECTURES: [RegExp, string][] = [
   [/qwen3\.[56](?![0-9])/i, "qwen35"],
   [/qwen2\.5(?![-_.]?vl)(?![0-9])/i, "qwen2"],
   [/(^|[^a-z0-9])lfm2/i, "lfm2"],
 ];
 
-// The last path segment: a local GGUF's id is its path, and a parent folder names nothing about it.
 function leafName(name?: string | null): string {
   return (name ?? "").trim().split(/[\\/]/).pop() ?? "";
 }
 
-/** The architecture, else the one a model's name gives: a local GGUF is not read before converting. */
 export function q4nxArchitecture(architecture?: string | null, name?: string | null): string | null {
   const arch = architecture?.trim().toLowerCase();
   if (arch) return arch;
   return NAME_ARCHITECTURES.find(([re]) => re.test(leafName(name)))?.[1] ?? null;
 }
 
-/** The quant that packs directly for an architecture, or null when it is not known. */
 export function q4nxFitQuant(architecture?: string | null, name?: string | null): string | null {
   const arch = q4nxArchitecture(architecture, name);
   if (!arch) return null;
-  // The q4k converter resolves a Qwen3.5 named Omni to qwen3.5_omni.json, which reads Q4_1.
+  // The q4k converter reads a Qwen3.5 Omni as Q4_1.
   if (arch === "qwen35" && /omni/i.test(leafName(name))) return "q4_1";
   if (Q4K_ARCHITECTURES.includes(arch)) return "q4_k_m";
   return Q4_0_ARCHITECTURES.includes(arch) ? "q4_0" : "q4_1";
@@ -70,7 +62,7 @@ export function q4nxPacking(
   architecture?: string | null,
   name?: string | null,
 ): Q4nxPacking {
-  // Both converters pack Q8_0 as is, and no model reads 8-bit in its 4-bit slots.
+  // Both converters pack Q8_0 as is, and no model reads it in 4-bit slots.
   if (q4nxQuantLabel(quant).toLowerCase().endsWith("q8_0")) return "mismatch";
   const rank = directRank(quant);
   if (rank === DIRECT_QUANTS.length) return "requantized";
@@ -80,7 +72,6 @@ export function q4nxPacking(
   }
   if (!fit) return "by-architecture";
   if (fit === "q4_k_m") return "direct";
-  // The q4k converter packs Q4_K as is too, so only the q4nx one re-quantizes it.
   return Q4K_ARCHITECTURES.includes(q4nxArchitecture(architecture, name) ?? "")
     ? "mismatch"
     : "requantized";
@@ -96,7 +87,7 @@ export function packsDirectly(quant: string, architecture?: string | null): bool
 
 const PACKING_ORDER: Q4nxPacking[] = ["direct", "by-architecture", "requantized", "mismatch"];
 
-// A split GGUF is listed as one variant named by its first shard; the converter reads one file.
+// The converter cannot read split GGUFs.
 const SPLIT_SHARD = /-\d{3,}-of-\d{3,}\.gguf$/i;
 
 export function q4nxIsSplitFile(path: string): boolean {
@@ -107,8 +98,6 @@ export function q4nxHasSplitFiles(variants: readonly { filename: string }[]): bo
   return variants.some((v) => q4nxIsSplitFile(v.filename));
 }
 
-/** Drops empty leftover quant folders and split GGUFs. The listing collapses a quant shipped both
- *  whole and split to its shards, so a split row becomes its whole file when `repoFiles` has it. */
 export function q4nxConvertibleFiles<T extends { filename: string; cleanable?: boolean }>(
   variants: T[],
   repoFiles?: ReadonlySet<string>,
@@ -143,7 +132,6 @@ export function q4nxBaseModel(
   return (repoId ?? "").trim().replace(/-GGUF$/i, "");
 }
 
-// "Qwen3.5-9B", "Qwen3-0.6B-GGUF"; in "35B-A3B" the first, total count wins.
 const NAME_PARAMS_RE = /(?:^|[^A-Za-z0-9.])(\d+(?:\.\d+)?)B(?![A-Za-z0-9])/i;
 
 export function q4nxParamsFromName(name: string): number | null {
@@ -156,11 +144,9 @@ export type Q4nxArchFit =
   | { status: "unsupported"; note: string; tag: NpuTag }
   | { status: "unknown"; note: string; tag: null };
 
-// The converter finds no qwen2vl architecture name, so a Qwen2-VL basename falls to the dense qwen2 prefix.
+// The converter misses qwen2vl, so Qwen2-VL names fall to dense qwen2.
 const QWEN2_VL_NAME = /(^|[\s/\\._-])qwen2[-_]?vl/i;
 
-/** `name` is the repo id or file path, used to refuse models the converter would misroute, even
- *  when the architecture is unknown. `compat` is GET /api/npu/compat. */
 export function q4nxArchFit(
   architecture: string | null | undefined,
   name?: string | null,
@@ -195,7 +181,6 @@ export function q4nxArchFit(
   return { status: "unsupported", note: fit.note ?? "", tag: fit.tag };
 }
 
-/** Which listing the file picker shows. Only the active source counts: a picked local folder survives a switch to the Hub. */
 export function q4nxVariantLookup(
   source: "hub" | "local",
   repoId: string,
@@ -212,7 +197,6 @@ export function q4nxVariantLookup(
 
 export interface Q4nxExpansion {
   expandAll: boolean;
-  /** Models toggled against the default: closed under expandAll, else the one that is open. */
   toggled: readonly string[];
 }
 
@@ -229,15 +213,13 @@ export function q4nxToggleExpanded(state: Q4nxExpansion, id: string): Q4nxExpans
   };
 }
 
-// Context buffers and the runtime on top of the weights; the backend's NPU memory fit (_NPU_LOAD_MARGIN_GB) uses the same margin.
+// Must match the backend's _NPU_LOAD_MARGIN_GB.
 const NPU_LOAD_MARGIN_GB = 1;
-// About Q4_K_M's bits per weight, for a repo whose files are not listed yet.
 const Q4_BYTES_PER_PARAM = 0.6;
 const GIB = 1024 ** 3;
 
 export interface Q4nxWeights {
   bytes: number;
-  /** Not the size of a file that packs directly. */
   estimated: boolean;
 }
 
@@ -266,9 +248,7 @@ export function q4nxWeights(
 export interface Q4nxMemory {
   weightsGb: number;
   neededGb: number;
-  /** null when the window is unknown. */
   fits: boolean | null;
-  /** Share of the window the weights and the load margin take, each 0 to 100. */
   weightsPct: number;
   marginPct: number;
   label: string;
@@ -289,7 +269,7 @@ export function q4nxNpuMemory(
   return {
     weightsGb,
     neededGb,
-    // Compared at one decimal, like the backend and the label.
+    // Compared at one decimal, like the backend.
     fits: Number(neededGb.toFixed(1)) <= windowGb,
     weightsPct,
     marginPct: Math.min((NPU_LOAD_MARGIN_GB / windowGb) * 100, 100 - weightsPct),
@@ -297,7 +277,6 @@ export function q4nxNpuMemory(
   };
 }
 
-/** The warning for a source larger than the window, or null. It only warns: the window is an estimate. */
 export function q4nxMemoryWarning(
   memory: Q4nxMemory | null,
   windowGb: number | null | undefined,

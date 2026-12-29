@@ -7,7 +7,7 @@ export type ManagedStartupResult =
   | { status: "ready"; port: number }
   | { status: "aborted" };
 
-/** A poll interval that `notify` can cut short, so a server-port event is acted on at once. */
+/** notify cuts the poll wait short. */
 export interface PortWakeSignal {
   notify: () => void;
   wait: (ms: number) => Promise<void>;

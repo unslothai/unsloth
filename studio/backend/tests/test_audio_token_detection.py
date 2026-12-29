@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Tests for tokenizer-based audio_type detection, covering Gemma 3n
-(<audio_soft_token>) and Gemma 4 (<|audio|>) audio-input tokens."""
-
 from __future__ import annotations
 
 import json
@@ -89,14 +86,12 @@ def test_non_audio_tokens_classify_none():
 
 
 def test_orpheus_snac_codebook_beats_a_stray_audio_marker():
-    """SNAC codebook tokens must outrank a lone <|audio|> marker, or TTS is misread as audio input."""
     tokens = ["<|audio|>"] + [f"<custom_token_{i}>" for i in range(28683)]
     assert _classify(tokens) == "snac"
     assert is_audio_input_type(_classify(tokens)) is False
 
 
 def test_a_codec_family_is_not_shadowed_by_a_stray_audio_marker():
-    """The same precedence has to hold for every output codec, not just snac."""
     assert _classify(["<|audio|>", "<|bicodec_semantic_0|>"]) == "bicodec"
     assert (
         _classify(
@@ -133,7 +128,6 @@ def _detect_checked(
     responses,
     model = "acme/tts-model",
 ):
-    """Drive detect_audio_type_checked with a faked Hub, no local cache."""
     from utils.models import model_config as mc
 
     monkeypatch.setattr(mc, "_audio_detection_cache", {})
@@ -169,7 +163,6 @@ def test_a_detected_codec_is_definitive(monkeypatch):
 
 
 def test_a_local_path_never_reaches_the_hub(monkeypatch, tmp_path):
-    """Local paths must never reach the Hub fetch, which would stall each adapter directory on timeouts."""
     from utils.models import model_config
 
     # Recorded, not raised: the fetch loop swallows exceptions as transient failures.
@@ -189,8 +182,7 @@ def test_a_local_path_never_reaches_the_hub(monkeypatch, tmp_path):
 
 
 def test_an_offline_miss_is_not_reprobed_on_every_poll(monkeypatch, tmp_path):
-    """/loras probes each checkpoint and its base, and neither answers offline; a non-definitive
-    result is never cached, so the walk repeated on every poll on the event loop."""
+    """A non-definitive offline miss is not cached normally, so polls would re-probe it."""
     from utils.models import model_config
 
     monkeypatch.setattr(model_config, "_audio_detection_cache", {})
@@ -210,7 +202,6 @@ def test_an_offline_miss_is_not_reprobed_on_every_poll(monkeypatch, tmp_path):
 
 
 def test_the_offline_miss_expires_so_a_later_download_is_seen(monkeypatch):
-    """Bounded, not permanent: a later download or finished training run can add the tokenizer."""
     from utils.models import model_config
 
     monkeypatch.setattr(model_config, "_audio_detection_cache", {})
@@ -231,8 +222,7 @@ def test_the_offline_miss_expires_so_a_later_download_is_seen(monkeypatch):
 
 
 def test_an_online_transient_failure_still_retries_immediately(monkeypatch):
-    """The bound is deliberately only for probes that touched no network. A gated repo or
-    a 5xx must not be remembered, or fixing the token would take a minute to take."""
+    """Only probes that touched no network are remembered; a gated repo or 5xx must retry at once."""
     from utils.models import model_config
 
     monkeypatch.setattr(model_config, "_audio_detection_cache", {})
@@ -250,8 +240,7 @@ def test_an_online_transient_failure_still_retries_immediately(monkeypatch):
 
 
 def test_every_pattern_has_a_marker_so_the_parse_can_be_skipped():
-    """The marker list lets a large text tokenizer_config skip parsing; markers cannot be derived
-    from the lambda patterns, so a codec needs a marker or goes undetected."""
+    """Every pattern needs a marker here, or large tokenizer_configs skip parsing and miss it."""
     from utils.audio_tokens import AUDIO_TOKEN_MARKERS, may_hold_audio_tokens
 
     assert set(AUDIO_TOKEN_PATTERNS) == {"csm", "whisper", "bicodec", "dac", "snac", "audio_vlm"}
@@ -276,7 +265,6 @@ def test_every_pattern_has_a_marker_so_the_parse_can_be_skipped():
 
 
 def test_a_large_text_tokenizer_is_not_parsed(monkeypatch, tmp_path):
-    """Ordinary tokenizer_configs are never json.loads-parsed, the bulk of a cold /loras scan."""
     import json as json_module
 
     from utils.models import model_config
@@ -308,8 +296,6 @@ def test_a_large_text_tokenizer_is_not_parsed(monkeypatch, tmp_path):
 
 
 def test_a_half_written_tokenizer_stays_unknown(tmp_path):
-    """The skip-the-parse path must not cache a part-written tokenizer as a definitive 'not audio'
-    for the process; it stays unknown."""
     from utils.models import model_config
 
     checkpoint = tmp_path / "mid_write"
@@ -336,7 +322,6 @@ def _cached_snapshot(
     files,
     sha = "abc123",
 ):
-    """A repo laid out the way the HF hub cache lays one out."""
     repo_dir = tmp_path / ("models--" + repo_id.replace("/", "--"))
     snapshot = repo_dir / "snapshots" / sha
     snapshot.mkdir(parents = True)
@@ -356,7 +341,7 @@ def _detect_against_cache(
     responses = None,
     **kwargs,
 ):
-    """Returns (result, file_reads, document_reads); listed=None means the repo document is unavailable."""
+    """listed=None means the repo document is unavailable."""
     import types as _types
 
     from utils.models import model_config as mc
@@ -401,7 +386,6 @@ def _tokenizer(marker):
 def test_the_current_snapshot_answers_without_fetching_the_file(
     monkeypatch, tmp_path, marker, expected
 ):
-    """The repo document is still read; the snapshot only saves fetching the tokenizer files."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer(marker)}
     )
@@ -414,8 +398,7 @@ def test_the_current_snapshot_answers_without_fetching_the_file(
 
 
 def test_a_tokenizer_the_repo_has_but_the_cache_lacks_still_asks_the_hub(monkeypatch, tmp_path):
-    """Loadable weights do not mean every file arrived: the markers may be in the one that
-    did not, and a negative answer here is cached for the life of the process."""
+    """Loadable weights don't prove every file arrived; a negative here is cached for the process."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}
     )
@@ -433,7 +416,6 @@ def test_a_tokenizer_the_repo_has_but_the_cache_lacks_still_asks_the_hub(monkeyp
 
 
 def test_a_snapshot_that_is_not_the_current_commit_still_asks_the_hub(monkeypatch, tmp_path):
-    """A repo re-downloaded at a new commit keeps the old snapshot beside the new one."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}, sha = "old"
     )
@@ -450,8 +432,7 @@ def test_a_snapshot_that_is_not_the_current_commit_still_asks_the_hub(monkeypatc
 
 
 def test_an_older_snapshot_beside_the_current_one_cannot_answer_negatively(monkeypatch, tmp_path):
-    """Only the current commit may answer negatively, since an older snapshot predates the markers
-    and a negative is cached; any positive still stands."""
+    """Only the current commit may answer negatively; an older snapshot predates the markers."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}, sha = "old"
     )
@@ -469,7 +450,6 @@ def test_an_older_snapshot_beside_the_current_one_cannot_answer_negatively(monke
 
 
 def test_without_a_repo_document_the_hub_still_answers(monkeypatch, tmp_path):
-    """Offline, or on any failed read, there is nothing to judge the snapshot against."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}
     )
@@ -486,8 +466,7 @@ def test_without_a_repo_document_the_hub_still_answers(monkeypatch, tmp_path):
 
 
 def test_local_files_only_reads_no_repo_document(monkeypatch, tmp_path):
-    """The /loras filesystem scan asks for no network, and resolving the current commit
-    would be one. The local read still answers it, exactly as it did before."""
+    """A local-only scan must not resolve the commit, which is a network call."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}
     )
@@ -502,8 +481,7 @@ def test_local_files_only_reads_no_repo_document(monkeypatch, tmp_path):
 
 
 def test_a_half_written_tokenizer_ending_in_a_brace_still_asks_the_hub(monkeypatch, tmp_path):
-    """The trailing brace tells a whole file from a half-written one only by luck. Standing
-    in for the Hub copy needs more than luck, since the markers may be in the missing tail."""
+    """A trailing brace does not prove the file is whole; the markers may be in the missing tail."""
     whole = json.dumps(
         {"added_tokens_decoder": {"0": {"content": "<bos>"}, "1": {"content": "<|audio|>"}}}
     )
@@ -522,7 +500,6 @@ def test_a_half_written_tokenizer_ending_in_a_brace_still_asks_the_hub(monkeypat
 
 
 def test_a_tokenizer_that_is_unreadable_still_asks_the_hub(monkeypatch, tmp_path):
-    """Nothing was read, so having the file says nothing: a truncated file is not a negative."""
     whole = _tokenizer("<|audio|>")
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": whole[: len(whole) // 2]}
@@ -537,7 +514,6 @@ def test_a_tokenizer_that_is_unreadable_still_asks_the_hub(monkeypatch, tmp_path
 
 
 def test_a_document_that_lists_no_files_cannot_answer_negatively(monkeypatch, tmp_path):
-    """A repo document listing no files must not answer negatively; the result is cached for the process."""
     repo_dir, _ = _cached_snapshot(
         tmp_path, "acme/tts-model", {"tokenizer_config.json": _tokenizer("<bos>")}
     )
@@ -555,7 +531,6 @@ def test_a_document_that_lists_no_files_cannot_answer_negatively(monkeypatch, tm
 
 
 def test_a_document_without_siblings_at_all_cannot_answer_negatively(monkeypatch, tmp_path):
-    """A missing siblings key is a valid hub response shape, distinct from an empty list."""
     import types as _types
 
     from utils.models import model_config as mc
@@ -574,7 +549,7 @@ def test_a_document_without_siblings_at_all_cannot_answer_negatively(monkeypatch
 
 
 def test_a_marker_written_as_an_escape_is_still_found(monkeypatch, tmp_path):
-    """Markers written as JSON unicode escapes must still be found, or a miss gets cached as negative."""
+    """Unicode-escaped markers must still be found, or a miss is cached as negative."""
     from utils.models.model_config import _may_hold_audio_tokens
 
     escaped = (
@@ -678,8 +653,7 @@ def test_lfm3_audio_on_the_hub_is_audio_vlm(monkeypatch):
     assert (audio_type, definitive) == ("audio_vlm", True)
 
 
-# Gemma 4's transformers 5 tokenizer_config: no added_tokens_decoder, a named audio_token. Every size
-# carries it; only E2B/E4B/12B have an audio encoder.
+# Gemma 4 (transformers 5) names its audio token here, with no added_tokens_decoder.
 _V5_AUDIO_TOKENIZER = {"audio_token": "<|audio|>", "image_token": "<|image|>"}
 _WITH_ENCODER = {"model_type": "gemma4", "audio_config": {"model_type": "gemma4_audio"}}
 _WITHOUT_ENCODER = {"model_type": "gemma4", "audio_config": None}
@@ -792,7 +766,7 @@ def test_the_hub_config_decides_a_declared_audio_token(monkeypatch, config_respo
 
 
 def test_an_unread_encoder_config_stays_unknown_past_a_readable_processor(monkeypatch):
-    # Gemma 4's processor_config carries no top-level audio_token, so it must not settle the answer.
+    # Gemma 4's processor_config has no top-level audio_token, so it must not settle the answer.
     responses = [
         _Resp(200, _V5_AUDIO_TOKENIZER),
         _Resp(503),

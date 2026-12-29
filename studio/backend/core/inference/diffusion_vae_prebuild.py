@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Child process warms Triton cache for fused VAE kernels without weights; parent never waits;
-UNSLOTH_DIFFUSION_VAE_PREBUILD=0 disables"""
-
 from __future__ import annotations
 
 import os
@@ -13,17 +10,17 @@ from .rocm_bf16 import is_rocm_torch
 
 _ENV = "UNSLOTH_DIFFUSION_VAE_PREBUILD"
 _FALSE = ("0", "false", "no", "off")
-# Multiple of 16 at every decoder stage, well under 1 GiB.
+# Multiple of 16 at every decoder stage.
 _LATENT_SIDE = 64
-# A 32x video VAE (LTX-2.x) decodes [1, C, 2, 8, 8] to 9 frames of 256 px: every fused kernel, a few hundred MiB.
+# Latent (frames, height, width); small, but it still reaches every fused kernel.
 _VIDEO_LATENT = (2, 8, 8)
-# Video loads have no compile bundle, so a marker under the Triton cache dir says a build already ran there.
+# Video loads have no compile bundle, so a marker under the Triton cache dir records a finished build.
 _VIDEO_CLASSES = frozenset({"AutoencoderKLLTX2Video"})
 _MARKER_DIR = "unsloth_vae_prebuild"
 # Free VRAM needed after the load before a second CUDA context opens.
 _MIN_FREE_BYTES = 6 * 1024**3
 _CHILD_TIMEOUT_S = 180.0
-# Card-wide VRAM a video prebuild child holds while it builds (measured 2.4 GiB on B200 for LTX-2.5), with margin.
+# Card-wide VRAM a video prebuild child holds, with margin.
 _CHILD_BYTES = 3 * 1024**3
 # Live children -> (owner, device): an image unload must not cancel a video load's child, nor the reverse.
 _LIVE: dict = {}
@@ -45,7 +42,6 @@ def _jsonable(value: Any) -> Any:
 
 
 def plan(pipe: Any) -> Optional[dict]:
-    """What the child needs to rebuild ``pipe.vae``'s fused decode, or None when there is nothing to prebuild."""
     import torch
 
     vae = getattr(pipe, "vae", None)
@@ -88,7 +84,7 @@ def maybe_kick(
     compile_ctx: Any,
     logger: Any = None,
 ) -> bool:
-    """Spawn the prebuild child for a first-start load (no compile-bundle hit). Never blocks, never raises."""
+    """Never blocks, never raises."""
     if not enabled():
         return False
     try:
@@ -101,9 +97,9 @@ def maybe_kick(
         job = plan(pipe)
         if job is None:
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(job["device"])
+        free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
         if free - user_budget_reserve_bytes(job["device"], total) - pending < _MIN_FREE_BYTES:
             if pending and logger is not None:
@@ -133,7 +129,7 @@ def _triton_cache_dir() -> Optional[str]:
 
 
 def _fused_source_digest() -> Optional[str]:
-    """The fused kernels' source: an edited kernel is a new Triton cache entry, so it must be a new marker too."""
+    """An edited kernel is a new Triton cache entry, so it must be a new marker too."""
     import hashlib
     try:
         from . import diffusion_vae_fused
@@ -144,7 +140,7 @@ def _fused_source_digest() -> Optional[str]:
 
 
 def _marker_path(job: dict) -> Optional[str]:
-    """One file per (VAE class, config, dtype, latent, torch, Triton, card arch): wiping the Triton cache drops it."""
+    """The marker lives inside the Triton cache dir, so wiping the cache drops it."""
     import hashlib
     import json
 
@@ -168,7 +164,7 @@ def _marker_path(job: dict) -> Optional[str]:
             triton_version,
             list(torch.cuda.get_device_capability(job["device"])),
             _fused_source_digest(),
-            # Triton keys its cache on these too (TRITON_DISABLE_LINE_INFO, TRITON_DEFAULT_FP_FUSION, ...).
+            # Triton keys its cache on these too.
             sorted((k, v) for k, v in os.environ.items() if k.startswith("TRITON_")),
         ],
         sort_keys = True,
@@ -177,13 +173,14 @@ def _marker_path(job: dict) -> Optional[str]:
 
 
 def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
-    """The video load's prebuild: same child and gates as ``maybe_kick``, skipped once this Triton cache holds the
-    build (no compile bundle to say so). Never blocks, never raises."""
+    """Skipped once this Triton cache holds the build. Never blocks, never raises."""
     if not enabled():
         return False
     try:
         import torch
 
+        if is_rocm_torch(torch) and torch.cuda.is_available():
+            return _maybe_kick_rocm_conv3d(pipe, logger)
         if is_rocm_torch(torch) or not torch.cuda.is_available():
             return False
         job = plan(pipe)
@@ -192,9 +189,9 @@ def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
         marker = _marker_path(job)
         if marker is None or os.path.exists(marker):
             return False
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
-        free, total = torch.cuda.mem_get_info(job["device"])
+        free, total = cuda_mem_get_info(job["device"])
         pending = _pending_runtime_bytes(pipe)
         if free - user_budget_reserve_bytes(job["device"], total) - pending < _MIN_FREE_BYTES:
             return False
@@ -207,8 +204,17 @@ def maybe_kick_video(pipe: Any, logger: Any = None) -> bool:
         return False
 
 
+def _maybe_kick_rocm_conv3d(pipe: Any, logger: Any) -> bool:
+    import sys
+
+    router = sys.modules.get(f"{__package__}.diffusion_rocm_triton_conv3d")
+    if router is None:
+        return False
+    return router.prebuild(getattr(pipe, "vae", None), logger) > 0
+
+
 def _pending_runtime_bytes(pipe: Any) -> int:
-    """Streamed-tier seed + prefetch window: budgeted but not yet allocated when this gate reads free memory."""
+    """Streamed-tier seed + prefetch window: budgeted but not yet allocated when the gate reads free memory."""
     reserve = getattr(pipe, "_unsloth_measured_reserve", None)
     if not reserve or len(reserve) <= 12 or not reserve[12]:
         return 0
@@ -217,42 +223,54 @@ def _pending_runtime_bytes(pipe: Any) -> int:
     return (int(reserve[0] or 0) + max(0, int(_stream_window_mib(pipe)))) << 20
 
 
-def _spawn(job: dict, logger: Any) -> bool:
+def _spawn(
+    job: dict,
+    logger: Any,
+    target: tuple = (__name__, "_child_entry"),
+    timeout: float = _CHILD_TIMEOUT_S,
+    on_exit: Any = None,
+) -> bool:
     import multiprocessing as mp
 
     from utils.native_path_leases import (
         native_path_secret_removed_for_child_start,
         run_without_native_path_secret,
     )
-    from utils.process_lifetime import adopt_pid, is_process_shutting_down
+    from utils.process_lifetime import adopt_pid, is_process_shutting_down, spawn_on_lifetime_thread
 
-    # A quit during the load: the sweep may already have run, so a child started now would outlive the server.
+    # The shutdown sweep may already have run, so a child started now would outlive the server.
     if is_process_shutting_down():
         return False
     ctx = mp.get_context("spawn")
     with native_path_secret_removed_for_child_start():
         proc = ctx.Process(
             target = run_without_native_path_secret,
-            args = (__name__, "_child_entry", {}, job),
+            args = (target[0], target[1], {}, job),
             daemon = True,
         )
-        proc.start()
+        # PR_SET_PDEATHSIG follows the spawning thread: a child of the load thread dies when the load returns.
+        spawn_on_lifetime_thread(proc.start)
     with _LIVE_LOCK:
         _LIVE[proc] = (job.get("owner", "image"), int(job["device"]))
     try:
         adopt_pid(proc.pid)
     except Exception:  # noqa: BLE001
         pass
-    # Recheck once the pid is recorded: the latch can be set between the gate above and the adoption.
+    # Recheck once the pid is recorded: shutdown can begin between the gate above and the adoption.
     if is_process_shutting_down():
         _stop(proc)
         return False
 
     def reap() -> None:
-        proc.join(_CHILD_TIMEOUT_S)
+        proc.join(timeout)
         _stop(proc)
         if logger is not None:
             logger.info("diffusion.vae_prebuild: child exited (%s)", proc.exitcode)
+        if on_exit is not None:
+            try:
+                on_exit(proc.exitcode)
+            except Exception:  # noqa: BLE001
+                pass
 
     threading.Thread(target = reap, name = "unsloth-vae-prebuild-reaper", daemon = True).start()
     if logger is not None:
@@ -279,7 +297,15 @@ def _stop(proc: Any) -> None:
 
 
 def cancel_all(owner: Optional[str] = None) -> int:
-    """Kill ``owner``'s ("image" / "video"; None = all) live prebuild children on unload. Never raises."""
+    """Kill the live prebuild children of owner ("image" / "video"; None = all). Never raises."""
+    if owner in (None, "video"):
+        import sys
+        router = sys.modules.get(f"{__package__}.diffusion_rocm_triton_conv3d")
+        if router is not None:
+            try:
+                router.cancel_pending()
+            except Exception:  # noqa: BLE001
+                pass
     with _LIVE_LOCK:
         procs = [p for p, (o, _d) in _LIVE.items() if owner is None or o == owner]
     for proc in procs:
@@ -291,20 +317,19 @@ def cancel_all(owner: Optional[str] = None) -> int:
 
 
 def yield_to_render(owner: str, logger: Any = None) -> int:
-    """Stop ``owner``'s still-building children on a card too tight for child + render (the render then compiles in
-    the foreground, as without a prebuild). Never raises."""
+    """Stops owner's children when VRAM is too tight for child + render."""
     stopped = 0
     try:
         import torch
 
-        from .diffusion_memory import user_budget_reserve_bytes
+        from .diffusion_memory import cuda_mem_get_info, user_budget_reserve_bytes
 
         with _LIVE_LOCK:
             live = [(p, d) for p, (o, d) in _LIVE.items() if o == owner]
         for proc, device in live:
             if not proc.is_alive():
                 continue
-            free, total = torch.cuda.mem_get_info(device)
+            free, total = cuda_mem_get_info(device)
             if free - user_budget_reserve_bytes(device, total) >= _MIN_FREE_BYTES + _CHILD_BYTES:
                 continue
             _stop(proc)
@@ -321,13 +346,12 @@ def yield_to_render(owner: str, logger: Any = None) -> int:
 
 
 def _child_entry(job: dict) -> None:
-    """Child side: same VAE class and config, no weights, the same fused passes, one decode of zeros."""
     import diffusers
     import torch
 
     from core.inference import diffusion_vae_fused
 
-    # Only diffusers' own exported VAE classes: the job names a class, it never picks a module to import.
+    # Only diffusers' own exported VAE classes: the job must never pick a module to import.
     cls = getattr(diffusers, job["name"], None)
     if cls is None or getattr(cls, "__module__", None) != job["module"]:
         return

@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Make accelerate's ``init_on_device`` / ``init_empty_weights`` per-thread.
-
-accelerate swaps ``nn.Module.register_parameter`` process-wide for the block and restores what it saved on exit, so
-concurrent skeleton builds (a load plus Images ``download-plan`` fit checks) leak meta parameters into other threads
-and, when blocks exit out of order, leave the patch installed for the life of the process.
-
-Behaviour change: a thread started inside a block no longer inherits it (no Studio block starts a thread)."""
+"""Per-thread meta init: accelerate's global swap leaked meta params."""
 
 from __future__ import annotations
 
@@ -31,7 +25,6 @@ def _device_stack() -> list:
 
 
 def install() -> bool:
-    """Patch once; True when the per-thread version is in place."""
     global _installed
     with _install_lock:
         if _installed:
@@ -50,7 +43,7 @@ def install() -> bool:
             stack = getattr(_tls, "devices", None)
             if not stack or stack[-1] is None or param is None:
                 return
-            # The body of accelerate's register_empty_parameter, for this thread only.
+            # From accelerate's register_empty_parameter.
             param_cls = type(module._parameters[name])
             kwargs = module._parameters[name].__dict__
             kwargs["requires_grad"] = param.requires_grad
@@ -63,7 +56,7 @@ def install() -> bool:
         def init_on_device(device: Any, include_buffers: Optional[bool] = None):
             if include_buffers is None:
                 include_buffers = parse_flag_from_env("ACCELERATE_INIT_INCLUDE_BUFFERS", False)
-            # None in buffers mode: the torch.device context places parameters; re-wrapping them breaks tied weights.
+            # With buffers, torch.device places params; rewrapping unties weights.
             stack = _device_stack()
             stack.append(None if include_buffers else device)
             try:
@@ -77,7 +70,7 @@ def install() -> bool:
 
         nn.Module.register_parameter = register_parameter
         big_modeling.init_on_device = init_on_device
-        # Mid-import of accelerate this isn't bound yet; its own `from .big_modeling import` picks ours up.
+        # Unbound mid-import of accelerate; its from-import picks ours up.
         accelerate = sys.modules.get("accelerate")
         if getattr(accelerate, "init_on_device", None) is not None:
             accelerate.init_on_device = init_on_device
@@ -86,8 +79,6 @@ def install() -> bool:
 
 
 class _PatchOnImport(importlib.abc.MetaPathFinder):
-    """Runs ``install()`` right after ``accelerate.big_modeling`` executes, so startup does not import torch."""
-
     def find_spec(
         self,
         fullname,
@@ -96,7 +87,7 @@ class _PatchOnImport(importlib.abc.MetaPathFinder):
     ):
         if fullname != "accelerate.big_modeling" or _installed or getattr(_tls, "finding", False):
             return None
-        # Stays on sys.meta_path (a no-op once installed): removing it races other threads' imports.
+        # Stays on sys.meta_path: removal races other threads' imports.
         _tls.finding = True
         try:
             spec = importlib.util.find_spec(fullname)
@@ -116,7 +107,6 @@ class _PatchOnImport(importlib.abc.MetaPathFinder):
 
 
 def install_on_import() -> None:
-    """``install()`` now when accelerate is already loaded, else as soon as it is imported."""
     if "accelerate.big_modeling" in sys.modules:
         install()
         return

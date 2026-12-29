@@ -51,14 +51,12 @@ function deferred(): {
 
 const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
 
-const operationPosts = () =>
+type RunRequest = { op_id: string; merged: unknown[]; gguf: unknown };
+
+const runRequests = () =>
   stub.calls
-    .map((entry) => entry.name)
-    .filter((name) =>
-      ["loadCheckpoint", "exportGGUF", "exportMerged", "exportLoRA"].includes(
-        name,
-      ),
-    );
+    .filter((entry) => entry.name === "startExportRun")
+    .map((entry) => entry.args[0] as RunRequest);
 
 test("an unchanged idle status poll does not notify store listeners", () => {
   useExportRuntimeStore.getState().reset();
@@ -87,58 +85,12 @@ test("an unchanged idle status poll does not notify store listeners", () => {
   }
 });
 
-test("a cancel during the status preflight blocks every operation POST", async () => {
+test("a run sends its load and every export to the server in one request", async () => {
   const store = useExportRuntimeStore.getState();
   store.reset();
   stub.resetStub();
-  const preflight = deferred();
-  stub.responses.set("getExportStatus", () => preflight.promise);
   try {
-    const run = store.runExport(params());
-    assert.ok(
-      stub.calls.some((entry) => entry.name === "getExportStatus"),
-      "the run waits on the status preflight before its first POST",
-    );
-
-    await store.requestCancel();
-    preflight.resolve({ last_op_seq: 0 });
-    await run;
-
-    const state = useExportRuntimeStore.getState();
-    assert.equal(state.phase, "canceled");
-    assert.equal(state.isExporting, false);
-    assert.equal(state.ownsRun, false);
-    assert.deepEqual(operationPosts(), []);
-    assert.deepEqual(
-      stub.calls.map((entry) => entry.name),
-      ["getExportStatus", "cancelExport", "cleanupExport"],
-    );
-
-    stub.resetStub();
-    await store.runExport(params());
-    const rerun = useExportRuntimeStore.getState();
-    assert.equal(rerun.phase, "success");
-    assert.deepEqual(operationPosts(), ["loadCheckpoint", "exportGGUF"]);
-  } finally {
-    stub.resetStub();
-    useExportRuntimeStore.getState().reset();
-  }
-});
-
-test("a cancel between two export operations blocks the pending POST", async () => {
-  const store = useExportRuntimeStore.getState();
-  store.reset();
-  stub.resetStub();
-  const late = deferred();
-  let statusCalls = 0;
-  stub.responses.set("getExportStatus", () => {
-    statusCalls += 1;
-    return statusCalls < 3
-      ? Promise.resolve({ last_op_seq: statusCalls })
-      : late.promise;
-  });
-  try {
-    const run = store.runExport(
+    await store.runExport(
       params({
         exportMethod: "merged",
         mergedSelections: [
@@ -147,124 +99,77 @@ test("a cancel between two export operations blocks the pending POST", async () 
         ],
       }),
     );
-    while (statusCalls < 3) {
-      await tick();
-    }
-    assert.deepEqual(operationPosts(), ["loadCheckpoint", "exportMerged"]);
 
+    const state = useExportRuntimeStore.getState();
+    assert.equal(state.phase, "success");
+    assert.equal(state.ownsRun, false);
+    assert.deepEqual(
+      stub.calls.map((entry) => entry.name),
+      ["startExportRun"],
+    );
+    assert.equal(runRequests()[0].merged.length, 2);
+    assert.equal(runRequests()[0].gguf, null);
+  } finally {
+    stub.resetStub();
+    useExportRuntimeStore.getState().reset();
+  }
+});
+
+test("a run the server refuses as cancelled ends as canceled", async () => {
+  const store = useExportRuntimeStore.getState();
+  store.reset();
+  stub.resetStub();
+  stub.responses.set("startExportRun", async () => {
     await store.requestCancel();
-    late.resolve({ last_op_seq: 9 });
-    await run;
-
+    throw new Error("Export cancelled");
+  });
+  try {
+    await store.runExport(params());
     const state = useExportRuntimeStore.getState();
     assert.equal(state.phase, "canceled");
     assert.equal(state.isExporting, false);
-    assert.deepEqual(operationPosts(), ["loadCheckpoint", "exportMerged"]);
-    assert.equal(
-      stub.calls.filter((entry) => entry.name === "exportMerged").length,
-      1,
-      "the second selection must never dispatch",
-    );
-  } finally {
-    late.resolve({ last_op_seq: 9 });
+    assert.equal(state.ownsRun, false);
+
     stub.resetStub();
-    useExportRuntimeStore.getState().reset();
-  }
-});
-
-test("an uncanceled run dispatches every operation", async () => {
-  const store = useExportRuntimeStore.getState();
-  store.reset();
-  stub.resetStub();
-  const preflight = deferred();
-  stub.responses.set("getExportStatus", () => preflight.promise);
-  try {
-    const run = store.runExport(params());
-    preflight.resolve({ last_op_seq: 0 });
-    await run;
-
+    await store.runExport(params());
     assert.equal(useExportRuntimeStore.getState().phase, "success");
-    assert.deepEqual(operationPosts(), ["loadCheckpoint", "exportGGUF"]);
   } finally {
     stub.resetStub();
     useExportRuntimeStore.getState().reset();
   }
 });
 
-function refusingBackend() {
-  const cancelledIds = new Set<unknown>();
-  const begun: string[] = [];
-  stub.responses.set("cancelExport", (id: unknown) => {
-    if (id) cancelledIds.add(id);
-    return Promise.resolve({ success: true, message: "ok" });
-  });
-  const op =
-    (name: string, beforeBegin?: () => Promise<void>) =>
-    async (body: { op_id?: string }) => {
-      await beforeBegin?.();
-      if (cancelledIds.has(body.op_id)) throw new Error("Export cancelled");
-      begun.push(name);
-      return { success: true, message: "ok", details: null };
-    };
-  return { begun, op };
-}
-
-test("a cancel landing after the dispatch check but before the op begins is refused", async () => {
+test("a cancel during a run targets that run's id", async () => {
   const store = useExportRuntimeStore.getState();
   store.reset();
   stub.resetStub();
-  const backend = refusingBackend();
-  stub.responses.set(
-    "loadCheckpoint",
-    backend.op("loadCheckpoint", () => store.requestCancel()),
-  );
-  stub.responses.set("exportGGUF", backend.op("exportGGUF"));
-  try {
-    await store.runExport(params());
-    assert.equal(useExportRuntimeStore.getState().phase, "canceled");
-    assert.deepEqual(backend.begun, []);
-    assert.deepEqual(operationPosts(), ["loadCheckpoint"]);
-  } finally {
-    stub.resetStub();
-    useExportRuntimeStore.getState().reset();
-  }
-});
-
-test("a cancel during an op targets that op's id", async () => {
-  const store = useExportRuntimeStore.getState();
-  store.reset();
-  stub.resetStub();
-  const load = deferred();
-  stub.responses.set("loadCheckpoint", () => load.promise);
+  const pending = deferred();
+  stub.responses.set("startExportRun", () => pending.promise);
   try {
     const run = store.runExport(params());
-    while (!operationPosts().length) await tick();
+    while (!runRequests().length) await tick();
     await store.requestCancel();
-    load.resolve({ success: true, message: "ok", details: null });
+    pending.resolve(Promise.reject(new Error("Export subprocess crashed during wait")));
     await run;
 
-    const sent = stub.calls.find((c) => c.name === "loadCheckpoint")!
-      .args[0] as { op_id?: string };
     const cancel = stub.calls.find((c) => c.name === "cancelExport")!;
-    assert.ok(sent.op_id);
-    assert.equal(cancel.args[0], sent.op_id);
+    assert.ok(runRequests()[0].op_id);
+    assert.equal(cancel.args[0], runRequests()[0].op_id);
     assert.equal(useExportRuntimeStore.getState().phase, "canceled");
-    assert.deepEqual(operationPosts(), ["loadCheckpoint"]);
   } finally {
     stub.resetStub();
     useExportRuntimeStore.getState().reset();
   }
 });
 
-test("each op of a run carries its own id", async () => {
+test("each run carries its own id", async () => {
   const store = useExportRuntimeStore.getState();
   store.reset();
   stub.resetStub();
   try {
     await store.runExport(params());
-    const ids = stub.calls
-      .filter((c) => ["loadCheckpoint", "exportGGUF"].includes(c.name))
-      .map((c) => (c.args[0] as { op_id?: string }).op_id);
+    await store.runExport(params());
+    const ids = runRequests().map((request) => request.op_id);
     assert.equal(ids.length, 2);
     assert.ok(ids[0] && ids[1] && ids[0] !== ids[1]);
   } finally {
@@ -291,30 +196,49 @@ test("cancelling a run attached from another tab stops whatever runs", async () 
   }
 });
 
-test("timeout recovery waits for the export's own operation result", async (t) => {
+test("cancelling a run attached from status targets that run's id", async () => {
+  const store = useExportRuntimeStore.getState();
+  store.reset();
+  stub.resetStub();
+  try {
+    store.applyBackendStatus({
+      is_export_active: false,
+      run: { ...stub.finishedRun({ op_id: "reloaded-run", lora: {} }), phase: "loading" },
+    } as Status);
+    assert.equal(useExportRuntimeStore.getState().ownsRun, false);
+    await store.requestCancel();
+    const cancel = stub.calls.find((c) => c.name === "cancelExport")!;
+    assert.equal(cancel.args[0], "reloaded-run");
+  } finally {
+    stub.resetStub();
+    useExportRuntimeStore.getState().reset();
+  }
+});
+
+test("timeout recovery waits for the run's own result", async (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const store = useExportRuntimeStore.getState();
   store.reset();
   stub.resetStub();
-  let exportId: string | undefined;
+  let request: RunRequest | undefined;
   let statusRequests = 0;
-  stub.responses.set("exportGGUF", ({ op_id }: { op_id: string }) => {
-    exportId = op_id;
+  stub.responses.set("startExportRun", (sent: RunRequest) => {
+    request = sent;
     throw new Error("Cloudflare 524");
   });
   stub.responses.set("getExportStatus", () => {
     statusRequests += 1;
-    const status = {
-      is_export_active: false,
-      last_op_seq: statusRequests,
-      last_op_kind: "export_gguf",
-      last_op_status: "success",
-    };
-    return {
-      ...status,
-      last_op_id: statusRequests === 4 ? exportId : "another-operation",
-      last_op_output_path: statusRequests === 4 ? "my-export" : "another-export",
-    };
+    const mine = stub.finishedRun(request, [{ output_path: "my-export" }]);
+    if (statusRequests === 1) {
+      return {
+        is_export_active: false,
+        run: { ...mine, id: "another-run", outputs: [{ output_path: "another-export" }] },
+      };
+    }
+    if (statusRequests === 2) {
+      return { is_export_active: true, run: { ...mine, phase: "exporting", outputs: [] } };
+    }
+    return { is_export_active: false, run: mine };
   });
 
   try {
@@ -322,17 +246,94 @@ test("timeout recovery waits for the export's own operation result", async (t) =
     await tick();
     assert.equal(useExportRuntimeStore.getState().reconnecting, true);
 
-    // The first poll sees a different export finish. The next sees our result.
-    t.mock.timers.tick(1500);
-    await tick();
-    t.mock.timers.tick(1500);
+    for (let poll = 0; poll < 3; poll += 1) {
+      t.mock.timers.tick(1500);
+      await tick();
+    }
     await run;
 
     const result = useExportRuntimeStore.getState();
+    assert.equal(statusRequests, 3);
+    const asked = stub.calls.filter((c) => c.name === "getExportStatus");
+    assert.ok(asked.every((c) => c.args[0] === request?.op_id));
     assert.equal(result.phase, "success");
+    assert.equal(result.reconnecting, false);
     assert.equal(result.result?.outputPath, "my-export");
   } finally {
     stub.resetStub();
     useExportRuntimeStore.getState().reset();
+  }
+});
+
+test("timeout recovery keeps waiting while another export is ahead of the run", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"] });
+  const store = useExportRuntimeStore.getState();
+  store.reset();
+  stub.resetStub();
+  let request: RunRequest | undefined;
+  let statusRequests = 0;
+  stub.responses.set("startExportRun", (sent: RunRequest) => {
+    request = sent;
+    throw new Error("Cloudflare 524");
+  });
+  stub.responses.set("getExportStatus", () => {
+    statusRequests += 1;
+    const mine = stub.finishedRun(request, [{ output_path: "queued-export" }]);
+    return statusRequests < 14
+      ? {
+          is_export_active: statusRequests % 2 === 0,
+          run: { ...mine, id: "the-run-ahead", phase: "exporting", outputs: [] },
+        }
+      : { is_export_active: false, run: mine };
+  });
+
+  try {
+    const run = store.runExport(params());
+    await tick();
+    // Well past the 15 s grace a run gets to show up on status.
+    for (let poll = 0; poll < 14; poll += 1) {
+      t.mock.timers.tick(1500);
+      await tick();
+    }
+    await run;
+
+    const result = useExportRuntimeStore.getState();
+    assert.equal(result.phase, "success");
+    assert.equal(result.result?.outputPath, "queued-export");
+  } finally {
+    stub.resetStub();
+    useExportRuntimeStore.getState().reset();
+  }
+});
+
+test("timeout recovery reports the run's failure and its cancel", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const store = useExportRuntimeStore.getState();
+  for (const [phase, expected] of [
+    ["error", { phase: "error", error: "CUDA out of memory" }],
+    ["cancelled", { phase: "canceled", error: null }],
+  ] as const) {
+    store.reset();
+    stub.resetStub();
+    let request: RunRequest | undefined;
+    stub.responses.set("startExportRun", (sent: RunRequest) => {
+      request = sent;
+      throw new Error("Cloudflare 524");
+    });
+    stub.responses.set("getExportStatus", () => ({
+      is_export_active: false,
+      run: { ...stub.finishedRun(request), phase, error: "CUDA out of memory" },
+    }));
+    try {
+      const run = store.runExport(params());
+      await tick();
+      t.mock.timers.tick(1500);
+      await run;
+      const state = useExportRuntimeStore.getState();
+      assert.deepEqual({ phase: state.phase, error: state.error }, expected);
+    } finally {
+      stub.resetStub();
+      useExportRuntimeStore.getState().reset();
+    }
   }
 });

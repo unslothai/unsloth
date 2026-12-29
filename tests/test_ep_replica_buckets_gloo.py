@@ -1,6 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""ep_sync_expert_grads in bounded buckets (gloo CPU, 4 ranks = ep 2 x 2 replicas): bitwise the one-buffer sum."""
 
 import multiprocessing
 import os
@@ -19,8 +18,9 @@ import torch  # noqa: E402
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "_shared"))
+from transformers5_loading import require_core_model_loading  # noqa: E402
 
-pytest.importorskip("transformers.core_model_loading")
+require_core_model_loading()
 
 REPO = "trl-internal-testing/tiny-Qwen3MoeForCausalLM"
 CAP = 4096  # bytes: many buckets, and expert stacks larger than one bucket
@@ -33,7 +33,7 @@ def _modules():
 
 
 def _one_buffer_sum(epn, model):
-    """The previous ep_sync_expert_grads: one flat buffer per (device, dtype)."""
+    """Reference: one flat buffer per (device, dtype)."""
     import torch.distributed as dist
     from torch._utils import _flatten_dense_tensors, _unflatten_dense_tensors
 
@@ -88,6 +88,13 @@ def _case_buckets(rank, world, tmp):
             out["max_staging"] = max(out["max_staging"], tensor.numel() * tensor.element_size())
         return real(tensor, *args, **kwargs)
 
+    real_copy = torch._foreach_copy_
+    out["foreach_copies"], out["grads_kept"] = 0, True
+
+    def counting_copy(dst, src, *args, **kwargs):
+        out["foreach_copies"] += 1
+        return real_copy(dst, src, *args, **kwargs)
+
     for step in range(2):
         ids = torch.randint(
             0, vocab, (2, 6), generator = torch.Generator().manual_seed(100 * step + rank)
@@ -98,11 +105,15 @@ def _case_buckets(rank, world, tmp):
             ddp(input_ids = ids, labels = ids, use_cache = False).loss.backward()
             if i == 0:
                 grads_of = {id(p.grad) for _, p in epn._ep_params(model) if p.grad is not None}
-                dist.all_reduce = probe
+                before = {k: p.grad for k, p in epn._ep_params(model) if p.grad is not None}
+                dist.all_reduce, torch._foreach_copy_ = probe, counting_copy
                 try:
                     epn.ep_sync_expert_grads(model)
                 finally:
-                    dist.all_reduce = real
+                    dist.all_reduce, torch._foreach_copy_ = real, real_copy
+                out["grads_kept"] &= all(
+                    p.grad is before[k] for k, p in epn._ep_params(model) if k in before
+                )
             else:
                 _one_buffer_sum(epn, model)
             grads = {k: p.grad.clone() for k, p in epn._ep_params(model) if p.grad is not None}
@@ -124,13 +135,12 @@ def _case_buckets(rank, world, tmp):
             }
         )
 
-    # A gradient left None (an expert stack no token reached on any step) is summed as zeros.
     trained = [q for _, q in epn._ep_params(models[0]) if q.requires_grad]
     p = trained[0]
     for q in trained:
         q.grad = None if q is p else torch.ones_like(q)
     epn.ep_sync_expert_grads(models[0])
-    out["none_grad_zero"] = p.grad is not None and not p.grad.any()
+    out["none_grad_kept"] = p.grad is None
     out["others_summed"] = all(torch.equal(q.grad, torch.full_like(q, 2.0)) for q in trained[1:])
     return out
 
@@ -194,5 +204,6 @@ def test_replica_sum_in_bounded_buckets_is_bitwise_the_one_buffer_sum():
             assert step["expert_grads"] > 0 and step["grads_equal"] and step["params_equal"], step
             assert step["largest_grad"] > CAP, step  # an oversized stack is reduced in place
         assert r["in_place"] > 0, r
+        assert r["foreach_copies"] > 0 and r["grads_kept"], r
         assert 0 < r["max_staging"] <= CAP, r["max_staging"]
-        assert r["none_grad_zero"] and r["others_summed"], r
+        assert r["none_grad_kept"] and r["others_summed"], r

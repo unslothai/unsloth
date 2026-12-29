@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An fp16 pipeline load reads the repo's ``.fp16`` twins (SDXL: 6.5 GB instead of the 12.9 GB fp32 defaults), and the
-download plan, prefetch, size estimates and completeness checks agree with what it reads."""
-
 from __future__ import annotations
 
 import json
@@ -94,8 +91,7 @@ def _snapshot(
     return snap
 
 
-# Backend CI has neither diffusers nor transformers, and an unresolvable class keeps the defaults (conservative):
-# resolve the classes these tests name from a table, and check the real lookup separately where the libraries exist.
+# Backend CI lacks diffusers and transformers, so test classes are resolved from a table.
 _PINS_FP32 = {
     "UNet2DConditionModel": False,
     "AutoencoderKL": False,
@@ -167,7 +163,7 @@ def test_a_component_not_read_from_the_repo_needs_no_twin():
 
 
 def test_a_class_that_pins_fp32_modules_keeps_the_defaults():
-    # T5EncoderModel keeps ``wo`` in fp32 at an fp16 load: a twin would upcast fp16-rounded weights.
+    # T5EncoderModel keeps `wo` in fp32 at an fp16 load; a twin would upcast fp16-rounded weights.
     index = {**SDXL_INDEX, "text_encoder_2": ["transformers", "T5EncoderModel"]}
     assert fv.plan_fp16_twins([*SDXL_DEFAULTS, *SDXL_TWINS], index) is None
     unknown = {**SDXL_INDEX, "unet": ["diffusers", "NoSuchModel"]}
@@ -208,7 +204,6 @@ def test_defaults_only_snapshot_never_asks_for_the_variant(tmp_path):
 
 
 def test_twins_only_snapshot_loads_the_twins_at_any_dtype(tmp_path):
-    # Twins-only snapshot: without the variant nothing loads.
     import torch
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *SDXL_TWINS])
     assert fv.local_fp16_variant(str(snap), load_dtype = torch.bfloat16) == "fp16"
@@ -302,7 +297,6 @@ def test_an_fp16_plan_stages_the_twins_instead_of_the_defaults(monkeypatch, tmp_
     assert resident == SDXL_TWINS
     configs = sum(s for n, s in SDXL_CONFIGS.items() if n.endswith((".json", ".txt")))
     assert total == sum(SDXL_TWINS.values()) + configs
-    # Twins price 1:1.
     twins_resident = resident_bytes_from_declared(SDXL, resident.items())
     assert twins_resident == sum(SDXL_TWINS.values())
     assert (
@@ -370,7 +364,7 @@ def test_a_twins_only_snapshot_is_complete(tmp_path):
 
 
 def test_a_mix_of_twins_and_defaults_the_loader_cannot_open_is_incomplete(tmp_path, monkeypatch):
-    # unet only as a twin, every other component only as a default: no pipeline-wide variant reads both.
+    # No pipeline-wide variant can read a mix of lone twins and lone defaults.
     mixed = [t for t in SDXL_TWINS if t.startswith("unet/")]
     mixed += [d for d in SDXL_DEFAULTS if not d.startswith("unet/")]
     snap = _snapshot(tmp_path, [*SDXL_CONFIGS, *mixed])
@@ -401,7 +395,6 @@ def test_local_pricing_reads_twins_only_where_no_default_sits(tmp_path, monkeypa
 
 
 def test_a_supplied_component_unblocks_the_twins_its_cached_default_blocked(tmp_path):
-    # vae cached only as its default file, every other component staged as a twin: the vae is supplied.
     files = [*SDXL_CONFIGS, "vae/diffusion_pytorch_model.safetensors"]
     files += [t for t in SDXL_TWINS if not t.startswith("vae/")]
     snap = _snapshot(tmp_path, files)

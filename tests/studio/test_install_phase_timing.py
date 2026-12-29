@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The elapsed-time prefix is a display filter after the log write, so install.log is byte-identical."""
-
 import os
 import re
 import subprocess
@@ -26,14 +24,12 @@ INSTALLERS = (
     REPO / "studio" / "setup.ps1",
 )
 
-# Each filter paired with the log-writing stage that must precede it in the same pipeline.
 POSIX_FILTER = "printf '[%4ds] %s\\n' \"$SECONDS\""
 PWSH_FILTER = "$sw.Elapsed.TotalSeconds"
 
 
 @pytest.mark.parametrize("script", INSTALLERS, ids = lambda p: p.name)
 def test_the_installers_carry_no_timing_machinery(script):
-    """Installers must not read UNSLOTH_INSTALL_TIMING or any timing switch; the clock lives in CI only."""
     src = script.read_text(encoding = "utf-8")
     assert "UNSLOTH_INSTALL_TIMING" not in src, (
         f"{script.name} interprets UNSLOTH_INSTALL_TIMING. The install timing is a CI-side "
@@ -44,7 +40,6 @@ def test_the_installers_carry_no_timing_machinery(script):
 
 
 def _run_bodies():
-    """Every `run:` body in the workflows and in the composite action, with its origin."""
     paths = sorted(WORKFLOWS.glob("*.yml")) + [ACTION]
     for path in paths:
         doc = yaml.safe_load(path.read_text(encoding = "utf-8"))
@@ -71,7 +66,6 @@ def _prefixing_bodies():
 
 
 def test_the_filter_is_actually_wired_somewhere():
-    """A scan that found nothing would pass every check below on an empty set."""
     bodies = list(_prefixing_bodies())
     assert len(bodies) >= 7, (
         f"only {len(bodies)} steps prefix installer output with elapsed seconds. Expected "
@@ -81,7 +75,6 @@ def test_the_filter_is_actually_wired_somewhere():
 
 
 def test_every_windows_install_pipeline_is_timed():
-    """Five steps run install.ps1 directly; a sixth added later must not be missed."""
     untimed = [
         f"{path.name}:{jid}:{name}"
         for path, jid, name, run in _run_bodies()
@@ -106,7 +99,6 @@ def test_the_posix_install_action_is_timed():
 
 
 def _code_only(run: str) -> str:
-    """Run body minus whole-line comments, so ordering checks cannot match the prose naming the stages."""
     return "\n".join(l for l in run.splitlines() if not l.lstrip().startswith("#"))
 
 
@@ -134,7 +126,7 @@ def test_the_prefix_is_applied_after_the_log_is_written(marker, writer):
 
 
 def test_the_powershell_clock_is_started_before_it_is_read():
-    """Start the stopwatch before reading it; an unset $sw renders blank timings with no error."""
+    """An unset $sw renders blank timings with no error."""
     for path, jid, name, body in _prefixing_bodies():
         run = _code_only(body)
         if PWSH_FILTER not in run:
@@ -149,7 +141,6 @@ def test_the_powershell_clock_is_started_before_it_is_read():
 
 
 def test_a_failing_install_still_fails_its_step():
-    """Adding pipeline stages is exactly how a `tee` idiom loses its exit status."""
     for path, jid, name, run in _prefixing_bodies():
         if POSIX_FILTER in run:
             assert "set -o pipefail" in run, (
@@ -158,7 +149,7 @@ def test_a_failing_install_still_fails_its_step():
                 f"-- and a failed install passes"
             )
         if PWSH_FILTER in run:
-            # The comparison, not the name: `$child` already ends with `exit $LASTEXITCODE`.
+            # Match the comparison: `$child` already ends with `exit $LASTEXITCODE`.
             assert re.search(r"\$LASTEXITCODE\s+-ne\s+0", run), (
                 f"{path.name}:{jid}:{name} no longer throws on a non-zero $LASTEXITCODE "
                 f"after the pipeline. PowerShell does not fail a step for a native "
@@ -167,7 +158,6 @@ def test_a_failing_install_still_fails_its_step():
 
 
 def test_the_posix_filter_does_not_swallow_the_last_line():
-    """A while read loop drops a final line with no newline; the guard is || [ -n "$line" ]."""
     for path, jid, name, run in _prefixing_bodies():
         if POSIX_FILTER not in run:
             continue
@@ -178,13 +168,12 @@ def test_the_posix_filter_does_not_swallow_the_last_line():
 
 
 def _posix_filter_body() -> str:
-    """Returns the real POSIX pipeline from the composite action, so the test exercises shipped text."""
     run = next(r for p, _, _, r in _run_bodies() if p == ACTION and "install.sh" in r)
     return run
 
 
 def _bash_runs_posix_scripts() -> bool:
-    """True only for a real POSIX bash; the WSL launcher stub on windows-latest is not a finding."""
+    """The WSL launcher stub on windows-latest is not a real POSIX bash."""
     try:
         probe = subprocess.run(
             ["bash", "-c", "printf ok"], capture_output = True, text = True, timeout = 30
@@ -198,7 +187,6 @@ BASH_OK = _bash_runs_posix_scripts()
 
 
 def test_the_bash_probe_still_finds_bash_where_bash_exists():
-    """A skip condition that quietly became always-true would disable the tests below."""
     if sys.platform.startswith("win"):
         pytest.skip("Windows has no POSIX bash by default; that is the case being skipped")
     assert BASH_OK, (
@@ -208,7 +196,6 @@ def test_the_bash_probe_still_finds_bash_where_bash_exists():
 
 
 def _run_posix_filter(tmp_path, fake_installer: str):
-    """Runs the action's pipeline with a fake installer; returns returncode, stdout and the log bytes."""
     body = _posix_filter_body()
     log = tmp_path / "install.log"
     script = body.replace("bash install.sh --local --no-torch", fake_installer)
@@ -226,7 +213,6 @@ def _run_posix_filter(tmp_path, fake_installer: str):
 
 @pytest.mark.skipif(not BASH_OK, reason = "no POSIX bash here (Windows resolves it to WSL)")
 def test_the_shipped_posix_filter_leaves_the_log_byte_identical(tmp_path):
-    """The load-bearing claim of the whole design, executed rather than argued."""
     payload = 'printf "phase one\\nphase two\\nno trailing newline"'
     rc, stdout, log = _run_posix_filter(tmp_path, f"bash -c '{payload}'")
     assert rc == 0, stdout
@@ -242,7 +228,6 @@ def test_the_shipped_posix_filter_leaves_the_log_byte_identical(tmp_path):
 
 @pytest.mark.skipif(not BASH_OK, reason = "no POSIX bash here (Windows resolves it to WSL)")
 def test_the_shipped_posix_filter_propagates_a_failed_install(tmp_path):
-    """Two extra pipeline stages between the installer and the step's status."""
     rc, stdout, _ = _run_posix_filter(tmp_path, "bash -c 'echo boom; exit 7'")
     assert rc == 7, (
         f"a failing install exited {rc} through the filter, not 7. The step would pass on "
@@ -252,7 +237,6 @@ def test_the_shipped_posix_filter_propagates_a_failed_install(tmp_path):
 
 @pytest.mark.skipif(not BASH_OK, reason = "no POSIX bash here (Windows resolves it to WSL)")
 def test_the_elapsed_prefix_tracks_real_time_rather_than_printing_a_constant(tmp_path):
-    """`[   0s]` on every line would look exactly like a working feature in a CI log."""
     rc, stdout, _ = _run_posix_filter(tmp_path, "bash -c 'echo first; sleep 2; echo second'")
     assert rc == 0, stdout
     seconds = [int(m) for m in re.findall(r"\[ *(\d+)s\]", stdout)]
@@ -280,7 +264,7 @@ for _candidate in ("pwsh", "powershell"):
 
 
 def _run_pwsh(script: str, attempts: int = 2):
-    """Retries only interpreter crashes; any run that reaches RC= is returned on the first attempt."""
+    """Retries only interpreter crashes; a run that reaches RC= is never retried."""
     return run_pwsh(
         [PWSH, "-NoProfile", "-Command", script],
         attempts = attempts,
@@ -292,12 +276,6 @@ def _run_pwsh(script: str, attempts: int = 2):
 
 @pytest.mark.skipif(PWSH is None, reason = "no PowerShell on this platform")
 def test_the_pwsh_filter_keeps_the_log_clean_and_the_exit_code_intact(tmp_path):
-    """Same two claims for the Windows dialect, which is where the 291s actually is.
-
-    `Tee-Object` and `ForEach-Object` sit between the native command and the
-    `$LASTEXITCODE` check; that variable surviving two extra pipeline stages is an
-    assumption worth executing rather than believing.
-    """
     log = tmp_path / "install.log"
     script = textwrap.dedent(
         f"""

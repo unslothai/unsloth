@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Installs and removes one wrapper on an instance's method slot (e.g. VAE decode) exactly: wrap
-records the prior instance-dict entry or none, unwrap restores it if still outermost; if a later
-wrapper captured it, it becomes a pass-through skipped by __wrapped__."""
+"""Layers on instance method slots; only an outermost unwrap restores the prior entry."""
 
 from __future__ import annotations
 
@@ -20,7 +18,7 @@ class Layer:
         self.attr = attr
         self.name = name
         self.inner = inner
-        self.original = original  # the owner's own instance-dict entry before wrapping, or _MISSING
+        self.original = original  # own entry before wrapping, or _MISSING
         self.active = True
         self.fn: Optional[Callable] = None
 
@@ -30,7 +28,6 @@ class Layer:
 
 
 def wrap(owner: Any, attr: str, name: str, make: Callable[[Callable, "Layer"], Callable]) -> Layer:
-    """Install ``make(inner, layer)`` as the outermost ``attr`` layer of ``owner``."""
     original = owner.__dict__.get(attr, _MISSING)
     inner = getattr(owner, attr)
     layer = Layer(owner, attr, name, inner, original)
@@ -58,8 +55,7 @@ def find(owner: Any, attr: str, name: str) -> Optional[Layer]:
 
 
 def unwrap(layer: Optional[Layer]) -> bool:
-    """Remove ``layer``. True when it was outermost and the slot holds exactly what it held before wrapping; False
-    when later wrappers sit over it (it is now a pass-through) or it was already removed."""
+    """False when already removed or left as a pass-through."""
     if layer is None or not layer.active:
         return False
     owner, attr = layer.owner, layer.attr
@@ -97,9 +93,7 @@ def unwrap(layer: Optional[Layer]) -> bool:
 
 
 def next_layer(fn: Any) -> Any:
-    """What the decode wrapper ``fn`` calls through to: the decode in its mutable slot (an eager outer wrapper that
-    keeps what it wraps rewritable: the fp16 non-finite check, the ROCm bf16 decode) when it has one, otherwise its
-    ``__wrapped__``. Every walker of a decode chain uses this, so a slot is never skipped."""
+    """All walkers must use this, or a mutable _unsloth_decode_slot is skipped."""
     slot = getattr(fn, "_unsloth_decode_slot", None)
     if slot is not None:
         inner = getattr(slot, "__dict__", {}).get("decode")

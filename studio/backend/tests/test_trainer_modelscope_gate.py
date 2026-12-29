@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Training's gate check names a repo ModelScope does not host instead of asking for a token."""
-
 from __future__ import annotations
 
 import importlib
@@ -16,7 +14,6 @@ _STUBBED: list[str] = []
 
 
 def _stub_if_missing(name, attrs):
-    """Stubs a dep the backend pytest job lacks, so collection succeeds; real installs are left alone."""
     if name in sys.modules:
         return
     try:
@@ -87,6 +84,7 @@ def test_gate_check_reports_a_repo_missing_on_modelscope(monkeypatch, gone, expe
     monkeypatch.setattr(trainer_module, "hf_env_offline", lambda: False)
     trainer = object.__new__(UnslothTrainer)
     trainer.model = trainer.tokenizer = trainer.trainer = None
+    trainer.gguf_file = None
     errors = []
     trainer._update_progress = lambda **kw: errors.append(kw["error"]) if kw.get("error") else None
     trainer._cleanup_audio_artifacts = lambda: None
