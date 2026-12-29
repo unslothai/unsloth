@@ -13,6 +13,7 @@ import {
   IMAGE_SENTINEL_TOOLS,
   SANDBOX_FILE_TOOLS,
   type SandboxFile,
+  editedFilePath,
   editedSandboxReceiptPath,
   folderSession,
   isSandboxToolResult,
@@ -283,24 +284,7 @@ function folderFile(
   return sandboxFound(`folder:${sessionId}:${name}`, messageId, sessionId, name, location);
 }
 
-function editedFilePath(receipt: string, args: unknown): string | null {
-  const canonical = receipt.startsWith("./");
-  const path = canonical
-    ? receipt.slice(2)
-    : (args as { path?: unknown } | null)?.path;
-  if (typeof path !== "string") return null;
-  const raw = canonical ? path : path.trim();
-  if (raw.startsWith("/") || /[\\\r\n]/.test(raw) || (!canonical && /^[A-Za-z]:/.test(raw))) {
-    return null;
-  }
-  const parts = raw.split("/").filter((part) => part !== "" && part !== ".");
-  if (!parts.length || parts.includes("..") || (!canonical && parts.at(-1) !== receipt)) {
-    return null;
-  }
-  return parts.join("/");
-}
-
-/** An imported turn mixing sessions is ambiguous. */
+/** All tools in an assistant turn run in the same workspace. An imported mixed turn is ambiguous. */
 function sessionFromTurn(message: MessageLike): string | null | undefined {
   let session: string | undefined;
   for (const raw of message.content) {

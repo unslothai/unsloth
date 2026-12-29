@@ -82,7 +82,7 @@ function TextFile({
   scale: number;
   tabId: string | undefined;
   reloadNonce: number;
-  diff?: string;
+  diff?: string | null;
 }) {
   const t = useT();
   const [text, setText] = useState<string | null>(null);
@@ -274,7 +274,7 @@ export function FileView({
   tabId?: string;
   reloadNonce?: number;
   saved?: boolean;
-  diff?: string;
+  diff?: string | null;
   place?: { key: string; lasting: boolean };
 }) {
   const t = useT();

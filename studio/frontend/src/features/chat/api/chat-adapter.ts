@@ -128,11 +128,13 @@ import { shownBrowserChat } from "@/features/browser/panel-availability";
 import { threadOfChat } from "../side-chat-return";
 import { projectHasSources } from "@/features/rag/api/rag-api";
 import { takeTemporaryChatDraft } from "../utils/temporary-chat-draft";
+import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import {
   IMAGE_SENTINEL_TOOLS,
   PICTURE_CHAT_TOOLS,
   SANDBOX_FILE_TOOLS,
   SANDBOX_RUN_TOOLS,
+  changedSandboxFiles,
   editedSandboxReceiptPath,
   extractCreatedFiles,
   folderSession,
@@ -9373,6 +9375,9 @@ export function createOpenAIStreamAdapter(
                     const existing = toolCallParts[
                       idx
                     ] as PositionedToolCallPart;
+                    for (const file of changedSandboxFiles(existing.toolName, mergedArgs, rawResult, createdFiles)) {
+                      refreshSandboxFileTabs(sandboxSessionId || "_default", file);
+                    }
                     toolCallParts[idx] = {
                       ...existing,
                       args: mergedArgs,

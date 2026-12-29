@@ -253,6 +253,7 @@ import {
   withTrailingPublish,
 } from "./utils/stream-pacing";
 import { watchRemoteHistory } from "./utils/remote-history-watch";
+import { refreshSandboxFileTabs } from "@/components/assistant-ui/sandbox-file-refresh";
 import { createGenerationToolRecovery } from "./utils/generation-tool-recovery";
 import { providerCompactionConnectionKey } from "./utils/provider-compaction";
 import {
@@ -1522,7 +1523,7 @@ function scheduleGenerationRecovery(
         useChatRuntimeStore.getState().clearToolConfirmation(partId),
       network: (partId, request, requestId) =>
         useChatRuntimeStore.getState().setToolNetworkRequest(partId, request, requestId),
-    }, history, unmarkedFolder);
+    }, history, unmarkedFolder, refreshSandboxFileTabs);
     // Settled before disarmAll so no arm lands after the run ends.
     let seededApprovals: Promise<void> | null = null;
     let { raw, reasoningOpen } = stored;

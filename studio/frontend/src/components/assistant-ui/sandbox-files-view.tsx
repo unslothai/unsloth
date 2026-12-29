@@ -18,7 +18,8 @@ import { isTauri } from "@/lib/api-base";
 import { isDownloadCancelled } from "@/lib/native-files";
 import { cn } from "@/lib/utils";
 
-import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
+import { FileContextMenu } from "./link-context-menu";
+import { loadSandboxFile } from "./sandbox-file-load";
 import { saveSandboxFile } from "./sandbox-download";
 import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
@@ -53,12 +54,14 @@ function SandboxFileRow({
     try {
       const blob = await loadSandboxFile(sessionId, file.name);
       const shortName = file.name.slice(file.name.lastIndexOf("/") + 1);
+      const refetch = () => loadSandboxFile(sessionId, file.name);
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
           sandbox: { sessionId, file: file.name },
           key: `sandbox:${sessionId}:${file.name}`,
           name: shortName,
-          code: await blob.text(),
+          code: blob,
+          refetch,
         });
         return;
       }
@@ -69,6 +72,7 @@ function SandboxFileRow({
         contentType,
         key: `sandbox:${sessionId}:${file.name}`,
         sandbox: { sessionId, file: file.name },
+        refetch,
       });
     } catch {
       toast.error(`Could not open ${file.name}.`);
@@ -170,7 +174,7 @@ export function SandboxFiles({
     <div className={cn("mt-2", className)}>
       <SandboxFolderLabel
         sessionId={sessionId}
-        label={edited ? t("chatFiles.edited") : files.length === 1 ? "file created" : "files created"}
+        label={edited ? t("chatFiles.edited") : files.length === 1 ? "file changed" : "files changed"}
       />
       <div className="mt-1 flex flex-wrap gap-1.5">
         {files.map((file) => (

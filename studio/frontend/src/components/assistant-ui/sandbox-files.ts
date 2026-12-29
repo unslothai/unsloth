@@ -21,9 +21,37 @@ const FOLDER_MARKER = /\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|$)/;
 
 export const SANDBOX_RUN_TOOLS = new Set(["python", "terminal"]);
 
+// Match the sandbox route so links and edit receipts identify the same file.
+function isSandboxPathPart(part: string): boolean {
+  return part !== "" && part !== ".";
+}
+
 export function editedSandboxReceiptPath(toolName: unknown, text: unknown): string | undefined {
   if (toolName !== "edit_file" || typeof text !== "string") return undefined;
   return /^Edited ([^\r\n]+) \([1-9]\d* replacements?\)(?:\n|$)/.exec(text)?.[1];
+}
+
+/**
+ * The sandbox-relative path an edit receipt names, or null when it is not a safe relative path.
+ *
+ * Lives here, not in chat-files.ts, on purpose: this module has no runtime imports, so the chat
+ * adapter can use it on the startup path without dragging chat-files' markdown parser into the
+ * first-screen bundle (which fails the startup budget). Keep this module free of runtime imports;
+ * a type-only import is fine, but anything with a real dependency is not.
+ */
+export function editedFilePath(receipt: string, args: unknown): string | null {
+  const canonical = receipt.startsWith("./");
+  const path = canonical ? receipt.slice(2) : (args as { path?: unknown } | null)?.path;
+  if (typeof path !== "string") return null;
+  const raw = canonical ? path : path.trim();
+  if (raw.startsWith("/") || /[\\\r\n]/.test(raw) || (!canonical && /^[A-Za-z]:/.test(raw))) {
+    return null;
+  }
+  const parts = raw.split("/").filter(isSandboxPathPart);
+  if (!parts.length || parts.includes("..") || (!canonical && parts.at(-1) !== receipt)) {
+    return null;
+  }
+  return parts.join("/");
 }
 
 /** Keep in sync with MEDIA_CHAT_TOOLS in studio/backend/core/inference/media_chat_tools.py. */
@@ -41,7 +69,27 @@ export const SANDBOX_FILE_TOOLS = new Set([
   ...MEDIA_CHAT_TOOLS,
 ]);
 
-/** Other tools' __IMAGES__ lines are model content the card keeps. */
+/** Live and recovered tool completions use the same paths as chat file links. */
+export function changedSandboxFiles(
+  toolName: unknown,
+  args: unknown,
+  text: string,
+  files: readonly SandboxFile[],
+): string[] {
+  if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName)) return [];
+  const paths = files.map((file) => file.name);
+  const receipt = editedSandboxReceiptPath(toolName, text);
+  const edited = receipt && editedFilePath(receipt, args);
+  if (edited && !paths.includes(edited)) paths.push(edited);
+  return paths;
+}
+
+/**
+ * The tools that emit the image envelope: the sandbox ones, and the provider's hosted
+ * code execution, which attaches its plots the same way. The backend keeps a
+ * well-formed `__IMAGES__` line from any other tool as content the model reads, so
+ * the card has to keep it too, or the user sees less than the model was given.
+ */
 export const IMAGE_SENTINEL_TOOLS = new Set([
   ...SANDBOX_RUN_TOOLS,
   "code_execution",
@@ -322,7 +370,7 @@ function sandboxPathForSrc(src: string): string | null {
     return null;
   }
   const path = trimmed.split("?")[0].split("#")[0];
-  if (path.startsWith("/") && !path.startsWith(SANDBOX_ROUTE_PREFIX)) {
+  if (path.endsWith("/") || (path.startsWith("/") && !path.startsWith(SANDBOX_ROUTE_PREFIX))) {
     return null;
   }
   const segments = path.startsWith(SANDBOX_ROUTE_PREFIX)
@@ -335,7 +383,7 @@ function sandboxPathForSrc(src: string): string | null {
   if (decoded.some((segment) => segment === ".." || /[/\\]/.test(segment))) {
     return null;
   }
-  const parts = decoded.filter((segment) => segment !== ".");
+  const parts = decoded.filter(isSandboxPathPart);
   return parts.length > 0 ? parts.join("/") : null;
 }
 

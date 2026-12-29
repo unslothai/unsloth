@@ -2054,7 +2054,7 @@ const FILE_VIEW_ICONS: Record<FileViewMode, IconSvgElement> = {
   changes: GitCompareIcon,
 };
 
-function fileViewModes(hasSource: boolean, diff: string | undefined, rendered = false): FileViewMode[] {
+function fileViewModes(hasSource: boolean, diff: string | null | undefined, rendered = false): FileViewMode[] {
   const base: FileViewMode[] = hasSource ? ["preview", "source"] : diff ? [rendered ? "preview" : "source"] : [];
   return diff ? [...base, "changes"] : base;
 }
@@ -2208,8 +2208,8 @@ function BrowserFileToolbar({
   const htmlPreview = kind === "html" && view.mode === "preview";
   const { tabType, openInNewChat, openInBrowser } = useFileOpeners(entry, blob);
   const runAgain = () => {
-    if (kind === "html") setView({ mode: "preview" });
-    useBrowserStore.getState().reload(tab.id);
+    const store = useBrowserStore.getState();
+    return kind === "html" ? store.runFilePreview(tab.id) : store.reload(tab.id);
   };
   const toggleConsole = () =>
     htmlPreview
