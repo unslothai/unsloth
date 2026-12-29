@@ -1957,7 +1957,7 @@ def test_chat_usage_survives_deletion(stats_db, operation):
     else:
         assert longest["threadId"] == "keep"
     with closing(studio_db.get_connection()) as conn:
-        rows = conn.execute("SELECT * FROM chat_usage_archive")
+        rows = conn.execute("SELECT * FROM chat_usage_history")
         saved = str([tuple(row) for row in rows])
         assert "private" not in saved and "hello" not in saved and "Thread drop" not in saved
 
@@ -2035,6 +2035,32 @@ def test_archived_usage_is_not_recounted_after_pruning_a_middle_fork(stats_db, f
     studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
     assert len(studio_db.list_chat_messages("leaf")) == 2
     assert _usage_view()["totals"]["totalTokens"] == 150
+
+
+@pytest.mark.parametrize("restored", ["root", "mid", "leaf"])
+def test_reimported_fork_counts_one_copy(stats_db, restored):
+    start = datetime.now() - timedelta(hours = 1)
+    with closing(studio_db.get_connection()) as conn:
+        _seed_thread(conn, "root", "m", [(start, _metadata(100, 50))])
+        conn.commit()
+    studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
+    studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
+    thread = studio_db.get_chat_thread(restored)
+    messages = studio_db.list_chat_messages(restored)
+    csv_before = profile_stats_db.export_usage_csv()
+    if restored == "root":
+        studio_db.delete_chat_threads(["root", "mid"])
+    else:
+        studio_db.clear_chat_history()
+    studio_db.lift_chat_thread_tombstones([restored])
+    studio_db.upsert_chat_thread(thread)
+    studio_db.sync_chat_messages(restored, messages)
+    if restored == "root":
+        studio_db.sync_chat_messages(
+            "root", [], prune_missing = True, deleted_message_ids = [m["id"] for m in messages]
+        )
+    assert _usage_view()["totals"]["totalTokens"] == 150
+    assert profile_stats_db.export_usage_csv() == csv_before
 
 
 def test_delete_keeps_usage_outside_sqlite_integer_range(stats_db):

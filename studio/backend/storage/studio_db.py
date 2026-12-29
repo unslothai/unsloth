@@ -675,7 +675,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
     )
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS chat_usage_archive (
+        CREATE TABLE IF NOT EXISTS chat_usage_history (
             thread_id TEXT NOT NULL,
             pair_id TEXT,
             role TEXT,
@@ -686,12 +686,16 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     conn.execute(
-        "CREATE INDEX IF NOT EXISTS idx_chat_usage_thread ON chat_usage_archive(thread_id, created_at)"
+        "CREATE INDEX IF NOT EXISTS idx_chat_usage_history_thread ON chat_usage_history(thread_id, created_at)"
     )
     conn.execute(
         """
-        CREATE TABLE IF NOT EXISTS chat_usage_clones (
-            message_id TEXT NOT NULL PRIMARY KEY REFERENCES chat_messages(id) ON DELETE CASCADE
+        CREATE TABLE IF NOT EXISTS chat_usage_origins (
+            thread_id TEXT NOT NULL,
+            created_at INTEGER NOT NULL,
+            role TEXT NOT NULL,
+            owner_id TEXT NOT NULL,
+            PRIMARY KEY (thread_id, created_at, role)
         ) WITHOUT ROWID
         """
     )
@@ -6268,10 +6272,13 @@ def fork_chat_thread(
             """,
             fork_messages,
         )
-        conn.executemany(
-            "INSERT INTO chat_usage_clones (message_id) "
-            "SELECT ? FROM chat_usage_clones WHERE message_id = ?",
-            ((new, old) for old, new in id_map.items()),
+        conn.execute(
+            """INSERT OR IGNORE INTO chat_usage_origins (thread_id, created_at, role, owner_id)
+               SELECT m.thread_id, m.created_at, m.role, c.owner_id
+               FROM chat_messages m JOIN chat_usage_origins c
+                 ON c.thread_id = ? AND c.created_at = m.created_at AND c.role = m.role
+               WHERE m.thread_id = ?""",
+            (source_thread_id, new_thread_id),
         )
         # Without cast and scene, hidden turns reach the model as plain text with no cards.
         conn.execute(

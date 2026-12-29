@@ -250,41 +250,55 @@ def _merge_api_activity(chat: _MessageFold, api: _ApiUsageFold) -> None:
         model["tokens"] += api_model["tokens"]
 
 
-def _fork_clones(conn, deleting: Optional[set[str]] = None) -> set[str]:
-    clones = {row[0] for row in conn.execute("SELECT message_id FROM chat_usage_clones")}
+def _usage_role(role: str) -> str:
+    return role if role in ("user", "assistant", "system", "tool") else "other"
+
+
+def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, bool]:
+    clones = {}
     keepers = {}
     children = {}
     copied = set()
-    for mid, thread, source, stamp, role, original in conn.execute(
+    for mid, thread, source, stamp, role, original, archived in conn.execute(
         """
-        SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role,
-               EXISTS (SELECT 1 FROM chat_messages p WHERE p.thread_id = t.forked_from_thread_id
-                       AND p.created_at = m.created_at AND p.role = m.role)
-        FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
-        WHERE t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at
-        ORDER BY t.id
+        WITH copies AS (
+            SELECT m.id, m.thread_id, COALESCE(c.owner_id, t.forked_from_thread_id) AS source,
+                   m.created_at, m.role
+            FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
+            LEFT JOIN chat_usage_origins c ON c.thread_id = t.id
+                AND c.created_at = m.created_at AND c.role = m.role
+            WHERE t.forked_from_thread_id IS NOT NULL AND m.created_at < t.created_at
+        )
+        SELECT m.*,
+               EXISTS (SELECT 1 FROM chat_messages p WHERE p.thread_id = m.source
+                       AND p.created_at = m.created_at AND p.role = m.role),
+               EXISTS (SELECT 1 FROM chat_usage_history a WHERE a.thread_id = m.source
+                       AND a.created_at = m.created_at AND a.role = m.role
+                       AND a.thread_id NOT IN (SELECT id FROM chat_threads))
+        FROM copies m ORDER BY m.thread_id
         """
     ):
-        if mid in clones:
-            continue
         key = (source, stamp, role)
-        owner = source if original else keepers.setdefault(key, thread)
+        owner = source if original or archived else keepers.setdefault(key, thread)
         if owner != thread:
-            clones.add(mid)
+            clones[mid] = bool(archived)
             if deleting:
-                children.setdefault((owner, stamp, role), []).append((thread, mid))
+                children.setdefault((owner, stamp, role), []).append(thread)
                 copied.add((thread, stamp, role))
     # A later prune of an intermediate fork must not turn a grandchild into a new original.
-    pending = [key for key in children if key[0] in deleting and key not in copied]
+    pending = [(key, key[0]) for key in children if key[0] in deleting and key not in copied]
     inherited = []
     while pending:
-        key = pending.pop()
-        for thread, mid in children.pop(key, ()):
-            if thread not in deleting:
-                inherited.append((mid,))
-            pending.append((thread, key[1], key[2]))
+        key, owner = pending.pop()
+        for thread in children.pop(key, ()):
+            child = (thread, key[1], key[2])
+            inherited.append((thread, key[1], _usage_role(key[2]), owner))
+            pending.append((child, owner))
     if inherited:
-        conn.executemany("INSERT INTO chat_usage_clones (message_id) VALUES (?)", inherited)
+        conn.executemany(
+            "INSERT OR REPLACE INTO chat_usage_origins (thread_id, created_at, role, owner_id) VALUES (?, ?, ?, ?)",
+            inherited,
+        )
     return clones
 
 
@@ -327,7 +341,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     clones = _fork_clones(conn, thread_ids)
     # Only a live thread supersedes its archive; retrying a delete of an absent id must not.
     conn.executemany(
-        "DELETE FROM chat_usage_archive WHERE thread_id = ? AND EXISTS "
+        "DELETE FROM chat_usage_history WHERE thread_id = ? AND EXISTS "
         "(SELECT 1 FROM chat_threads WHERE id = ?)",
         ((tid, tid) for tid in thread_ids),
     )
@@ -335,25 +349,24 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     def events():
         for tid in thread_ids:
             counted = inherited = False
-            for mid, pair, role, stamp, raw, attachments, archived in conn.execute(
+            for mid, pair, role, stamp, raw, attachments in conn.execute(
                 """
                 SELECT m.id, t.pair_id, m.role, m.created_at, m.metadata_json,
-                       (SELECT COUNT(*) FROM chat_attachment_inventory WHERE message_id = m.id),
-                       m.id IN (SELECT message_id FROM chat_usage_clones)
+                       (SELECT COUNT(*) FROM chat_attachment_inventory WHERE message_id = m.id)
                 FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
                 WHERE m.thread_id = ? ORDER BY m.created_at
                 """,
                 (tid,),
             ):
                 if mid in clones:
-                    inherited |= bool(archived)
+                    inherited |= clones[mid]
                     continue
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
                 yield (
                     tid,
                     pair,
-                    role if role in ("user", "assistant") else "other",
+                    _usage_role(role),
                     stamp,
                     usage,
                     attachments,
@@ -362,7 +375,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 yield tid, pair, None, 0, None, 0
 
     conn.executemany(
-        """INSERT INTO chat_usage_archive
+        """INSERT INTO chat_usage_history
            (thread_id, pair_id, role, created_at, usage_json, attachments) VALUES (?, ?, ?, ?, ?, ?)""",
         events(),
     )
@@ -383,7 +396,7 @@ def _fold_messages(
         FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
         UNION ALL
         SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments
-        FROM chat_usage_archive WHERE thread_id NOT IN (SELECT id FROM chat_threads)
+        FROM chat_usage_history WHERE thread_id NOT IN (SELECT id FROM chat_threads)
         ORDER BY thread_id, created_at
         """
     )
@@ -652,7 +665,7 @@ def _fingerprint(conn, subject: str) -> tuple:
         """,
         (subject,),
     ).fetchone()
-    archived = conn.execute("SELECT COUNT(*) FROM chat_usage_archive").fetchone()[0]
+    archived = conn.execute("SELECT COUNT(*) FROM chat_usage_history").fetchone()[0]
     return (
         message_row[0],
         message_row[1],
