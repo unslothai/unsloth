@@ -24,7 +24,7 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   // Unload the replaced model just before /load: Always refuses it as a third.
   assert.match(
     slotHook,
-    /audioModelToReplace\(statusRef\.current, loadId \|\| repoId, ggufVariant\)[\s\S]*?const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)[\s\S]*?const res = await loadModel\([\s\S]*?beforeRequest: replacePrevious,/,
+    /audioModelToReplace\(statusRef\.current, loadId \|\| repoId, ggufVariant, ggufFilename\)[\s\S]*?const replacePrevious = previous\s*\? \(\) =>\s*unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\) \?\? previous,\s*\}\)[\s\S]*?const res = await loadModel\([\s\S]*?beforeRequest: replacePrevious,/,
   );
   assert.doesNotMatch(slotHook, /await unloadModel\(\{\s*model_path: audioSlotRoutingId\(previous\)/);
   assert.match(

@@ -1243,6 +1243,18 @@ test("picking another variant of an audio.cpp folder replaces the resident varia
   assert.equal(audioModelToReplace({ ...single, audio_type: "snac", gguf_variant: "Q4_K_M" }, moss, "Q8_0"), null);
 });
 
+test("the loaded file wins over an ambiguous variant suffix on switch and rollback", () => {
+  const id = "audio-cpp/audio.cpp-gguf/VoxCPM2-GGUF";
+  const file = "VoxCPM2-GGUF/vox-orig.gguf";
+  const other = "VoxCPM2-GGUF/finetune/vox-orig.gguf";
+  const status = { ...kokoroSlot, active_model: id, model_identifier: id, audio_type: "audiocpp_tts", gguf_variant: "orig", audio_gguf_file: file };
+  assert.equal(audioModelToReplace(status, id, "finetune/orig", other), id);
+  assert.equal(audioModelToReplace(status, id, "orig", file), null);
+  const last = { ...restoreDefaults, model_path: id, gguf_variant: other, load_in_4bit: false, is_lora: false };
+  assert.equal(audioRestoreRequest(status, id, last, restoreDefaults, "finetune/orig").gguf_variant, file);
+  assert.equal(audioRestoreRequest(status, id, null, restoreDefaults).gguf_variant, file);
+});
+
 test("the Audio page stays on the model just loaded when others are kept", async () => {
   const moss = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF";
   const slot = (variant: string) => ({ ...kokoroSlot, active_model: moss, model_identifier: `${moss}:${variant}`, audio_type: "audiocpp_sep", gguf_variant: variant });

@@ -13761,9 +13761,9 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
     if model is None or model.unsupported:
         return True
     # Keys depend on the files listed, so a file downloaded since must not match the loaded key.
-    file = entry.get("gguf_file")
-    variants = [v for v in model.variants if not file or v.main_file == file]
-    resident = match_variant(variants, loaded, model.folder)
+    if file := entry.get("gguf_file"):
+        return file != model.variant.main_file
+    resident = match_variant(model.variants, loaded, model.folder)
     return resident is None or resident != match_variant(
         model.variants, model.variant.key, model.folder
     )
@@ -27444,6 +27444,7 @@ async def _slot_status(current_subject: str):
             audio_device_fallback = model_info.get("audio_device_fallback"),
             audio_music = model_info.get("audio_music"),
             gguf_variant = model_info.get("gguf_variant"),
+            audio_gguf_file = model_info.get("gguf_file"),
             is_mlx = bool(model_info.get("is_mlx", False)),
             mlx_kv_quant = model_info.get("mlx_kv_quant"),
             mlx_kv_quant_requested = model_info.get("mlx_kv_quant_requested"),

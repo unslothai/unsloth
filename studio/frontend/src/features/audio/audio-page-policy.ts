@@ -732,23 +732,31 @@ export async function describeAudioSlot(
 }
 
 /** One audio.cpp file is F16 in a partly downloaded folder and sr-48k/F16 in the Hub's listing. */
-function sameAudioCppVariant(a: string, b: string): boolean {
-  const [x, y] = [`/${a}`.toLowerCase(), `/${b}`.toLowerCase()];
-  return x.endsWith(y) || y.endsWith(x);
+function otherAudioFile(
+  status: InferenceStatusResponse,
+  variant?: string | null,
+  filename?: string | null,
+): boolean {
+  if (!AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "")) return false;
+  if (status.audio_gguf_file && filename?.toLowerCase().endsWith(".gguf")) {
+    return status.audio_gguf_file !== filename;
+  }
+  if (!status.gguf_variant || !variant) return false;
+  const x = `/${status.gguf_variant.toLowerCase()}`;
+  const y = `/${variant.toLowerCase()}`;
+  return !x.endsWith(y) && !y.endsWith(x);
 }
 
 export function audioModelToReplace(
   status: InferenceStatusResponse | null | undefined,
   target: string,
   targetVariant?: string | null,
+  targetFile?: string | null,
 ): string | null {
   if (!status?.is_audio || !status.active_model) return null;
   const current = status.model_identifier || status.active_model;
   if (current !== target && status.active_model !== target) return current;
-  const loaded = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") ? status.gguf_variant : null;
-  return loaded && targetVariant && !sameAudioCppVariant(loaded, targetVariant)
-    ? current
-    : null;
+  return otherAudioFile(status, targetVariant, targetFile) ? current : null;
 }
 
 export function audioEjectId(status: InferenceStatusResponse): string | null {
@@ -774,9 +782,7 @@ export function audioRestoreRequest(
       ? modelPath.slice(0, -variant.length - 1)
       : modelPath;
   const ids = [barePath, status.model_identifier, status.active_model];
-  const swapped =
-    audioCpp &&
-    Boolean(lastLoadVariant && variant && !sameAudioCppVariant(lastLoadVariant, variant));
+  const swapped = otherAudioFile(status, lastLoadVariant, lastLoad?.gguf_variant);
   const base =
     lastLoad && ids.includes(lastLoad.model_path) && !swapped
       ? lastLoad
@@ -803,6 +809,7 @@ export function audioRestoreRequest(
         };
   return {
     ...base,
+    gguf_variant: status.audio_gguf_file ?? base.gguf_variant,
     load_request_id: crypto.randomUUID(),
     force_cancel_active: false,
   };

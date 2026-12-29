@@ -444,7 +444,7 @@ export function useAudioModelSlot({
         const isGgufLoad = isGgufTtsTarget({ repoId, ggufFilename, loadId, isGguf });
         // Unload only just before /load, so an earlier cancel keeps the old model.
         const previous = keepsChat
-          ? audioModelToReplace(statusRef.current, loadId || repoId, ggufVariant)
+          ? audioModelToReplace(statusRef.current, loadId || repoId, ggufVariant, ggufFilename)
           : null;
         // A refused unload stops the switch, else the old model keeps answering.
         const replacePrevious = previous

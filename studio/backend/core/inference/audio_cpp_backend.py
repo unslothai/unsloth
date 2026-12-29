@@ -221,7 +221,9 @@ def model_info_fields(model: AudioCppModel) -> dict[str, Any]:
         "audio_family": model.family,
         "audio_options": [dict(option) for option in workflow_options(model, primary)],
         "gguf_variant": model.variant.key,
-        "gguf_file": model.variant.main_file,
+        "gguf_file": model.gguf_file
+        if model.repo_id and not model.is_package and not model.spec_packaged
+        else None,
         "audio_workflows": list(model.workflows),
         "audio_reference_text": model.clone.reference_text if model.clone else None,
         "audio_required_inputs": list(model.required_inputs),
