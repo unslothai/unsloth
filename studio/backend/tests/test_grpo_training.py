@@ -154,6 +154,47 @@ def _chat(text):
     return [{"role": "assistant", "content": text}]
 
 
+@pytest.mark.parametrize(
+    "answer, reply, score",
+    [
+        ("(2, 3)", "(2, 3)", 1),
+        ("(2, 3)", "(2,3)", 1),
+        ("(2, 3)", "(9, 3)", 0),
+        ("(2, 3)", "3", 0),
+        ("(2, 3)", "(3, 2)", 0),
+        ("(2, 3)", "(2, 0, 3)", 0),
+        ("(2, 3)", "(2, x)", 0),
+        ("(2, 3)", "The answer is (2, 3).", 1),
+        ("(2, 3)", "(x, y) = (2, 3)", 1),
+        ("(2, 3)", "x = 2, y = 3", 1),
+        ("(2, 3)", r"$x = 2 \text{ and } y = 3$", 1),
+        ("(2, 3)", "x = 3, y = 2", 0),
+        ("(2, 3)", r"\boxed{\left(2, 3\right)}", 1),
+        ("(2, 3)", "First (9, 9).\nSo it is $(2, 3)$", 1),
+        (r"\((\N{MINUS SIGN}2, 3.5, 4)\)", "(-2, 3.5000001, 4)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/2, 3)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", "(1/4, 3)", 0),
+        (r"\left(\frac{1}{2}, 3\right)", r"\left( x = \frac{1}{2}, y = 3 \right)", 1),
+        (r"\left(\frac{1}{2}, 3\right)", r"x = \frac{1}{2}, \quad y = 3", 1),
+        # One number, or no plain list of numbers: graded as before.
+        ("(1,234)", "1,234", 1),
+        ("3", "(2, 3)", 1),
+        ("(2, x)", "2", 1),
+        ("(1, 2), (3, 4)", "4", 1),
+    ],
+)
+def test_numeric_match_grades_every_number_of_an_ordered_answer(answer, reply, score):
+    answer = answer.replace(r"\N{MINUS SIGN}", "\N{MINUS SIGN}")
+    assert _score({"type": "numeric_match"}, [_chat(f"<answer>{reply}</answer>")], [answer]) == [
+        score
+    ]
+
+
+def test_last_number_mode_still_reads_one_number():
+    spec = {"type": "numeric_match", "extract": "last_number"}
+    assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]

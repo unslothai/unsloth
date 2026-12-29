@@ -723,6 +723,36 @@ def _uses_scientific_notation(text: str) -> bool:
     return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
 
 
+_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
+_COORDINATES = _re.compile(rf"\s*{_COORDINATE}(?:\s*,\s*{_COORDINATE}){{1,7}}\s*")
+_ORDERED_ANSWER = _re.compile(rf"\(({_COORDINATES.pattern})\)")
+_GROUPED_INTEGER = _re.compile(r"\s*[+-]?\d{1,3}(?:,\d{3})+\s*")
+_MATH_LAYOUT = _re.compile(r"\$|\\(?:[()\[\],;:! ]|q?quad\b|left(?=\s*\()|right(?=\s*\)))")
+
+
+def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+    """The numbers of an ordered answer such as (2, 3), else None."""
+    if "," not in text and "=" not in text:
+        return None
+    text = text.strip() if is_reference else (_last_line(text) or "")
+    text = _MATH_LAYOUT.sub(" ", text.replace("\N{MINUS SIGN}", "-"))
+    if is_reference:
+        found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
+        # "(1,234)" is one number.
+        inner = found[1] if found and not _GROUPED_INTEGER.fullmatch(found[1]) else ""
+    else:
+        # "x = 2, y = 3" and "2, 3" are the same answer.
+        text = _re.sub(r"\b[A-Za-z]\s*=", "", text)
+        found = _ORDERED_ANSWER.findall(text)
+        inner = _re.split(r":|\banswer is\b", text, flags = _re.I)[-1].strip(" .")
+        inner = _re.sub(r"\\text\s*\{\s*and\s*\}|\band\b", ",", inner)
+        inner = found[-1] if found else inner
+    if not _COORDINATES.fullmatch(inner):
+        return None
+    values = [parse_number(part) for part in inner.split(",")]
+    return None if None in values else values
+
+
 def _numeric_match(spec: dict) -> Callable:
     mode = spec.get("extract") or "auto"
     tolerance = float(spec.get("tolerance", DEFAULT_TOLERANCE) or 0.0)
@@ -738,6 +768,14 @@ def _numeric_match(spec: dict) -> Callable:
             reference = _numeric_answer(answer, "auto") if answer is not None else ""
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
+            pair = _coordinates(reference, True) if mode != "last_number" else None
+            if pair is not None:
+                found = _coordinates(text, False) or []
+                same = len(found) == len(pair) and all(
+                    abs(got - want) <= tolerance for got, want in zip(found, pair)
+                )
+                scores.append(1.0 if same else 0.0)
+                continue
             want, got = _numeric_values(reference, text)
             if want is None or got is None:
                 scores.append(0.0)
