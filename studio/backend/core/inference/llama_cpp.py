@@ -7718,6 +7718,8 @@ class _WindowsPagefile(NamedTuple):
 
     mode: str
     growth_mib: int
+    # A file whose size or drive could not be read adds nothing to growth_mib.
+    partly_unread: bool = False
 
 
 _MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
@@ -7802,7 +7804,7 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
             return _WindowsPagefile("none", 0)
         ram_mib = _windows_total_ram_mib()
         system_drive = (os.environ.get("SystemDrive") or "C:").rstrip("\\")
-        managed = False
+        managed = unread = False
         growth = 0
         for path, maximum in entries:
             if maximum is None:
@@ -7811,19 +7813,22 @@ def _windows_pagefile_state() -> Optional[_WindowsPagefile]:
                 path = system_drive + path[2:]
             drive = ntpath.splitdrive(path)[0]
             if not drive:
+                unread = True
                 continue
             sized = _windows_pagefile_disk(path, drive)
             if sized is None:
+                unread = True
                 continue
             current, disk_total, disk_free = sized
             if maximum is None:
                 if not ram_mib:
+                    unread = True
                     continue
                 maximum = min(max(3 * ram_mib, 4096), disk_total // 8)
             # Keep 1 GB of the drive free, as Windows does when growing for a crash dump.
             room = disk_free - 1024
             growth += max(0, min(maximum - current, room))
-        return _WindowsPagefile("system" if managed else "custom", growth)
+        return _WindowsPagefile("system" if managed else "custom", growth, unread)
     except Exception as e:  # noqa: BLE001
         logger.debug("Could not read the Windows page file setup: %s", e)
         return None
@@ -23142,7 +23147,16 @@ _WINDOWS_SCHED_CACHE_COMMIT_MIB = 3840
 
 
 def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None) -> bool:
-    return sys.platform == "win32" and _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) != "off"
+    """NVIDIA only: neither the page lock nor the scheduler memory was measured with a Radeon card."""
+    if (
+        sys.platform != "win32"
+        or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off"
+        or not LlamaCppBackend._sysmem_fallback_risk()
+    ):
+        return False
+    # Without the page file's growth the limit is not known, and a launch that fits would lose speed.
+    pagefile = _windows_pagefile_state()
+    return pagefile is not None and not pagefile.partly_unread
 
 
 def _llama_cpp_fits_sched_commit(binary: Optional[str]) -> bool:
@@ -36719,9 +36733,6 @@ class LlamaCppBackend:
         rows = list(fit_kwargs.get("gpus") or ())
         if room is None or not fit_kwargs.get("model_size"):
             return None
-        # The page file does not grow at once and shares its drive, so only half of its growth is room.
-        pagefile = _windows_pagefile_state()
-        room -= pagefile.growth_mib // 2 if pagefile is not None else 0
         if self._unified_pool_gpu_ids(
             rows,
             gpu_indices = fit_kwargs.get("gpu_indices"),
@@ -64677,13 +64688,16 @@ class LlamaCppBackend:
                     )
                     _pin_cram_room = _mapped_commit_spare - _LLAMA_SERVER_HOST_MIB - _pin_mib
                     if _pin_cram_room < _MOE_PIN_SIZED_CACHE_MIN_MIB:
-                        # A load that is mapped without this check too, and still fits before its checkpoints fill,
-                        # keeps its lock and its speed.
+                        # A load that is mapped without this check too keeps its lock and its speed as long as it
+                        # fits before its checkpoints fill; one that this check mapped, with half the headroom.
+                        _pin_short = (
+                            _HOST_RAM_HEADROOM_MIB // 2
+                            if self._commit_refused_pin
+                            else _HOST_RAM_HEADROOM_MIB + _ckpt_host_bytes // (1024 * 1024)
+                        )
                         _pin_cram_room = (
                             _commit_cache_ram_mib(_pin_cram_room)
-                            if not self._commit_refused_pin
-                            and _pin_cram_room
-                            >= -_HOST_RAM_HEADROOM_MIB - _ckpt_host_bytes // (1024 * 1024)
+                            if _pin_cram_room >= -_pin_short
                             else -1
                         )
                     if _pin_cram <= _pin_cram_room:

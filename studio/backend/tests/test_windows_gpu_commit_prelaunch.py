@@ -275,6 +275,16 @@ class TestPageFile:
         self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB)
         assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("custom", 0)
 
+    def test_a_page_file_on_a_missing_drive_is_partly_unread(self, monkeypatch):
+        """Windows then keeps its page file on another drive, whose growth is not in the registry entry."""
+        monkeypatch.setattr(sys, "platform", "win32")
+        self._registry(monkeypatch, ["D:\\pagefile.sys 0 0"])
+        monkeypatch.setattr(llama_cpp_module, "_windows_total_ram_mib", lambda: 16 * _MIB)
+        monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_disk", lambda *a: None)
+        assert llama_cpp_module._windows_pagefile_state() == _WindowsPagefile("system", 0, True)
+        self._disk(monkeypatch, 4 * _MIB, 1024 * _MIB, 500 * _MIB, ram_mib = 0)
+        assert llama_cpp_module._windows_pagefile_state().partly_unread
+
     def test_no_page_file(self, monkeypatch):
         monkeypatch.setattr(sys, "platform", "win32")
         self._registry(monkeypatch, [""])

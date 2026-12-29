@@ -66,12 +66,12 @@ def plans(tmp_path_factory):
 def test_too_little_commit_never_pins_the_experts(tmp_path, commit_gb):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
-    commit = (commit_gb * 1024, 65536)
+    commit = {"commit_mib": (commit_gb * 1024, 65536), "pagefile_growth": 0}
     inkling = "cuda-win|inkling2_mini_q4kxl|v16|g4|r64|ink26"
     qwen36 = "cuda-win|qwen36_35b_a3b_q4kxl|v12|g4|r64|avail30"
     profiles = {
-        "ink26": {**INK, "avail_mib": 26 * 1024, "commit_mib": commit},
-        "avail30": {"lib_names": NEW_LIB, "avail_mib": 30 * 1024, "commit_mib": commit},
+        "ink26": {**INK, "avail_mib": 26 * 1024, **commit},
+        "avail30": {"lib_names": NEW_LIB, "avail_mib": 30 * 1024, **commit},
     }
     cells = [inkling, qwen36]
     off, on = H.plan_variants(
@@ -95,8 +95,8 @@ def test_a_pin_that_just_fits_keeps_its_cache_with_a_smaller_prompt_cache(tmp_pa
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     cell = "cuda-win|inkling2_mini_q4kxl|v16|g4|r64|ink26"
-    commit = (36 * 1024, 65536)
-    profile = {"ink26": {**INK, "avail_mib": 26 * 1024, "commit_mib": commit}}
+    commit = {"commit_mib": (36 * 1024, 65536), "pagefile_growth": 0}
+    profile = {"ink26": {**INK, "avail_mib": 26 * 1024, **commit}}
     runs = [
         ([cell], {SWITCH: "on", "UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}),
         ([cell], {SWITCH: "on"}),

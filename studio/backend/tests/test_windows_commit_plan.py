@@ -46,6 +46,7 @@ def _backend(
     )
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     monkeypatch.setattr(lc.sys, "platform", "win32")
+    monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: True))
     backend._sched_commit_fits = True
     monkeypatch.setattr(LlamaCppBackend, "_other_sized_cache_mib", lambda self: 0)
     monkeypatch.setattr(LlamaCppBackend, "_unified_pool_gpu_ids", lambda self, rows, **k: set())
@@ -96,9 +97,10 @@ def test_page_file_growth_is_room(monkeypatch):
     )
 
 
-def test_half_of_the_page_file_growth_counts(monkeypatch):
+def test_all_of_the_page_file_growth_counts(monkeypatch):
+    """Windows Server 2022 and 2025 enlarge the page file within the call that needs it, up to its maximum."""
     spare = _backend(monkeypatch, commit_mib = 40_000, growth_mib = 8_000)._windows_commit_spare_mib
-    assert spare(_fit(11_000, 14_000)) == 11_056 + 4_000
+    assert spare(_fit(11_000, 14_000)) == 11_056 + 8_000
 
 
 def test_a_load_the_card_holds_whole_is_not_checked(monkeypatch):
@@ -107,11 +109,32 @@ def test_a_load_the_card_holds_whole_is_not_checked(monkeypatch):
     assert backend._pinned_load_mode_keeps(_fit(10_000), 1024 * MIB)
 
 
-@pytest.mark.parametrize("case", ["unread", "off", "shared", "not Windows"])
+@pytest.mark.parametrize(
+    "case",
+    [
+        "unread",
+        "no page file read",
+        "one page file unread",
+        "off",
+        "shared",
+        "not NVIDIA",
+        "not Windows",
+    ],
+)
 def test_no_limit_is_applied_without_a_reading(monkeypatch, case):
     backend = _backend(monkeypatch, commit_mib = None if case == "unread" else 1000)
+    if case == "no page file read":
+        monkeypatch.setattr(lc, "_windows_pagefile_state", lambda: None)
+    if case == "one page file unread":
+        monkeypatch.setattr(
+            lc, "_windows_pagefile_state", lambda: lc._WindowsPagefile("system", 0, True)
+        )
     if case == "off":
         monkeypatch.setenv(lc._WINDOWS_COMMIT_PLAN_ENV, "0")
+    if case == "not NVIDIA":
+        monkeypatch.setattr(
+            LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: False)
+        )
     if case == "not Windows":
         monkeypatch.setattr(lc.sys, "platform", "linux")
     if case == "shared":
@@ -124,7 +147,8 @@ def plans(tmp_path_factory):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     profiles = {
-        name: {**NEW_LIB, "commit_mib": (gb * 1024, 131072)} for name, gb in COMMIT_GB.items()
+        name: {**NEW_LIB, "commit_mib": (gb * 1024, 131072), "pagefile_growth": 0}
+        for name, gb in COMMIT_GB.items()
     }
     cells = [f"{cell}|{name}" for cell in (GEMMA, QWEN4, DENSE) for name in COMMIT_GB]
     off, on = H.plan_variants(
@@ -193,7 +217,13 @@ def test_a_load_that_works_today_keeps_its_page_lock(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
     cell = "cuda-win|qwen4_35b_a3b_q4kxl|v16|g4|r24|tight"
-    profile = {"tight": {**NEW_LIB, "commit_mib": (25600, 24 * 1024 + 16 * 1024)}}
+    profile = {
+        "tight": {
+            **NEW_LIB,
+            "commit_mib": (25600, 24 * 1024 + 16 * 1024),
+            "pagefile_growth": 0,
+        }
+    }
     off, on = H.plan_variants(tmp_path, [([cell], OFF), ([cell], {})], profile)
     assert _flags(off[cell], "--load-mode", "--cache-ram") == [None, "0"]
     assert on[cell][2] == off[cell][2]
@@ -239,3 +269,53 @@ def test_issue_28094_the_page_lock_fits_or_goes(tmp_path):
         assert locked == (name != "p2"), name
         if locked:
             assert on[cell][2] == off[cell][2]
+
+
+GEMMA16 = "cuda-win|gemma4_26b_a4b_q4kxl|v16|g4|r32"
+QWEN16 = "cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32"
+PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
+
+
+def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
+    """32 GB of RAM, 4 GB of page file: fixed it is too small for these loads, managed by Windows it is not."""
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    growth = {"fixed": 0, "managed": 32 * 1024, "unread": None}
+    profiles = {
+        name: {**PC32, **({} if mib is None else {"pagefile_growth": mib})}
+        for name, mib in growth.items()
+    }
+    cells = [f"{cell}|{name}" for cell in (GEMMA16, QWEN16) for name in growth]
+    off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
+    for cell in cells:
+        same = (on[cell][2], on[cell][0]["env_added"]) == (off[cell][2], off[cell][0]["env_added"])
+        assert same == (not cell.endswith("fixed")), cell
+
+
+def test_a_radeon_card_keeps_its_launch(tmp_path):
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    profiles = {"fixed": {**PC32, "commit_mib": (18 * 1024, 36 * 1024), "pagefile_growth": 0}}
+    cells = [
+        f"{group}|{model}|v16|g4|r32|fixed"
+        for group in ("rocm-win", "vulkan-win")
+        for model in ("gemma4_26b_a4b_q4kxl", "qwen4_35b_a3b_iq3xxs")
+    ]
+    off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
+    for cell in cells:
+        assert on[cell][2] == off[cell][2], cell
+        assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+
+
+def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
+    """Loaded into RAM it filled the limit; read from the file, the lock fits beside a small prompt cache."""
+    if sys.platform != "linux":
+        pytest.skip("Linux launch harness")
+    commit = {"commit_mib": (28 * 1024, 34 * 1024), "pagefile_growth": 0}
+    cell = "cuda-win|qwen4_35b_a3b_iq3xxs|v08|g4|r32|edge"
+    profiles = {"edge": {"avail_mib": 29 * 1024, **commit}}
+    off, on = H.plan_variants(tmp_path, [([cell], OFF), ([cell], {})], profiles)
+    assert _flags(off[cell], "--load-mode") == ["none"]
+    assert _flags(on[cell], "--load-mode") == [None]
+    assert "GGML_CUDA_REGISTER_HOST" not in on[cell][0]["env_added"]
+    assert 0 < _cache_ram(on[cell]) < lc._MOE_PIN_SIZED_CACHE_MIN_MIB

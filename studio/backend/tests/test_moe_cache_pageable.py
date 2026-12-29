@@ -745,8 +745,6 @@ def _copy_commit_need(tmp_path, monkeypatch):
 )
 def test_windows_commit_bounds_the_rocm_copy(tmp_path, _rocm_cache_env, monkeypatch, room):
     _windows_hip(monkeypatch)
-    # The copy's own rule; the plan's commit check would lower the prompt cache before it.
-    monkeypatch.setenv(lc._WINDOWS_COMMIT_PLAN_ENV, "0")
     expert, growth = _copy_commit_need(tmp_path, monkeypatch)
     launch_mib = _LAUNCH_PRIVATE_MIB + _LAUNCH_GPU_MIB
     full_mib = (growth - lc._LLAMA_SERVER_HOST_MIB * MIB) // MIB
