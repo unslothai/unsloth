@@ -1062,6 +1062,25 @@ def test_an_a100_takes_blocks_of_32_rows_above_64():
             assert 8 * tall * blocks >= M and tall <= 4 and before == 0
             assert tiles * split * tall * 512 <= 44 << 10
     assert L._layout(64, 4096, 4096, 0, 80, 108) == L._layout(64, 4096, 4096, 0, 89, 108)
+    assert L._layout(256, 4096, 4096, 0, 80, 108) == ((2, 8, 0, 0, 4), 8)
+    for M in (65, 128, 256):  # with a LoRA nothing changes
+        assert L._layout(M, 1024, 4096, 1, 80, 108) == L._layout(M, 1024, 4096, 1, 89, 108)
+
+
+def test_an_a100_takes_many_rows_with_its_own_limits(stand_in, monkeypatch):
+    for card, marked in (((8, 0), True), ((8, 6), False), ((8, 9), False)):
+        monkeypatch.setattr(torch.cuda, "get_device_capability", lambda index = None: card)
+        monkeypatch.setattr(U, "_SHIM_A100", set())
+        monkeypatch.setattr(U, "_SHIM_MOST_ROWS", {})
+        assert U.shim_most_rows(_on_card(8, 128)) == 256
+        assert bool(U._SHIM_A100) == marked
+        layers = [_nested_layer(4096, 4096) for _ in range(3)]
+        most = 128 if marked else 64
+        assert U._shim_one_launch(_on_card(most + 1, 4096), *layers[0]) is None
+        x, before = _on_card(most, 4096), len(stand_in)
+        for layer in layers:
+            x = U._shim_one_launch(x, *layer).squeeze(1)
+        assert len(stand_in) == before + len(layers)
 
 
 def test_most_rows_per_card_and_layer_size(monkeypatch):
