@@ -3,6 +3,8 @@
 
 """A misspelt name in `target_modules` beside right ones trains nothing: get_peft_model says so."""
 
+from types import SimpleNamespace
+
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -22,11 +24,16 @@ _SIZES = dict(
 )
 
 
-def _warnings(name, target_modules, monkeypatch, **kwargs):
+def _warnings(
+    name,
+    target_modules,
+    monkeypatch,
+    api = "FastBaseModel",
+    **kwargs,
+):
     from transformers.trainer import Trainer
 
-    from unsloth.models import _utils
-    from unsloth.models.vision import FastBaseModel
+    from unsloth.models import _utils, llama, vision
 
     def _fast_inner_training_loop(self):
         pass
@@ -38,7 +45,9 @@ def _warnings(name, target_modules, monkeypatch, **kwargs):
     config = getattr(transformers, f"{name}Config")(**_SIZES, **experts)
     model = getattr(transformers, f"{name}ForCausalLM")(config)
     model.max_seq_length = 32
-    model = FastBaseModel.get_peft_model(
+    model._saved_temp_tokenizer = SimpleNamespace()
+    module = llama if api == "FastLlamaModel" else vision
+    model = getattr(module, api).get_peft_model(
         model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False, **kwargs
     )
     assert any(p.requires_grad for p in model.parameters())
@@ -75,13 +84,18 @@ def test_a_right_name_at_a_wrong_path(monkeypatch):
     assert "'layers.9.mlp.up_proj' (close: up_proj)" in message
 
 
-def test_fast_language_model_warns_too():
-    import inspect
+def test_fast_language_model_warns_too(monkeypatch):
+    api = "FastLlamaModel"
+    (message,) = _warnings("Llama", ["q_proj", "up_porj"], monkeypatch, api = api)
+    assert "'up_porj' (close: up_proj)" in message
+    assert _warnings("Llama", _STANDARD, monkeypatch, api = api) == []
 
-    from unsloth.models import llama
 
-    source = inspect.getsource(llama.FastLlamaModel.get_peft_model)
-    assert "warn_unmatched_lora_targets(model, target_modules)" in source
+@pytest.mark.parametrize("extra", [["out_proj"], ["fc1", "fc2"], ["in_proj", "gate_up_proj"]])
+def test_a_notebook_list_with_names_of_another_family(extra, monkeypatch):
+    assert _warnings("Llama", _STANDARD + extra, monkeypatch) == []
+    (message,) = _warnings("Llama", _STANDARD + extra + ["up_porj"], monkeypatch)
+    assert message.count("'") == 2 and "'up_porj'" in message
 
 
 def test_the_notebook_list_on_a_model_without_these_names():
@@ -94,4 +108,8 @@ def test_the_notebook_list_on_a_model_without_these_names():
     assert warn_unmatched_lora_targets(model, tuple(_STANDARD) + ("qkv_porj",)) == [
         "'qkv_porj' (close: qkv_proj)"
     ]
-    assert warn_unmatched_lora_targets(model, ["o_proj", "lm_head"]) == []
+    assert warn_unmatched_lora_targets(model, ["o_proj", "lm_head", "model.embed_tokens"]) == []
+    assert warn_unmatched_lora_targets(model, {"o_proj", "qkv_porj"}) == [
+        "'qkv_porj' (close: qkv_proj)"
+    ]
+    assert len(warn_unmatched_lora_targets(model, ["o_proj", "qkv_porj", "qkv_porj"])) == 1

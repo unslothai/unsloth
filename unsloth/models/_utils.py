@@ -18459,6 +18459,22 @@ _MOE_BROAD_MLP_TARGETS = frozenset(("gate_proj", "up_proj", "down_proj", "gate_u
 _STANDARD_LORA_TARGETS = frozenset(
     ("q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj")
 )
+# What our notebooks and Studio configs add to that list for one family; it is copied to others.
+_FAMILY_LORA_TARGETS = frozenset(
+    (
+        "gate_up_proj",
+        "in_proj",
+        "out_proj",
+        "in_proj_qkv",
+        "in_proj_z",
+        "fc1",
+        "fc2",
+        "linear_1",
+        "linear_2",
+        "shared_mlp.input_linear",
+        "shared_mlp.output_linear",
+    )
+)
 
 
 def _renamed_expert_leaves(model) -> set:
@@ -18481,11 +18497,11 @@ def warn_unmatched_lora_targets(model, target_modules) -> list:
     """A misspelt name beside right ones trains nothing, and PEFT says so only when no name matches at all."""
     if type(target_modules) not in (list, tuple, set, frozenset):
         return []
-    left = {name for name in target_modules if isinstance(name, str)}
+    # Embedding names go to modules_to_save.
+    left = {x for x in target_modules if isinstance(x, str) and _embedding_leaf(x) is None}
     # The list of our notebooks also goes to models without some of its names.
     if left >= _STANDARD_LORA_TARGETS:
-        left -= _STANDARD_LORA_TARGETS
-    left -= {"embed_tokens", "lm_head"}
+        left -= _STANDARD_LORA_TARGETS | _FAMILY_LORA_TARGETS
     if is_moe_model(model):
         left -= _MOE_BROAD_MLP_TARGETS
     # Such a model maps the usual names to its own.
@@ -18494,9 +18510,11 @@ def warn_unmatched_lora_targets(model, target_modules) -> list:
 
     def found(names):
         for name in names:
-            left.difference_update(
-                [x for x in left if name == x or (name.endswith(x) and name[-len(x) - 1] == ".")]
-            )
+            left.discard(name)
+            dot = name.find(".")
+            while dot >= 0:
+                left.discard(name[dot + 1 :])
+                dot = name.find(".", dot + 1)
             if not left:
                 return True
         return False
