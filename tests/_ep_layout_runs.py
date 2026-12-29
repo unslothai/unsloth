@@ -308,6 +308,8 @@ def _launch(out, name, world, layout, args):
         env["UNSLOTH_EP_KEEP_ROWS"] = "1"
     if "bf16" in args[3]:
         env["UNSLOTH_CPU_BF16"] = "1"
+    if "fp32" in args[3]:  # 4-bit experts compute in bfloat16 otherwise
+        env["UNSLOTH_CPU_BF16"] = "0"
     if "vocab" in args[3]:
         env["UNSLOTH_TP_VOCAB_PARALLEL"] = "1"
     if layout:
