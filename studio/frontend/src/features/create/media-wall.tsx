@@ -170,7 +170,7 @@ const FILES: Record<WallMedia, string> = {
 };
 const GALLERY_KINDS: GalleryKind[] = ["images", "videos", "audio"];
 
-function PendingTile({
+export function PendingTile({
   tile,
   onOpen,
 }: { tile: WallPending; onOpen?: () => void }) {
@@ -178,6 +178,7 @@ function PendingTile({
   return (
     <div
       data-testid="wall-pending"
+      data-covered={preview ? "" : undefined}
       className="create-pop create-develop @container/tile absolute inset-0 overflow-hidden rounded-[14px]"
     >
       {preview && (
