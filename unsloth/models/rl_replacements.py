@@ -3475,6 +3475,7 @@ def _unsloth_grpo_video_batch(
     images = None,
 ):
     """One decode per rollout: generation and scoring share it."""
+    trainer.__dict__.pop("_unsloth_video_prompts", None)
     held = trainer.__dict__.pop("_unsloth_video_batch", None)
     if held is not None and held[0] is prompts and images is None:
         return held[1]
@@ -3607,6 +3608,14 @@ def _unsloth_reject_grpo_image_list(inputs, trainer = None):
             )
 
 
+def _warn_grpo_video_patch(where):
+    _warn_once(
+        "grpo_video_" + where,
+        f"Unsloth: {where} of this TRL version changed shape, so GRPO with videos would train on wrong inputs. "
+        "Use the TRL version that Unsloth installs.",
+    )
+
+
 def grpo_trainer__prepare_inputs(function_name, function):
     if function_name != "_prepare_inputs":
         return function
@@ -3641,26 +3650,34 @@ def grpo_trainer__prepare_inputs(function_name, function):
             "_unsloth_grpo_unsplit_vision(unsplit_pixel_values_by_grid(batch)) "
             "for batch in generation_batches",
         )
-    elif "generation_batch = shuffle_sequence_dict(generation_batch)" in function:
-        # TRL 1.21 keeps images as a list per row; videos are still tensors of the whole batch.
-        function = function.replace(
-            "generation_batch = shuffle_sequence_dict(generation_batch)",
-            "generation_batch = shuffle_sequence_dict(_unsloth_grpo_split_vision_by_sample(generation_batch))",
-        )
-        _chunks = "self._buffered_inputs = split_tensor_dict(generation_batch, self.args.steps_per_generation)"
-        function = function.replace(
-            _chunks,
-            "self._buffered_inputs = [\n"
-            "                    _unsloth_grpo_unsplit_vision(batch)\n"
-            "                    for batch in split_tensor_dict(generation_batch, self.args.steps_per_generation)\n"
-            "                ]",
-        )
     elif "split_pixel_values_by_grid" in function:
         _warn_once(
             "grpo_split_vision_by_sample",
             "Unsloth: the GRPO batch splitting changed shape, so a multi tile vision "
             "batch is being shuffled by sample index without its tiles.",
         )
+    elif trl_version >= Version("1.21.0"):
+        # Images are a list per row there; videos are still tensors of the whole batch.
+        # The shuffle keeps its own line: later patches look for it.
+        _shuffle = re.compile(
+            r"^([ \t]+)(?=generation_batch = shuffle_sequence_dict\(generation_batch\)\n)",
+            re.MULTILINE,
+        )
+        _chunks = "self._buffered_inputs = split_tensor_dict(generation_batch, self.args.steps_per_generation)"
+        if len(_shuffle.findall(function)) == 1 and function.count(_chunks) == 1:
+            function = _shuffle.sub(
+                r"\1generation_batch = _unsloth_grpo_split_vision_by_sample(generation_batch)\n\1",
+                function,
+            )
+            function = function.replace(
+                _chunks,
+                "self._buffered_inputs = [\n"
+                "                    _unsloth_grpo_unsplit_vision(batch)\n"
+                "                    for batch in split_tensor_dict(generation_batch, self.args.steps_per_generation)\n"
+                "                ]",
+            )
+        else:
+            _warn_grpo_video_patch("the batch splitting")
     return function
 
 
@@ -3821,13 +3838,17 @@ def grpo_trainer__generate_single_turn(function_name, function):
                     generate_inputs["mm_token_type_ids"] = mm_token_type_ids"""
     )
     function = function.replace(string_to_find, replacement_string)
-    # TRL 1.21
-    return re.sub(
+    if trl_version < Version("1.21.0"):
+        return function
+    function, _added = re.subn(
         r"(\n[ \t]+)(if images is not None:\s+generate_inputs\.update\("
         r"self\._get_image_inputs\(images, generate_inputs\[\"input_ids\"\]\)\)\n)",
         r"\1\2\1generate_inputs.update(_unsloth_grpo_generate_videos(self, generate_inputs['input_ids']))\n",
         function,
     )
+    if _added != 1:
+        _warn_grpo_video_patch("the generation call")
+    return function
 
 
 RL_FUNCTIONS["grpo_trainer"].append(grpo_trainer__generate_single_turn)
@@ -4598,15 +4619,12 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             + "            forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}\n",
             1,
         )
-    elif "images=images," in function and 'output["images"] = images' in function:
-        # TRL 1.21 passes only the images on to generation and scoring.
+    elif trl_version >= Version("1.21.0"):
+        # Only the images reach generation and scoring there.
         _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
         function = function.replace(
             _cleaned,
-            _cleaned
-            + "        self._unsloth_video_prompts = (\n"
-            + "            prompts if any(map(_unsloth_grpo_prompt_videos, prompts)) else None\n"
-            + "        )\n",
+            _cleaned + "        self._unsloth_video_prompts = prompts\n",
         )
         function = function.replace(
             "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(",
@@ -4617,11 +4635,17 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             "        forward_kwargs = dict(_unsloth_video_kwargs or {})\n"
             "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",
         )
-        function = re.sub(
+        function, _scored = re.subn(
             r"\n([ \t]+)images=images,\n([ \t]+sampling_mask=)",
             r"\n\1images=images,\n\1**forward_kwargs,\n\2",
             function,
         )
+        if (
+            _scored != function.count("self._get_per_token_logps_and_entropies(")
+            or "self._unsloth_video_prompts = prompts\n" not in function
+            or "forward_kwargs = dict(_unsloth_video_kwargs or {})" not in function
+        ):
+            _warn_grpo_video_patch("the scoring call")
     elif "_unsloth_grpo_video_inputs(" in function:
         function = function.replace(
             "        if _unsloth_video_kwargs is not None:\n            _unsloth_text_only = False\n",

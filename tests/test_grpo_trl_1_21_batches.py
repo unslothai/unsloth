@@ -187,9 +187,32 @@ def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones():
     assert not {"num_videos", "video_bank_rows"} & set(made)
     scored = R._unsloth_grpo_video_batch(trainer, prompts)
     assert scored["num_videos"] == [1] * 4 and trainer.processing_class.calls == 1
-    # Another rollout is decoded again.
+    assert not [name for name in vars(trainer) if name.startswith("_unsloth_video")]
+    # Another rollout is decoded again, also when scoring never read the last one.
     R._unsloth_grpo_video_batch(trainer, prompts)
-    assert trainer.processing_class.calls == 2
+    trainer._unsloth_video_batch = (prompts, scored)
+    assert R._unsloth_grpo_video_batch(trainer, _video_prompts("cc"))["num_videos"] == [1, 1]
+    assert trainer.processing_class.calls == 3
+
+
+@pytest.mark.parametrize(
+    "change, name, source",
+    [
+        (R.grpo_trainer__prepare_inputs, "_prepare_inputs", "shuffled = shuffle(batch)\n"),
+        (R.grpo_trainer__generate_single_turn, "_generate_single_turn", "generate(images)\n"),
+        (
+            R.grpo_trainer__generate_and_score_completions,
+            "_generate_and_score_completions",
+            "    def _generate_and_score_completions(self, inputs):\n        return output\n",
+        ),
+    ],
+)
+def test_a_trl_that_moved_the_video_places_is_reported(change, name, source, monkeypatch):
+    said = []
+    monkeypatch.setattr(R, "trl_version", R.Version("1.21.0"))
+    monkeypatch.setattr(R, "_warn_once", lambda where, message: said.append(where))
+    change(name, source)
+    assert [where for where in said if where.startswith("grpo_video_")]
 
 
 def test_generation_without_videos_is_unchanged_and_tool_turns_are_refused():
@@ -205,7 +228,7 @@ def test_the_installed_trl_passes_videos_to_generation_and_through_the_shuffle()
     spec = importlib.util.find_spec("trl.trainer.grpo_trainer")
     source = Path(spec.origin).read_text(encoding = "utf-8")
     if 'output["images"] = images' not in source:
-        pytest.skip("TRL below 1.21 passes the processor's tensors on")
+        pytest.skip(reason = "TRL below 1.21 passes the processor's tensors on")
     made = {}
     for node in ast.walk(ast.parse(source)):
         if getattr(node, "name", "") in ("_generate_single_turn", "_prepare_inputs"):
@@ -214,8 +237,11 @@ def test_the_installed_trl_passes_videos_to_generation_and_through_the_shuffle()
                 text = change(node.name, text)
             made[node.name] = text
     assert made["_generate_single_turn"].count("_unsloth_grpo_generate_videos(self") == 1
-    assert "(_unsloth_grpo_split_vision_by_sample(generation_batch))" in made["_prepare_inputs"]
-    assert "_unsloth_grpo_unsplit_vision(batch)" in made["_prepare_inputs"]
+    rollout = made["_prepare_inputs"]
+    assert "= _unsloth_grpo_split_vision_by_sample(generation_batch)\n" in rollout
+    # Tensor parallel peers must still draw the same shuffle.
+    assert rollout.count("_unsloth_own_rng = _unsloth_shuffle_like_peers(self)") == 1
+    assert "_unsloth_grpo_unsplit_vision(batch)" in rollout
 
 
 @pytest.mark.parametrize("fields", [True, False])
