@@ -105,7 +105,8 @@ export function useStripReorder(
         dragIdRef.current = id;
         setDraggingId(id);
         event.dataTransfer.effectAllowed = "copyMove";
-        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(id));
+        const source = (event.target as HTMLElement).dataset.dragId ?? id;
+        event.dataTransfer.setData(GALLERY_ITEM_DRAG_TYPE, dragData(source));
       },
       onDragEnd: end,
       onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {

@@ -280,7 +280,12 @@ export function PictureStrip({
               >
                 {cue}
                 {versions.map((version) => (
-                  <ItemStripTile key={version.id} item={version} active={active}>
+                  <ItemStripTile
+                    key={version.id}
+                    item={version}
+                    active={active}
+                    tile={{ draggable: true, "data-drag-id": version.id }}
+                  >
                     <Thumb
                       item={version}
                       current={version.id === current}

@@ -26,6 +26,7 @@ const ON_HOVER =
 /** Extra props for a tile's outer element, such as its reorder handlers. */
 export type StripTileProps = HTMLAttributes<HTMLDivElement> & {
   "data-reorder-id"?: string;
+  "data-drag-id"?: string;
 };
 
 function StripTile({

@@ -56,7 +56,9 @@ test("the picture strip can be reordered by drag and by Alt+Up or Alt+Down", () 
 
 test("a strip tile dropped on an image picker hands over the gallery file id", () => {
   const hook = readSrc("hooks/use-strip-reorder.ts");
-  assert.match(hook, /setData\(GALLERY_ITEM_DRAG_TYPE, dragData\(id\)\)/);
+  assert.match(readSrc("features/create/picture-thumbs.tsx"), /"data-drag-id": version.id/);
+  assert.match(hook, /dataset.dragId \?\? id/);
+  assert.match(hook, /setData\(GALLERY_ITEM_DRAG_TYPE, dragData\(source\)\)/);
   assert.match(hook, /dragData = \(id\) => id/);
 });
 
@@ -64,6 +66,7 @@ test("a move in the strip keeps the picture on the stage, not the new first one"
   const strip = readSrc("features/create/picture-thumbs.tsx");
   assert.match(strip, /onReorder\?\.\(\);\s*const \{ items \}/);
   const page = readSrc("features/images/images-page.tsx");
+  assert.ok(page.includes("setOlderVersion(selected)"));
   assert.match(
     page,
     /onReorder=\{\(\) => \{[\s\S]{0,200}if \(selected && selected\.id !== selectedId\) \{\s*galleryCache\.selectedId = selected\.id;\s*setSelectedId\(selected\.id\);/,

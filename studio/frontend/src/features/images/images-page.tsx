@@ -7068,7 +7068,7 @@ export function ImagesPage({
     lastWatched.current = { watched, shelved };
     if (!shelved || before.shelved || before.watched !== watched) return;
     setOlderVersion(null);
-    if (initSourceId === null) return;
+    if (!useLibraryStore.getState().items.some((item) => item.archived && item.id === `image:${initSourceId}`)) return;
     pictureAwaited.current = true;
     handleInitChange(null);
   }, [watched, shelved, initSourceId, handleInitChange]);
@@ -7587,6 +7587,7 @@ export function ImagesPage({
                 onPick={(item) => readItem(item, workOn)}
                 onReorder={() => {
                   // The stage shows the first picture until one is picked: keep it there, not the moved one.
+                  setOlderVersion(selected);
                   if (selected && selected.id !== selectedId) {
                     galleryCache.selectedId = selected.id;
                     setSelectedId(selected.id);
