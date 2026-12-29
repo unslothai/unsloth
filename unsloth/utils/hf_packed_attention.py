@@ -1106,7 +1106,10 @@ def _varlen_in_graph_eager(
     # impl is the FA4 / FA3 behind torch's flash op when probed; each needs its own cached answer.
     key = (device_index, dtype, head_dim, n_heads, n_kv_heads, window, impl)
     if key not in _VARLEN_IN_GRAPH:
-        _VARLEN_IN_GRAPH[key] = _varlen_in_graph_probe(*key[:-1])
+        ok = _varlen_in_graph_probe(*key[:-1])
+        if ok is None:
+            return False  # out of memory is no verdict: ask again later
+        _VARLEN_IN_GRAPH[key] = ok
     return _VARLEN_IN_GRAPH[key]
 
 
@@ -1150,8 +1153,9 @@ def _varlen_in_graph_probe(device_index, dtype, head_dim, n_heads, n_kv_heads, w
             out = _flash_varlen(query, key, key, cu_seqlens, 9, 1.0, window)
             out.float().sum().backward()
             return _flash_meta_matches(query, key, cu_seqlens, 9, window)
-        except Exception:
-            return False
+        except Exception as error:
+            from .attention_dispatch import _is_out_of_memory
+            return None if _is_out_of_memory(error) else False
 
 
 def _flash_meta_matches(

@@ -365,6 +365,7 @@ def _cudnn_first_eager(*args, **kwargs):
 
 
 def _is_out_of_memory(error):
+    """Also CUDA's own error (torch.AcceleratorError), which a card without a free byte gives instead."""
     return isinstance(error, _OUT_OF_MEMORY) or "out of memory" in str(error).lower()
 
 
@@ -1992,7 +1993,9 @@ def _packed_varlen_ok_eager(
                     ).float().sum().backward()
                     # A compiled graph asserts the op's outputs against its fake kernel.
                     ok = _flash_meta_matches(query, key_, cu_seqlens, 9, window)
-            except Exception:
+            except Exception as error:
+                if _is_out_of_memory(error):
+                    return False  # no verdict: the next row asks again
                 ok = False
         _PACKED_VARLEN_OK[key] = ok
     return _PACKED_VARLEN_OK[key]
@@ -2455,7 +2458,9 @@ def _packed_static_ok_eager(
                     out = _flash_varlen(*leaves, cu, longest, head_dim**-0.5, window)
                     results.append((out, *torch.autograd.grad(out, leaves, grad)))
                 ok = all(torch.equal(a, b) for a, b in zip(*results))
-            except Exception:
+            except Exception as error:
+                if _is_out_of_memory(error):
+                    return False  # no verdict: the next row asks again
                 ok = False
         _PACKED_STATIC_OK[key] = ok
     return _PACKED_STATIC_OK[key]

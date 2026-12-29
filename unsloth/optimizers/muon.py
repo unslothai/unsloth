@@ -2902,10 +2902,13 @@ class UnslothMuon(torch.optim.Optimizer):
                         done += 1
                 except Exception as exc:
                     # A failed launch writes nothing, so this weight and the rest take the foreach path.
-                    _FUSED_APPLY_BROKEN.append(repr(exc))
-                    print(
-                        f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
-                    )
+                    # Out of memory is no verdict: the next step tries the kernel again.
+                    from ..utils.attention_dispatch import _is_out_of_memory
+                    if not _is_out_of_memory(exc):
+                        _FUSED_APPLY_BROKEN.append(repr(exc))
+                        print(
+                            f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
+                        )
                 # Raw launches skip the autograd version bump that in-place ops do.
                 _bump_versions(targets[:done])
                 _FUSED_APPLY_CALLS["triton"] += done
