@@ -11,6 +11,7 @@ pytest.importorskip("fastmcp")
 
 import routes.video as video_routes  # noqa: E402
 from core.inference.video_families import detect_video_family  # noqa: E402
+from models.inference import VideoJobCreateRequest  # noqa: E402
 
 from .mcp_harness import run_tool  # noqa: E402
 from .test_openai_videos_controls import _WAV  # noqa: E402
@@ -102,6 +103,8 @@ def test_an_api_callers_input_reference_keeps_its_meaning(client, backend):
     assert response.status_code == 200, response.json()
     _wait_terminal(client, response.json()["id"])
     assert len(backend.last_generate_kwargs["_resolved_inputs"].references.images) == 1
+    unset = VideoJobCreateRequest(prompt = "x", input_reference_is_first_frame = None)
+    assert unset.model_dump(exclude_none = True) == {"prompt": "x"}
     response = _create(client, {"prompt": "x", "input_reference_is_first_frame": "true"}, picture)
     assert response.status_code == 400
     assert response.json()["error"]["param"] == "input_reference"
