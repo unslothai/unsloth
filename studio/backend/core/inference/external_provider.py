@@ -1008,10 +1008,11 @@ def _served_reasoning_flags(served_template: str, model: str) -> dict[str, Any]:
     return flags
 
 
-def _template_effort_levels(served_template: Optional[str], model: str) -> list[str]:
+@functools.lru_cache(maxsize = 16)
+def _template_effort_levels(served_template: Optional[str], model: str) -> tuple[str, ...]:
     if not served_template:
-        return []
-    return _served_reasoning_flags(served_template, model)["reasoning_effort_levels"]
+        return ()
+    return tuple(_served_reasoning_flags(served_template, model)["reasoning_effort_levels"])
 
 
 def _served_off_effort(served_template: str, flags: dict[str, Any]) -> Optional[str]:
@@ -1105,12 +1106,11 @@ def llama_server_effort(
 ) -> str:
     if effort not in _REASONING_EFFORT_LEVELS:
         return effort
-    from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
-
-    levels = _template_effort_levels(served_template, model)
+    levels = _template_effort_levels(served_template, model) if served_template else ()
     if not levels and effort in _LOCAL_SERVER_EFFORT_ALIASES:
         levels = published
     if levels:
+        from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
         return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
 
@@ -1181,6 +1181,8 @@ async def self_hosted_template_controls(
         template = None
         if effort == "none" or effort in _REASONING_EFFORT_LEVELS:
             template = await client.served_chat_template(model)
+        if not template and effort not in _LOCAL_SERVER_EFFORT_ALIASES:
+            return _local_template_controls(enable_thinking, effort)
         published = await efforts_beyond_template(client, effort, template, model)
         return _llama_cpp_controls(enable_thinking, effort, template, model, published)
     if effort in _LOCAL_SERVER_EFFORT_ALIASES:

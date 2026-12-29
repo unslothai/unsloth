@@ -17,7 +17,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from core.inference import external_provider as ep_mod  # noqa: E402
 from core.inference.external_provider import (  # noqa: E402
     ExternalProviderClient,
-    efforts_beyond_template,
     llama_cpp_template_controls,
     llama_server_effort,
 )
@@ -439,7 +438,7 @@ def test_the_dated_prompt_and_the_request_use_one_reading_of_the_list(statuses, 
 
         async def go() -> None:
             client = ExternalProviderClient("llama_cpp", base_url, "")
-            published = await efforts_beyond_template(client, "xhigh", template, model)
+            published = await ep_mod.efforts_beyond_template(client, "xhigh", template, model)
             shown.update(
                 llama_cpp_template_controls(
                     True, "xhigh", None, served_template = template, model = model, published = published
