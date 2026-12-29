@@ -88,6 +88,20 @@ def hold(state: Any, logger: Any = None) -> Optional[int]:
         return None
 
 
+def has_room(index: int, nbytes: int) -> bool:
+    """For a re-pin range, which PyTorch's limit does not see. True without a limit."""
+    try:
+        with _LOCK:
+            share = _SHARE.get(index)
+            if share is None:
+                return True
+            import torch
+
+            return int(torch.cuda.memory_reserved(index)) + _mapped(index) + int(nbytes) <= share
+    except Exception:  # noqa: BLE001 - unreadable: map it, as before
+        return True
+
+
 def mapped_changed(index: int) -> None:
     """A re-pin range was mapped or returned."""
     try:

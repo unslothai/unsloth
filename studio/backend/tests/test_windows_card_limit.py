@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import sys
 from types import SimpleNamespace
 
@@ -144,6 +145,50 @@ def test_a_re_pin_range_counts_against_the_limit_and_comes_back_with_it(card):
     assert card.fraction * card.total == pytest.approx(share - 3_479, abs = 1)
     arena._count_mapped(0, -3_479 * MIB)
     assert card.fraction * card.total == pytest.approx(share, abs = 1)
+
+
+def _range(monkeypatch, mib):
+    class _Driver:
+        created = 0
+
+        def cuMemCreate(self, *_args):
+            self.created += 1
+            return 0
+
+        def cuMemMap(self, *_args):
+            return 0
+
+        cuMemSetAccess = cuMemMap
+
+    driver = _Driver()
+    monkeypatch.setattr(arena, "_driver", lambda: driver)
+    monkeypatch.setattr(torch.cuda, "device", lambda *_a, **_k: contextlib.nullcontext())
+    monkeypatch.setattr(torch, "as_tensor", lambda *_a, **_k: "base")
+    out = object.__new__(arena.VmmArena)
+    out.__dict__.update(device_index = 0, device = "cuda:0", size = mib * MIB, va = 1 << 40)
+    out.__dict__.update(_handle = None, _base = None, maps = 0, unmaps = 0, closed = False)
+    monkeypatch.setattr(out, "_ensure_context", lambda: None)
+    return out, driver
+
+
+@pytest.mark.parametrize("limited", [True, False])
+def test_weights_go_back_to_a_card_whose_old_cache_was_returned_first(card, monkeypatch, limited):
+    if limited:
+        W.hold(STATE)
+    card.cached = 7_500  # the last picture
+    encoder, driver = _range(monkeypatch, 3_479)
+    assert encoder.map() == "base" and driver.created == 1
+    assert card.emptied == limited
+    assert (card.on_card > card.total) != limited
+
+
+def test_weights_that_do_not_fit_the_card_stay_in_ram(card, monkeypatch):
+    W.hold(STATE)
+    card.used = 12_000
+    encoder, driver = _range(monkeypatch, 3_479)
+    with pytest.raises(RuntimeError, match = "cuMemCreate"):
+        encoder.map()
+    assert driver.created == 0 and not encoder.mapped and arena.mapped_bytes(0) == 0
 
 
 def test_unloading_lifts_the_limit(card):

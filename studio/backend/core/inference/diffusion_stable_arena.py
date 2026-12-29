@@ -130,6 +130,14 @@ def _count_mapped(device_index: int, delta: int) -> None:
         limit.mapped_changed(device_index)
 
 
+_CU_ERROR_OUT_OF_MEMORY = 2
+
+
+def _limit_has_room(device_index: int, nbytes: int) -> bool:
+    limit = sys.modules.get(f"{__package__}.windows_card_limit")
+    return limit is None or limit.has_room(device_index, nbytes)
+
+
 def _check(rc: int, what: str) -> None:
     if rc != 0:
         raise RuntimeError(f"{what} failed (CUresult {rc})")
@@ -248,11 +256,18 @@ class VmmArena:
             self._ensure_context()
             prop = self._prop()
             handle = ctypes.c_ulonglong(0)
-            rc = lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+
+            def create() -> int:
+                # On Windows a full card would not refuse: it moves other memory of ours to RAM.
+                if not _limit_has_room(self.device_index, self.size):
+                    return _CU_ERROR_OUT_OF_MEMORY
+                return lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+
+            rc = create()
             if rc != 0:
                 # The caching allocator may hold the memory as free cached blocks.
                 torch.cuda.empty_cache()
-                rc = lib.cuMemCreate(ctypes.byref(handle), self.size, ctypes.byref(prop), 0)
+                rc = create()
             _check(rc, "cuMemCreate")
             try:
                 _check(lib.cuMemMap(self.va, self.size, 0, handle.value, 0), "cuMemMap")
