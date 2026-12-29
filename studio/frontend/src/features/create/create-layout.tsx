@@ -711,7 +711,6 @@ export function CreateDock({
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
     const paint = () => {
-      // The page keeps room for one line of prompt; a longer one lies over it.
       const box = dock.querySelector<HTMLElement>("[data-prompt-size] textarea");
       const grown = box
         ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)

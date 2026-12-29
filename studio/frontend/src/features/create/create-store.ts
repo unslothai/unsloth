@@ -73,12 +73,10 @@ export const panelShown = ({
 }: Pick<CreateView, "panelRoom" | "panelOver" | "panelOpen">): boolean =>
   panelRoom === "over" ? panelOver : (panelOpen ?? panelRoom === "wide");
 
-/** What an older version stored without being asked is dropped, so today's defaults apply. */
 export function migrateCreateView(stored: unknown, version: number) {
   const { single, panelOpen, tileHeight, ...kept } = (stored ?? {}) as Partial<CreateView>;
   return {
     ...kept,
-    // Every visit stored the size, so an old one was not chosen.
     ...(version >= 3 && tileHeight !== undefined && { tileHeight }),
     ...(panelOpen && { panelOpen }),
   } as CreateView;

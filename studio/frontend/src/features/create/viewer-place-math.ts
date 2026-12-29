@@ -7,7 +7,6 @@ type Box = Pick<DOMRect, "left" | "right" | "bottom" | "width">;
 
 const BESIDE = 704;
 const ARROW = 68;
-/** From the page's edge to the viewer's thumbnails, whose own padding is narrower than the strip's. */
 const RAIL_EDGE = 18;
 const RAIL_WIDTH = 80;
 const BAR_HEIGHT = 64;

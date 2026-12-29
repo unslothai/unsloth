@@ -236,7 +236,6 @@ export function ComposerPrompt({
         onPointerDown={write}
         onInput={write}
         onBlur={(event) => {
-          // Another window in front is not a click elsewhere on the page.
           if (event.currentTarget.contains(event.relatedTarget) || !document.hasFocus()) return;
           next.current = "rest";
           settle();

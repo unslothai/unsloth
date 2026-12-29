@@ -8,7 +8,6 @@ export interface MediaViewerPlace {
   right: number;
   middle: number;
   rail: number;
-  /** Above the prompt where that reaches under them, else 0. */
   railBottom: number;
   bar: { left: number; width: number; bottom: number };
 }
