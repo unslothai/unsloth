@@ -177,6 +177,8 @@ def _render(
     height,
     frames,
     card_mib = 8192,
+    pictures = None,
+    **request,
 ):
     """Runs generate up to the host-RAM check, which follows the VRAM refusal."""
     from diffusers.video_processor import VideoProcessor
@@ -223,9 +225,17 @@ def _render(
         denoiser_streamed = True,
         te_streamed = True,
         h3_residency = residency,
+        h3_task = "ref2va" if pictures else "fl2va",
     )
     try:
-        backend.generate(prompt = "a dog", width = width, height = height, num_frames = frames)
+        backend.generate(
+            prompt = "a dog",
+            width = width,
+            height = height,
+            num_frames = frames,
+            reference_images = pictures,
+            **request,
+        )
     except _PastTheGuard:
         return True, residency
     except RuntimeError as exc:
@@ -293,6 +303,39 @@ def test_windows_and_wsl_keep_the_refusal(monkeypatch, system):
 def test_amd_keeps_the_refusal(monkeypatch):
     monkeypatch.setattr(torch.version, "hip", "7.2", raising = False)
     assert not _render(monkeypatch, RTX_3070_FREE_GB, 864, 480, 124)[0]
+
+
+@pytest.mark.parametrize("picture", [(1280, 720), (1179, 2556), (1024, 1024)])
+@pytest.mark.parametrize("size", [(864, 480), (480, 864)])
+def test_one_reference_picture_with_the_default_clip(monkeypatch, size, picture):
+    from test_video_h3_portrait_canvas import _picture
+
+    pictures = [_picture(*picture)]
+    admitted, residency = _render(monkeypatch, 7.9, *size, 124, pictures = pictures)
+    assert admitted and residency.fits == [0]
+    assert not _render(monkeypatch, 6.0, *size, 124, pictures = pictures)[0]
+    monkeypatch.setenv(FLOOR, "0")
+    assert not _render(monkeypatch, 7.9, *size, 124, pictures = pictures)[0]
+
+
+@pytest.mark.parametrize(
+    "width,height,frames,count",
+    [(864, 480, 124, 2), (960, 544, 124, 1), (864, 480, 243, 1)],
+)
+def test_more_references_or_larger_clips_keep_the_full_price(
+    monkeypatch, width, height, frames, count
+):
+    from test_video_h3_portrait_canvas import _picture
+    pictures = [_picture(640, 384)] * count
+    assert not _render(monkeypatch, 7.9, width, height, frames, pictures = pictures)[0]
+
+
+def test_a_reference_picture_kept_at_its_full_size_keeps_the_full_price(monkeypatch):
+    from test_video_h3_portrait_canvas import _picture
+
+    pictures = [_picture(1280, 720)]
+    fits = dict(pictures = pictures, reference_image_size = "max")
+    assert not _render(monkeypatch, 7.9, 864, 480, 124, **fits)[0]
 
 
 def test_references_and_batches_keep_the_full_price():
