@@ -2,12 +2,12 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
-import os
 import base64
 import errno
 import hashlib
 import hmac
 import json
+import os
 import platform
 import shlex
 import shutil
@@ -16,6 +16,7 @@ import stat
 import subprocess
 import sys
 import threading
+import types
 import uuid
 import time
 from pathlib import Path
@@ -921,12 +922,23 @@ def git_user(env, tmp_path, monkeypatch):
     (home / ".gitconfig").write_text(
         '[user]\n\tname = "Ada \\"A\\" Love\\nlace"\n\temail = ada@example.com\n[credential]\n\thelper = secret\n'
     )
-    (tmp_path / "system").write_text("[core]\n\tabbrev = 11\n")
+    (home / "private").write_text("[credential]\n\thelper = secret\n")
+    if sys.platform != "win32":
+        # Stands for a git whose built-in system file is this one.
+        system, wrapper = tmp_path / "system", tmp_path / "bin" / "git"
+        system.write_text("[include]\n\tpath = ~/private\n[core]\n\tabbrev = 11\n")
+        wrapper.parent.mkdir()
+        wrapper.write_text(
+            f'#!/bin/sh\nexport GIT_CONFIG_SYSTEM="${{GIT_CONFIG_SYSTEM-{system}}}"\n'
+            f'exec {shlex.quote(shutil.which("git"))} "$@"\n'
+        )
+        wrapper.chmod(0o755)
+        monkeypatch.setenv("PATH", str(wrapper.parent), prepend = os.pathsep)
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
     for name in ("GIT_CONFIG_GLOBAL", "GIT_CONFIG_NOSYSTEM", "XDG_CONFIG_HOME"):
         monkeypatch.delenv(name, raising = False)
-    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(tmp_path / "system"))
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", str(home / "private"))
     _use_repo(env)
     subprocess.run(["git", "init", "-q", str(env.repo)], check = True)
 
@@ -942,21 +954,25 @@ def _model_runs(env, kind, full, *commands):
 
 @pytest.mark.parametrize("mode", ["default", "full-access", "isolated"])
 @pytest.mark.parametrize("kind", ["terminal", "python"])
-def test_the_models_commits_carry_the_users_name(env, git_user, monkeypatch, kind, mode):
+def test_the_models_commits_carry_the_users_name(env, git_user, tmp_path, kind, mode):
     if kind == "terminal" and sys.platform == "win32":
         pytest.skip("the Terminal command uses a POSIX shell")
     full, isolated = mode == "full-access", mode == "isolated"
     if isolated:
         _needs_isolation(kind)
-        # The computer's own system settings: the fixture's file lies where an isolated git cannot read.
-        monkeypatch.delenv("GIT_CONFIG_SYSTEM")
+        if sys.platform != "win32":
+            # The computer's own system settings: an isolated git cannot read the fixture's file.
+            (tmp_path / "bin" / "git").unlink()
         studio_db.update_chat_project("p1", {"sandboxWorkingFolder": True})
+    listing = ("config", "--system", "--includes", "--list")
+    host_env = {k: v for k, v in os.environ.items() if k != "GIT_CONFIG_SYSTEM"}
+    host = subprocess.run(["git", *listing], env = host_env, capture_output = True, text = True).stdout
+    core = [line for line in host.splitlines() if line.startswith("core.")]
+    assert isolated or sys.platform == "win32" or "core.abbrev=11" in core
     commit = ("commit", "-q", "--allow-empty", "-m", "x"), ("log", "-1", "--format=by %an <%ae>")
-    out = _model_runs(
-        env, kind, full, *commit, ("config", "core.abbrev"), ("config", "credential.helper")
-    )
+    out = _model_runs(env, kind, full, *commit, listing, ("config", "credential.helper"))
     assert 'by Ada "A" Lovelace <ada@example.com>' in out and "secret" not in out
-    assert isolated or "\n11" in out
+    assert isolated or all(line in out for line in core)
     assert not list(env.repo.glob("*gitconfig*"))
     out = _model_runs(env, kind, full, ("config", "user.name", "Repo"), *commit)
     assert "by Repo <ada@example.com>" in out
@@ -972,9 +988,37 @@ def test_the_git_name_is_not_written_through_a_link_nor_for_another_account(
     path.symlink_to(tmp_path / "victim")
     assert env.tools._git_identity_env("git status", str(env.repo))
     assert (tmp_path / "victim").read_text() == "mine" and not path.is_symlink()
+    # A folder of its own: what the sandbox may read holds nothing else and no command writes there.
+    assert os.listdir(path.parent) == [path.name]
+    assert str(path.parent) != env.tools._project_tool_temp_dir(str(env.repo))
+    path.unlink()
+    path.mkdir()
+    assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+    assert os.listdir(path.parent) == [path.name]
     assert env.tools._git_identity_env("ls", str(env.repo)) == {}
     monkeypatch.setattr(env.tools, "is_owner_context", lambda: False)
     assert env.tools._git_identity_env("git status", str(env.repo)) == {}
+
+
+@pytest.mark.parametrize("refused", [False, True])
+def test_an_isolated_git_gets_the_name_only_with_the_right_to_read_it(env, monkeypatch, refused):
+    sandbox = env.tools.os_sandbox
+    monkeypatch.setattr(sandbox, "overlaps_studio_state", lambda path: refused)
+    monkeypatch.setattr(
+        sandbox,
+        "prepare_tool_launch",
+        lambda plan: types.SimpleNamespace(plan = plan, preexec_fn = None, execution_record = None),
+    )
+    config = str(env.repo.parent / "config")
+    plan = sandbox.ToolLaunchPlan(
+        argv = ("git",),
+        workdir = str(env.repo),
+        env = {"A": "1", "GIT_CONFIG_SYSTEM": config},
+        requested_mode = "required",
+    )
+    plan = env.tools._prepare_tool_launch(plan).plan
+    assert plan.approved_read_paths == (() if refused else (config,))
+    assert plan.env == ({"A": "1"} if refused else {"A": "1", "GIT_CONFIG_SYSTEM": config})
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason = "AF_UNIX socket paths are POSIX only")
