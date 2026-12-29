@@ -18,13 +18,31 @@ LIMIT = "GIT_HTTP_LOW_SPEED_LIMIT"
 TIME = "GIT_HTTP_LOW_SPEED_TIME"
 LONGEST_STALL_SECONDS = 120
 
-# A package or repository fetched over git, not a fetch inside the checkout.
-_DOWNLOAD = re.compile(r"git\+https://|\bgit clone\b|\bremote add origin\b")
+# A package or repository fetched over git, not a fetch inside the checkout. A --local install
+# or update fetches unsloth-zoo.
+_DOWNLOAD = re.compile(
+    r"git\+https://|\bgit clone\b|\bremote add origin\b|\bgit fetch\b.*https://"
+    r"|\binstall\.(?:sh|ps1)\b.*--local\b|\bstudio update\b.*--local\b"
+)
+_SCRIPT = re.compile(r"\.github/scripts/[\w./-]+\.sh")
 
 EXEMPT = {
     # Maintained separately, with its own install steps.
     "distributed-cpu-ci.yml",
 }
+
+
+def _commands(script: str) -> str:
+    """The script without comment lines and with continued lines joined."""
+    lines = [line for line in script.splitlines() if not line.lstrip().startswith("#")]
+    return re.sub(r"\\\n\s*", " ", "\n".join(lines))
+
+
+def _downloads(run: str) -> bool:
+    run = _commands(run)
+    scripts = [REPO_ROOT / name for name in _SCRIPT.findall(run)]
+    texts = [run, *(_commands(p.read_text(encoding = "utf-8")) for p in scripts if p.is_file())]
+    return any(_DOWNLOAD.search(text) for text in texts)
 
 
 def _download_steps() -> list[tuple[str, dict]]:
@@ -38,12 +56,7 @@ def _download_steps() -> list[tuple[str, dict]]:
         jobs = doc.get("jobs") or {"action": doc.get("runs") or {}}
         for job_id, job in jobs.items():
             for step in job.get("steps") or []:
-                run = "\n".join(
-                    line
-                    for line in str(step.get("run") or "").splitlines()
-                    if not line.lstrip().startswith("#")
-                )
-                if not _DOWNLOAD.search(run):
+                if not _downloads(str(step.get("run") or "")):
                     continue
                 env = {
                     **(doc.get("env") or {}),
@@ -68,3 +81,12 @@ def test_the_guard_sees_the_downloads() -> None:
     names = [name for name, _ in _download_steps()]
     assert len(names) >= 8, names
     assert any(name.startswith("core-cpu-setup/") for name in names), names
+    assert any(name.startswith("install-unsloth-local/") for name in names), names
+    assert any(name.startswith("interrupted-install-ci.yml") for name in names), names
+
+
+@pytest.mark.parametrize("kernel", ["kaggle_t4_ci", "kaggle_studio_ci"])
+def test_the_kaggle_kernels_give_up_too(kernel: str) -> None:
+    source = (GITHUB / "scripts" / kernel / "build_kernel.py").read_text(encoding = "utf-8")
+    env = dict(re.findall(r'^os\.environ\["(GIT_HTTP_\w+)"\] = "(\d+)"$', source, re.M))
+    test_a_stalled_git_download_gives_up(env)
