@@ -333,9 +333,10 @@ function belongsToText(
   if (/(?:^|\||<br\s*\/?>)(?:[\s>*_+#-]|\d+[.)]\s)*$|\\$/i.test(before))
     return true;
   if (/[*_~]$/.test(before) && /^[*_~]/.test(after)) return true;
-  const subscript = /^\[\d+(?:[ \t]*,|\])/.test(marks);
+  const subscript = /^\(?\[\d+(?:[ \t]*,|\])/.test(marks);
   if (subscript) {
-    if (/(?:=|\breturn|\byield|["']:|\[)[ \t]*$/.test(before)) return true;
+    if (/(?:=|\breturn|\byield|["']:|\[)[ \t(]*$/.test(before)) return true;
+    if (marks.startsWith("(") && /[\w)]$/.test(before)) return true;
     if (/[\p{L}\p{N}_-]$/u.test(before) && /^[ \t]*[+\-*/%&|^<>?:]{0,3}=/.test(after))
       return true;
     const ext = /^\.[a-z0-9]+/i.exec(after)?.[0];
@@ -387,10 +388,15 @@ export function withoutSourceMarks(
   );
   const found: [number, number][] = [];
   const literal: [number, number][] = [];
+  const closing = new Set<number>();
   const visit = (node: Nodes) => {
     if (UNBROKEN.has(node.type)) return;
     if ("children" in node) {
       literal.push(...unbrokenHtml(node.children));
+      if (node.type === "strong" || node.type === "emphasis" || node.type === "delete") {
+        const end = node.children.at(-1)?.position?.end.offset;
+        if (end !== undefined) closing.add(end);
+      }
       node.children.forEach(visit);
     }
     if (node.type !== "text" || !node.position) return;
@@ -438,13 +444,15 @@ export function withoutSourceMarks(
     const after = markdown.slice(to);
     const left = unknownMarks(marks, known);
     if (left !== marks && !belongsToText(before, after, marks, inFiles, !!left)) {
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(after)?.[1];
-      kept += markdown.slice(at, left || next ? from : line + before.trimEnd().length) + left;
+      const close = closing.has(found[index][1]) ? /^[*_~]+/.exec(after)?.[0] ?? "" : "";
+      const next = /^(?:[*_~`]*!?\[)?[*_~`]*([\p{L}\p{N}])/u.exec(after.slice(close.length))?.[1];
+      const trim = !left && (close || !next);
+      kept += markdown.slice(at, trim ? line + before.trimEnd().length : from) + left + close;
       if (!left && next) {
-        const prev = /([\p{L}\p{M}\p{N}])(?:[*_~`]*\]\([^()\n]*\))?[*_~`]*$/u.exec(before)?.[1];
+        const prev = /([\p{L}\p{M}\p{N}])(?:[*_~`]*\]\([^()\n]*\))?[*_~`]*$/u.exec(close ? before.trimEnd() : before)?.[1];
         if (prev && !UNSPACED.test(prev + next)) kept += " ";
       }
-      at = to;
+      at = to + close.length;
     }
   }
   return kept + markdown.slice(at);
