@@ -19,6 +19,9 @@ type Hook = typeof import("../src/features/chat/hooks/use-chat-search-index.ts")
 const index = (await import(HOOK)) as Hook;
 // A separate module copy; fullBuild() sends no revisions, so it never keeps a text.
 const full = (await import(`${HOOK}?full`)) as Hook;
+const { searchChatMessages } = await import("../src/features/chat/api/chat-api.ts");
+const { searchUntilAnswered } = await import("../src/features/chat/hooks/use-unloaded-chat-matches.ts");
+const { selectVisibleChats, serverTerms } = await import("../src/features/chat/utils/chat-search-tabs.ts");
 const {
   AUTH_SESSION_CLEARED_EVENT,
   AUTH_SESSION_MARK_KEY,
@@ -56,6 +59,8 @@ class Server {
   afterRead: (() => void) | null = null;
   readThreads: string[] = [];
   bytes = 0;
+  searchFailures = 0;
+  searches: number[] = [];
 
   saveThread(thread: Thread) {
     this.history++;
@@ -110,6 +115,25 @@ class Server {
       return Response.json(
         one[2] ? { messages: this.messages.get(thread.id) } : thread,
       );
+    }
+    if (url === "/api/chat/messages:search") {
+      const { terms, threadIds } = JSON.parse(String(init?.body)) as { terms: string[]; threadIds?: string[] };
+      this.searches.push(terms.length);
+      if (this.searchFailures > 0) {
+        this.searchFailures -= 1;
+        throw new TypeError("Failed to fetch");
+      }
+      const holding = (term: string, role: string) =>
+        [...this.messages]
+          .filter(([id]) => !threadIds || threadIds.includes(id))
+          .filter(([, list]) => list.some((m) => m.role === role && JSON.stringify(m.content).toLowerCase().includes(term)))
+          .map(([id]) => id);
+      return Response.json({
+        matches: terms.map((term) => ({
+          userThreadIds: holding(term, "user"),
+          otherThreadIds: holding(term, "assistant"),
+        })),
+      });
     }
     assert.equal(url, "/api/chat/messages:batch");
     const { threadIds, knownRevisions } = JSON.parse(String(init?.body)) as {
@@ -201,6 +225,78 @@ test("after one new message the next open reads that chat only", async () => {
   assert.ok(
     build.items.some((i) => i.id === "t7" && i.searchText.includes("quokka")),
   );
+});
+
+test("words in chats past the newest 200 are found without downloading those chats", async () => {
+  newServer(260);
+  server.setMessages("t3", [message("t3", 1, "Where do quokkas live?")]);
+  server.setMessages("t4", [message("t4", 1, "Hello"), message("t4", 2, "Ask a quokka", "assistant")]);
+  server.setMessages("t250", [message("t250", 1, "A newer quokka")]);
+  const { items } = await index.buildChatSearchIndex();
+  assert.equal(server.readThreads.length, 200);
+  assert.deepEqual(
+    items.flatMap((i) => i.unloadedThreadIds ?? []),
+    Array.from({ length: 60 }, (_, i) => `t${59 - i}`),
+  );
+
+  const terms = serverTerms("chat QUOKKA");
+  const matches = await searchChatMessages(terms, new AbortController().signal);
+  const byTerm = matches.map((m) => ({ user: new Set(m.userThreadIds), other: new Set(m.otherThreadIds) }));
+  const tiers = selectVisibleChats(items, "chat QUOKKA", { terms, byTerm });
+  assert.deepEqual(tiers.map((tier) => tier.map((i) => i.id)), [["t250", "t3"], ["t4"]]);
+});
+
+test("a pasted query requires every word, even across request boundaries", async () => {
+  newServer(2);
+  const words = Array.from({ length: 64 }, (_, i) => `word${i}`).join(" ");
+  server.setMessages("t0", [message("t0", 1, words)]);
+  server.setMessages("t1", [message("t1", 1, words)]);
+  const query = words + " absent";
+  const terms = serverTerms(query);
+  const matches = await searchChatMessages(terms, new AbortController().signal, ["t0"]);
+  assert.deepEqual(server.searches, [64, 1]);
+  assert.deepEqual(matches[0].userThreadIds, ["t0"]);
+  const byTerm = matches.map((m) => ({ user: new Set(m.userThreadIds), other: new Set(m.otherThreadIds) }));
+  const chat = { userSearchText: "", searchText: "", unloadedThreadIds: ["t0"] };
+  assert.deepEqual(selectVisibleChats([chat], query, { terms, byTerm }), [[], []]);
+});
+
+test("a search that gets no answer is asked again until it does, or is given up", async (t) => {
+  newServer(1);
+  server.setMessages("t0", [message("t0", 1, "quokka")]);
+  server.searchFailures = 2;
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const pass = async (ms: number) => {
+    t.mock.timers.tick(ms);
+    await new Promise(setImmediate);
+  };
+  let answer: unknown;
+  void searchUntilAnswered(["quokka"], new AbortController().signal).then((a) => (answer = a));
+  await pass(150);
+  await pass(3000);
+  assert.equal(server.searchFailures, 0);
+  assert.equal(answer, undefined);
+  await pass(3000);
+  assert.deepEqual(answer, [{ userThreadIds: ["t0"], otherThreadIds: [] }]);
+
+  server.searchFailures = 1;
+  const left = new AbortController();
+  void searchUntilAnswered(["quokka"], left.signal).then((a) => (answer = a));
+  await pass(150);
+  left.abort();
+  await pass(3000);
+  assert.equal(answer, null);
+});
+
+test("a compare chat split at the newest 200 keeps its loaded side here", async () => {
+  newServer(199);
+  server.saveThread(thread("right", 500, { pairId: "pair" }));
+  server.saveThread(thread("left", -1, { pairId: "pair" }));
+  for (const side of ["left", "right"]) server.setMessages(side, [message(side, 1, `${side} words`)]);
+  const { items } = await index.buildChatSearchIndex();
+  const pair = items.find((i) => i.id === "pair");
+  assert.equal(pair?.searchText, "chat right right words");
+  assert.deepEqual(pair?.unloadedThreadIds, ["left"]);
 });
 
 test("a rename keeps no old title, whichever read saw it first", async () => {

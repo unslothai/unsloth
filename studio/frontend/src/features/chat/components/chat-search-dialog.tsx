@@ -88,6 +88,7 @@ import {
   libraryTime,
   useChatSearchSources,
 } from "../hooks/use-chat-search-sources";
+import { useUnloadedChatMatches } from "../hooks/use-unloaded-chat-matches";
 import { useChatSearchStore } from "../stores/chat-search-store";
 import { useChatRowActionsStore } from "../stores/chat-row-actions-store";
 import { usePinnedProjectsStore } from "../stores/pinned-projects-store";
@@ -99,8 +100,10 @@ import {
   type ChatSearchKind,
   type ChatSearchRow,
   type ChatSearchTab,
+  answersSearch,
   filterRows,
   haystackMatches,
+  nearlyAnswersSearch,
   queryTokens,
   recentRows,
   selectVisibleChats,
@@ -207,6 +210,11 @@ export function ChatSearchDialog() {
   const deferredQuery = useDeferredValue(query);
   // The deferred value must not hold a previous filter over a reopened dialog.
   const activeQuery = query === "" ? "" : deferredQuery;
+  const unloadedIds = useMemo(
+    () => isOpen ? items.flatMap((item) => item.unloadedThreadIds ?? []) : [],
+    [isOpen, items],
+  );
+  const unloaded = useUnloadedChatMatches(query, unloadedIds);
   const [menuKey, setMenuKey] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const actionsFor = useChatRowActionsStore((s) => s.actionsFor);
@@ -320,8 +328,15 @@ export function ChatSearchDialog() {
   }, [projects, threads, sources, cachedRows, localRows, navigate, t]);
 
   const matchAll = useCallback(
-    (search: string): Record<ChatSearchKind, Row[]> => ({
-      chats: selectVisibleChats(chats, search).flatMap((tier) =>
+    (
+      search: string,
+      answers = nearlyAnswersSearch,
+    ): Record<ChatSearchKind, Row[]> => ({
+      chats: selectVisibleChats(
+        chats,
+        search,
+        answers(unloaded.answer, search) ? unloaded.answer : undefined,
+      ).flatMap((tier) =>
         tier
           .map((item) => chatRow(item, t, navigate))
           .sort((a, b) => b.time - a.time),
@@ -335,7 +350,7 @@ export function ChatSearchDialog() {
         search,
       ),
     }),
-    [chats, rowsByKind, t, navigate],
+    [chats, unloaded.answer, rowsByKind, t, navigate],
   );
   const matched = useMemo(() => matchAll(activeQuery), [matchAll, activeQuery]);
 
@@ -447,10 +462,14 @@ export function ChatSearchDialog() {
   };
 
   const activate = (row: Row) => {
-    // The list can trail the input by a render; only open rows the live query matches.
-    if (query === activeQuery) return go(row.open)();
-    const live = matchAll(query);
-    if (live[row.kind].some((match) => match.key === row.key)) return go(row.open)();
+    // The list can trail the input; only open rows the live query matches.
+    if (query === activeQuery && !unloaded.loading) return go(row.open)();
+    const live = matchAll(query, answersSearch);
+    const inRows = (rows: Record<ChatSearchKind, Row[]>) =>
+      rows[row.kind].some((match) => match.key === row.key);
+    if (inRows(live)) return go(row.open)();
+    // An older chat waits for the server's answer to the live query.
+    if (inRows(matchAll(query))) return;
     if (moved) return;
     const first = groupsFor(live, queryTokens(query).length > 0).find(
       (group) => group.rows.length > 0,
@@ -492,12 +511,13 @@ export function ChatSearchDialog() {
     switchTab(next);
   };
 
+  const chatsLoading = loading || unloaded.loading;
   const loadingByTab: Record<ChatSearchTab, boolean> = {
-    chats: loading,
+    chats: chatsLoading,
     projects: !projectsLoaded,
     files: !sources.ready,
     models: !downloadedReady || !sources.ready,
-    all: loading || !projectsLoaded || !sources.ready || !downloadedReady,
+    all: chatsLoading || !projectsLoaded || !sources.ready || !downloadedReady,
   };
   const sourceLoading = loadingByTab[tab];
   const emptyText = sourceLoading
