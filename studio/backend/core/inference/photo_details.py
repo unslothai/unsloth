@@ -24,7 +24,6 @@ _PICTURE_FIELDS = {
     "input_image",
 }
 
-# What a picture needs to look the same. The rest can name the place, the time or the camera.
 _JPEG_KEEP = {0xE0: b"JFIF\0", 0xE2: b"ICC_PROFILE\0", 0xEE: b"Adobe"}
 _PNG_KEEP = {
     *(b"tRNS", b"bKGD", b"pHYs", b"acTL", b"fcTL", b"fdAT"),
@@ -32,7 +31,6 @@ _PNG_KEEP = {
 }
 _WEBP_KEEP = {b"VP8 ", b"VP8L", b"VP8X", b"ALPH", b"ANIM", b"ANMF", b"ICCP"}
 
-# MP4 and MOV; older ones start without ftyp.
 _CLIP_STARTS = (b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"meta", b"uuid", b"udta")
 
 _EXIF = b"Exif\0\0"
@@ -47,7 +45,7 @@ def _turn_only(exif: bytes) -> bytes:
     try:
         read.load(exif)
         turn = read.get(0x0112)
-    except Exception:  # noqa: BLE001 - a malformed block turns nothing
+    except Exception:  # noqa: BLE001
         return b""
     if turn not in range(2, 9):
         return b""
@@ -61,7 +59,6 @@ def _jpeg(raw: bytes) -> bytes:
     while found := _JPEG_MARKER.search(raw, at):
         marker, at = raw[found.end() - 1], found.end()
         if marker == 0xD9:
-            # Phones append clips and more pictures here, each with details of its own.
             out.append(found[0])
             break
         if marker == 0x01 or 0xD0 <= marker <= 0xD8:
@@ -87,7 +84,7 @@ def _jpeg(raw: bytes) -> bytes:
     if rotate:
         try:
             return _upright(clean)
-        except Exception:  # noqa: BLE001 - keep the orientation if decoding fails
+        except Exception:  # noqa: BLE001
             pass
     return clean
 
@@ -122,7 +119,6 @@ def _gif(raw: bytes) -> bytes:
             at += 1
             continue
         if kind == 0x2C:
-            # Image descriptor, optional local palette and LZW code size.
             at += 11 + palette_size(raw[at + 9])
             keep = True
         elif kind == 0x21:
@@ -160,7 +156,6 @@ def _webp(raw: bytes) -> bytes:
     return b"RIFF" + len(body).to_bytes(4, "little") + body
 
 
-# A chat sends its photos again with every question.
 _TURNED: "collections.OrderedDict[bytes, bytes]" = collections.OrderedDict()
 _TURNED_MAX_BYTES = 64 * 1024 * 1024
 _TURNED_LOCK = threading.Lock()
@@ -193,7 +188,6 @@ def _turned(image: Any, size: int) -> Optional[bytes]:
     if upright.size != image.size:
         # Turned with the picture, or it loses more than it has to.
         tables = [[table[i % 8 * 8 + i // 8] for i in range(64)] for table in tables]
-    # Some cameras pack tighter than Pillow does at first, and providers limit the size.
     for optimize, coarser in ((False, 1), (True, 1), (True, 1.2), (True, 1.5)):
         out = io.BytesIO()
         upright.save(
@@ -227,7 +221,6 @@ def _blank_details(data: bytearray, at: int, end: int) -> None:
         if kind in (b"moov", b"trak", b"mdia"):
             _blank_details(data, body, stop)
         elif kind in (b"udta", b"meta", b"uuid"):
-            # HEIF and AVIF use a file-level meta box to locate the primary picture.
             if kind == b"meta" and any(k == b"pitm" for k, *_ in _boxes(data, body + 4, stop)):
                 continue
             # Blanked, not cut out: the index lists every frame by its position in the file.
@@ -269,12 +262,11 @@ def without_details(url: str) -> str:
     try:
         raw = _decoded(data)
         clean = _clean(raw)
-    except Exception:  # noqa: BLE001 - what can't be read goes out as it came
+    except Exception:  # noqa: BLE001
         return url
     return url if clean == raw else head + comma + base64.b64encode(clean).decode("ascii")
 
 
-# Another Unsloth gets a tool's pictures inside the text of its answer.
 def _tool_text(text: str) -> str:
     shown, images = split_images(text)
     if not images:
@@ -287,7 +279,6 @@ def _tool_text(text: str) -> str:
     return head + "\n" + SENTINEL + json.dumps(clean) + notes
 
 
-# Changes a request in place, wherever its pictures are.
 def drop_photo_details(value: Any, picture: bool = False) -> Any:
     if isinstance(value, dict):
         for key, item in value.items():
