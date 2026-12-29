@@ -20179,8 +20179,11 @@ class DiffusionBackend:
         import diffusers
 
         pipe = self._from_pipe_no_recast(state.pipe, getattr(diffusers, class_name))
+        from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
         # from_pipe copies components, not the base pipe's wrapped methods.
         lean_text_encode(pipe, logger = logger)
+        forward_mm_token_type_ids(pipe, logger = logger)
         prompt_cache.install(
             pipe,
             identity = {
@@ -20321,6 +20324,9 @@ class DiffusionBackend:
                 state.pipe, getattr(diffusers, pipe_cls_name), controlnet = cn_model
             )
             # from_pipe copies components, not the base pipe's wrapped encode_prompt.
+            from .diffusion_qwen_vl_mm_types import forward_mm_token_type_ids
+
+            forward_mm_token_type_ids(pipe, logger = logger)
             prompt_cache.install(
                 pipe,
                 identity = {
