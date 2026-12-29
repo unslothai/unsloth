@@ -1318,9 +1318,32 @@ def _terminal_path_operands(
             at_root = any(map(_is_filesystem_root, segment[1:]))
         segment.clear()
 
+    scripts = []
+    if scan_substitutions and text and ("$(" in text or "`" in text):
+        scripts = _tools._command_substitutions(text)
+    script_index = 0
+    in_backticks = False
     pending_redirect = None
     pending_heredoc = False
     for index, token in enumerate(tokens):
+        if (
+            script_index < len(scripts)
+            and ("$" in token or "`" in token)
+            and ("'" not in text or not _token_is_always_quoted(token, text, double = False))
+        ):
+            # shlex splits unquoted $(...) before the opening parenthesis.
+            split = (
+                token.endswith("$")
+                and index + 1 < len(tokens)
+                and tokens[index + 1].startswith("(")
+            )
+            ticks = token.count("`")
+            count = token.count("$(") + int(split) + (ticks + int(not in_backticks)) // 2
+            if ticks % 2:
+                in_backticks = not in_backticks
+            for script in scripts[script_index : script_index + count]:
+                operands.extend(_everything_read_by(script, at_root, True))
+            script_index += count
         if pending_heredoc:
             # The word after `<<`/`<<<` is not opened, but a substitution inside it still runs.
             pending_heredoc = False
@@ -1368,9 +1391,8 @@ def _terminal_path_operands(
             start = index
         segment.append(token)
     flush()
-    if scan_substitutions and text and ("$(" in text or "`" in text):
-        for script in _tools._command_substitutions(text):
-            operands.extend(_everything_read_by(script, at_root, True))
+    for script in scripts[script_index:]:
+        operands.extend(_everything_read_by(script, at_root, True))
     if any("xargs" in t or "parallel" in t for t in tokens) and any(
         _token_command_base(t) in _PATH_FORWARDING_COMMANDS for t in tokens
     ):
@@ -1724,6 +1746,7 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
                 continue
             skip = 0
         positionals.append(_below_root(arg) if tar_root else arg)
+    starts = []
     for position, arg in enumerate(positionals):
         if "=" in arg and not _looks_absolute(arg):
             arg = arg.split("=", 1)[1]
@@ -1747,9 +1770,10 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
             operands.extend((path, writing) for path in _substitution_operand_paths(arg))
             continue
         operands.append((arg, writing))
-    is_tar = command == "tar"
-    starts = positionals if is_tar else [path for path, writing in operands if not writing]
-    at_root = at_root and not is_tar
+        if not writing:
+            starts.append(arg)
+    if command == "tar":
+        starts, at_root = positionals, False
     return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
 
 
