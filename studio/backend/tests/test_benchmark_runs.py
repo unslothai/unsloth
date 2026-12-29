@@ -760,8 +760,14 @@ def test_a_lease_waits_out_a_reply_that_was_already_running(monkeypatch):
     assert take(renew = True).status_code == 200
     client.delete("/api/benchmarks/lease", params = {"holder": mine["holder"]})
 
-    # A reply from an external provider does not use this server.
+    # An external provider's reply dropped its own count, so it must not cancel out the local one.
+    monkeypatch.setattr(benchmarks_routes, "LEASE_DRAIN_SECONDS", 0.1)
     with active_generations.ActiveGeneration(threading.Event(), external = True):
+        assert take().status_code == 409
+    # Nor does it use this server. A durable run to one still holds the count it reserved.
+    durable = threading.Event()
+    durable.durable = True
+    with active_generations.ActiveGeneration(durable, external = True):
         assert take().status_code == 200
     llama_keepwarm._note_unpending()
 
