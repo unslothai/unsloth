@@ -43,8 +43,11 @@ KERNEL = textwrap.dedent(
     torch.manual_seed(0)
     worst = 0.0
     shapes = [(1, 1), (2, 2), (6, 2), (7, 1), (8, 4)]   # query heads, K / V heads
-    for (heads, kv_heads), dim, length in itertools.product(shapes, (16, 32), (1, 31, 33, 130, 200)):
-        bsz, rows = 3, 256
+    cases = [(D.PARTS, 256, *c) for c in itertools.product(shapes, (16, 32), (1, 31, 33, 130, 200))]
+    # 16 programs read 512 rows per round: 600 takes a second one, the short lengths leave programs without rows.
+    cases += [(split, 640, *c) for split in (8, 16) for c in itertools.product([(1, 1), (6, 2)], (16,), (1, 33, 600))]
+    for split, rows, (heads, kv_heads), dim, length in cases:
+        bsz = 3
         cache = torch.randn(rows, 2, bsz, kv_heads, dim)
         cache[length:] = float("nan")   # rows past the length must not be read
         keep = torch.ones(bsz, rows, dtype = torch.bool)
@@ -52,7 +55,7 @@ KERNEL = textwrap.dedent(
             keep[row, : min(pad, length - 1)] = False
             cache[: min(pad, length - 1), :, row] = float("nan")   # nor the padding
         Q = torch.randn(bsz, heads, 1, dim) * 3
-        got = D.decode_attention(Q, cache, keep, torch.tensor([length - 1]), dim ** -0.5)
+        got = D.decode_attention(Q, cache, keep, torch.tensor([length - 1]), dim ** -0.5, split)
         clean = cache.nan_to_num(0.0)
         worst = max(worst, float((got - _attend(Q, clean, keep, torch.tensor([length - 1]), dim ** -0.5)).abs().max()))
         assert torch.isfinite(got).all()
