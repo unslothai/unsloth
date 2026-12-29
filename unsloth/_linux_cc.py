@@ -309,6 +309,7 @@ def python_headers_present() -> bool:
 
 
 def _use_installer_python_headers() -> None:
+    # Triton only adds these two to its C include folders; a container may already set one.
     include = python_include_dir()
     if include == _installer_python_headers():
         for name in ("TRITON_CUDART_PATH", "TRITON_CUDACRT_PATH"):
