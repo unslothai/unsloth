@@ -180,6 +180,8 @@ def test_a_footer_line_is_never_cut():
         "2024 2025 2026",
         "Beans from $12.99 - $24.99",
         "Delivery in 24 hours",
+        "24/7 Support",
+        "Final score: 9-5",
         "Sunday 24-12-2026",
         "Join us on Monday, room 9",
         "Last updated 24/7/2026",

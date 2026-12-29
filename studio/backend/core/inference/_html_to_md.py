@@ -3351,7 +3351,7 @@ _FOOTER_CONTACT = re.compile(
     # Saturday 9-5, Mo-Fr 9-18
     rf"|\b(?:(?:mon|tues?|wed(?:nes)?|thu(?:rs)?|fri|sat(?:ur)?|sun)(?:day)?s?|mo\s?[{_DASHES}]\s?(?:fr|sa|so))\b"
     rf"[^\d\n]{{1,9}}{_HOUR}\s?(?:{_UNTIL})\s?{_HOUR}(?![\d.,:/{_DASHES}])"
-    r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b)|\b24 hours a day\b|(?<![\d/])24\s?/\s?7(?![\d/])"
+    r"|\bopen(?:ed)?\s24\s?(?:h\b|hrs?\b|hours\b|/\s?7\b)|\b24 hours a day\b"
     # phone numbers
     rf"|tel:\+?\d|(?<![\w/=.-])(?!{_DATE}|{_YEAR}[{_DASHES}\s/]*{_YEAR})"
     rf"(?=[{_DASHES}+\d\s()./]{{8,}}\d)"
