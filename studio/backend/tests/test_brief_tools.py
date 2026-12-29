@@ -93,6 +93,16 @@ def test_connect_app_keeps_its_confirmation_and_privacy_rules_in_small_windows()
     assert "Never ask for or include keys, tokens or passwords" in text
 
 
+@pytest.mark.parametrize(
+    "tool, previous_size",
+    [(studio_tools.WEB_SEARCH_TOOL, 1355), (studio_tools.EDIT_FILE_TOOL, 2189)],
+)
+def test_app_card_fits_the_previous_first_turn_budget(tool, previous_size):
+    # JSON size before the card was included, using the same estimate as the window fitter.
+    tools = [tool, studio_tools.ASK_USER_TOOL, studio_tools.CONNECT_APP_TOOL]
+    assert len(json.dumps(tools, ensure_ascii = False)) <= previous_size
+
+
 def test_a_short_web_search_says_at_its_fields_what_they_take():
     full = next(tool for tool in EVERY_TOOL if tool["function"]["name"] == "web_search")
     fields = _one_short(full)["parameters"]["properties"]

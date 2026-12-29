@@ -14301,24 +14301,21 @@ WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "web_search",
-        "description": (
-            "Search the web and fetch page content. Returns snippets for all results. "
-            "Use the url parameter to fetch full page text from a specific URL."
-        ),
+        "description": "Search the web for snippets or read a page.",
         "parameters": {
             "type": "object",
             "properties": {
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                    "description": "Page from the user or search results.",
                 },
                 "query": {
                     "type": "string",
-                    "description": "The words to search for. To read a page whose address you have, give url instead.",
+                    "description": "Search terms. For addresses use url instead.",
                 },
                 "start": {
                     "type": "integer",
-                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                    "description": "Resume at character offset.",
                 },
             },
             "required": [],
@@ -14623,51 +14620,29 @@ EDIT_FILE_TOOL = {
     "function": {
         "name": "edit_file",
         "description": (
-            "Change a file by replacing exact strings. Prefer this over rewriting a "
-            "file with python or a shell heredoc: it sends only what changes. Copy each "
-            "old_string verbatim from the file, indentation included. Batch every change "
-            "to one file into edits rather than calling repeatedly, since each call "
-            "replays the whole conversation. Every old_string matches the file as it was "
-            "BEFORE this call, not the result of earlier edits, and no two may overlap. "
-            "Each must match exactly one place unless it sets replace_all; if any matches "
-            "none or several, nothing is written. Paths are relative to the working "
-            "directory. A successful call means the file holds what you sent, so do not "
-            "read it back."
+            "Prefer this over rewriting a file. Batch all non-overlapping edits in one call. "
+            "Replace each old_string (copied exactly from the original, including indentation) "
+            "with new_string. Each must match once unless replace_all is true, or nothing "
+            "is written. Do not reread after success."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File to edit, relative to the working directory.",
+                    "description": "Relative to the working directory.",
                 },
                 "edits": {
                     "type": "array",
-                    "description": (
-                        "One or more replacements to apply together. A single "
-                        "entry whose old_string is empty creates a new file."
-                    ),
+                    "description": "One edit with an empty old_string creates a new file.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "old_string": {
-                                "type": "string",
-                                "description": (
-                                    "Exact text to replace, copied from the file. "
-                                    "Empty creates a new file."
-                                ),
-                            },
-                            "new_string": {
-                                "type": "string",
-                                "description": "Text to put in its place.",
-                            },
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
                             "replace_all": {
                                 "type": "boolean",
-                                "description": (
-                                    "Replace every occurrence of this entry's "
-                                    "old_string instead of requiring a unique "
-                                    "match. Defaults to false."
-                                ),
+                                "description": "Replace every match. Default false.",
                             },
                         },
                         "required": ["old_string", "new_string"],
@@ -14914,27 +14889,18 @@ ASK_USER_TOOL = {
     "function": {
         "name": "ask_user",
         "description": (
-            "Ask one essential multiple-choice question with 2 to 4 short options. "
-            "Ends this turn until the user picks or types a reply. Use only when "
-            "a missing decision changes the work and has no sensible default. "
-            "Request files or pasted text in a plain reply."
+            "Only for blocking decisions without sensible defaults. End the turn with one "
+            "question and short, distinct choices. Request files or pasted text in plain replies."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "One short question for the user.",
-                },
+                "question": {"type": "string"},
                 "options": {
                     "type": "array",
                     "items": {"type": "string"},
                     "minItems": 2,
                     "maxItems": ASK_USER_MAX_OPTIONS,
-                    "description": (
-                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
-                        "pick from."
-                    ),
                 },
             },
             "required": ["question", "options"],
@@ -14952,8 +14918,8 @@ CONNECT_APP_TOOL = {
         "name": "connect_app",
         "description": (
             "Show a confirmation card only when asked to connect an app or MCP server. "
-            "Never ask for or include keys, tokens or passwords. Omit config for known "
-            "apps; otherwise use the documented MCP URL, command or JSON. Keep reason brief."
+            "Never ask for or include keys, tokens or passwords. Only unknown apps need "
+            "config (documented URL, command or JSON). Keep reason brief."
         ),
         "parameters": {
             "type": "object",

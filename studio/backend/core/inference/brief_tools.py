@@ -9,7 +9,7 @@ from collections.abc import Iterator
 
 TOOLS_SHARE = 0.2
 SHORT = {
-    "web_search": "Search the web, or read one page.",
+    "web_search": "Search or read a page.",
     "python": (
         "Run Python code and return its output. Files in the working directory stay and are shown to "
         "the user: use relative paths."
@@ -52,9 +52,9 @@ SHORT = {
 # Told in one text what url and query take, small models search for an address instead of opening it.
 FIELDS = {
     "web_search": {
-        "url": "The address of a page to read, such as one the user gave.",
-        "query": "The words to search for. To read a page whose address you have, give url instead.",
-        "start": "To read on in a page that was cut: the character to go on from.",
+        "url": "Page the user gave or you found.",
+        "query": "Search terms. For URLs use url instead.",
+        "start": "Character offset.",
     },
 }
 BACKGROUND = " background is only for a server or a job that takes minutes."
