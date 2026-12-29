@@ -1,17 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Regenerate the header-only GGUF fixtures (needs network; never runs in CI)."""
+"""Regenerate the header-only GGUF fixtures (needs network). CI runs only ``--newest``, daily."""
 
 from __future__ import annotations
 
 import gzip
+import http.client
 import io
 import json
 import os
 import struct
 import sys
 import tarfile
+import time
+import urllib.error
 import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -256,21 +259,71 @@ def _encode(version, n_tensors, kvs, tensor_infos, alignment) -> bytes:
     return b.getvalue()
 
 
-def _get(repo, rev, path, a, b):
-    req = urllib.request.Request(
-        f"https://huggingface.co/{repo}/resolve/{rev}/{path}", headers = {"Range": f"bytes={a}-{b}"}
-    )
+class _HubAway(Exception):
+    """The Hub did not answer properly, which says nothing about the files."""
+
+
+# Anonymous rate limits last up to 5 minutes. The workflow stops the job after 40.
+_WAITS = (5, 15, 45, 90, 180)
+_GIVE_UP_AFTER = 900
+_NOT_A_HICCUP = {400, 401, 404, 410}
+
+
+def _fetch(
+    url,
+    headers = None,
+    until = None,
+):
+    """Read ``url``, again after a hiccup; ``until`` (time.monotonic) bounds all reads together."""
+    until = until or time.monotonic() + _GIVE_UP_AFTER
+    req = urllib.request.Request(url, headers = headers or {})
     tok = os.environ.get("HF_TOKEN")
     if tok:
         req.add_header("Authorization", f"Bearer {tok}")
-    with urllib.request.urlopen(req, timeout = 300) as r:
-        return r.read()
+    for wait in (*_WAITS, None):
+        try:
+            with urllib.request.urlopen(req, timeout = 60) as r:
+                if req.has_header("Range") and r.status != 206:
+                    raise OSError(f"status {r.status} instead of the range asked for")
+                want, body = r.headers.get("Content-Length"), bytearray()
+                while chunk := r.read1(1 << 20):
+                    body += chunk
+                    if time.monotonic() > until:
+                        raise OSError("too slow")
+                if want and len(body) != int(want):
+                    raise OSError(f"{len(body)} of {want} bytes")
+                return bytes(body)
+        except (OSError, http.client.HTTPException) as e:
+            if isinstance(e, urllib.error.HTTPError) and e.code in _NOT_A_HICCUP:
+                raise
+            if wait is None or time.monotonic() + wait > until:
+                raise _HubAway(f"{url}: {e}") from e
+            print(f"{url}: {e}, again in {wait} s", flush = True)
+            time.sleep(wait)
 
 
-def _header(repo, rev, path, size):
+def _get(
+    repo,
+    rev,
+    path,
+    a,
+    b,
+    until = None,
+):
+    url = f"https://huggingface.co/{repo}/resolve/{rev}/{path}"
+    return _fetch(url, {"Range": f"bytes={a}-{b}"}, until)
+
+
+def _header(
+    repo,
+    rev,
+    path,
+    size,
+    until = None,
+):
     n = min(size, 8 << 20)
     while True:
-        buf = _get(repo, rev, path, 0, n - 1)
+        buf = _get(repo, rev, path, 0, n - 1, until)
         try:
             return _parse(buf)
         except _Short:
@@ -313,49 +366,68 @@ def _save(manifest, blobs):
     print("headers.tar.gz", os.path.getsize(os.path.join(HERE, "headers.tar.gz")), "bytes")
 
 
-def newest(api) -> int:
-    """Swap in the headers of files that changed on the Hub since; the golden table then shows what moves."""
-    manifest, blobs = _committed()
+def _swap_newest(manifest, blobs):
+    until = time.monotonic() + _GIVE_UP_AFTER
     older = {base for base, _, _ in NEWER_FILES.values()}
     keep = {rel for base in older for rel in manifest["models"][base]["weights"]}
-    listing = {}
+    listing, swapped = {}, set()
 
     def files_at(repo, rev):
         if (repo, rev) not in listing:
-            info = api.model_info(repo, revision = rev, files_metadata = True)
-            listing[repo, rev] = {
-                s.rfilename: (s.size, s.lfs.sha256 if s.lfs else s.blob_id) for s in info.siblings
-            }
+            url = f"https://huggingface.co/api/models/{repo}/revision/{rev}?blobs=true"
+            try:
+                info = json.loads(_fetch(url, until = until))
+            except ValueError as e:
+                raise _HubAway(f"{url}: {e}") from e
+            listing[repo, rev] = (
+                info["sha"],
+                {
+                    s["rfilename"]: (s["size"], (s.get("lfs") or {}).get("sha256") or s["blobId"])
+                    for s in info["siblings"]
+                },
+            )
         return listing[repo, rev]
 
     for key, repo, _, _, root, _ in _entries():
         if key in older:
             continue
-        then = files_at(repo, manifest["models"][key]["revision"])
-        now = files_at(repo, "main")
+        _, then = files_at(repo, manifest["models"][key]["revision"])
+        sha, now = files_at(repo, "main")
         for rel in sorted(manifest["files"]):
             folder, path = rel.split("/", 1)
-            if folder != root or rel in keep:
+            if folder != root or rel in keep or rel in swapped:
                 continue
             if path not in now:
-                print(f"{key}: {path} is no longer on the Hub", flush = True)
+                swapped.add(rel)
+                print(f"::warning::{key}: {path} is no longer on the Hub, not compared", flush = True)
             elif now[path] != then.get(path):
                 size = now[path][0]
-                version, n_tensors, kvs, tinfo, align = _header(repo, "main", path, size)
+                version, n_tensors, kvs, tinfo, align = _header(repo, sha, path, size, until)
                 blobs[rel] = _encode(version, n_tensors, _compact(kvs), tinfo, align)
                 manifest["files"][rel] = {"size": size, "header_bytes": len(blobs[rel])}
+                swapped.add(rel)
                 print(f"{key}: {path} changed on the Hub", flush = True)
+
+
+def newest() -> int:
+    """Swap in the headers of files that changed on the Hub since; the golden table then shows what moves."""
+    manifest, blobs = _committed()
+    try:
+        _swap_newest(manifest, blobs)
+    except _HubAway as e:
+        print(f"::warning::Hugging Face could not be read, nothing compared today. {e}", flush = True)
+        return 0
     _save(manifest, blobs)
     return 0
 
 
 def main() -> int:
     """Fetch every header; ``--add`` fetches only new entries, ``--newest`` only files that changed."""
+    if "--newest" in sys.argv[1:]:
+        return newest()
     from huggingface_hub import HfApi
 
     api = HfApi()
-    if "--newest" in sys.argv[1:]:
-        return newest(api)
     add = "--add" in sys.argv[1:]
     manifest = {
         "note": "Header-only GGUF fixtures; regenerate with make_fixtures.py",
@@ -382,7 +454,7 @@ def main() -> int:
                 weights.append(rel)
             if rel in manifest["files"]:
                 continue
-            version, n_tensors, kvs, tinfo, align = _header(repo, rev, path, sizes[path])
+            version, n_tensors, kvs, tinfo, align = _header(repo, info.sha, path, sizes[path])
             hdr = _encode(version, n_tensors, _compact(kvs), tinfo, align)
             blobs[rel] = hdr
             manifest["files"][rel] = {"size": sizes[path], "header_bytes": len(hdr)}
