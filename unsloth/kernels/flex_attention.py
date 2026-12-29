@@ -6,6 +6,17 @@ from functools import lru_cache
 from transformers.models.llama.modeling_llama import logger
 import os
 
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 torch_compile_options = {
     "epilogue_fusion": True,
     "max_autotune": True,
@@ -67,14 +78,14 @@ if not HAS_FLEX_ATTENTION:
         if not _SOFTCAP_EAGER.get(key):
             try:
                 return _compiled_slow_attention_softcapping(Q, K, V, causal_mask, self, bsz, q_len)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 raise
             except Exception as error:
                 # Checkpoint control flow and OOM while compiling are not compile failures: latching eager would hide them.
                 if type(error).__name__ in (
                     "_StopRecomputationError",
                     "CheckpointError",
-                ) or isinstance(getattr(error, "inner_exception", None), torch.OutOfMemoryError):
+                ) or is_out_of_memory(getattr(error, "inner_exception", None)):
                     raise
                 # ROCm torch 2.11 inductor rejects this graph (inductor::_alloc_from_pool aliasing) on gfx1151.
                 logger.warning_once(

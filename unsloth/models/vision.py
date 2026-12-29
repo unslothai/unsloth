@@ -376,6 +376,7 @@ patch_saving_functions._unsloth_deferred_shim = True
 
 
 from ..models.loader_utils import is_distributed
+from ..out_of_memory import out_of_memory_errors
 from unsloth_zoo.gradient_checkpointing import (
     unpatch_unsloth_gradient_checkpointing,
     unpatch_unsloth_smart_gradient_checkpointing,
@@ -3087,7 +3088,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
                 raise
         finally:
@@ -3239,7 +3240,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                     output = _run(_eager_scope(), "eager")
                 else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
                     raise
                 out_of_memory = True
@@ -7895,7 +7896,7 @@ class FastBaseModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)

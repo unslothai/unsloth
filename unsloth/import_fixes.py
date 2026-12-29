@@ -15354,12 +15354,8 @@ def _make_safe_int_mm(mod, original):
     rocm_lock = threading.Lock()
 
     def is_oom(exc) -> bool:
-        text = str(exc)
-        return (
-            isinstance(exc, torch.cuda.OutOfMemoryError)
-            or "out of memory" in text
-            or "ALLOC_FAILED" in text
-        )
+        from .out_of_memory import is_out_of_memory
+        return is_out_of_memory(exc)
 
     def rocm_tn_ok(device) -> bool:
         try:

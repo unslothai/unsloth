@@ -215,6 +215,7 @@ from unsloth_zoo.patching_utils import (
 )
 from ._uma_safetensors import is_integrated_unified_memory_gpu
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 
 try:
     from unsloth_zoo.block_swap import BlockSwap, find_decoder_layers
@@ -898,10 +899,7 @@ def triton_runs_on_device(index = 0):
         try:
             ok = _triton_probe(index)
         except Exception as error:
-            oom = getattr(torch, "OutOfMemoryError", None)
-            if (isinstance(oom, type) and isinstance(error, oom)) or "out of memory" in str(
-                error
-            ).lower():
+            if is_out_of_memory(error):
                 # A full card says nothing about the toolchain, so do not cache this result.
                 return False
             ok = False
@@ -8173,7 +8171,7 @@ def patch_gradient_accumulation_fix(Trainer):
                         packed.settle_tight_gguf_int8(
                             getattr(self, "model", None), not _step_runs_once(self)
                         )
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Not swallowed: training must not continue on a half-switched base.
                     raise
                 except Exception as error:
@@ -15963,7 +15961,7 @@ def _retry_step_on_oom(training_step):
                     loss = training_step(self, *args, **kwargs)
                     finished = True
                     return loss
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     if varlen_pack is not None:
                         marks = varlen_pack.restore_held_grads(self, marks)
                     if freed == "rows":

@@ -222,6 +222,7 @@ from .vision import (
 )
 from .gguf_packed import gguf_packed_planner_inputs as _gguf_packed_planner_inputs
 from .loader_utils import is_distributed as _is_distributed
+from ..out_of_memory import out_of_memory_errors
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -4163,7 +4164,7 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
         from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
         mark_gguf_int8_fsdp(model)
         drop_gguf_int8_codes(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -6148,7 +6149,7 @@ class FastLlamaModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)

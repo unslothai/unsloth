@@ -61,6 +61,7 @@ from .rl_replacements import (
     RL_METRICS_CHANGES,
     RL_ADDITIONAL_FUNCTIONS,
 )
+from ..out_of_memory import out_of_memory_errors
 
 try:
     from unsloth_zoo.device_map_planner import detect_logit_transforms
@@ -8396,7 +8397,7 @@ def _async_distill_mm_fp32(a, b):
     ):
         try:
             return torch.mm(a, b, out_dtype = torch.float32)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as e:
             # The reason only: the exception's traceback would keep the failed call's tensors alive.

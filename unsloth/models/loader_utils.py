@@ -51,6 +51,7 @@ from unsloth.models._utils import TorchAOConfig
 from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 import gc
 import traceback as _traceback
 
@@ -4934,7 +4935,7 @@ def _decode_packed_int8_embedding(module):
             clean_gpu_cache()
     try:
         weight = torch.empty((rows, columns), dtype = dtype, device = device)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
         size = rows * columns * dtype.itemsize / 2**30
         raise torch.cuda.OutOfMemoryError(
@@ -4951,7 +4952,7 @@ def _decode_packed_int8_embedding(module):
 
 def _raise_out_of_memory(error):
     """A layer decoded halfway leaves a model that fails later and elsewhere: stop at the cause."""
-    if isinstance(error, torch.cuda.OutOfMemoryError):
+    if is_out_of_memory(error):
         raise torch.cuda.OutOfMemoryError(
             "Unsloth: not enough GPU memory to decode the quantized layers of this checkpoint after loading it. "
             f"Free GPU memory or use a card with more. {error}"
@@ -6409,12 +6410,6 @@ def _dequantize_leftover_fp8_params(
                 shard_cache[shard] = safe_open(shard_path, framework = "pt")
             return shard_cache[shard].get_tensor(scale_key).to(device)
 
-        def _is_oom(error):
-            # Some backends raise a plain RuntimeError for OOM.
-            return (
-                hasattr(torch, "OutOfMemoryError") and isinstance(error, torch.OutOfMemoryError)
-            ) or (isinstance(error, RuntimeError) and "out of memory" in str(error).lower())
-
         deferred = []
         converted = set()
         for weight_key, (module, live_name, attr) in target_of_ckpt.items():
@@ -6449,7 +6444,7 @@ def _dequantize_leftover_fp8_params(
                 converted.add((module, attr))
                 dequantized += 1
             except Exception as e:
-                if _is_oom(e):
+                if is_out_of_memory(e):
                     device = param.device
                     quantized = param.data.to("cpu")
                     module._parameters[attr] = torch.nn.Parameter(

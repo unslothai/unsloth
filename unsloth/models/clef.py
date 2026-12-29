@@ -32,6 +32,7 @@ from .._vendor.clef.joint_schema_model import (  # noqa: F401
 )
 from .._vendor.clef.joint_schema_model import JointSchemaHead as ReferenceJointSchemaHead
 from ..kernels.fast_lora import tokens_mm
+from ..out_of_memory import is_out_of_memory
 
 HEAD_FILES = ("joint_head.safetensors", "joint_head_config.json")
 
@@ -509,7 +510,7 @@ class JointSchemaHead(ReferenceJointSchemaHead):
                 try:
                     flat = function(*args)
                 except Exception as error:
-                    if isinstance(error, torch.cuda.OutOfMemoryError):
+                    if is_out_of_memory(error):
                         raise
                     _disable_compile(error)
                     flat = batched_logits(*args)

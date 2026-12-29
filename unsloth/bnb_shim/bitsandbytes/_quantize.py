@@ -461,7 +461,9 @@ def triton_quantize_available(device = None):
 def triton_failed(error):
     """Switches to torch for good after a Triton failure, unless OOM or compiling."""
     global _TRITON
-    if isinstance(error, torch.cuda.OutOfMemoryError) or torch.compiler.is_compiling():
+    from unsloth.out_of_memory import is_out_of_memory
+
+    if is_out_of_memory(error) or torch.compiler.is_compiling():
         return False
     _TRITON = False
     print(

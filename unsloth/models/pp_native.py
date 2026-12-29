@@ -38,6 +38,7 @@ from .pp_schedules import (
     torch_schedule_class,
     validate_schedule,
 )
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "PPConfig",
@@ -3820,7 +3821,7 @@ class PipelineParallel:
             need = held * (max(most for _, most, _ in plans) + (1 << 20))
             try:
                 torch.empty(need, dtype = torch.uint8, device = self.device)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 room = False
             if not self._every_stage(room):
                 raise _LoraNotSaved(
