@@ -8200,25 +8200,79 @@ def _hub_adapter_tokenizer_name(
     return name
 
 
+def _adapter_tokenizer_for_vllm(
+    name,
+    kwargs,
+    config,
+    hub_adapter = None,
+):
+    """Hands the engine the folder of a LoRA's tokenizer; None if it has to keep the base model's."""
+    import inspect
+    from transformers import AutoTokenizer
+    from unsloth_zoo.vllm_utils import load_vllm
+
+    folder, keep = name, "Using the base model's tokenizer."
+    reason = "is not in the cache"
+    if "tokenizer_path" not in inspect.signature(load_vllm).parameters:
+        if hub_adapter is None:
+            return name
+        print(
+            f"Unsloth: this unsloth_zoo cannot give vLLM the tokenizer of {name}: "
+            f"`pip install --upgrade unsloth_zoo`. {keep}"
+        )
+        return None
+    hub = {k: v for k, v in (hub_adapter or {}).items() if k in ("token", "revision", "cache_dir")}
+    try:
+        # As the engine reads it: False, since None asks on the terminal. A Hub repo is in the cache afterwards.
+        tokenizer = AutoTokenizer.from_pretrained(
+            name,
+            local_files_only = bool((hub_adapter or {}).get("local_files_only")),
+            trust_remote_code = False,
+            **hub,
+        )
+        if not os.path.isdir(name):
+            folder = _resolve_hub_repo_local_dir(name, filenames = ("tokenizer_config.json",), **hub)
+        largest = max(tokenizer.get_vocab().values())
+        rows = int(config.get_text_config().vocab_size)
+    except Exception as error:
+        folder, reason = None, f"could not be read ({type(error).__name__})"
+    if folder is None:
+        if hub_adapter is None:
+            return name
+        print(f"Unsloth: the tokenizer of {name} {reason} for vLLM. {keep}")
+        return None
+    if largest >= rows:
+        print(
+            f"Unsloth: the tokenizer of {name} has token ids up to {largest}, but vLLM runs the base model with "
+            f"{rows} tokens. {keep}"
+        )
+        return None
+    kwargs["tokenizer_path"] = folder
+    return name
+
+
 def _resolve_checkpoint_tokenizer_name(
     old_model_name,
     kwargs,
     require_processor = False,
     hub_adapter = None,
-    fast_inference = False,
+    vllm_loads = False,
+    is_peft = False,
+    config = None,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
     if hub_adapter is not None and not os.path.isdir(old_model_name):
-        # load_vllm uses the base tokenizer and accepts no separate tokenizer or revision.
-        if fast_inference:
+        name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
+    else:
+        name, hub_adapter = old_model_name, None
+        has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
+        if not (has_config and _has_local_tokenizer_files(old_model_name)):
             return None
-        return _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
-    has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
-    if not (has_config and _has_local_tokenizer_files(old_model_name)):
-        return None
-    if require_processor and not _has_local_processor_files(old_model_name):
-        return None
-    return old_model_name
+        if require_processor and not _has_local_processor_files(old_model_name):
+            return None
+    if name is not None and vllm_loads and is_peft and "tokenizer_path" not in kwargs:
+        return _adapter_tokenizer_for_vllm(name, kwargs, config, hub_adapter)
+    return name
