@@ -435,7 +435,10 @@ def _fraction_value(match) -> tuple[int, Optional[Fraction]]:
         and 0 < value < 1
         and not _inside_expression(match.string, match.start("whole"), _MIXED_EXPRESSION)
     ):
-        value += abs(int(whole.replace(",", "")))
+        try:
+            value += abs(int(whole.replace(",", "")))
+        except ValueError:
+            return match.start(), None
         start, sign = match.start("whole"), whole[0]
     return start, -value if sign == "-" else value
 

@@ -847,6 +847,12 @@ def test_numeric_match_keeps_separate_numbers_apart():
     assert _score({"type": "numeric_match"}, completions, answers) == [1, 1, 1, 1]
 
 
+def test_numeric_match_handles_oversized_mixed_numbers():
+    mixed = "9" * 4301 + r"\,100/200"
+    replies = [mixed, mixed + "; final: 7"]
+    assert _score({"type": "numeric_match"}, replies, ["7", "7"]) == [0, 1]
+
+
 def test_numeric_match_requires_three_digits_after_a_latex_group_comma():
     completions = [
         r"(1{,}2)",
