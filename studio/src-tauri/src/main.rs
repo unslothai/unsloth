@@ -2677,6 +2677,7 @@ fn main() {
             native_intents::pick_native_model,
             native_intents::pick_hugging_face_cache_dir,
             native_intents::pick_native_model_folder,
+            native_intents::pick_native_working_folder,
             native_intents::pick_native_document_folder,
             native_intents::consume_native_path_token,
             native_intents::register_artifact_path,

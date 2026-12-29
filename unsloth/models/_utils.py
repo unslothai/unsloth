@@ -5270,6 +5270,9 @@ def _trainer_marking_wrapper(original, when):
     def wrapper(self, *args, **kwargs):
         if when == "before":
             _mark_trainer_models(self)
+            if isinstance(getattr(self, "model", None), torch.nn.Module):
+                from ._accelerate_onload import refuse_training_offloaded_weights
+                refuse_training_offloaded_weights(self.model, getattr(self, "optimizer", None))
         output = original(self, *args, **kwargs)
         if when == "after":
             _mark_trainer_models(self)

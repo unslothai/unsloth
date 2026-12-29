@@ -328,6 +328,7 @@ def test_seed_is_offered_and_forwarded_only_when_the_request_has_the_field(
     class _Plain(VideoJobCreateRequest):
         pass
 
+    _Plain.model_rebuild()
     _Plain.model_fields.pop("seed", None)
     monkeypatch.setattr(models_inference, "VideoJobCreateRequest", _Seeded if has_seed else _Plain)
     seen: list = []

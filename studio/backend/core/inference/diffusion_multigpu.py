@@ -2387,16 +2387,44 @@ _WHOLE_FIRST_DENOISERS = (
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )
+_WHOLE_FIRST_ON_EQUAL_CARDS = ("MOSSImageTransformer",)
+_EQUAL_CARDS_MIB = 256
+# Below every 16 GB card (a T4 reports 14.6).
+_EQUAL_CARDS_BELOW_GIB = 14
+
+
+def _two_equal_12gb_cards(selection: Any) -> bool:
+    if len(selection.secondaries) != 1 or _rocm_torch():
+        return False
+    from .video_minimax_h3 import H3_12GB_TIER_GPU_GIB
+
+    cards = (int(selection.primary), int(selection.secondaries[0]))
+    try:
+        # one source for both: nvidia-smi and PyTorch totals differ by hundreds of MiB
+        first, second = (_torch().cuda.get_device_properties(o) for o in cards)
+        sizes = (int(first.total_memory), int(second.total_memory))
+        if (
+            min(sizes) < H3_12GB_TIER_GPU_GIB * 1024**3
+            or max(sizes) >= _EQUAL_CARDS_BELOW_GIB * 1024**3
+        ):
+            return False
+        apart = (max(sizes) - min(sizes)) >> 20
+        return str(first.name) == str(second.name) and apart <= _EQUAL_CARDS_MIB
+    except Exception:  # noqa: BLE001
+        return False
 
 
 def _whole_denoiser_plan(
-    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]]
+    pipe: Any, plan: Any, sizes: Mapping[str, tuple[int, str]], selection: Any
 ) -> Optional[Any]:
     """Whole-denoiser plan as a group plan, else None: only the group tier takes parked encoders or a CFG replica."""
     policy = getattr(plan, "offload_policy", None)
     if policy not in ("group", "streaming") or getattr(pipe, "transformer_2", None) is not None:
         return None
-    if type(getattr(pipe, "transformer", None)).__name__ not in _WHOLE_FIRST_DENOISERS:
+    name = type(getattr(pipe, "transformer", None)).__name__
+    if name not in _WHOLE_FIRST_DENOISERS and not (
+        name in _WHOLE_FIRST_ON_EQUAL_CARDS and _two_equal_12gb_cards(selection)
+    ):
         return None
     if not bool(getattr(plan, "stream_transformer", True)):
         return None  # never cut: refine_plan_for_layer_split declines it
@@ -2548,7 +2576,7 @@ def refine_plan_for_multigpu(
     held = int((card_reserve_mib or {}).get(primary, 0) or 0)
     set_up_for_cut = getattr(pipe, "__dict__", {}).get(SET_UP_FOR_CUT_ATTR)
     whole = (
-        _whole_denoiser_plan(pipe, plan, sizes)
+        _whole_denoiser_plan(pipe, plan, sizes, selection)
         if held <= 0 and set_up_for_cut is not True
         else None
     )
@@ -3873,6 +3901,46 @@ def _nothing_to_report(state: dict) -> bool:
         if members is not None and "_hf_hook" in members:
             return False
     return True
+
+
+def _root_hooks(module: Any) -> dict:
+    return {
+        **(getattr(module, "_forward_pre_hooks", None) or {}),
+        **(getattr(module, "_forward_hooks", None) or {}),
+    }
+
+
+def _first_forward_hook_ids(module: Any) -> set:
+    slots = module.__dict__
+    handles = [
+        *(slots.get("_unsloth_first_call_hooks") or {}).values(),
+        slots.get("_unsloth_weight_pitch_hook"),
+    ]
+    return {h.id for h in handles if hasattr(h, "id")}
+
+
+def _run_first_forward_hooks(module: Any) -> None:
+    """Must run before the replica is copied, or the copy keeps the stock kernels."""
+    ids = _first_forward_hook_ids(module)
+    for i, hook in list(module._forward_pre_hooks.items()):
+        if i in ids:
+            hook(module, (), {}) if i in module._forward_pre_hooks_with_kwargs else hook(module, ())
+
+
+def _root_hook_refusal(module: Any) -> Optional[str]:
+    """Refuse a root hook the second card's call would skip; the hooks handled by id below pass."""
+    from .diffusion_dynamic_text import hook_ids
+
+    fine = _first_forward_hook_ids(module)
+    fine |= hook_ids(module)
+    # AMD's attention gate: the replica has its own (track_rocm_flash_replica)
+    fine |= {h.id for h in module.__dict__.get("_unsloth_rocm_flash_hooks") or ()}
+    for i, hook in _root_hooks(module).items():
+        if i not in fine:
+            fn = getattr(hook, "__func__", hook)
+            name = getattr(fn, "__qualname__", type(hook).__name__)
+            return f"denoiser carries a root hook ({_hook_origin(hook)}.{name})"
+    return None
 
 
 def _hooks_present(module: Any) -> Optional[str]:
@@ -5337,8 +5405,9 @@ class CfgParallelRouter:
             return f"{type(module).__name__} has no batch split"
         if _batch_split_disabled():
             return f"{BATCH_SPLIT_ENV}=0"
-        if own_split and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return "denoiser carries root hooks"
+        hooked = _root_hook_refusal(module) if own_split else None
+        if hooked is not None:
+            return hooked
         if getattr(module, "_compiled_call_impl", None) is not None:
             return "denoiser is compiled whole"
         if self._split_scaled is None:
@@ -5640,8 +5709,16 @@ class CfgParallelRouter:
         module = self.module_ref()
         if module is None or _holds_opaque_tensors((args, kwargs)):
             return None
-        if not inside_call and any(getattr(module, attr, None) for attr in _ROOT_HOOK_DICTS):
-            return None
+        if not inside_call and _root_hooks(module):
+            hooked = _root_hook_refusal(module)
+            if hooked is not None or _first_forward_hook_ids(module) & set(_root_hooks(module)):
+                return self._skip_split(hooked or "the first step arms the kernels on one card")
+            from .diffusion_dynamic_text import around_calls
+
+            with around_calls(module):
+                return self.run_pair(
+                    primary_call, args, kwargs, inside_call = True, signatures = signatures
+                )
         self._drop_pending()
         self.template = None
         self.prev_latent = None
@@ -5953,6 +6030,9 @@ class CfgParallelRouter:
                 raise _NoRoomForCopy(
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
+            if at_load:
+                with outside_capture(), _device_context(self.primary):
+                    _run_first_forward_hooks(module)
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
