@@ -115,11 +115,10 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     }
   };
 
-  const savesOf = (chatId: string): Saving[] => [...saves.values()].filter(({ id }) => id.chatId === chatId);
+  /** Only the saves asked for by now: a page that keeps saving on a slow server always has another. */
   const savesDone = async (chatId: string): Promise<void> => {
-    for (let open = savesOf(chatId); open.length > 0; open = savesOf(chatId)) {
-      await Promise.all(open.map(({ done }) => done));
-    }
+    const open = [...saves.values()].filter(({ id }) => id.chatId === chatId);
+    await Promise.all(open.map(({ done, next }) => next?.answer ?? done));
   };
 
   const readRows = async (chatId: string, chat: Chat): Promise<boolean> => {

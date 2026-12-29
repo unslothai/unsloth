@@ -260,6 +260,25 @@ test("a copy of the chat waits for the progress that isn't saved yet", async () 
   assert.deepEqual(w.server.rows.get("a")?.data, { best: "2" });
 });
 
+test("a page that keeps saving on a slow server doesn't hold up a copy of the chat", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.delay = 2500;
+  for (let best = 0; best < 20; best++) {
+    a.say({ event: "storage", data: { best: `${best}` } });
+    await w.pass(250);
+  }
+  let settled = false;
+  void w.store.settle("chat").then(() => (settled = true));
+  for (let best = 20; best < 60; best++) {
+    a.say({ event: "storage", data: { best: `${best}` } });
+    await w.pass(250);
+  }
+  assert.ok(settled);
+  assert.ok(Number(w.server.rows.get("a")?.data?.best) >= 19);
+});
+
 test("the network setting restarts the pages that run, except those from Python", async () => {
   const w = world();
   const [a, b] = [w.open("a"), w.open("b", { file: "beam.html" })];

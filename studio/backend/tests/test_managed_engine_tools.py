@@ -350,6 +350,35 @@ def test_studio_loop_executes_and_replays_native_tool_calls(native, monkeypatch)
     assert api.active_generations.count() == 0
 
 
+@pytest.mark.parametrize("system", [None, "Be brief."])
+def test_a_model_without_the_live_replies_guide_keeps_the_page_tool(native, monkeypatch, system):
+    from core.inference import studio_tool_loop
+
+    monkeypatch.setattr(studio_tool_loop, "execute_tool", lambda *args, **kwargs: "3973")
+    # Room for the guide, which a small window leaves out.
+    native[0]._managed_engine.context = 65536
+    native[0].models["sf-model"]["context_length"] = 65536
+    # The scripted backend has no engine of its own to report.
+    monkeypatch.setattr(api, "_local_managed_engine", lambda: True)
+    messages = [{"role": "user", "content": "Show me a page."}]
+    if system:
+        messages.insert(0, {"role": "system", "content": system})
+    run(
+        route_test._request(
+            messages = messages,
+            enable_tools = True,
+            enabled_tools = ["python", "render_html"],
+            permission_mode = "off",
+            live_replies = True,
+            live_pages = "offline",
+        )
+    )
+    sent = native[1][0]
+    has_guide = "```html live" in json.dumps(sent["messages"][:-1])
+    assert has_guide is bool(system)
+    assert ("render_html" in api._catalog_names(sent["tools"])) is not has_guide
+
+
 def test_non_stream_tool_loop_rejects_empty_provider_error(native, monkeypatch):
     from fastapi import HTTPException
     from routes import managed_engine_chat

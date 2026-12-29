@@ -334,11 +334,13 @@ async def managed_tool_chat(
             payload.tool_choice,
             getattr(payload, "mcp_image", None),
         )
+    has_live_guide = live_replies_prompt(payload) in (system_prompt or "")
     tools = (
         await api._select_request_tools(
             payload,
             tools_on = tools_on,
             mcp_allowed = mcp_on,
+            guide_known = has_live_guide,
             supports_vision = bool(info.get("is_vision")),
             ui_events = ui_events,
             encoder = await asyncio.to_thread(
@@ -397,9 +399,7 @@ async def managed_tool_chat(
         if not api._tool_calls_are_disabled(payload):
             nudge = api._apply_compaction_nudge(nudge, tools, payload = payload)
         # The guide was written before the tools were known, so its line about Python goes here.
-        if api._python_saves_live_pages(payload, request, tools) and live_replies_prompt(
-            payload
-        ) in (system_prompt or ""):
+        if has_live_guide and api._python_saves_live_pages(payload, request, tools):
             nudge = "\n\n".join(filter(None, (nudge, PYTHON_PAGE)))
         if nudge:
             messages = api._append_to_system_message(messages, nudge)
