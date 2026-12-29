@@ -162,7 +162,28 @@ async function getJson(
   }
 }
 
-async function readMeta(signal: AbortSignal): Promise<RunMeta> {
+/** On Vulkan the cards holding the model, which need not be the one torch lists first. */
+function vulkanCards(
+  sys: Record<string, unknown> | null,
+  held: InferenceStatusResponse["resident_vulkan_mib"],
+): { name: string; gb: number } | null {
+  const inventory = sys?.inference_gpu as SystemInfoResponse["inference_gpu"];
+  const cards = (inventory?.devices ?? []).filter(
+    (d) => (held?.[String(d.index)] ?? 0) > 0,
+  );
+  const names = cards.map((d) => d.name ?? "GPU");
+  if (!names.length) return null;
+  const same = names.every((n) => n === names[0]);
+  return {
+    name: same && names.length > 1 ? `${names.length}× ${names[0]}` : names.join(" + "),
+    gb: cards.reduce((sum, d) => sum + (d.memory_total_gb ?? 0), 0),
+  };
+}
+
+async function readMeta(
+  status: InferenceStatusResponse,
+  signal: AbortSignal,
+): Promise<RunMeta> {
   const [llama, hw, health, sys] = await Promise.all([
     getJson("/api/llama/backend", signal),
     getJson("/api/system/hardware", signal),
@@ -170,6 +191,7 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
     getJson("/api/system", signal),
   ]);
   const gpu = (hw?.gpu ?? null) as Record<string, unknown> | null;
+  const cards = vulkanCards(sys, status.resident_vulkan_mib);
   const versions = (hw?.versions ?? null) as Record<string, unknown> | null;
   const cpu = (sys?.cpu ?? null) as Record<string, unknown> | null;
   const memory = (sys?.memory ?? null) as Record<string, unknown> | null;
@@ -182,8 +204,8 @@ async function readMeta(signal: AbortSignal): Promise<RunMeta> {
       ? `CUDA ${str(versions?.cuda)}`
       : null;
   return {
-    gpu: str(gpu?.gpu_name),
-    vramGb: num(gpu?.vram_total_gb),
+    gpu: cards?.name ?? str(gpu?.gpu_name),
+    vramGb: cards ? cards.gb || null : num(gpu?.vram_total_gb),
     backend: str(llama?.backend),
     runtime,
     llamaTag: str(llama?.installed_tag),
@@ -527,7 +549,7 @@ export async function runBenchmark(
       kv: status.cache_type_kv ?? null,
       context: status.context_length ?? null,
       config,
-      meta: { ...(await readMeta(signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
+      meta: { ...(await readMeta(status, signal)), ...(chatTurn ? { chat: chatTurn.features } : {}) },
       base: chatSettings(useChatRuntimeStore.getState()),
       outcomes: config.variants.map((v) => ({ label: v.label, state: "queued" })),
       results: [],
