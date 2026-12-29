@@ -271,7 +271,7 @@ _UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
 _GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
 _GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
 _TEX_ARGUMENT_SPACE = _re.compile(
-    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{[^{}]*\}|[^\s{}]))"
+    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|[^\s{}]))"
     rf"\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
 )
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
@@ -619,7 +619,7 @@ def _root_or_pi_number(text: str):
 def _numeric_answer(value: Any, mode: str) -> str:
     text = _completion_text(value)
     if "_" in text:
-        text = _join_digit_groups(text)
+        text = _join_digit_groups(text.replace("\N{MINUS SIGN}", "-"))
         if r"\boxed{" in text:
             text = _BOXED_BASE.sub(r"\1\2}", text)
     return extract_answer(text, mode)
