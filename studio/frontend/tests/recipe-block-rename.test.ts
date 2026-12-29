@@ -242,29 +242,60 @@ test("a name that only differs in outer spaces is a repeated name", () => {
   );
 });
 
-test("a saved recipe opens when a block is called like the source block", () => {
-  open({
-    source: {
-      kind: "seed",
-      name: "seed",
-      seed_source_type: "hf",
-      hf_repo_id: "a/b",
-      hf_path: "a/b/x.parquet",
-    },
-    city: category("city"),
-    llm: text("story", "{{ city }}"),
+for (const [source, block] of [
+  ["seed", "seed"],
+  ["seed_1", "seed"],
+  ["seed_1", "seed_1"],
+  ["seed_1", "town"],
+]) {
+  test(`a source ${source} beside a block ${block} keeps its place and connections`, () => {
+    open({
+      source: {
+        kind: "seed",
+        name: source,
+        seed_source_type: "hf",
+        hf_repo_id: "a/b",
+        hf_path: "a/b/x.parquet",
+        advancedOpen: true,
+      },
+      city: category("city"),
+      llm: text("story", "{{ city }}"),
+    });
+    useRecipeStudioStore.setState({
+      nodes: store().nodes.map((node, index) => ({
+        ...node,
+        position: { x: index * 100, y: 7 },
+      })),
+      edges: [{ id: "e", source: "source", target: "llm", type: "canvas" }],
+    });
+    retype("city", block);
+    assert.equal(get("llm").prompt, `{{ ${block} }}`);
+
+    const { snapshot, errors: failed } = importRecipePayload(
+      JSON.stringify(saved()),
+      { saved: true },
+    );
+    assert.deepEqual(failed, []);
+    assert.ok(snapshot);
+    const kindOf = (id: string) => snapshot.configs[id].kind;
+    assert.deepEqual(
+      snapshot.edges.map((edge) => [kindOf(edge.source), kindOf(edge.target)]),
+      [["seed", "llm"]],
+    );
+    assert.deepEqual(
+      snapshot.nodes.map((node) => [kindOf(node.id), node.position.x]),
+      [
+        ["seed", 0],
+        ["sampler", 100],
+        ["llm", 200],
+      ],
+    );
+    const configs = Object.values(snapshot.configs) as unknown as Fields[];
+    assert.equal(new Set(configs.map((config) => config.name)).size, 3);
+    assert.equal(configs.find((c) => c.kind === "seed")?.advancedOpen, true);
+    assert.equal(configs.find((c) => c.kind === "sampler")?.name, block);
   });
-  retype("city", "seed");
-  assert.equal(get("llm").prompt, "{{ seed }}");
-  assert.deepEqual(
-    reopen().map((config) => [config.kind, config.name]),
-    [
-      ["seed", "seed_1"],
-      ["sampler", "seed"],
-      ["llm", "story"],
-    ],
-  );
-});
+}
 
 test("a repeated name is taken once the other block gives it up", () => {
   const blocks = () => ({

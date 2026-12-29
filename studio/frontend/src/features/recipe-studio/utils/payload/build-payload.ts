@@ -23,6 +23,7 @@ import {
   isSemanticTargetHandle,
   normalizeRecipeHandleId,
 } from "../handles";
+import { savedSourceName } from "../naming";
 import { readNodeWidth } from "../rf-node-dimensions";
 import {
   buildExpressionColumn,
@@ -279,8 +280,17 @@ export function buildRecipePayload(
     }
   }
 
+  const uiConfigs = firstSeed
+    ? {
+        ...configs,
+        [firstSeed.id]: {
+          ...firstSeed,
+          name: savedSourceName(Object.values(configs)),
+        },
+      }
+    : configs;
   const uiNodes = nodes.flatMap((node) => {
-    const config = configs[node.id];
+    const config = uiConfigs[node.id];
     if (!config) {
       return [];
     }
@@ -336,8 +346,8 @@ export function buildRecipePayload(
   });
 
   const uiEdges = edges.flatMap((edge) => {
-    const source = edge.source ? configs[edge.source] : null;
-    const target = edge.target ? configs[edge.target] : null;
+    const source = edge.source ? uiConfigs[edge.source] : null;
+    const target = edge.target ? uiConfigs[edge.target] : null;
     if (!(source && target)) {
       return [];
     }
@@ -417,7 +427,7 @@ export function buildRecipePayload(
   if (seedDropProcessor) {
     recipeProcessors.push(seedDropProcessor);
   }
-  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(configs);
+  const uiAdvancedOpenByNode = collectAdvancedOpenByNode(uiConfigs);
 
   return {
     errors,

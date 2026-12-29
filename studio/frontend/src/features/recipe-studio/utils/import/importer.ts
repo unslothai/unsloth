@@ -14,7 +14,7 @@ import type {
   ToolProfileConfig,
   ValidatorConfig,
 } from "../../types";
-import { nextName } from "../naming";
+import { savedSourceName } from "../naming";
 import { buildEdges } from "./edges";
 import { isRecord, parseJson, readString } from "./helpers";
 import { parseColumn, parseModelConfig, parseModelProvider } from "./parsers";
@@ -526,7 +526,6 @@ export function importRecipePayload(
       preserveUnstructuredUploads,
     });
     if (seedConfig) {
-      applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
       configs.push(seedConfig);
     }
   }
@@ -620,10 +619,8 @@ export function importRecipePayload(
   }
 
   if (seedConfig) {
-    // Its name is not saved, so it gives way to a block that is called the same.
-    if (nameToId.has(seedConfig.name)) {
-      seedConfig.name = nextName(configs, seedConfig.name);
-    }
+    seedConfig.name = savedSourceName(configs);
+    applyAdvancedOpen(seedConfig, uiAdvancedOpenByNode);
     nameToId.set(seedConfig.name, seedConfig.id);
   }
 
