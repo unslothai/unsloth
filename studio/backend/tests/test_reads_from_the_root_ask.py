@@ -238,7 +238,6 @@ def test_an_escaped_semicolon_is_not_the_root(start):
     assert (("/**", False) in _host_path_operands("terminal", command)) is (start == "/")
 
 
-# Not `is_high_risk_tool_call`: that asks for every command with a variable in it.
 @pytest.mark.parametrize("code", _PYTHON_ASKS)
 def test_python_that_starts_at_the_root_asks(code):
     assert _reaches_host_paths("python", code) is True

@@ -772,7 +772,6 @@ _TREE_SWITCHES = {
     "diff": re.compile(r"-\w*r\w*|--recursive"),
     "zip": re.compile(r"-\w*r\w*|--recurse-paths"),
 }
-# These pass on or count the names they get; anything else may open the files.
 _NAME_FILTERS = frozenset("head tail wc sort uniq grep egrep fgrep cut tr cat nl".split())
 _OPENS_LISTED_RE = re.compile(r"--f(?!ie)|--comp")
 _SHELLS = frozenset("bash sh zsh dash ksh".split())
@@ -799,7 +798,6 @@ def _saves_output(tokens, index: int) -> bool:
     return not target.startswith(("/dev/null", "&"))
 
 
-# Runs like `)|` lex as one token, and `echo done` closes nothing.
 def _shell_signs(tokens, index: int) -> "list[str]":
     if not tokens[index].strip(";&|()"):
         return re.findall(r"&&|\|\||[|;()]", tokens[index])
@@ -1749,7 +1747,6 @@ def _segment_path_operands(segment, at_root: bool, names_go_on) -> "list[tuple[s
     return operands + _whole_tree_below(command, args, starts, at_root, names_go_on)
 
 
-# `/` alone is silent since `ls /` only yields names, so what lies below is reported too.
 def _whole_tree_below(
     command: str, args, starts, at_root: bool, names_go_on
 ) -> "list[tuple[str, bool]]":
@@ -2024,7 +2021,6 @@ _WINDOWS_SPELLING_RE = re.compile(r"(?:^|[\s'\"=])[A-Za-z]:(?![:\s])|\\\\[^\\/]|
 
 
 def _lex_keeping_backslashes(text: str) -> "list[str] | None":
-    # Non-POSIX shlex splits find's \; into a Windows root and a separator.
     if "\\;" in text:
         text = re.sub(r"(?<!\S)\\;", ";", text)
     try:
@@ -2776,7 +2772,6 @@ def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
             if isinstance(getattr(piece, "ctx", None), ast.Store)
         ]
         if source and stored:
-            # A loop leaves its last item behind.
             left = [(in_function(piece), getattr(piece, "id", None)) for piece in stored]
             moves.append((parts(source), [*map(named, stored), *left]))
         function = in_function(node)
@@ -2840,7 +2835,6 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         keywords = _call_keywords(call)
         root_cwds = {k.value for k in keywords if k.arg == "cwd" and is_root(k.value)}
         argv = [*call.args, *(k.value for k in keywords if k.arg in ("args", "cmd", "command"))]
-        # Keep stdin and working-directory operands; only a root cwd is modeled by cd below.
         for argument in (*call.args, *(k.value for k in call.keywords)):
             for piece in ast.walk(argument):
                 if piece in root_cwds:
