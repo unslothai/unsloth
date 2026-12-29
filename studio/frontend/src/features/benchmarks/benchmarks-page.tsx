@@ -477,7 +477,11 @@ export function BenchmarksPage(): ReactElement {
                       run={shown}
                       live={Boolean(live)}
                       when={live ? undefined : ago(shown.createdAt, locale)}
-                      note={changed ? "setup changed since" : null}
+                      note={
+                        changed && shown.id === latestId
+                          ? "setup changed since"
+                          : null
+                      }
                       onLatest={
                         !live && latestId && shown.id !== latestId
                           ? () => void selectRun(latestId)
