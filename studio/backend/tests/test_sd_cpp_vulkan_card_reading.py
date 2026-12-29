@@ -18,11 +18,13 @@ for p in (_BACKEND, Path(__file__).resolve().parent):
 import core.inference.sd_cpp_args as args_mod
 import core.inference.sd_cpp_backend as bk
 from core.inference.diffusion_families import detect_family
+from core.inference.diffusion_memory import _user_budget_reserve_mib
 from core.inference.llama_cpp import LlamaCppBackend
 from core.inference.sd_cpp_backend import SdCppDiffusionBackend
 from core.inference.video_minimax_h3 import amdgpu_vram_reading as _AMDGPU_READING
 
 CARD = "Radeon RX 580 Series"
+REAL_BUDGET_RESERVE = _user_budget_reserve_mib
 
 
 def _row(
@@ -441,6 +443,21 @@ def test_beside_other_models_an_nvidia_card_keeps_the_offload(own_card, monkeypa
     from utils import multi_model_settings
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
     assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+@pytest.mark.parametrize("budget, stays", [(None, True), (0.9, False), (0.5, False)])
+def test_a_set_vram_budget_keeps_the_offload_through_cuda(
+    own_card, one_model, monkeypatch, budget, stays
+):
+    from core.inference import diffusion_memory
+    from utils.vram_budget_settings import VRAM_FRACTION_DEFAULT
+
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(diffusion_memory, "_user_budget_reserve_mib", REAL_BUDGET_RESERVE)
+    monkeypatch.setattr(
+        diffusion_memory, "_live_vram_budget_fraction", lambda: budget or VRAM_FRACTION_DEFAULT
+    )
+    assert (own_card(31_000, "cuda")[0] != "--offload-to-cpu") is stays
 
 
 @pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
