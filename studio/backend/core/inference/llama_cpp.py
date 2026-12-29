@@ -13777,8 +13777,7 @@ _HIP_BIT_MASK_UBATCH_MIN_CTX = 184320
 _RESIDENT_MOE_UBATCH_MIN_CTX_SHARE = 0.75
 _RESIDENT_MOE_UBATCH_CTX_FLOOR = 262144
 _QWEN4_DRAFTER_UBATCH_MIN_CTX_SHARE = 0.92
-# 2 and 4 chats on a 32 GB RTX 50 card: 1024 took 4 to 144 MiB more than 512, and 461 MiB or more stayed free.
-# WSL and other launches have no run.
+# Measured on a 32 GB RTX 50, 2 and 4 chats: 1024 took 4 to 144 MiB more than 512; 461 MiB or more stayed free.
 _QWEN4_SEVERAL_CHATS_UBATCH = 1024
 _QWEN4_SEVERAL_CHATS_MEASURED = frozenset(
     {
@@ -39281,7 +39280,6 @@ class LlamaCppBackend:
         total_mib: Optional[float],
         launch: tuple[int, str, str],
     ) -> bool:
-        """launch: slots, drafter, K/V type. Without the mask limit a picture took up to 1.8 GB more."""
         low, high = _QWEN4_SEVERAL_CHATS_CARD_MIB
         return (
             launch
@@ -57351,7 +57349,7 @@ class LlamaCppBackend:
                                     _res_from,
                                 )
                             elif _res_grows and _res_several_chats:
-                                # The plan keeps the prices of 512.
+                                # Fit stays priced at 512; _QWEN4_SEVERAL_CHATS_UBATCH's measurements cover 1024.
                                 n_ubatch = _QWEN4_SEVERAL_CHATS_UBATCH
                                 self._moe_spill_batch_restore = (_pre_raise[0], _pre_raise[1])
                                 logger.info(

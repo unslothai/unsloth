@@ -139,7 +139,6 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
     assert args == old[2]
     assert new[0]["env_added"] == old[0]["env_added"]
     assert new[0]["env_added"]["LLAMA_QSA_ALLFIT_MAX_TOKENS"] == "64"
-    # Without the limit a picture beside a long chat fills the card: 512, or less context for 1024.
     assert _ub(no_limit) == "512" or int(H.flag(no_limit[2], "-c")) < ctx
 
 
@@ -158,9 +157,7 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
             "iq3_auto4",
         ),
         *("q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
-        # Typed arguments decide the slots, so these launches are not the measured ones.
         *("auto4_np3", "auto4_np8", "auto3_np4"),
-        # No mask limit with --fit on; without flash attention the scratch grows with the micro-batch.
         *("auto4_fit", "auto4_fa"),
     ],
 )
