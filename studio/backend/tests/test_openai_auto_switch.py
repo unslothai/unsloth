@@ -4016,6 +4016,28 @@ def test_bare_id_keeps_a_quant_that_only_an_older_revision_holds(
     assert _launched(recorder.calls[-1]) == ("new", "Q8_0", 0, None)
 
 
+@pytest.mark.parametrize("idle", [False, True])
+@pytest.mark.parametrize(
+    "current, pinned, expected",
+    [
+        (("old", "Q4_K_M"), "new", ("new", "Q8_0")),
+        (("new", "Q8_0"), "old", ("old", "Q4_K_M")),
+    ],
+)
+def test_a_revision_request_never_loads_another_revision(
+    tmp_path, monkeypatch, current, pinned, expected, idle
+):
+    snapshots = _cached_revisions(tmp_path, monkeypatch, old = ("Q4_K_M",), new = ("Q8_0",))
+    backend, recorder = _resident(monkeypatch, snapshots / current[0], current[1])
+    if idle:
+        kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+        backend.is_loaded = False
+        backend.model_identifier = None
+    _run_hook(pinned)
+    # Another quant does not take the current one's launch settings.
+    assert [_launched(call) for call in recorder.calls] == [(*expected, 0, None)]
+
+
 def test_a_native_grant_load_records_no_companion_state(tmp_path):
     _repo, old, _newer = _vision_gguf_cache_repo(tmp_path)
     assert inference_route._load_companion_state(str(old), (), True) == ()

@@ -13124,6 +13124,8 @@ def _resolve_current_quant(requested: str, resolved: tuple, current) -> tuple:
     # The resolver may answer with another quant.
     if found and (found[1] or "").casefold() == current[1].casefold():
         return found
+    if resolved[3:] != (True,):  # a request naming a revision must not leave it
+        return resolved
     # The index lists one revision per repo; the quant may be in another.
     revisions = local_gguf_companion_roots(target_id, repo_level = True)
     held = snapshot_holding_quant(
