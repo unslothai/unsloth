@@ -8701,7 +8701,9 @@ def _subfolder_merge_base(model, token = None):
         # The load left these files in the cache; only what is missing is downloaded.
         root = snapshot_download(
             name,
-            revision = getattr(model.config, "_commit_hash", None),
+            # Transformers 4.57's Qwen2-VL reads the attribute from text_config, which has no commit.
+            revision = vars(model.config).get("_commit_hash")
+            or getattr(model.config, "_commit_hash", None),
             cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
             token = token,
             allow_patterns = [
