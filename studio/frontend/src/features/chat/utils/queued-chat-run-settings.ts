@@ -70,6 +70,7 @@ export type QueuedChatRunSettings = Pick<
 > & {
   params: ChatRuntimeState["params"];
   chatOwnedSamplingKeys?: RecommendedSamplingKey[];
+  // Not set by the chat itself when it was queued during a load.
   inheritedParamKeys?: ("maxTokens" | (typeof THREAD_SCOPED_PARAM_KEYS)[number])[];
   inheritedParams?: InheritedParams;
   // The chat's Thinking, for speakers lacking the chat model's limits.
