@@ -141,7 +141,7 @@ async def generate_video(
             fps = fps,
         ),
     }
-    if reference_audios and not reference_images and first_frame is None:
+    if reference_audios and not reference_images:
         raise ToolError("reference_audios need a reference image to go with: add reference_images.")
     if seconds is not None and num_frames is not None:
         raise ToolError("Send seconds or num_frames, not both.")
@@ -163,6 +163,9 @@ async def generate_video(
             if budget < 0:
                 raise ToolError(TOO_MANY_IMAGE_BYTES)
             body[key] = data_url(data, mime)
+    if first_frame is not None:
+        # Else MiniMax-H3 loaded for references takes the picture as a subject.
+        body["input_reference_is_first_frame"] = True
     if reference_images:
         body["reference_images"] = await resolve_images(
             caller,
