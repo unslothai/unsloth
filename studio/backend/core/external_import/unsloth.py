@@ -196,6 +196,7 @@ def _without_local_links(character: sqlite3.Row) -> dict:
     extensions = {k: v for k, v in extensions.items() if k not in cards.LOCAL_EXTENSIONS}
     if isinstance(assistant := extensions.get(cards.ASSISTANT_EXTENSION), dict):
         assistant.pop("knowledgeBaseId", None)
+        assistant.pop("projectId", None)
     return {**dict(character), "extensions_json": characters_db._dumps(extensions)}
 
 

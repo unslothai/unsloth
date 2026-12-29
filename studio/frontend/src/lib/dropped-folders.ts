@@ -30,6 +30,11 @@ function skippedFile(name: string): boolean {
   );
 }
 
+/** A file's path inside the folder it was added with, null for a loose file. */
+export function folderFilePath(file: File): string | null {
+  return file.webkitRelativePath?.includes("/") ? file.webkitRelativePath : null;
+}
+
 export interface FolderFiles {
   files: File[];
   truncated: number;
@@ -82,6 +87,12 @@ async function walkEntries(
       }
       try {
         const file = await entryFile(entry as FileSystemFileEntry);
+        if (!root) {
+          Object.defineProperty(file, "webkitRelativePath", {
+            value: entry.fullPath.replace(/^\//, ""),
+            configurable: true,
+          });
+        }
         if (file.size > 0 || root) files.push(file);
       } catch {
       }

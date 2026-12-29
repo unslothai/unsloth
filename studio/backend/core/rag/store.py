@@ -449,12 +449,17 @@ def get_visible_document(conn: sqlite3.Connection, document_id: str) -> dict | N
     return dict(row) if row else None
 
 
-def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str | None:
+def document_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str | None = None,
+) -> str | None:
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
-        "AND linked_folder_id IS NULL "
+        "AND linked_folder_id IS NULL AND (? IS NULL OR filename=?) "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (scope, sha256),
+        (scope, sha256, filename, filename),
     ).fetchone()
     return row["id"] if row else None
 
@@ -494,11 +499,16 @@ def set_archive_ordinal(conn: sqlite3.Connection, document_id: str, ordinal: int
     conn.execute("UPDATE documents SET archive_ordinal=? WHERE id=?", (int(ordinal), document_id))
 
 
-def failed_documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
+def failed_documents_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str | None = None,
+) -> list[dict]:
     rows = conn.execute(
         "SELECT id, stored_path FROM documents WHERE scope=? AND sha256=? AND status='failed' "
-        "AND linked_folder_id IS NULL",
-        (scope, sha256),
+        "AND linked_folder_id IS NULL AND (? IS NULL OR filename=?)",
+        (scope, sha256, filename, filename),
     ).fetchall()
     return [dict(r) for r in rows]
 

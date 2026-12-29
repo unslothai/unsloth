@@ -217,6 +217,33 @@ def test_ingestion_dedupe_by_hash(rag_home, stub_embeddings, tmp_path):
         conn.close()
 
 
+def test_identical_files_at_two_folder_paths_stay_two_documents(
+    rag_home, stub_embeddings, tmp_path
+):
+    scope = store.kb_scope("K1")
+
+    def upload(name):
+        path = _write(tmp_path, f"{len(ids)}.txt", "alpha bravo charlie")
+        doc_id, job_id = ingestion.start_ingestion(scope, "K1", None, name, path)
+        _drain(job_id)
+        _wait_completed(job_id)
+        ids.append(doc_id)
+        return doc_id
+
+    ids = []
+    one = upload("Book/one/cast.txt")
+    two = upload("Book/two/cast.txt")
+    assert upload("Book/one/cast.txt") == one
+    conn = rag_db.get_connection()
+    try:
+        docs = {d["id"]: d for d in store.list_documents(conn, scope)}
+        hits = store.search_lexical(conn, scope, "bravo", 5, document_id = two)
+    finally:
+        conn.close()
+    assert {d["filename"] for d in docs.values()} == {"Book/one/cast.txt", "Book/two/cast.txt"}
+    assert len(docs) == 2 and docs[two]["num_chunks"] and hits
+
+
 def test_start_ingestion_accepts_precomputed_content_hash(
     rag_home, stub_embeddings, tmp_path, monkeypatch
 ):
@@ -283,7 +310,14 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
     monkeypatch.setattr(rag_routes, "open", recording_open, raising = False)
 
     # Called directly, unpassed Form/File params keep truthy FastAPI sentinels; pass every one.
-    call = dict(file = _Up(), native_path_lease = None, ocr = None, caption = None, subject = "test")
+    call = dict(
+        file = _Up(),
+        native_path_lease = None,
+        relative_path = "Book/one/notes.txt",
+        ocr = None,
+        caption = None,
+        subject = "test",
+    )
     if owner == "knowledge_base":
         conn = rag_db.get_connection()
         try:
@@ -297,6 +331,7 @@ def test_upload_routes_hand_ingestion_the_digest_from_the_copy(
         monkeypatch.setattr(studio_db, "get_chat_project", lambda value: {"id": value})
         result = rag_routes.upload_project_document("P1", **call)
 
+    assert result["filename"] == "Book/one/notes.txt"
     _drain(result["jobId"])
     _wait_completed(result["jobId"])
 

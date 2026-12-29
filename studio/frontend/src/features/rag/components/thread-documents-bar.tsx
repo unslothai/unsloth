@@ -123,7 +123,11 @@ import {
 } from "./use-rag-documents";
 import { useSourceDrop } from "./use-source-drop";
 import { useUploadQueue } from "./use-upload-queue";
-import { groupByLinkedFolder, useLinkedFolderNames } from "./linked-folder-groups";
+import {
+  groupByLinkedFolder,
+  uploadedFolderName,
+  useLinkedFolderNames,
+} from "./linked-folder-groups";
 import { linkedFolderDocumentsSummary, unreadPagesNote } from "./source-folder-copy";
 
 function useKnowledgeBaseNames(kbIds: string): string[] {
@@ -307,15 +311,36 @@ const PILL =
 function LinkedFolderCard({
   name,
   docs,
+  uploaded = false,
+  shared = true,
+  onRemove,
 }: {
   name: string | undefined;
   docs: TrackedDocument[];
+  uploaded?: boolean;
+  shared?: boolean;
+  onRemove?: () => void;
 }) {
   const compact = useContext(CompactCardsContext);
   const indexing = docs.filter(isProcessing).length;
   const label = name ?? "Linked folder";
-  const summary = linkedFolderDocumentsSummary(label, docs.length, indexing);
+  const summary = linkedFolderDocumentsSummary(label, docs.length, indexing, uploaded);
   const title = summary.title;
+  const spoken = `${uploaded ? "uploaded" : "linked"} folder${shared ? ", shared with the project" : ""}`;
+  const removeButton =
+    onRemove && indexing === 0 ? (
+      <button
+        type="button"
+        onClick={onRemove}
+        aria-label={`Remove folder ${label}`}
+        className={cn(
+          "flex size-5 shrink-0 items-center justify-center rounded-full text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+          !compact && "absolute top-1.5 right-1.5",
+        )}
+      >
+        <HugeiconsIcon icon={Cancel01Icon} className="size-3" />
+      </button>
+    ) : null;
   if (compact) {
     return (
       <div
@@ -331,13 +356,14 @@ function LinkedFolderCard({
         <span className="shrink-0 text-muted-foreground tabular-nums">
           {indexing > 0 ? `${docs.length - indexing}/${docs.length}` : docs.length}
         </span>
-        <span className="sr-only">linked folder, shared with the project</span>
+        <span className="sr-only">{spoken}</span>
+        {removeButton}
       </div>
     );
   }
   return (
     <div className={cn("unsloth-files-item relative", CARD_SLOT)}>
-      <ProjectBadge />
+      {shared ? <ProjectBadge /> : null}
       <div
         title={title}
         className={cn("flex overflow-hidden rounded-[14px]", CARD_SIZE, CARD_EDGE)}
@@ -360,11 +386,12 @@ function LinkedFolderCard({
                 <HugeiconsIcon icon={Folder02Icon} strokeWidth={1.5} className="size-6" />
               )}
               <span>{summary.label}</span>
-              <span className="sr-only">linked folder, shared with the project</span>
+              <span className="sr-only">{spoken}</span>
             </span>
           }
         />
       </div>
+      {removeButton}
     </div>
   );
 }
@@ -1052,6 +1079,7 @@ export function ThreadDocumentsBar({
     loading: threadListLoading,
     upload,
     remove,
+    removeMany,
     retry,
     canRetry,
   } = useRagDocuments(
@@ -1341,16 +1369,24 @@ export function ThreadDocumentsBar({
   );
   const folderNames = useLinkedFolderNames(
     projectId,
-    projectGroups.folders.map(([id]) => id).join(","),
+    projectGroups.folders
+      .map(([id]) => id)
+      .filter((id) => uploadedFolderName(id) === null)
+      .join(","),
   );
   const folderCards = projectGroups.folders.map(([folderId, docs]) => (
     <div
       key={`folder:${folderId}`}
       className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
     >
-      <LinkedFolderCard name={folderNames.get(folderId)} docs={docs} />
+      <LinkedFolderCard
+        name={uploadedFolderName(folderId) ?? folderNames.get(folderId)}
+        docs={docs}
+        uploaded={uploadedFolderName(folderId) !== null}
+      />
     </div>
   ));
+  const chatGroups = useMemo(() => groupByLinkedFolder(documents), [documents]);
   const fileCount =
     documents.length + besideDocuments.length + (projectId ? projectDocuments.length : 0);
   useEffect(() => {
@@ -1565,7 +1601,21 @@ export function ThreadDocumentsBar({
             <DocumentCard doc={doc} shared={false} />
           </div>
         ))}
-        {documents.map((doc) => (
+        {chatGroups.folders.map(([folderId, docs]) => (
+          <div
+            key={`chat-folder:${folderId}`}
+            className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}
+          >
+            <LinkedFolderCard
+              name={uploadedFolderName(folderId) ?? undefined}
+              docs={docs}
+              uploaded={true}
+              shared={false}
+              onRemove={() => void removeMany(docs.map((doc) => doc.id))}
+            />
+          </div>
+        ))}
+        {chatGroups.loose.map((doc) => (
           <div
             key={doc.id}
             className={cn("contents", ragToolDisabled && "[&>*]:opacity-50")}

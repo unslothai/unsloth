@@ -8,6 +8,7 @@ import * as jsxRuntime from "react/jsx-runtime";
 import { renderToStaticMarkup } from "react-dom/server";
 
 import type * as BarModule from "../src/features/rag/components/thread-documents-bar.tsx";
+import * as ragTypes from "../src/features/rag/types/rag.ts";
 import * as ragSourceUtils from "../src/features/chat/utils/rag-source.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
 import * as sourceDropPolicy from "../src/features/rag/components/source-drop-policy.ts";
@@ -61,7 +62,7 @@ const fileViewerStub = {
 
 const folderGroups = loadWithStubs<typeof FolderGroupsModule>(
   new URL("../src/features/rag/components/linked-folder-groups.ts", import.meta.url),
-  { react: React, "../api/rag-api": { listLinkedFolders: async () => [] } },
+  { react: React, "../api/rag-api": { listLinkedFolders: async () => [] }, "../types/rag": ragTypes },
 );
 
 const { ThreadDocumentsBar } = loadWithStubs<typeof BarModule>(
