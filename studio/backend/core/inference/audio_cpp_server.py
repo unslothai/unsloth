@@ -591,7 +591,13 @@ class AudioCppServer:
         problem = model_runtime_problem(model, binary)
         if problem:
             raise AudioCppUnavailableError(problem)
-        options = dict(force_cpu = force_cpu, cancel_event = cancel_event, on_process = on_process)
+        options = dict(
+            force_cpu = force_cpu,
+            cancel_event = cancel_event,
+            on_process = on_process,
+            max_threads = max_threads,
+            streaming = streaming,
+        )
         if audio_cpp_full_runtime.needs_full(binary, model):
             binary = audio_cpp_full_runtime.full_binary(binary, cancel_event)
         try:
@@ -618,6 +624,8 @@ class AudioCppServer:
         force_cpu: bool,
         cancel_event: Optional[threading.Event],
         on_process: Optional[Any],
+        max_threads: Optional[int] = None,
+        streaming: bool = False,
         model_id: Optional[str] = None,
     ) -> "AudioCppServer":
         # A CPU-only package aborts the server on a GPU backend.
@@ -745,7 +753,12 @@ class AudioCppServer:
         if on_process is not None:
             on_process(process)
         server = cls(process, port, model, model_id, backend, config_dir, binary)
-        server._restart = dict(model_path = entry["path"], force_cpu = backend == "cpu")
+        server._restart = dict(
+            model_path = entry["path"],
+            force_cpu = backend == "cpu",
+            max_threads = max_threads,
+            streaming = entry.get("mode") == "streaming",
+        )
         try:
             if is_process_shutting_down():
                 raise AudioCppStartCancelledError(
