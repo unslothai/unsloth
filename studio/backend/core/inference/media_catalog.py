@@ -60,7 +60,7 @@ def _row(
     )
 
 
-# The Images page's GGUF rows, in its order.
+# The Images page's GGUF rows, in its order, and the layered model, which the catalog lists with PyTorch too.
 _IMAGE_GGUFS = (
     "unsloth/Z-Image-Turbo-GGUF",
     "unsloth/Z-Image-GGUF",
@@ -79,6 +79,7 @@ _IMAGE_GGUFS = (
     "unsloth/FLUX.2-klein-9B-GGUF",
     "unsloth/Qwen-Image-Edit-2511-GGUF",
     "unsloth/FLUX.1-Kontext-dev-GGUF",
+    "unsloth/Qwen-Image-Layered-GGUF",
 )
 
 

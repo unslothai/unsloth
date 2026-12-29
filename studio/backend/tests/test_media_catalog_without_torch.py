@@ -64,7 +64,8 @@ def test_the_images_page_and_the_catalog_list_the_same_files(no_torch):
     page = PAGE.read_text(encoding = "utf-8")
     page = page[: page.index('scope: "video"')]
     ggufs = re.findall(r'gguf\("(unsloth/[^"]+)"', page)
-    assert [row.id for row in _rows() if row.kind == "image"] == ggufs
+    layered = ["unsloth/Qwen-Image-Layered-GGUF"]
+    assert [row.id for row in _rows() if row.kind == "image"] == ggufs + layered
 
 
 def test_with_torch_the_pipelines_are_listed_as_before(monkeypatch):
