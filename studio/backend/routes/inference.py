@@ -19453,6 +19453,8 @@ class _LoadPlacement(NamedTuple):
     diffusion_kind: Optional[bool]
     native_required_gb: Optional[float] = None
     native_post_handoff_free_gb: Optional[dict[int, float]] = None
+    # audio.cpp MoE models: routed expert layers the load keeps in CPU RAM.
+    native_cpu_expert_layers: Optional[int] = None
 
 
 class _NativeAudioAvailability(NamedTuple):
@@ -19859,6 +19861,23 @@ def _audio_intent_gguf_refusal(config, request) -> Optional[str]:
 from core.inference.audio_cpp_failures import estimate_resident_gb as audio_cpp_resident_gb
 
 
+def _audio_cpp_moe_sizing(
+    model, request, free_gb: Optional[float]
+) -> tuple[Optional[int], float]:
+    """(expert layers in CPU RAM, GPU estimate): the request's count, else the fewest that fit free_gb."""
+    from core.inference import audio_cpp_moe
+
+    gguf_path = audio_cpp_moe.local_gguf(model)
+    split = audio_cpp_moe.expert_split(model.family, model.size_bytes, gguf_path)
+    cpu_layers = getattr(request, "audio_cpu_expert_layers", None)
+    if cpu_layers is None:
+        cpu_layers = audio_cpp_moe.fewest_cpu_layers(split, model.family, free_gb)
+    cpu_layers = min(int(cpu_layers), split.layers)
+    return cpu_layers, audio_cpp_resident_gb(
+        model.size_bytes, model.family, gguf_path = gguf_path, cpu_expert_layers = cpu_layers
+    )
+
+
 def _native_audio_cpu_load(config, request) -> bool:
     """Gated on audio type: a chat model cannot send audio_device to skip the VRAM guards."""
     from core.inference.audio_device import audio_load_runs_on_cpu
@@ -19970,7 +19989,9 @@ async def _preflight_native_audio_placement(
         await asyncio.to_thread(_native_audio_post_handoff_free_gb) if automatic else None
     )
 
-    def _resolve() -> tuple[Optional[List[int]], Optional[float], Optional[dict[int, float]]]:
+    def _resolve() -> tuple[
+        Optional[List[int]], Optional[float], Optional[dict[int, float]], Optional[int]
+    ]:
         import utils.hardware as hardware
         from core.inference.native_audio import (
             native_audio_kv_memory_gb,
@@ -19990,7 +20011,7 @@ async def _preflight_native_audio_placement(
                 raise ValueError(
                     "Native audio GPU selection is only supported on CUDA and Intel XPU."
                 )
-            return None, None, None
+            return None, None, None, None
 
         model_source = getattr(config, "path", None) or config.identifier
         targets = list(
@@ -20004,12 +20025,25 @@ async def _preflight_native_audio_placement(
         )
         # Repo is ~67 GB but the BF16 pipeline is resident on one 24 GB GPU; repo bytes over-place.
         required_gb = _MINIMAX_MUSIC3_RESIDENT_GB if audio_type == "minimax_music3" else None
+        cpu_expert_layers = None
         from core.inference.audio_cpp_models import AUDIO_CPP_AUDIO_TYPES
+        from core.inference.audio_cpp_moe import is_moe_family
 
         if audio_type in AUDIO_CPP_AUDIO_TYPES:
             # Umbrella id: size from the one variant it loads, not repository bytes.
             audio_cpp_model = getattr(config, "audio_cpp", None)
-            if audio_cpp_model is not None:
+            if audio_cpp_model is not None and is_moe_family(audio_cpp_model.family):
+                # Experts left in CPU RAM shrink the GPU share; size for the card with the most free.
+                if availability is not None:
+                    free_by_gpu = availability.effective_free_gb
+                else:
+                    free_by_gpu = {i: free for i, (free, _) in _visible_gpu_memory_gb().items()}
+                wanted = placement.requested_gpu_ids
+                free = [gb for i, gb in free_by_gpu.items() if not wanted or i in wanted]
+                cpu_expert_layers, required_gb = _audio_cpp_moe_sizing(
+                    audio_cpp_model, request, max(free, default = None)
+                )
+            elif audio_cpp_model is not None:
                 required_gb = audio_cpp_resident_gb(
                     audio_cpp_model.size_bytes, audio_cpp_model.family
                 )
@@ -20083,6 +20117,7 @@ async def _preflight_native_audio_placement(
                         model = audio_cpp_model,
                         free_gb = max(free, default = None),
                         required_gb = required_gb,
+                        cpu_expert_layers = cpu_expert_layers,
                     )
                     attach_failure(refusal, failure)
                 raise refusal
@@ -20097,10 +20132,12 @@ async def _preflight_native_audio_placement(
                 "Native audio models currently require one GPU. Select a single GPU; "
                 "multi-GPU sharding is not supported yet."
             )
-        return resolved, required_gb, post_handoff_free_gb
+        return resolved, required_gb, post_handoff_free_gb, cpu_expert_layers
 
     try:
-        resolved, required_gb, post_handoff_free_gb = await asyncio.to_thread(_resolve)
+        resolved, required_gb, post_handoff_free_gb, cpu_expert_layers = await asyncio.to_thread(
+            _resolve
+        )
     except ValueError as exc:
         from core.inference.audio_cpp_failures import failure_of
 
@@ -20111,6 +20148,7 @@ async def _preflight_native_audio_placement(
         resolved_gpu_ids = resolved,
         native_required_gb = required_gb,
         native_post_handoff_free_gb = post_handoff_free_gb,
+        native_cpu_expert_layers = cpu_expert_layers,
     )
 
 
@@ -24340,6 +24378,7 @@ async def _load_model_impl(
                 **teardown_kw,
                 post_handoff_expected_free_gb = post_chat_handoff_expected_free_gb,
                 audio_device = request.audio_device,
+                audio_cpu_expert_layers = placement.native_cpu_expert_layers,
                 n_parallel = _n_parallel,
                 cache_environment = cache_environment,
                 **anonymous_hf_kw,
