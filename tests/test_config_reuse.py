@@ -82,6 +82,18 @@ def test_a_value_set_by_the_caller_is_kept(reuse, config, value):
     assert _trainer(reuse, args, 512).max_length == value
 
 
+def test_a_dict_edited_in_place_by_the_caller_is_kept(reuse, config):
+    args = config(dataset_kwargs = None)
+    model = SimpleNamespace(max_seq_length = 64)
+    given = reuse.config_values(args)
+    args.dataset_kwargs = {"skip_prepare_dataset": True}
+    with reuse.noting_config_changes(args, given, model):
+        pass
+    assert reuse.config_for_trainer(args, model).dataset_kwargs is None
+    args.dataset_kwargs["add_special_tokens"] = False
+    assert reuse.config_for_trainer(args, model).dataset_kwargs == args.dataset_kwargs
+
+
 def test_nothing_is_stored_on_the_config_or_kept_after_it(reuse, config):
     args = config(max_length = 1024)
     for limit in (64, 64, 32):

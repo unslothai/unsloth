@@ -118,7 +118,10 @@ def noting_config_changes(
         values = getattr(args, "__dict__", {})
         key = id(args)
         record = {
-            name: (before, values.get(name))
+            name: (
+                before,
+                copy.copy(values.get(name)),
+            )  # a copy: the caller may edit a dict in place
             for name, before in given.items()
             if not _same(before, values.get(name))
         }
