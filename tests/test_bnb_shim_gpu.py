@@ -198,3 +198,55 @@ def test_quantize_compiles_one_variant_across_shapes():
         """
     )
     assert out["q4"] <= 2 and out["q8"] <= 2, out
+
+
+def test_linear4bit_module_to_cpu_moves_quant_state():
+    out = run(
+        """
+        import json, torch
+        import bitsandbytes as bnb
+        res = {}
+        for nested in (False, True):
+            layer = bnb.nn.Linear4bit(
+                128,
+                64,
+                bias = False,
+                compute_dtype = torch.bfloat16,
+                quant_type = "nf4",
+                compress_statistics = nested,
+            )
+            model = torch.nn.Sequential(layer).to("cuda")
+            x_gpu = torch.randn(2, 128, device = "cuda", dtype = torch.bfloat16)
+            y_gpu1 = model(x_gpu)
+            model.to("cpu")
+            qs = layer.weight.quant_state
+            cpu_devs = [
+                layer.weight.device.type,
+                qs.absmax.device.type,
+                qs.code.device.type,
+                qs.offset.device.type if nested else "cpu",
+                qs.state2.absmax.device.type if nested else "cpu",
+                qs.state2.code.device.type if nested else "cpu",
+            ]
+            y_cpu = model(x_gpu.cpu())
+            casted_dtype = str(layer.weight.to(dtype = torch.float16).dtype)
+            model.to("cuda")
+            y_gpu2 = model(x_gpu)
+            res[str(nested)] = {
+                "cpu_devs": cpu_devs,
+                "cpu_out_ok": bool(y_cpu.shape == (2, 64)),
+                "casted_dtype": casted_dtype,
+                "roundtrip_equal": bool(torch.equal(y_gpu1, y_gpu2)),
+                "final_dev": qs.absmax.device.type,
+            }
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for nested, r in out.items():
+        assert r == {
+            "cpu_devs": ["cpu"] * 6,
+            "cpu_out_ok": True,
+            "casted_dtype": "torch.uint8",
+            "roundtrip_equal": True,
+            "final_dev": "cuda",
+        }, (nested, r)

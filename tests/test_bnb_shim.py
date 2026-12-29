@@ -1195,31 +1195,39 @@ def test_a_compiled_chain_takes_the_kernel_unless_autocast_has_another_dtype(dty
     assert out == ([3, 3, 3, True] if dtype == "bfloat16" else [0, 0, 0, True])
 
 
-def test_params4bit_to_preserves_packed_dtype_and_original_quant_state():
+def test_params4bit_to_preserves_packed_dtype_and_moves_quant_state():
     out = run(
         """
         assert shim.install()
         import torch, bitsandbytes as bnb
         res = {}
         for nested in (False, True):
-            orig = bnb.nn.Params4bit(
+            layer = bnb.nn.Linear4bit(
+                128,
+                64,
+                bias = False,
+                compute_dtype = torch.bfloat16,
+                quant_type = "nf4",
+                compress_statistics = nested,
+            )
+            layer.weight = bnb.nn.Params4bit(
                 torch.randn(64, 128),
                 requires_grad = False,
                 quant_type = "nf4",
                 compress_statistics = nested,
+                module = layer,
             ).to("cpu")
-            casted = orig.to(dtype = torch.float16)
-            same_dev = orig.to("cpu")
-            moved = orig.to("meta")
+            casted = layer.weight.to(dtype = torch.float16)
+            moved = layer.weight.to("meta")
+            qs = moved.quant_state
             res[str(nested)] = {
                 "cast_dtype": str(casted.dtype),
-                "cast_same_qs": casted.quant_state is orig.quant_state,
-                "same_dev_qs": same_dev.quant_state is orig.quant_state,
-                "orig_absmax_dev": orig.quant_state.absmax.device.type,
-                "moved_absmax_dev": moved.quant_state.absmax.device.type,
-                "moved_code_dev": moved.quant_state.code.device.type,
-                "orig_state2_dev": orig.quant_state.state2.absmax.device.type if nested else "cpu",
-                "moved_state2_dev": moved.quant_state.state2.absmax.device.type if nested else "meta",
+                "weight_dev": moved.device.type,
+                "absmax_dev": qs.absmax.device.type,
+                "code_dev": qs.code.device.type,
+                "offset_dev": qs.offset.device.type if nested else "meta",
+                "state2_absmax_dev": qs.state2.absmax.device.type if nested else "meta",
+                "state2_code_dev": qs.state2.code.device.type if nested else "meta",
             }
         print("OUT " + json.dumps(res))
         """
@@ -1227,13 +1235,12 @@ def test_params4bit_to_preserves_packed_dtype_and_original_quant_state():
     for nested, r in out.items():
         assert r == {
             "cast_dtype": "torch.uint8",
-            "cast_same_qs": True,
-            "same_dev_qs": True,
-            "orig_absmax_dev": "cpu",
-            "moved_absmax_dev": "meta",
-            "moved_code_dev": "meta",
-            "orig_state2_dev": "cpu",
-            "moved_state2_dev": "meta",
+            "weight_dev": "meta",
+            "absmax_dev": "meta",
+            "code_dev": "meta",
+            "offset_dev": "meta",
+            "state2_absmax_dev": "meta",
+            "state2_code_dev": "meta",
         }, (nested, r)
 
 
