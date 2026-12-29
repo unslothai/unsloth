@@ -6336,6 +6336,10 @@ class FastBaseModel:
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
                         set_task_config_attr(model_config, _cfg_key, _cfg_val)
+                # MoE models read these from the config; with `config` given, transformers passes them to __init__.
+                for _cfg_key in ("output_router_logits", "router_aux_loss_coef"):
+                    if _cfg_key in kwargs and hasattr(model_config, _cfg_key):
+                        setattr(model_config, _cfg_key, kwargs.pop(_cfg_key))
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)

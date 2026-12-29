@@ -584,6 +584,26 @@ def test_grpo_trains_on_cpu_through_the_patched_batch_sampler(tmp_path):
     )
 
 
+def test_moe_router_options_can_be_given_at_load():
+    from unsloth import FastLanguageModel
+
+    if importlib.util.find_spec("transformers.models.qwen3_moe") is None:
+        pytest.skip("Qwen3 MoE needs transformers >= 4.51")
+    model, _ = FastLanguageModel.from_pretrained(
+        "trl-internal-testing/tiny-Qwen3MoeForCausalLM",
+        load_in_4bit = False,
+        max_seq_length = 512,
+        device_map = {"": "cpu"},
+        dtype = torch.bfloat16,
+        use_gradient_checkpointing = False,
+        output_router_logits = True,
+        router_aux_loss_coef = 0.02,
+    )
+    assert model.config.output_router_logits is True
+    # The model copies the factor when it is built, so setting the config later has no effect.
+    assert model.router_aux_loss_coef == model.config.router_aux_loss_coef == 0.02
+
+
 def test_sft_applies_trl_router_aux_loss_coef(tmp_path):
     import inspect
     from datasets import Dataset
