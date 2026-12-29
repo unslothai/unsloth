@@ -47,5 +47,8 @@ test("in Reference a picked strip picture is only shown, other tools work on it"
   const page = readSrc("features/images/images-page.tsx");
   const show = page.slice(page.indexOf("const showItem ="), page.indexOf("const pickStripItem ="));
   assert.match(show, /const edit = editRequest\.current;\s*const claimed = \+\+previewRequest\.current;/);
-  assert.ok(show.includes("edit === editRequest.current && claimed === previewRequest.current && pickVersion(image)"));
+  assert.match(
+    show,
+    /edit === editRequest\.current &&\s*claimed === previewRequest\.current &&\s*stripPickShowsOnly\(useImageWorkflowStore\.getState\(\)\.workflow\) &&\s*pickVersion\(image\)/,
+  );
 });

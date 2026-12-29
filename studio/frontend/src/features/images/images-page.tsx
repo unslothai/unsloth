@@ -7198,7 +7198,11 @@ export function ImagesPage({
     const claimed = ++previewRequest.current;
     pictureAwaited.current = false;
     void imageRecord(galleryId).then(
-      (image) => edit === editRequest.current && claimed === previewRequest.current && pickVersion(image),
+      (image) =>
+        edit === editRequest.current &&
+        claimed === previewRequest.current &&
+        stripPickShowsOnly(useImageWorkflowStore.getState().workflow) &&
+        pickVersion(image),
       () => toast.error("Could not open the image"),
     );
   };
