@@ -181,7 +181,7 @@ def test_status_and_load_carry_the_convert_fields():
         ("DotTTS-Edit-GGUF", "dots_tts", ["speak", "clone", "edit"]),
         ("DotTTS-MF-GGUF", "dots_tts", ["speak", "clone"]),
         ("Vevo2-GGUF", "vevo2", ["clone", "edit", "convert"]),
-        ("FireRedAudio-GGUF", "firered_audio", ["clone", "edit"]),
+        ("FireRedAudio-GGUF", "firered_audio", ["clone", "edit", "transcribe"]),
     ],
 )
 def test_inventory_rows_of_clone_families_list_clone(tmp_path, folder, family, workflows):
