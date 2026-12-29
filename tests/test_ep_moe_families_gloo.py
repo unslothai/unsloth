@@ -931,7 +931,7 @@ def _check_family(
         assert set(got) == set(want), sorted(set(got) ^ set(want))[:6]
         assert any(".experts." in k and "lora_" in k for k in want)
         for k in want:
-            # Tokens grouped another way round differently, also in one process: 1e-5 of the largest gradient.
+            # Tokens grouped another way round differently, also in one process: about 1e-5 of the largest gradient.
             atol = max(1e-6, 5e-5 * float(want[k].abs().max()))
             torch.testing.assert_close(got[k], want[k], rtol = 1e-5, atol = atol, msg = k)
 
