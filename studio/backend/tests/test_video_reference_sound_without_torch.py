@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""MiniMax-H3 "From references" with sound, in an install without PyTorch."""
-
 from __future__ import annotations
 
 import base64
@@ -40,7 +38,6 @@ def _url(blob: bytes, kind: str) -> str:
 
 
 def _voice(rate = 48000, channels = 1) -> str:
-    """Two seconds, silent but for one loud sample at half a second."""
     raw = np.zeros((2 * rate, channels), "<i2")
     raw[rate // 2] = 16000
     out = io.BytesIO()

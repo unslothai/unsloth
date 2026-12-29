@@ -1412,7 +1412,6 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
 
 @contextlib.contextmanager
 def _named_when_unreadable(what: str) -> Iterator[None]:
-    """FFmpeg's own words ("[Errno 1094995529] ...") say nothing to whoever picked the file."""
     from av.error import FFmpegError
     try:
         yield
