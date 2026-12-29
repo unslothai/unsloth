@@ -2193,7 +2193,6 @@ def test_the_top_bar_height_follows_the_ui_scale():
 def test_every_media_page_sets_the_rail_width_its_panels_read():
     hook = (FRONTEND / "hooks/use-media-rail-width.ts").read_text(encoding = "utf-8")
     assert re.search(r'rootStyle: \{ "--media-rail-width": `\$\{rail\.width \* scale\}px` \}', hook)
-    # The real default is a page share, so px fallbacks only have to agree across panels.
     fallbacks = {}
     for path in sorted(FRONTEND.rglob("*.tsx")):
         for width in re.findall(r"var\(--media-rail-width,(?:calc\()?(\d+)px", _ui_source(path)):
