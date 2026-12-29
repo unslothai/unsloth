@@ -1206,6 +1206,14 @@ def _flux1_names(pipe: Any, path: str, family: Optional[str], name: str) -> Opti
         or any(not k.startswith("diffusion_model.") for k in native)
         or any(_FLUX1_KOHYA_OUTER.match(k) for k in keys)
         or any("_blocks." not in k for k in native)
+        # diffusers would scale these by the alphas and by the saved settings
+        or (
+            any(
+                k.endswith(".alpha") and (k.startswith("lora_unet_") or _FLUX1_NATIVE.match(k))
+                for k in keys
+            )
+            and _rewrite_metadata(path)
+        )
     ):
         return None
     from diffusers.loaders.lora_conversion_utils import _convert_kohya_flux_lora_to_diffusers
@@ -1431,6 +1439,7 @@ def _down_up_names(state: dict) -> dict:
 
 # diffusers applies a ``.alpha`` beside its own layer names in these families itself.
 _ALPHA_READ_FAMILIES = ("flux.1", "flux.1-kontext", "chroma")
+_DIFFUSERS_ROOTS = ("transformer.", "text_encoder.", "text_encoder_2.")
 _DIFFUSERS_PARTS = (".lora_A.weight", ".lora_B.weight", ".lora.down.weight", ".lora.up.weight")
 
 
@@ -1468,7 +1477,11 @@ def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:
     except Exception:  # not a safetensors file: diffusers' loader reports it as before
         return None
     # diffusers refuses alphas beside saved settings in the families where it reads both
-    both = saved and family in _ALPHA_READ_FAMILIES and any(k.endswith(".alpha") for k in keys)
+    both = (
+        saved
+        and family in _ALPHA_READ_FAMILIES
+        and any(k.endswith(".alpha") and k.startswith(_DIFFUSERS_ROOTS) for k in keys)
+    )
     if not both and not _diffusers_misreads(keys) and not _alpha_misread(keys, family):
         return None
     state = _down_up_names(read_lora_file(path))

@@ -983,6 +983,20 @@ def test_original_flux1_names_reach_every_layer(tmp_path, family, lead, spelling
     _assert_changes(pipe, want)
 
 
+@pytest.mark.parametrize("alphas", ["some", "outer"])
+@pytest.mark.parametrize("lead", ["lora_unet_", "diffusion_model.", "base_model.model.", ""])
+@pytest.mark.parametrize("family", ["flux.1", "chroma"])
+def test_original_flux1_names_with_alphas_and_saved_settings_load(tmp_path, family, lead, alphas):
+    pipe = flux1_guided()
+    state, want = _flux1_native_file(pipe, _FLUX1_BLOCKS, lead, ("lora_down", "lora_up"), alphas)
+    saved = {"r": RANK, "lora_alpha": RANK, "target_modules": sorted(want)}
+    saved = json.dumps({f"transformer.{k}": v for k, v in saved.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(state, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    lf.load_adapter(pipe, path, "x", family)
+    _assert_changes(pipe, want)
+
+
 def test_original_flux1_names_beside_a_loaded_lora(tmp_path):
     pipe = flux1_guided()
     for name in ("x", "y"):
