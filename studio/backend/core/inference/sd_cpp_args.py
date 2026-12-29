@@ -1436,6 +1436,167 @@ def strip_lora_tags(prompt: str) -> str:
     return re.sub(r"[ \t]{2,}", " ", out).strip()
 
 
+# A user's own sd.cpp arguments for one model, typed on the Images page.
+MAX_USER_ARG_TOKENS = 64
+MAX_USER_ARGS_BYTES = 4096
+
+# Studio names the model's files, the server's address and its scratch folders itself.
+_USER_ARG_STUDIO_FLAGS: frozenset[str] = frozenset(
+    {
+        "-m",
+        "--model",
+        "--diffusion-model",
+        "--high-noise-diffusion-model",
+        "--uncond-diffusion-model",
+        "--embeddings-connectors",
+        "--vae",
+        "--audio-vae",
+        "--audio-encoder",
+        "--taesd",
+        "--tae",
+        "--clip_l",
+        "--clip_g",
+        "--clip_vision",
+        "--t5xxl",
+        "--llm",
+        "--llm_vision",
+        "--qwen2vl",
+        "--qwen2vl_vision",
+        "--tokenizer",
+        "--control-net",
+        "--ip-adapter",
+        "--motion-module",
+        "--photo-maker",
+        "--pm-id-images-dir",
+        "--pm-id-embed-path",
+        "--pulid-weights",
+        "--pulid-id-embedding",
+        "--upscale-model",
+        "--ad-model",
+        "--embd-dir",
+        "--lora-model-dir",
+        "--hires-upscalers-dir",
+        "--model-dir",
+        "-l",
+        "--listen-ip",
+        "--listen-port",
+        "--serve-html-path",
+        # Sends the model's tensors to other hosts.
+        "--rpc-servers",
+        # Studio reads sd-server's verbose step lines for progress.
+        "--log-level",
+        # sd-cli: Studio picks the mode and collects the picture from its own output file.
+        "-M",
+        "--mode",
+        "-o",
+        "--output",
+        "--output-begin-idx",
+        "--preview",
+        "--preview-path",
+        "--image",
+        "--imat-in",
+        "--imat-out",
+    }
+)
+# Each picture sends these from the Images page.
+_USER_ARG_PICTURE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-p",
+        "--prompt",
+        "--prompt-file",
+        "-n",
+        "--negative-prompt",
+        "--negative-prompt-file",
+        "-i",
+        "--init-img",
+        "--end-img",
+        "--mask",
+        "--ref-image",
+        "--control-image",
+        "--ip-adapter-image",
+        "-W",
+        "--width",
+        "-H",
+        "--height",
+        "-b",
+        "--batch-count",
+        "-s",
+        "--seed",
+        "--steps",
+        "--strength",
+        "--cfg-scale",
+        "--guidance",
+        "--sampling-method",
+        "--scheduler",
+    }
+)
+# These print and exit, so the load would wait for a server that never answers.
+_USER_ARG_EXIT_FLAGS: frozenset[str] = frozenset({"-h", "--help", "--version", "--list-devices"})
+_USER_ARG_FLAG_RE = re.compile(r"--?[A-Za-z][A-Za-z0-9_-]*")
+
+
+def _user_arg_flag(token: str) -> Optional[str]:
+    """A negative number such as -2 is a value, not a flag."""
+    return token if _USER_ARG_FLAG_RE.fullmatch(token) else None
+
+
+def validate_user_sd_cpp_args(args: Optional[Iterable[Any]]) -> tuple[str, ...]:
+    """The tokens as given, or a ValueError naming the first one Studio cannot pass on."""
+    out: list[str] = []
+    size = 0
+    for raw in args or ():
+        if not isinstance(raw, str):
+            raise ValueError("sd.cpp arguments must be text")
+        if not raw.strip():
+            raise ValueError("an sd.cpp argument is empty")
+        if any(ord(ch) < 32 or ord(ch) == 127 for ch in raw):
+            raise ValueError("sd.cpp arguments cannot contain control characters or line breaks")
+        try:
+            size += len(raw.encode("utf-8"))
+        except UnicodeEncodeError as error:
+            raise ValueError("sd.cpp arguments cannot contain unpaired surrogates") from error
+        if len(out) >= MAX_USER_ARG_TOKENS:
+            raise ValueError(f"too many sd.cpp arguments (limit {MAX_USER_ARG_TOKENS})")
+        if size > MAX_USER_ARGS_BYTES:
+            raise ValueError(f"the sd.cpp arguments are too long (limit {MAX_USER_ARGS_BYTES} bytes)")
+        name, eq, value = raw.partition("=")
+        if eq and _user_arg_flag(name):
+            raise ValueError(
+                f"sd.cpp does not read '{raw[:64]}': write '{name}' and '{value[:32]}' as two arguments"
+            )
+        flag = _user_arg_flag(raw)
+        if flag in _USER_ARG_STUDIO_FLAGS:
+            raise ValueError(f"'{flag}' is set by Unsloth Studio and cannot be passed to sd.cpp here")
+        if flag in _USER_ARG_PICTURE_FLAGS:
+            raise ValueError(f"'{flag}' is set for each picture: change it on the Images page instead")
+        if flag in _USER_ARG_EXIT_FLAGS:
+            raise ValueError(f"'{flag}' makes sd.cpp print and exit, so the model would never load")
+        if not out and flag is None:
+            raise ValueError(f"the sd.cpp arguments must start with a flag, not '{raw[:64]}'")
+        out.append(raw)
+    return tuple(out)
+
+
+def with_user_sd_cpp_args(cmd: Sequence[str], user_args: Optional[Sequence[str]]) -> list[str]:
+    """User args go last; Studio's own copy of each flag they name goes, as sd.cpp joins a repeated --backend."""
+    user = list(user_args or ())
+    if not user:
+        return list(cmd)
+    named = {flag for flag in map(_user_arg_flag, user) if flag is not None}
+    out: list[str] = list(cmd[:1])
+    index = 1
+    while index < len(cmd):
+        token = str(cmd[index])
+        index += 1
+        if token not in named:
+            out.append(token)
+            continue
+        # Its value too: the next token unless that is another flag.
+        if index < len(cmd) and _user_arg_flag(str(cmd[index])) is None:
+            index += 1
+    return out + user
+
+
 def build_sd_cpp_command(
     binary: str,
     files: SdCppModelFiles,
@@ -1446,8 +1607,9 @@ def build_sd_cpp_command(
     threads: Optional[int] = None,
     verbose: bool = False,
     extra_args: Optional[list[str]] = None,
+    user_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
-    """extra_args go last because sd.cpp's parser is last-wins, so a user can override any flag."""
+    """extra_args go last because sd.cpp's parser is last-wins; user_args go after them."""
     if not files.diffusion_model:
         raise ValueError("diffusion_model path is required")
     if not (params.prompt or "").strip():
@@ -1521,12 +1683,12 @@ def build_sd_cpp_command(
     if offload:
         cmd += with_module_flash_attn(offload, binary)
     cmd += metal_placement_flags(offload)
-    cmd += mmap_flags(binary, extra_args, offload)
+    cmd += mmap_flags(binary, [*(extra_args or ()), *(user_args or ())], offload)
     if verbose:
         cmd += ["-v"]
     if extra_args:
         cmd += list(extra_args)
-    return cmd
+    return with_user_sd_cpp_args(cmd, user_args)
 
 
 # Pre-sized refs use max, as match is not idempotent after the snap; pre-#2177 builds ignore it.
@@ -1865,6 +2027,7 @@ def build_sd_cpp_server_command(
     accelerator: Optional[str] = None,
     rng: Optional[str] = None,
     metal_vae_conv_direct: bool = False,
+    user_args: Optional[Sequence[str]] = None,
 ) -> list[str]:
     """scratch_dir must exist: sd-server fails on a missing dir."""
     if not files.diffusion_model:
@@ -1906,19 +2069,20 @@ def build_sd_cpp_server_command(
 
     offload = list(offload or [])
     placement = metal_placement_flags(offload)
-    backend_args = [*offload, *placement, *(extra_args or ())]
+    given = [*(extra_args or ()), *(user_args or ())]
+    backend_args = [*offload, *placement, *given]
     speed = speed_flags_without(
         native_speed_flags(native_speed, backend_args, accelerator, binary, metal_vae_conv_direct),
         offload,
     )
     cmd += with_module_flash_attn([*offload, *speed], binary)
     cmd += placement
-    cmd += mmap_flags(binary, extra_args, offload)
+    cmd += mmap_flags(binary, given, offload)
     if verbose:
         cmd += ["-v"]
     if extra_args:
         cmd += list(extra_args)
-    return cmd
+    return with_user_sd_cpp_args(cmd, user_args)
 
 
 def build_img_gen_request(
