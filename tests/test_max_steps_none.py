@@ -12,7 +12,7 @@ import sys
 import warnings
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Optional
+from typing import Optional, Union
 
 import pytest
 
@@ -54,6 +54,8 @@ def _unsloth_training_arguments():
     ns = {
         "TrainingArguments": TrainingArguments,
         "Optional": Optional,
+        "Union": Union,
+        "_KW_ONLY": {},
         "dataclass": dataclass,
         "QGaloreConfig": object,
         "warnings": warnings,

@@ -3,6 +3,7 @@
 
 import copy
 import copyreg
+import json
 import logging
 import math
 import os
@@ -10,7 +11,7 @@ import psutil
 import warnings
 from dataclasses import dataclass, field
 from types import SimpleNamespace
-from typing import Optional, List
+from typing import Optional, List, Union
 from functools import partial, wraps
 
 import importlib
@@ -20,6 +21,8 @@ import trl
 from trl import SFTTrainer
 
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -1415,11 +1418,12 @@ _LORAPLUS_WITH_Q_GALORE = (
 )
 
 
-@dataclass(init = False, repr = False, eq = False)
+@dataclass(init = False, repr = False, eq = False, **_KW_ONLY)
 class UnslothTrainingArguments(TrainingArguments):
     # The SFTConfig captured at import can predate the patched TRL config.
     loraplus_lr_ratio: Optional[float] = None
     embedding_learning_rate: Optional[float] = None
+    q_galore_config: Optional[Union[dict, str]] = None
 
     _unsloth_accepts_adamw_flash = True
     _unsloth_accepts_muon = True
@@ -1441,6 +1445,11 @@ class UnslothTrainingArguments(TrainingArguments):
             raise ValueError(_LORAPLUS_WITH_Q_GALORE)
         if kwargs.get("max_steps", -1) is None:
             kwargs["max_steps"] = -1
+        # From to_dict() or a HfArgumentParser flag.
+        if isinstance(q_galore_config, str):
+            q_galore_config = json.loads(q_galore_config)
+        if isinstance(q_galore_config, dict):
+            q_galore_config = QGaloreConfig(**q_galore_config)
         self.q_galore_config = q_galore_config
         self.embedding_learning_rate = embedding_learning_rate
         self.loraplus_lr_ratio = loraplus_lr_ratio
@@ -1513,6 +1522,14 @@ class UnslothTrainingArguments(TrainingArguments):
                 'Set `eval_strategy = "steps"` to evaluate every `eval_steps` steps.',
                 stacklevel = 2,
             )
+
+    def to_dict(self):
+        # Loggers write this as JSON; left out when unset, as other trainers' configs report an unknown key.
+        values = super().to_dict()
+        config = values.pop("q_galore_config", None)
+        if config is not None:
+            values["q_galore_config"] = dataclasses.asdict(config)
+        return values
 
 
 def _embedding_weight_ids(model):
@@ -1762,6 +1779,7 @@ class UnslothTrainer(SFTTrainer):
             if model is not None and _super_create_optimizer_takes_model():
                 return super().create_optimizer(model)
             return super().create_optimizer()
+        _check_loraplus_ratio(loraplus_lr_ratio)
         # Pipeline parallel: this stage's parameters only; models/pp_env.py checked the whole model at init.
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
         if (

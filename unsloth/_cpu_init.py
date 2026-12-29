@@ -20,6 +20,8 @@ from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
 from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -1335,7 +1337,7 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
-@dataclasses.dataclass
+@dataclasses.dataclass(**_KW_ONLY)
 class _CpuLrGroups:
     loraplus_lr_ratio: Optional[float] = None
     embedding_learning_rate: Optional[float] = None
@@ -1356,11 +1358,7 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
         extra = {
             key: kwargs.pop(key, None) for key in ("loraplus_lr_ratio", "embedding_learning_rate")
         }
-        ratio = extra["loraplus_lr_ratio"]
-        if ratio is not None and not ratio > 0:
-            raise ValueError(
-                f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
-            )
+        _check_loraplus_ratio(extra["loraplus_lr_ratio"])
         original_init(self, *args, **kwargs)
         for key, value in extra.items():
             # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
@@ -1373,10 +1371,13 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
     declared = getattr(config_cls, "__dataclass_fields__", {})
     fields = {k: v for k, v in _CpuLrGroups.__dataclass_fields__.items() if k not in declared}
     config_cls.__dataclass_fields__ = {**declared, **fields}
-    config_cls.__annotations__ = {
-        **config_cls.__dict__.get("__annotations__", {}),
-        **dict.fromkeys(fields, _CpuLrGroups.__annotations__["loraplus_lr_ratio"]),
-    }
+    # Python 3.14 keeps no __annotations__ in the class dict; 3.9 would return the parent's here.
+    own = (
+        config_cls.__annotations__
+        if sys.version_info >= (3, 10)
+        else config_cls.__dict__.get("__annotations__", {})
+    )
+    config_cls.__annotations__ = {**own, **dict.fromkeys(fields, Optional[float])}
     for key in fields:
         setattr(config_cls, key, None)
 
@@ -1554,6 +1555,7 @@ class UnslothTrainer(_SFTTrainer):
         ratio = getattr(self.args, "loraplus_lr_ratio", None)
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return _parent_create_optimizer(self, *args, **kwargs)
+        _check_loraplus_ratio(ratio)
         model = self.model
         # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None

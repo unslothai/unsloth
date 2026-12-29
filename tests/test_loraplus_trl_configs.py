@@ -172,6 +172,70 @@ def test_unsloth_training_arguments_keep_both_rates(tmp_path, how):
     assert {k: args.to_dict()[k] for k in rates} == rates
 
 
+def test_a_script_field_of_the_same_name_still_parses(tmp_path):
+    pytest.importorskip("trl")
+    import dataclasses
+
+    import unsloth  # noqa: F401
+    import trl
+    from transformers import HfArgumentParser
+
+    @dataclasses.dataclass
+    class Script:
+        loraplus_lr_ratio: float = 4.0
+
+    flags = [f"--output_dir={tmp_path}", "--report_to=none", "--bf16=False"]
+    flags += ["--loraplus_lr_ratio=8", "--embedding_learning_rate=1e-6"]
+    for order in ((Script, trl.SFTConfig), (trl.SFTConfig, Script)):
+        parsed = HfArgumentParser(order).parse_args_into_dataclasses(flags)
+        script, args = parsed if order[0] is Script else parsed[::-1]
+        assert type(args) is trl.SFTConfig and script.loraplus_lr_ratio == 8.0
+        assert args.loraplus_lr_ratio is None and args.embedding_learning_rate == 1e-6
+
+
+def test_positions_of_a_config_subclass_do_not_move():
+    pytest.importorskip("trl")
+    import dataclasses
+    import inspect
+
+    import trl
+    from unsloth import UnslothTrainingArguments
+
+    if sys.version_info < (3, 10):
+        pytest.skip("dataclasses have no keyword-only fields")
+    for cls in (trl.SFTConfig, trl.DPOConfig, UnslothTrainingArguments):
+        sub = dataclasses.make_dataclass("Sub", [("extra", int, 3)], bases = (cls,))
+        kinds = {k: p.kind for k, p in inspect.signature(sub).parameters.items()}
+        assert kinds["extra"] is inspect.Parameter.POSITIONAL_OR_KEYWORD
+        assert kinds["loraplus_lr_ratio"] is inspect.Parameter.KEYWORD_ONLY
+        assert kinds["embedding_learning_rate"] is inspect.Parameter.KEYWORD_ONLY
+
+
+@pytest.mark.parametrize("how", ["copy", "dict", "parser"])
+def test_q_galore_config_is_kept(tmp_path, how):
+    pytest.importorskip("trl")
+    import dataclasses
+
+    from transformers import HfArgumentParser
+    from unsloth import UnslothTrainingArguments
+    from unsloth.trainer import QGaloreConfig
+
+    kw = dict(output_dir = str(tmp_path), report_to = "none", bf16 = False)
+    want = QGaloreConfig(rank = 64)
+    args = UnslothTrainingArguments(**kw, q_galore_config = want)
+    exported = json.loads(args.to_json_string())["q_galore_config"]
+    if how == "copy":
+        args = dataclasses.replace(args, learning_rate = 1e-3)
+    elif how == "dict":
+        args = UnslothTrainingArguments(**kw, q_galore_config = exported)
+    else:
+        flags = [f"--{k}={v}" for k, v in kw.items()]
+        flags.append(f"--q_galore_config={json.dumps(exported)}")
+        args = HfArgumentParser(UnslothTrainingArguments).parse_args_into_dataclasses(flags)[0]
+    assert args.q_galore_config == want
+    assert "q_galore_config" not in UnslothTrainingArguments(**kw).to_dict()
+
+
 def test_a_ratio_given_to_the_trainer_is_checked(tmp_path):
     pytest.importorskip("trl")
     import unsloth  # noqa: F401
@@ -279,3 +343,16 @@ def test_gpu_route_plain_trainer_reaches_q_galore(tmp_path, monkeypatch):
     assert not isinstance(trainer, UnslothTrainer)
     assert trainer.create_optimizer() is sentinel
     assert seen["config"] is config and seen["embedding_lr"] == 1e-5
+
+
+def test_a_ratio_set_past_the_config_is_checked(tmp_path):
+    pytest.importorskip("trl")
+    import unsloth  # noqa: F401
+    import trl
+
+    trainer = object.__new__(trl.DPOTrainer)
+    trainer.args = trl.DPOConfig(output_dir = str(tmp_path), report_to = "none")
+    trainer.args.loraplus_lr_ratio = 0.0
+    trainer.model = trainer.optimizer = None
+    with pytest.raises(ValueError, match = "loraplus_lr_ratio must be a positive number"):
+        trainer.create_optimizer()
