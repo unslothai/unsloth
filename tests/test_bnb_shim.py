@@ -1193,3 +1193,80 @@ def test_a_compiled_chain_takes_the_kernel_unless_autocast_has_another_dtype(dty
         extra_env = {"DTYPE": dtype, "AUTOCAST": str(autocast)},
     )
     assert out == ([3, 3, 3, True] if dtype == "bfloat16" else [0, 0, 0, True])
+
+
+def test_params4bit_to_preserves_packed_dtype_and_original_quant_state():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb
+        res = {}
+        for nested in (False, True):
+            orig = bnb.nn.Params4bit(
+                torch.randn(64, 128),
+                requires_grad = False,
+                quant_type = "nf4",
+                compress_statistics = nested,
+            ).to("cpu")
+            casted = orig.to(dtype = torch.float16)
+            same_dev = orig.to("cpu")
+            moved = orig.to("meta")
+            res[str(nested)] = {
+                "cast_dtype": str(casted.dtype),
+                "cast_same_qs": casted.quant_state is orig.quant_state,
+                "same_dev_qs": same_dev.quant_state is orig.quant_state,
+                "orig_absmax_dev": orig.quant_state.absmax.device.type,
+                "moved_absmax_dev": moved.quant_state.absmax.device.type,
+                "moved_code_dev": moved.quant_state.code.device.type,
+                "orig_state2_dev": orig.quant_state.state2.absmax.device.type if nested else "cpu",
+                "moved_state2_dev": moved.quant_state.state2.absmax.device.type if nested else "meta",
+            }
+        print("OUT " + json.dumps(res))
+        """
+    )
+    for nested, r in out.items():
+        assert r == {
+            "cast_dtype": "torch.uint8",
+            "cast_same_qs": True,
+            "same_dev_qs": True,
+            "orig_absmax_dev": "cpu",
+            "moved_absmax_dev": "meta",
+            "moved_code_dev": "meta",
+            "orig_state2_dev": "cpu",
+            "moved_state2_dev": "meta",
+        }, (nested, r)
+
+
+def test_empty_matmul_honors_out_and_casts_bias():
+    out = run(
+        """
+        assert shim.install()
+        import torch, bitsandbytes as bnb
+        w4 = bnb.nn.Params4bit(torch.randn(64, 128), requires_grad = False, quant_type = "nf4").to("cpu")
+        w8 = torch.zeros(64, 128, dtype = torch.int8)
+        A = torch.empty(0, 128, dtype = torch.bfloat16)
+        bias = torch.randn(64, dtype = torch.float32)
+        out4 = torch.empty(0, 64, dtype = torch.bfloat16)
+        out8 = torch.empty(0, 64, dtype = torch.bfloat16)
+        r4 = bnb.matmul_4bit(A, w4.data, w4.quant_state, out = out4, bias = bias)
+        r4_no_out = bnb.matmul_4bit(A, w4.data, w4.quant_state, bias = bias)
+        r8 = bnb.matmul(A, w8, out = out8, bias = bias)
+        r8_no_out = bnb.matmul(A, w8, bias = bias)
+        print("OUT " + json.dumps({
+            "r4_is_out": r4 is out4,
+            "r4_meta": [list(r4.shape), str(r4.dtype)],
+            "r4_no_out": [list(r4_no_out.shape), str(r4_no_out.dtype)],
+            "r8_is_out": r8 is out8,
+            "r8_meta": [list(r8.shape), str(r8.dtype)],
+            "r8_no_out": [list(r8_no_out.shape), str(r8_no_out.dtype)],
+        }))
+        """
+    )
+    assert out == {
+        "r4_is_out": True,
+        "r4_meta": [[0, 64], "torch.bfloat16"],
+        "r4_no_out": [[0, 64], "torch.bfloat16"],
+        "r8_is_out": True,
+        "r8_meta": [[0, 64], "torch.bfloat16"],
+        "r8_no_out": [[0, 64], "torch.bfloat16"],
+    }

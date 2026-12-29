@@ -473,7 +473,11 @@ def matmul_4bit(
     if A.numel() == 0:
         # Empty batch: stay connected to autograd (bitsandbytes returns an empty result too).
         N, K = quant_state.shape
-        return F_nn.linear(A, A.new_zeros(N, K), bias)
+        result = F_nn.linear(A, A.new_zeros(N, K), None if bias is None else bias.to(A.dtype))
+        if out is not None:
+            out.copy_(result)
+            return out
+        return result
     if A.requires_grad or (bias is not None and bias.requires_grad):
         if torch.is_grad_enabled():
             if (
@@ -592,7 +596,11 @@ def matmul(
     state = state or MatmulLtState()
     if A.numel() == 0:
         N, K = B.shape
-        return F_nn.linear(A, A.new_zeros(N, K), bias)
+        result = F_nn.linear(A, A.new_zeros(N, K), None if bias is None else bias.to(A.dtype))
+        if out is not None:
+            out.copy_(result)
+            return out
+        return result
     if (
         out is None
         and torch.compiler.is_compiling()

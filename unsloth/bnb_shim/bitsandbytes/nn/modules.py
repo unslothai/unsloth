@@ -176,12 +176,25 @@ class Params4bit(torch.nn.Parameter):
         device, dtype, non_blocking, _ = torch._C._nn._parse_to(*args, **kwargs)
         if device is not None and device.type != "meta" and not self.bnb_quantized:
             return self._quantize(device)
-        if self.quant_state is not None:
-            self.quant_state.to(device)
+        moved = super().to(
+            device = device,
+            dtype = None if self.bnb_quantized else dtype,
+            non_blocking = non_blocking,
+        )
+        quant_state = self.quant_state
+        if quant_state is not None and device is not None:
+            tensors = (quant_state.code, quant_state.absmax) + (
+                (quant_state.offset, quant_state.state2.absmax, quant_state.state2.code)
+                if quant_state.nested
+                else ()
+            )
+            if any(t.device != moved.device for t in tensors):
+                quant_state = copy.deepcopy(quant_state)
+                quant_state.to(moved.device)
         return Params4bit(
-            super().to(device = device, dtype = dtype, non_blocking = non_blocking),
+            moved,
             requires_grad = self.requires_grad,
-            quant_state = self.quant_state,
+            quant_state = quant_state,
             blocksize = self.blocksize,
             compress_statistics = self.compress_statistics,
             quant_type = self.quant_type,
