@@ -311,7 +311,6 @@ def test_no_chat_template_leaves_trl_in_charge(tmp_path, capsys):
 
 
 def _collated(tmp_path, collator, rows, completion_only_loss):
-    """First train batch, checked to match the first evaluation batch."""
     from trl import SFTTrainer
 
     args = _config(tmp_path, False)
@@ -350,14 +349,13 @@ def test_vision_full_loss_keeps_earlier_answers_unless_collator_overrides(tmp_pa
     assert ("A red square." in kept) == (not explicit)
     assert ("What color is it?" in kept) == (not explicit)
     assert collator.completion_only_loss is True
-    # The same collator in a later trainer goes back to the default.
     alone = collator(rows)["labels"].tolist()
     for setting in (None, True):
         assert _collated(tmp_path, collator, rows, setting)["labels"].tolist() == alone
 
 
 def test_vision_full_loss_leaves_chats_split_by_the_collator_alone(tmp_path):
-    """PaddleOCR-VL chats are split at the generation prompt, whose last token must stay untrained."""
+    """Chats split at the generation prompt: its last token must stay untrained."""
     from unsloth.trainer import UnslothVisionDataCollator
 
     model, processor = _load(VLMS[2])
