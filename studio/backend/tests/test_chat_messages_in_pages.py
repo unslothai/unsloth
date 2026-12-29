@@ -33,7 +33,13 @@ def client(tmp_path, monkeypatch):
     return client
 
 
-def _put(client, message_id, created_at, text = "hi", **fields):
+def _put(
+    client,
+    message_id,
+    created_at,
+    text = "hi",
+    **fields,
+):
     message = {
         "id": message_id,
         "threadId": "t1",
@@ -69,7 +75,11 @@ def _known(pages):
     }
 
 
-def _changed(client, known, page_bytes = 1_000_000):
+def _changed(
+    client,
+    known,
+    page_bytes = 1_000_000,
+):
     response = client.post(f"{URL}:changed", json = {"known": known, "pageBytes": page_bytes})
     return _json(response)
 
