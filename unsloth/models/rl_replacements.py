@@ -4616,7 +4616,7 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             + "            forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}\n",
             1,
         )
-    elif trl_version >= Version("1.21.0"):
+    elif "images=images," in function and 'output["images"] = images' in function:
         _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
         function = function.replace(
             _cleaned,

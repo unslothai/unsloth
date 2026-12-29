@@ -202,7 +202,9 @@ def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones():
         (
             R.grpo_trainer__generate_and_score_completions,
             "_generate_and_score_completions",
-            "    def _generate_and_score_completions(self, inputs):\n        return output\n",
+            "    def _generate_and_score_completions(self, inputs):\n"
+            "        self._get_per_token_logps_and_entropies(images=images, inputs=inputs)\n"
+            '        output["images"] = images\n        return output\n',
         ),
     ],
 )
