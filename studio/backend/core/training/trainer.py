@@ -5292,7 +5292,7 @@ class UnslothTrainer:
                     processor_kwargs = {"images": images} if any(images) else {}
                     # Gemma 3n's template writes the BOS token: the processor must not add a second one.
                     bos = getattr(getattr(processor, "tokenizer", None), "bos_token", None)
-                    if bos and texts and texts[0].startswith(bos):
+                    if bos and all(text.startswith(bos) for text in texts):
                         processor_kwargs["add_special_tokens"] = False
                     batch = processor(
                         text = texts,
