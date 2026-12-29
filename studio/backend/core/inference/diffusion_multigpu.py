@@ -6840,7 +6840,7 @@ def cfg_parallel_decline(
     paged = offload_policy == "model" and paged_replica_planned(pipe)
     if offload_policy in ("model", "sequential") and not paged:
         return f"denoiser is offloaded ({offload_policy})"
-    hooked = _hooks_present(denoiser, paged = paged)
+    hooked = _hooks_present(denoiser, paged = True) if paged else _hooks_present(denoiser)
     if hooked is not None:
         return f"denoiser is offloaded or hooked ({offload_policy}: {hooked})"
     if getattr(pipe, "transformer_2", None) is not None:
