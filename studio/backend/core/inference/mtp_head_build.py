@@ -328,7 +328,11 @@ def built_mtp_head(target: str, shared: bool = False) -> Optional[str]:
     try:
         path = _head_path(target, shared)
         size = path.stat().st_size
-        return str(path) if json.loads(_note(path).read_text("utf-8"))["size"] == size else None
+        return (
+            str(path)
+            if json.loads(_note(path).read_text(encoding = "utf-8"))["size"] == size
+            else None
+        )
     except (OSError, ValueError, KeyError, TypeError):
         return None
 
@@ -349,7 +353,7 @@ def prune_mtp_heads() -> None:
                     if time.time() - path.stat().st_mtime > _RETRY_AFTER_S:
                         path.unlink()
                 elif path.suffix == ".json":
-                    model = Path(json.loads(path.read_text("utf-8"))["model"])
+                    model = Path(json.loads(path.read_text(encoding = "utf-8"))["model"])
                     # its Hub cache or folder is there and the file is not: deleted, not an unplugged drive
                     home = next(
                         (p.parent for p in model.parents if p.name.startswith("models--")),
@@ -404,7 +408,7 @@ def _build(
             out.flush()
             os.fsync(out.fileno())
         note = part.with_suffix(".json.part")
-        note.write_text(json.dumps({"model": str(model), "size": size}), "utf-8")
+        note.write_text(json.dumps({"model": str(model), "size": size}), encoding = "utf-8")
         os.replace(note, _note(path))
         try:
             os.replace(part, path)
