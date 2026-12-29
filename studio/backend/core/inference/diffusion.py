@@ -432,7 +432,7 @@ from .diffusion_speed import (
     unset_speed_on_rocm,
     fused_qkv_added_bytes,
     fresh_compile_count,
-    unfuse_denoiser_projections,
+    unfuse_qkv,
     int8_gemm_live,
     arm_graphs_after_placement,
     normalize_speed_mode,
@@ -20542,7 +20542,7 @@ class DiffusionBackend:
                     invalidate_cfg_replica(pipe, "the LoRA adapters changed", logger)
                 return
         # PEFT targets to_q / to_k / to_v, which a fused U-Net neither holds nor reads.
-        unfuse_denoiser_projections(pipe)
+        unfuse_qkv(pipe)
         # Read before loading, so a file rewritten during the load reads as changed next time.
         file_sigs = _lora_file_sigs(desired)
         try:

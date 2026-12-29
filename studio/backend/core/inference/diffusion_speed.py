@@ -2602,18 +2602,13 @@ def _fuse_qkv(pipe: Any, logger: Any) -> bool:
     return engaged
 
 
-def fuse_denoiser_projections(pipe: Any, logger: Any = None) -> None:
+def unfuse_qkv(pipe: Any) -> None:
+    """Undoes ``_fuse_qkv``, which joins the VAE's projections too: adapters attach to to_q / to_k / to_v."""
     unet = _denoiser_unet(pipe)
-    for module in _denoiser_dits(pipe) if unet is None else [unet]:
-        if callable(getattr(module, "fuse_qkv_projections", None)):
-            module.fuse_qkv_projections()
-    drop_unfused_projections(unet, logger)
-
-
-def unfuse_denoiser_projections(pipe: Any) -> None:
-    """Back to to_q / to_k / to_v, which adapters attach to; the joined copies go."""
-    unet = _denoiser_unet(pipe)
-    for module in _denoiser_dits(pipe) if unet is None else [unet]:
+    vae = getattr(pipe, "vae", None)
+    for module in (*(_denoiser_dits(pipe) if unet is None else [unet]), vae):
+        if not callable(getattr(module, "unfuse_qkv_projections", None)):
+            continue
         parts = [m for m in module.modules() if m.__dict__.get("fused_projections") is True]
         if not parts:
             continue

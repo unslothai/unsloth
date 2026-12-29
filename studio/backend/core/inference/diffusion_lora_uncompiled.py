@@ -9,7 +9,7 @@ from typing import Any
 
 from . import diffusion_cuda_graph as cuda_graph
 from .diffusion_cache import TC_STATIC
-from .diffusion_speed import fuse_denoiser_projections, unfuse_denoiser_projections
+from .diffusion_speed import _fuse_qkv, unfuse_qkv
 from .diffusion_step_skip import pause_auto_static_skip, resume_auto_static_skip
 
 _REASON = "a LoRA is on, so pictures run uncompiled; without it the model compiles again"
@@ -47,7 +47,7 @@ def pause(state: Any, logger: Any) -> None:
     for name in ("bg_compile", "picture_sizes", "inline_float_seeds"):
         object.__setattr__(state, name, None)
     if "fused_qkv" in held["optims"]:
-        unfuse_denoiser_projections(state.pipe)
+        unfuse_qkv(state.pipe)
     if held["static_skip"]:
         object.__setattr__(state, "transformer_cache", None)
     object.__setattr__(state, "speed_optims", tuple(n for n in optims if n not in held["optims"]))
@@ -63,7 +63,7 @@ def resume(state: Any, logger: Any) -> bool:
     held = state.compile_paused
     object.__setattr__(state, "compile_paused", None)
     if "fused_qkv" in held["optims"]:
-        fuse_denoiser_projections(state.pipe, logger)
+        _fuse_qkv(state.pipe, logger)
     if held["static_skip"] and resume_auto_static_skip(state.pipe):
         object.__setattr__(state, "transformer_cache", TC_STATIC)
     object.__setattr__(state, "speed_optims", (*state.speed_optims, *held["optims"]))

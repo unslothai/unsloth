@@ -35,17 +35,21 @@ def _unet_pipe():
         attention_head_dim = 8,
         norm_num_groups = 8,
     ).eval()
+    vae = diffusers.AutoencoderKL(
+        block_out_channels = (32,), layers_per_block = 1, latent_channels = 4, norm_num_groups = 8
+    ).eval()
     pipe = diffusers.StableDiffusionPipeline(
-        None, None, None, unet, None, None, None, requires_safety_checker = False
+        vae, None, None, unet, None, None, None, requires_safety_checker = False
     )
 
     def draw():
         g = torch.Generator().manual_seed(1)
-        return unet(
+        latents = unet(
             torch.randn(1, 4, 8, 8, generator = g),
             torch.tensor([10]),
             torch.randn(1, 3, 24, generator = g),
         ).sample
+        return vae.decode(latents).sample
 
     return pipe, unet, "sdxl", draw
 
@@ -138,7 +142,7 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
 
         pipe, module, family, draw = _BUILD[kind]()
         if fuse:
-            dspeed._fuse_qkv(pipe, None)
+            assert dspeed._fuse_qkv(pipe, None) is True
         torch._dynamo.reset()
         module.compile(backend = "eager")
         state = _state(
@@ -160,6 +164,8 @@ def test_the_lora_picture_is_the_one_of_a_model_never_compiled(kind, fuse, tmp_p
             lu.pause(state, D.logger)
             assert lu.paused(state) and not lu.compiled(state)
             assert state.speed_optims == ("tf32",)
+            parts = [*module.modules(), *(pipe.vae.modules() if pipe.vae is not None else ())]
+            assert not any("Fused" in type(getattr(m, "processor", None)).__name__ for m in parts)
             backend._apply_loras(state, [("style", 0.8)], cancel)
             assert torch.equal(eager(), with_lora)
             backend._apply_loras(state, None, cancel)
