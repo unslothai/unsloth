@@ -137,16 +137,29 @@ def _lora_dropout_p(
     return p if p < 1 else None
 
 
-# ACT2FN constructs a module on lookup. Decode checks the activation once per layer and token.
-_SILU_TYPES = (type(ACT2FN["silu"]), torch.nn.SiLU)
+_silu = torch.nn.functional.silu
+_SILU_TYPES = frozenset((type(ACT2FN["silu"]), torch.nn.SiLU))
+# Gemma 1 configs name the exact GELU, but the model was trained with the tanh one that Unsloth computes.
+_GELU_TYPES = frozenset(
+    (
+        torch.nn.GELU,
+        *(type(ACT2FN[f"gelu{kind}"]) for kind in ("", "_new", "_fast", "_pytorch_tanh")),
+    )
+)
 
 
 def has_silu_activation(mlp):
     """The fused SwiGLU kernel computes SiLU directly instead of calling mlp.act_fn."""
-    activation = getattr(mlp, "act_fn", None)
-    return type(activation) in _SILU_TYPES and (
-        getattr(activation, "act", torch.nn.functional.silu) is torch.nn.functional.silu
-    )
+    # Decode runs this per layer and token, where nn.Module.__getattr__ costs more than the rest of the check.
+    activation = mlp.__dict__.get("_modules", {}).get("act_fn")
+    if activation is None:
+        activation = getattr(mlp, "act_fn", None)
+    return type(activation) in _SILU_TYPES and activation.__dict__.get("act", _silu) is _silu
+
+
+def has_gelu_activation(mlp):
+    """The fused GEGLU kernel computes the tanh GELU directly instead of calling mlp.act_fn."""
+    return type(getattr(mlp, "act_fn", None)) in _GELU_TYPES
 
 
 def lora_bias_blocks_fused(proj):
