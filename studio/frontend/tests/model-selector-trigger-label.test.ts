@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Local inventory names have real slashes, so the lora first-segment strip must not apply.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -22,7 +20,6 @@ const { exportVariantLabels, loraOptionLabel } = await import(
 function localRow(over: Record<string, unknown> = {}) {
   return {
     id: "/models/demo",
-    // biome-ignore lint/style/useNamingConvention: API schema
     display_name: "demo",
     path: "/models/demo",
     source: "models_dir",
@@ -89,8 +86,9 @@ test("the composer picker shows the export tag on its rows, its chip and its Del
   assert.match(picker, /\{row\.variant \? \(\s*<span[^>]*>\s*\{row\.variant\}/);
   assert.match(
     picker,
-    /\{chosenVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
+    /\{chipVariant \? \(\s*<span[^>]*composer-model-chip-detail/,
   );
+  assert.match(picker, /const chipVariant = ownModel \? \(ownModel\.variant \?\? ownRow\?\.variant\) : chosenVariant;/);
   assert.equal(
     enText("composerModelPicker.dialogs.deleted", { model: "Run · Q4_K_M" }),
     "Deleted Run · Q4_K_M",
@@ -113,9 +111,7 @@ test("an LM Studio pick shows the model folder, not the publisher", () => {
     localRow({
       id: "N:\\AI Models\\Qwen\\Qwen3.6-40B-Deck-Opus",
       source: "lmstudio",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_id: "Qwen/Qwen3.6-40B-Deck-Opus",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "Qwen3.6-40B-Deck-Opus",
     }),
   ]);
@@ -129,9 +125,7 @@ test("an Ollama pick keeps the slashes in its repo name", () => {
     localRow({
       id: "ollama-manifest:%2Fhome%2Fu%2F.ollama%2Fmanifests%2Fhf.co%2Funsloth",
       source: "ollama",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_format: "gguf",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M (qwen3 Q4_K_M)",
     }),
   ]);
@@ -146,9 +140,7 @@ test("an Ollama pick keeps the slashes in its repo name", () => {
     localRow({
       id: "ollama-manifest:%2Fhome%2Fu%2F.ollama%2Fmanifests%2Fsomeuser",
       source: "ollama",
-      // biome-ignore lint/style/useNamingConvention: API schema
       model_format: "gguf",
-      // biome-ignore lint/style/useNamingConvention: API schema
       display_name: "someuser/mymodel:latest",
     }),
   ])[0];
@@ -160,7 +152,6 @@ test("the trigger's suffix keeps the space in its ' - ' separator", () => {
   const selector = readSrc(
     "features/model-picker/components/model-selector.tsx",
   );
-  // Blockified flex items drop leading space; the separator gets its own whitespace-pre span.
   assert.match(
     selector,
     /\{subtitle \? <span className="whitespace-pre"> - <\/span> : null\}\s*\{currentModel\.descriptionSuffix\}/,
@@ -176,6 +167,5 @@ test("an audio page's loaded quant names the trigger only for the model it belon
     selector,
     /const triggerGgufVariant =\s*loadedGgufVariantOverride !== undefined\s*\? selected &&\s*loadedModelIdOverride &&\s*selected\.toLowerCase\(\) === loadedModelIdOverride\.toLowerCase\(\)\s*\? loadedGgufVariantOverride\s*: null\s*: activeGgufVariant;/,
   );
-  // Only task pages use this picker now, and their quants are GGUF.
   assert.match(selector, /const desc = `GGUF · \$\{triggerGgufVariant\}`;/);
 });

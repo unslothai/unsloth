@@ -104,6 +104,8 @@ test("running tool labels show the action without the server name", () => {
     toolStatusLabel("Calling: Media · workspace · generate_video"),
     "Generating video",
   );
+  assert.equal(toolStatusKind("Editing picture: make it night"), "image");
+  assert.equal(toolStatusLabel("Editing picture: make it night"), "Editing picture");
   assert.equal(toolStatusLabel("Calling: Weather · get_forecast"), "Get forecast");
   assert.equal(toolStatusLabel("Calling: get_weather"), "Get weather");
 });

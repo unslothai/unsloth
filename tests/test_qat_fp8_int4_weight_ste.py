@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""fp8-int4 QAT weight gradient: torchao's Int4WeightFakeQuantizer runs its own rowwise fp8 round trip inline
-(not through Float8FakeQuantizer), so autograd rounds dW to float8_e4m3fn and training-sized weight gradients
-flush to zero. After _prepare_model_for_qat the rowwise stage is straight through, the int4 stage is torchao's,
-and the forward is bitwise unchanged."""
+"""torchao rounds fp8-int4 weight grads to fp8, flushing small dW to zero."""
 
 import pytest
 import torch
@@ -41,7 +38,6 @@ def _weight(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_prepared_fp8_int4_weight_gradient(dtype):
-    """Flip test: on the merge base only the per-row amax gradients (a handful) are nonzero."""
     model = _prepare_model_for_qat(_Proj(dtype), "fp8-int4")
     quantizer = model.proj.weight_fake_quantizer
     assert isinstance(quantizer, fq.Int4WeightFakeQuantizer)
@@ -55,8 +51,6 @@ def test_prepared_fp8_int4_weight_gradient(dtype):
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 def test_fp8_int4_forward_bitwise_and_int4_stage_kept(dtype):
-    """Forward equals torchao's inline code bit for bit; the gradient equals an fp8 straight through feeding
-    torchao's int4 stage (int4 clamp and scale gradients kept)."""
     from torchao.quantization import PerRow
     from unsloth.models import _qat_fp8_ste
 
@@ -69,7 +63,7 @@ def test_fp8_int4_forward_bitwise_and_int4_stage_kept(dtype):
     w.requires_grad_(True)
     y = quantizer(w)
 
-    # torchao's inline numerics, written out from fake_quantizer.py.
+    # torchao's inline numerics from fake_quantizer.py.
     with torch.no_grad():
         block = fq.get_block_size(w.shape, PerRow())
         s = fq._choose_scale_float8(w, block, torch.float8_e4m3fn, hp_value_lb = 1e-12)

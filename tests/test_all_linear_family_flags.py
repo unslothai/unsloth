@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""target_modules = "all-linear" on models without a multimodal remap hook: T5 / BART turn it into their own leaf names
-and DeepSeek-V4.1 style remap hooks keep the caller's attention / MLP choice."""
+
+import re
 
 import pytest
 import torch
@@ -58,8 +58,7 @@ def _wrapped(model):
 
 @pytest.mark.parametrize("kind", ["t5", "bart"])
 def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
-    # all-linear used to set finetune_audio_layers before the seq2seq branch turned it into leaf names, so the leaves
-    # went through get_peft_regex: T5 (q / k / v / o / wi / wo) raised "No layers to finetune", BART lost fc1 / fc2.
+    # all-linear must not set finetune_audio_layers before the seq2seq branch picks leaf names.
     model, leaves = _seq2seq(kind)
     model.max_seq_length = 64
     expected = {
@@ -74,6 +73,169 @@ def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
     assert wrapped == expected, sorted(expected - wrapped)[:6]
 
 
+@pytest.mark.parametrize("kind", ["t5", "bart"])
+def test_seq2seq_lora_generates_and_reloads(vision, kind, tmp_path):
+    from peft import PeftModel
+
+    model, leaves = _seq2seq(kind)
+    model.max_seq_length = 64
+    ids = torch.randint(4, 128, (1, 6))
+    ask = dict(input_ids = ids, max_new_tokens = 4, do_sample = False, decoder_start_token_id = 2)
+    out = vision.FastBaseModel.get_peft_model(model, r = 4, use_gradient_checkpointing = False)
+    for name, param in out.named_parameters():
+        if "lora_B" in name:
+            torch.nn.init.normal_(param, std = 0.5)
+    out.eval()
+    tokens = out.generate(**ask)
+    out.save_pretrained(tmp_path)
+    again = PeftModel.from_pretrained(_seq2seq(kind)[0], tmp_path, torch_device = "cpu").eval()
+    assert torch.equal(again.generate(**ask), tokens)
+
+
+@pytest.mark.parametrize("kind", ["t5", "bart"])
+def test_seq2seq_prefix_tuning_reaches_generate(vision, kind):
+    from peft import PrefixTuningConfig, get_peft_model
+
+    config = PrefixTuningConfig(task_type = "SEQ_2_SEQ_LM", num_virtual_tokens = 4, num_layers = 2)
+    model = get_peft_model(_seq2seq(kind)[0], config).eval()
+    ask = dict(input_ids = torch.randint(4, 128, (1, 6)), max_new_tokens = 2, do_sample = False)
+    ask.update(decoder_start_token_id = 2, output_logits = True, return_dict_in_generate = True)
+    plain = model.get_base_model().generate(**ask).logits[0]
+    assert not torch.allclose(model.generate(**ask).logits[0], plain)
+
+
+def _speech(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    small = dict(
+        vocab_size = 128,
+        d_model = 64,
+        encoder_layers = 2,
+        decoder_layers = 2,
+        encoder_attention_heads = 4,
+        decoder_attention_heads = 4,
+        encoder_ffn_dim = 128,
+        decoder_ffn_dim = 128,
+        pad_token_id = 1,
+        bos_token_id = 1,
+        eos_token_id = 1,
+        decoder_start_token_id = 1,
+    )
+    if kind == "whisper":
+        config = transformers.WhisperConfig(
+            num_mel_bins = 16, max_source_positions = 32, max_target_positions = 32, **small
+        )
+        return transformers.WhisperForConditionalGeneration(config)
+    return transformers.Speech2TextForConditionalGeneration(
+        transformers.Speech2TextConfig(input_feat_per_channel = 16, conv_channels = 64, **small)
+    )
+
+
+@pytest.mark.parametrize("kind", ["whisper", "speech2text"])
+def test_all_linear_reaches_the_feed_forward_layers_of_speech_models(vision, kind):
+    model = _speech(kind)
+    model.max_seq_length = 64
+    head = model.get_output_embeddings()
+    linears = {
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and module is not head
+    }
+    assert sum(name.endswith((".fc1", ".fc2")) for name in linears) == 8
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = "all-linear",
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert {name.split("base_model.model.", 1)[-1] for name in _wrapped(out)} == linears
+    if kind == "whisper":
+        labels = torch.randint(3, 128, (2, 6))
+        out(input_features = torch.randn(2, 16, 64), labels = labels).loss.backward()
+        grads = [p.grad for n, p in out.named_parameters() if ".fc" in n and ".lora_B." in n]
+        assert len(grads) == 8 and all(g is not None and g.abs().sum() > 0 for g in grads)
+
+
+def _other_speech(kind):
+    import transformers
+
+    torch.manual_seed(0)
+    if kind == "moonshine":
+        return transformers.MoonshineForConditionalGeneration(
+            transformers.MoonshineConfig(
+                vocab_size = 128,
+                hidden_size = 64,
+                intermediate_size = 128,
+                encoder_num_hidden_layers = 2,
+                decoder_num_hidden_layers = 2,
+                encoder_num_attention_heads = 4,
+                decoder_num_attention_heads = 4,
+            )
+        )
+    ffn = dict(encoder_ffn_dim = 128, decoder_ffn_dim = 128, encoder_layers = 1, decoder_layers = 1)
+    if kind == "speecht5":
+        return transformers.SpeechT5ForSpeechToText(
+            transformers.SpeechT5Config(vocab_size = 128, hidden_size = 96, **ffn)
+        )
+    return transformers.SeamlessM4Tv2ForSpeechToSpeech(
+        transformers.SeamlessM4Tv2Config(
+            vocab_size = 128,
+            t2u_vocab_size = 128,
+            hidden_size = 64,
+            speech_encoder_layers = 1,
+            speech_encoder_attention_heads = 4,
+            speech_encoder_intermediate_size = 128,
+            encoder_attention_heads = 4,
+            decoder_attention_heads = 4,
+            t2u_encoder_layers = 1,
+            t2u_decoder_layers = 1,
+            t2u_encoder_attention_heads = 4,
+            t2u_decoder_attention_heads = 4,
+            t2u_encoder_ffn_dim = 128,
+            t2u_decoder_ffn_dim = 128,
+            **ffn,
+        )
+    )
+
+
+@pytest.mark.parametrize("kind", ["moonshine", "speecht5", "seamless_m4t_v2"])
+def test_all_linear_keeps_the_layers_of_other_speech_models(vision, kind):
+    # PEFT's own expansion would adapt Seamless' inner lm_head and its vocoder.
+    model = _other_speech(kind)
+    model.max_seq_length = 64
+    assert vision._is_speech_forward(model) and model.get_output_embeddings() is not None
+    regex = vision.get_peft_regex(model, finetune_audio_layers = True)
+    expected = {
+        name
+        for name, module in model.named_modules()
+        if isinstance(module, torch.nn.Linear) and re.fullmatch(regex, name)
+    }
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = "all-linear",
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert expected
+    assert {name.split("base_model.model.", 1)[-1] for name in _wrapped(out)} == expected
+
+
+def test_an_explicit_list_still_narrows_whisper(vision):
+    model = _speech("whisper")
+    model.max_seq_length = 64
+    out = vision.FastBaseModel.get_peft_model(
+        model,
+        r = 4,
+        target_modules = ["q_proj", "v_proj"],
+        task_type = None,
+        use_gradient_checkpointing = False,
+    )
+    assert {name.rsplit(".", 1)[-1] for name in _wrapped(out)} == {"q_proj", "v_proj"}
+
+
 @pytest.mark.parametrize(
     "flags, families",
     [
@@ -83,7 +245,7 @@ def test_all_linear_wraps_every_seq2seq_linear(vision, kind):
     ],
 )
 def test_all_linear_keeps_family_flags_for_a_remap_without_vision(vision, flags, families):
-    # A remap hook with no `vision` parameter (native DeepSeek-V4.1) is handed the caller's families, as before.
+    # A remap hook with no `vision` parameter gets the caller's families.
     import transformers
 
     torch.manual_seed(0)

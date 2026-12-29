@@ -1,24 +1,20 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Behaviour checks for windowed arms: the DOM may differ by design, but what a user does must not."""
-
 from __future__ import annotations
 
 from typing import Any, Optional
 
 from .parity import MATCH, NOT_APPLICABLE, NOT_COMPARABLE, NOT_EXERCISED
 
-# Distinct from the digest's DIFFER so a report cannot conflate the two kinds of evidence.
 BROKEN = "broken"
 
-# Two runs of one build never produce identical character counts once a stream is involved.
 EXACT_TOLERANCE = 0.02
 
-# Looser: a windowed list estimates row heights; the failure is an extent that is a fraction of real.
+# Looser because a windowed list estimates row heights.
 EXTENT_TOLERANCE = 0.10
 
-# Two-sided: lower catches truncation, upper catches store-serialised reasoning/tool output.
+# The upper bound catches store-serialised reasoning or tool output being copied.
 MIN_CLIPBOARD_COVERAGE = 0.95
 MAX_CLIPBOARD_COVERAGE = 1.10
 
@@ -26,7 +22,6 @@ CLIPBOARD_COVERAGE_REQUIRED = 1.0
 
 
 def _drift(a: Any, b: Any) -> Optional[float]:
-    """Proportional difference, or None when either side is missing or both are zero."""
     if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
         return None
     biggest = max(abs(a), abs(b))
@@ -42,12 +37,10 @@ def _check(
     *,
     required: bool = False,
 ) -> dict:
-    """A required check that cannot be read makes the pair NOT COMPARABLE, because silence is not a pass."""
     return {"invariant": name, "ok": ok, "detail": detail, "required": required}
 
 
 def scroll_extent(base_row: dict, treat_row: dict) -> dict:
-    """Does the scrollbar still describe the whole conversation on both arms?"""
     bc = base_row.get("census") or {}
     tc = treat_row.get("census") or {}
     b, t = bc.get("viewport_scroll_height"), tc.get("viewport_scroll_height")
@@ -70,7 +63,7 @@ def _expect(row: dict, key: str) -> Any:
 
 
 def clipboard_coverage(base_row: dict, treat_row: dict) -> list[dict]:
-    """Scores the clipboard, not the selection: unmounted rows cannot be selected but can be copied."""
+    """Score the clipboard, not the selection: unmounted rows can't be selected but can be copied."""
     out = []
     base_clip = _expect(base_row, "clipboard_chars")
     treat_clip = _expect(treat_row, "clipboard_chars")
@@ -80,7 +73,6 @@ def clipboard_coverage(base_row: dict, treat_row: dict) -> list[dict]:
     ):
         mounted, total = _expect(row, "messages_mounted"), _expect(row, "messages_total")
         if not _expect(row, "clipboard_readable"):
-            # Not a pass: an unreadable clipboard must never look like a fine one.
             out.append(
                 _check(
                     f"clipboard_readable:{label}",
@@ -100,8 +92,7 @@ def clipboard_coverage(base_row: dict, treat_row: dict) -> list[dict]:
                 required = True,
             )
         )
-    # Scored against the thread, not the other arm: two serialisations cannot match in length. The
-    # reference is `Selection.toString()` on a fully mounted arm; with none, the pair is not comparable.
+    # Without a fully mounted base selection as reference, the pair is not comparable.
     reference = _expect(base_row, "selected_chars")
     base_full = _expect(base_row, "mounted_fraction")
     if not isinstance(reference, (int, float)) or reference <= 0 or base_full != 1:
@@ -135,7 +126,6 @@ def clipboard_coverage(base_row: dict, treat_row: dict) -> list[dict]:
                 required = True,
             )
         )
-    # Reported, never gated: on a windowed arm the selection is supposed to be short.
     out.append(
         _check(
             "selection_shrank_as_expected",
@@ -159,7 +149,6 @@ def _same_number(base_row: dict, treat_row: dict, key: str, name: str) -> dict:
 
 
 def _reopen_completed(row: dict) -> Optional[bool]:
-    """Whether the reopened thread finished rebuilding; None when the row carries no evidence either way."""
     readiness = _expect(row, "reopen_readiness")
     if isinstance(readiness, dict) and isinstance(readiness.get("ready"), bool):
         return readiness["ready"]
@@ -168,14 +157,12 @@ def _reopen_completed(row: dict) -> Optional[bool]:
 
 
 def thread_survives_reopen(base_row: dict, treat_row: dict) -> list[dict]:
-    """thread_reopen: the thread came back the same length, and by the same route."""
     out = []
     for label, row in (("base", base_row), ("treatment", treat_row)):
         before, after = _expect(row, "messages_before"), _expect(row, "messages_after")
         completed = _reopen_completed(row)
         detail = f"the thread had {before} messages and came back with {after}"
-        # `messages_after` is `aria-setsize`, a declaration, so equal counts on a timed-out rebuild prove
-        # nothing (NOT COMPARABLE). Disagreeing counts are BROKEN regardless: that is the data loss.
+        # messages_after is aria-setsize, so equal counts on a timed-out rebuild prove nothing.
         if before is None or after is None:
             ok: Optional[bool] = None
             required = False
@@ -197,7 +184,6 @@ def thread_survives_reopen(base_row: dict, treat_row: dict) -> list[dict]:
                 f"(outstanding {failed or 'unrecorded'})"
             )
         out.append(_check(f"reopen_keeps_every_message:{label}", ok, detail, required = required))
-        # A row measured after a full navigation is about a page load. See `_click_or_navigate`.
         via = _expect(row, "reopened_via")
         out.append(
             _check(
@@ -210,7 +196,6 @@ def thread_survives_reopen(base_row: dict, treat_row: dict) -> list[dict]:
 
 
 def _extent_of(row: dict) -> tuple[Optional[float], bool]:
-    """Reconstructs the extent from the census, since comparing bottoms amplifies drift by H/(H-C)."""
     bottom = _expect(row, "bottom")
     if not isinstance(bottom, (int, float)):
         return None, False
@@ -231,7 +216,6 @@ def _bottom_of(row: dict) -> Optional[float]:
 
 
 def _comparable_extents(base_row: dict, treat_row: dict) -> tuple[Any, Any, str]:
-    """Both arms reconstruct together or not at all, and only when client heights agree."""
     b_ext, b_full = _extent_of(base_row)
     t_ext, t_full = _extent_of(treat_row)
     b_bottom, t_bottom = _bottom_of(base_row), _bottom_of(treat_row)
@@ -248,10 +232,8 @@ def _comparable_extents(base_row: dict, treat_row: dict) -> tuple[Any, Any, str]
 
 
 def scroll_travelled(base_row: dict, treat_row: dict) -> list[dict]:
-    """scroll_after: the gesture covers the ground it commanded and no more, on both arms."""
     out = []
-    # Use the pair's larger extent like `_drift`: per-arm extents falsely failed a correction inside
-    # tolerance, and a false red can VOID the plan. It only ever loosens.
+    # Use the pair's larger extent: per-arm extents falsely fail a correction within tolerance.
     reference = max(
         (
             abs(extent)
@@ -264,10 +246,8 @@ def scroll_travelled(base_row: dict, treat_row: dict) -> list[dict]:
         fraction = _expect(row, "travel_fraction")
         commanded = _expect(row, "commanded_px")
         travelled = _expect(row, "travelled_px")
-        # The allowance is a fraction of the extent, not of `bottom` (scrollHeight - clientHeight).
+        # The allowance is a fraction of the extent, not of `bottom`.
         extent, _reconstructed = _extent_of(row)
-        # Bounded above too: overshoot is anchor instability. The ceiling is EXTENT_TOLERANCE of the arm's
-        # own extent; with no extent only the lower bound applies.
         ceiling: Optional[float] = None
         if (
             isinstance(commanded, (int, float))
@@ -292,8 +272,6 @@ def scroll_travelled(base_row: dict, treat_row: dict) -> list[dict]:
                 f"{EXTENT_TOLERANCE:.0%} of the pair's {reference} px reference extent)"
             )
         out.append(_check(f"scroll_travelled:{label}", ok, detail))
-    # Compare extents at EXTENT_TOLERANCE, not `bottom` at 2%; `_same_number` stays strict for
-    # `selected_chars`, `visible_chars` and `clipboard_chars`.
     b_ext, t_ext, what = _comparable_extents(base_row, treat_row)
     drift = _drift(b_ext, t_ext)
     out.append(
@@ -323,7 +301,6 @@ INVARIANTS = {
 
 
 def compare_behaviour(base_row: Optional[dict], treat_row: Optional[dict]) -> dict:
-    """Uses the digest comparison's verdict vocabulary, so one report can carry both kinds of reading."""
     for label, row in (("base", base_row), ("treatment", treat_row)):
         if not isinstance(row, dict):
             return {
@@ -355,7 +332,6 @@ def compare_behaviour(base_row: Optional[dict], treat_row: Optional[dict]) -> di
         got = rule(base_row, treat_row)
         checks.extend(got if isinstance(got, list) else [got])
 
-    # A required check that could not be read voids the pair.
     unread = [c for c in checks if c.get("required") and c["ok"] is None]
     if unread:
         return {
@@ -371,7 +347,7 @@ def compare_behaviour(base_row: Optional[dict], treat_row: Optional[dict]) -> di
             "reason": "; ".join(f"{c['invariant']}: {c['detail']}" for c in broken),
             "checks": checks,
         }
-    # A pass needs an action-specific invariant: scroll_extent is a thread property shared by all actions.
+    # scroll_extent is shared by all actions, so it alone cannot pass a pair.
     specific = [c for c in checks if c["ok"] is not None and c["invariant"] != "scroll_extent"]
     if not specific:
         return {

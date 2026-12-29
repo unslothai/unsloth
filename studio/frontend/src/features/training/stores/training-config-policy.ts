@@ -117,6 +117,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   datasetCheckFailed: false,
   maxPositionEmbeddings: null,
   trainingGguf: null,
+  modelLoadRepos: null,
   drafterCapability: null,
   grpo: DEFAULT_GRPO_CONFIG,
   preference: DEFAULT_PREFERENCE_CONFIG,

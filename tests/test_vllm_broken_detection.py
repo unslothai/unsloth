@@ -1,19 +1,5 @@
-# Unsloth - 2x faster, 60% less VRAM LLM training and finetuning
+# SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
-#
-# This program is free software: you can redistribute it and/or modify
-# it under the terms of the GNU Lesser General Public License as published by
-# the Free Software Foundation, either version 3 of the License, or
-# (at your option) any later version.
-#
-# This program is distributed in the hope that it will be useful,
-# but WITHOUT ANY WARRANTY; without even the implied warranty of
-# MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
-# GNU Lesser General Public License for more details.
-
-"""Regression test for #6590: modern vLLM lazy-loads its compiled extensions, so
-a bare ``import vllm`` succeeds even when ``vllm._C`` (or a sibling) is ABI-broken
-and ``disable_broken_vllm`` missed it. GPU-free, via a synthetic vLLM."""
 
 from __future__ import annotations
 
@@ -31,8 +17,6 @@ _LIBCUDART_ERROR = "libcudart.so.13: cannot open shared object file: No such fil
 
 
 class _ExtensionLoader(importlib.abc.Loader):
-    """A compiled extension that loads cleanly or fails on dlopen."""
-
     def __init__(self, broken, error):
         self.broken = broken
         self.error = error
@@ -46,9 +30,6 @@ class _ExtensionLoader(importlib.abc.Loader):
 
 
 class _FakeVllmFinder(importlib.abc.MetaPathFinder):
-    """Lazy vLLM: ``import vllm`` succeeds; each ``vllm._*`` ext is healthy,
-    ABI-broken, or absent, as real vLLM only loads ``_C`` & friends on use."""
-
     def __init__(self, present, broken, error):
         self.present = present
         self.broken = broken
@@ -75,7 +56,6 @@ def _fake_vllm(
     broken,
     error = _LIBCUDART_ERROR,
 ):
-    """Stub a lazy vLLM; on exit restore VLLM_BROKEN, find_spec, meta_path, vllm* sys.modules."""
     from unsloth import import_fixes
 
     submodules = import_fixes._VLLM_COMPILED_EXTENSIONS
@@ -197,6 +177,24 @@ def test_disable_broken_vllm_disables_vllm_that_needs_transformers_v5(error):
 
         message = str(_vllm_unavailable_error())
         assert "needs transformers >= 5.0" in message and "pip install vllm`" not in message
+
+
+@pytest.mark.parametrize(
+    "vllm, transformers, symbol, disabled",
+    [
+        ("0.34.0", "4.57.6", "PreTrainedConfig", True),
+        ("0.34.0", "5.27.1", "PreTrainedConfig", False),
+        ("0.11.2", "4.57.6", "PreTrainedConfig", False),
+        ("0.34.0", "4.57.6", "PretrainedConfig", False),
+    ],
+)
+def test_lazy_vllm_import_of_v5_config(monkeypatch, vllm, transformers, symbol, disabled):
+    versions = {"vllm": vllm, "transformers": transformers}
+    with _fake_vllm(present = set(), broken = set()) as import_fixes:
+        monkeypatch.setattr(import_fixes, "importlib_version", versions.__getitem__)
+        error = ImportError(f"cannot import name '{symbol}' from 'transformers' (path)")
+        assert import_fixes.disable_broken_vllm(error) is disabled
+        assert (importlib.util.find_spec("vllm") is None) is disabled
 
 
 def test_disable_broken_vllm_leaves_unrelated_import_errors_alone():

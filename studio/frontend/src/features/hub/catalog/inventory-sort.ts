@@ -19,7 +19,7 @@ export function inventoryItemSize(item: InventoryItem): number {
   return item.variant === "cached" ? item.row.bytes : (item.row.bytes ?? 0);
 }
 
-/** The scan never reports "mlx"; an MLX folder says so in its name, library, tags or oMLX source. */
+/** The scan never reports "mlx"; it is inferred from name, library, tags or oMLX source. */
 export function inventoryRowFormat(
   row: CachedInventoryRow | LocalInventoryRow,
 ): FormatFilterModelFormat {
@@ -47,7 +47,6 @@ const FORMAT_RANK: Record<FormatFilterModelFormat, number> = {
   unknown: 4,
 };
 
-/** The format dropdown's order: GGUF, Safetensors, MLX, then adapters and the rest. */
 export function inventoryItemFormatRank(item: InventoryItem): number {
   return FORMAT_RANK[inventoryRowFormat(item.row)];
 }
@@ -58,7 +57,6 @@ export function inventoryItemUpdatedAt(item: InventoryItem): number | null {
     : item.row.updatedAt;
 }
 
-/** Newest first; ties and unknowns keep source order. */
 export function compareInventoryItemsByRecent(
   a: InventoryItem,
   b: InventoryItem,

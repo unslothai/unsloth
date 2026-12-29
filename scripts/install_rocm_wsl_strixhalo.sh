@@ -1,35 +1,25 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-# ──────────────────────────────────────────────────────────────────────────────
-# ──────────────────────────────────────────────────────────────────────────────
-# Enable ROCm-on-WSL for AMD GPUs on Ubuntu 24.04 WSL2: installs ROCm userspace and builds
-# librocdxg (the /dev/dxg bridge, loaded with HSA_ENABLE_DXG_DETECTION=1). Invoked by install.sh.
-# Needs Adrenalin 26.2.2+ on Windows. librocdxg may cap VRAM at the WSL VM RAM (ROCm/ROCm#6022).
-# ──────────────────────────────────────────────────────────────────────────────
+# Needs Adrenalin 26.2.2+ on Windows; librocdxg may cap VRAM at the WSL VM RAM (ROCm/ROCm#6022).
 set -euo pipefail
 
-# install.sh refuses a helper that does not declare the contract it requires; bump both on change.
-# 2 = verify the clone against LIBROCDXG_SHA, and fail a checkout that has no SHA to check.
+# install.sh refuses a helper without the contract it requires; bump both on change.
 UNSLOTH_ROCM_WSL_HELPER_CONTRACT=2
 
-# ── Tunables (override via env) ──────────────────────────────────────────────
-ROCM_VER="${UNSLOTH_WSL_ROCM_VER:-7.2.1}"            # ROCm release to install
-# Empty = auto-detect from rocminfo; only verification and the smoke test need the arch.
+ROCM_VER="${UNSLOTH_WSL_ROCM_VER:-7.2.1}"
 GFX="${UNSLOTH_WSL_GFX:-}"
 # Built and installed as root, so pinned to a commit (v1.2.2) and verified after clone.
 LIBROCDXG_REF="${UNSLOTH_LIBROCDXG_REF:-4955d12888a3ec57057f1cf8660c2485e415e74c}"
 LIBROCDXG_SHA="${UNSLOTH_LIBROCDXG_SHA:-4955d12888a3ec57057f1cf8660c2485e415e74c}"
-# An explicit ref with no SHA is a deliberate operator choice: skip the pin check.
 if [ -n "${UNSLOTH_LIBROCDXG_REF:-}" ] && [ -z "${UNSLOTH_LIBROCDXG_SHA:-}" ]; then
     LIBROCDXG_SHA=""
 fi
 TORCH_INDEX=""
-# Off by default: install.sh installs torch into the real venv right after.
 SMOKE_TEST="${UNSLOTH_WSL_SMOKE_TEST:-0}"
-# Required: without it pip prefers PyPI's newer CUDA torch over the ROCm wheel.
+# Without it pip prefers PyPI's newer CUDA torch over the ROCm wheel.
 TORCH_CONSTRAINT="${UNSLOTH_WSL_TORCH_CONSTRAINT:-torch>=2.11.0,<2.12.0}"
-ROCM_DIR=""                                          # resolved after install
+ROCM_DIR=""
 
 say()  { printf '\n\033[1;36m== %s\033[0m\n' "$*"; }
 note() { printf '   %s\n' "$*"; }
@@ -41,11 +31,8 @@ if [ "$(id -u)" -ne 0 ]; then
     SUDO="sudo"
 fi
 
-# ── Windows 11 SDK (headers for the librocdxg build) ─────────────────────────
-# librocdxg's build needs the Windows SDK 'shared' headers from the Windows host.
 _WIN_SDK_INC_BASE="/mnt/c/Program Files (x86)/Windows Kits/10/Include"
 
-# find + read loop because the base path contains a space.
 _find_win_sdk() {
     [ -d "$_WIN_SDK_INC_BASE" ] || return 0
     while IFS= read -r _inc; do
@@ -55,11 +42,10 @@ _find_win_sdk() {
     return 0
 }
 
-# Best effort winget install of the Windows SDK; set UNSLOTH_SKIP_WIN_SDK_INSTALL=1 to opt out.
 _install_windows_sdk_via_winget() {
     [ "${UNSLOTH_SKIP_WIN_SDK_INSTALL:-0}" = "1" ] && { note "Skipping Windows SDK auto-install (UNSLOTH_SKIP_WIN_SDK_INSTALL=1)."; return 0; }
     command -v powershell.exe >/dev/null 2>&1 || return 0
-    # command -v succeeds even with WSL interop off, so check that it actually executes.
+    # command -v succeeds even with WSL interop off.
     powershell.exe -NoProfile -Command "exit 0" >/dev/null 2>&1 || return 0
     if ! powershell.exe -NoProfile -Command "if (Get-Command winget -ErrorAction SilentlyContinue) { exit 0 } else { exit 1 }" >/dev/null 2>&1; then
         note "winget not available on the Windows host -- cannot auto-install the Windows SDK."
@@ -71,7 +57,7 @@ _install_windows_sdk_via_winget() {
     # Header presence, not exit code, decides; </dev/null stops winget reading a piped stdin.
     for _sdk_id in Microsoft.WindowsSDK.10.0.26100 Microsoft.WindowsSDK.10.0.22621; do
         note "winget install ${_sdk_id} ..."
-        # Pin the winget source so a broken msstore source cannot abort resolution.
+        # A broken msstore source must not abort resolution.
         powershell.exe -NoProfile -Command "winget install --id ${_sdk_id} -e --source winget --accept-source-agreements --accept-package-agreements --disable-interactivity" </dev/null || true
         if [ -n "$(_find_win_sdk)" ]; then
             note "Windows SDK headers present after install."
@@ -82,7 +68,6 @@ _install_windows_sdk_via_winget() {
     return 0
 }
 
-# ── PREFLIGHT ────────────────────────────────────────────────────────────────
 say "Preflight checks"
 
 # shellcheck disable=SC1091
@@ -95,16 +80,13 @@ if [ ! -e /dev/dxg ]; then
     die "/dev/dxg missing -- WSL GPU paravirtualization not present. Ensure this is WSL2 (not WSL1) on a recent Windows build, and that an AMD GPU + ROCDXG-capable Adrenalin driver is installed on the Windows host (then reboot)."
 fi
 note "Ubuntu 24.04 + /dev/dxg present."
-# A working ROCDXG setup does not need hsa/rocm libs in /usr/lib/wsl/lib; rocminfo is the check.
 
-# ── Step 1: build/runtime prerequisites ──────────────────────────────────────
 say "Installing build prerequisites"
 export DEBIAN_FRONTEND=noninteractive
 $SUDO apt-get update -y
-# Ubuntu only recommends make, so minimal images lack it.
 $SUDO apt-get install -y cmake make gcc g++ git wget gpg ca-certificates python3-venv python3-pip
 
-# ── Step 2: ROCm ${ROCM_VER} userspace (no DKMS -- WSL uses the Windows driver) ─
+# No DKMS: WSL uses the Windows driver.
 say "Installing ROCm ${ROCM_VER} userspace"
 if ! command -v rocminfo >/dev/null 2>&1 && [ ! -x /opt/rocm/bin/rocminfo ]; then
     $SUDO mkdir -p /etc/apt/keyrings
@@ -115,7 +97,6 @@ if ! command -v rocminfo >/dev/null 2>&1 && [ ! -x /opt/rocm/bin/rocminfo ]; the
     printf 'Package: *\nPin: release o=repo.radeon.com\nPin-Priority: 600\n' \
         | $SUDO tee /etc/apt/preferences.d/rocm-pin-600 >/dev/null
     $SUDO apt-get update -y
-    # Large: about 5 GB download, 23 GB installed.
     $SUDO apt-get install -y rocm-libs rocminfo hip-runtime-amd
 else
     note "ROCm already present -- skipping apt install."
@@ -123,7 +104,6 @@ fi
 
 _real="$(ls -d /opt/rocm-* 2>/dev/null | sort -V | tail -1 || true)"
 if [ -n "$_real" ] && [ ! -L /opt/rocm ] && [ -d /opt/rocm ]; then
-    # Only a stray /opt/rocm stub, not a real ROCm install, is moved aside, never rm.
     if [ -e /opt/rocm/bin/rocminfo ] || [ -e /opt/rocm/bin/hipcc ] || [ -e /opt/rocm/.info/version ]; then
         note "/opt/rocm is a real ROCm install -- leaving it untouched (will install librocdxg into it)."
     else
@@ -139,7 +119,6 @@ if [ -L /opt/rocm ] || [ -d /opt/rocm ]; then ROCM_DIR="/opt/rocm"; else ROCM_DI
 { [ -n "$ROCM_DIR" ] && [ -d "$ROCM_DIR" ]; } || die "ROCm not found under /opt after install."
 note "ROCm at ${ROCM_DIR}"
 
-# ── Step 3: build librocdxg (DXG <-> HSA bridge; not yet an apt package) ──────
 say "Building librocdxg (${LIBROCDXG_REF})"
 if [ -e "${ROCM_DIR}/lib/librocdxg.so" ]; then
     note "librocdxg already installed -- skipping build."
@@ -154,7 +133,7 @@ else
     note "Windows SDK: ${_win_sdk}"
     _src="${HOME}/.unsloth/librocdxg"
     rm -rf "$_src"
-    # --branch cannot take a commit, so a 40-char ref does a full clone and checks it out.
+    # --branch cannot take a commit.
     if [ "${#LIBROCDXG_REF}" = "40" ]; then
         git clone "https://github.com/ROCm/librocdxg.git" "$_src"
     else
@@ -165,11 +144,11 @@ else
         cd "$_src"
         _co_failed=0
         git checkout "$LIBROCDXG_REF" 2>/dev/null || _co_failed=1
-        # A failed checkout leaves the default branch; without a SHA nothing else would catch that.
+        # A failed checkout leaves the default branch.
         if [ "$_co_failed" = "1" ] && [ -z "$LIBROCDXG_SHA" ]; then
             die "could not check out librocdxg ref '${LIBROCDXG_REF}'. Refusing to build the repository's default branch instead."
         fi
-        # Verify the pin before cmake or `sudo make install` run anything from this tree.
+        # Verify the pin before anything from this tree runs.
         if [ -n "$LIBROCDXG_SHA" ]; then
             _got_sha="$(git rev-parse HEAD 2>/dev/null || true)"
             [ "$_got_sha" = "$LIBROCDXG_SHA" ] || die "librocdxg ${LIBROCDXG_REF} resolved to ${_got_sha:-unknown}, expected ${LIBROCDXG_SHA}. Refusing to build and install unverified source as root. Set UNSLOTH_LIBROCDXG_REF (and optionally UNSLOTH_LIBROCDXG_SHA) to build a different revision on purpose."
@@ -190,7 +169,7 @@ fi
 echo "${ROCM_DIR}/lib" | $SUDO tee /etc/ld.so.conf.d/rocm.conf >/dev/null
 $SUDO ldconfig
 
-# ── Step 4: persist environment (system-wide so Unsloth's worker inherits it) ──
+# ── Step 4: persist environment system-wide ──
 say "Persisting ROCm-on-WSL environment"
 _envfile="/etc/profile.d/unsloth-rocm-wsl.sh"
 $SUDO tee "$_envfile" >/dev/null <<EOF
@@ -200,9 +179,9 @@ export PATH="${ROCM_DIR}/bin:\${PATH}"
 export LD_LIBRARY_PATH="${ROCM_DIR}/lib\${LD_LIBRARY_PATH:+:\${LD_LIBRARY_PATH}}"
 # <<< Unsloth ROCm-on-WSL <<<
 EOF
-# also drop into ~/.bashrc for interactive shells; an older block left a trailing ':' (the cwd) on an empty LD_LIBRARY_PATH, so replace it
+# Replace older blocks: on an empty LD_LIBRARY_PATH their trailing ':' put the cwd on it.
 if [ -n "${HOME:-}" ] && grep -qF 'lib:${LD_LIBRARY_PATH:-}' "${HOME}/.bashrc" 2>/dev/null; then
-    # --follow-symlinks: a dotfile-managed ~/.bashrc stays a link and its target gets the edit.
+    # --follow-symlinks keeps a symlinked ~/.bashrc a link.
     sed --follow-symlinks -i '/^# >>> Unsloth ROCm-on-WSL >>>$/,/^# <<< Unsloth ROCm-on-WSL <<<$/d' "${HOME}/.bashrc" \
         || say "Could not update the ROCm block in ~/.bashrc; /etc/profile.d has the fixed one"
 fi
@@ -213,38 +192,35 @@ export HSA_ENABLE_DXG_DETECTION=1
 export PATH="${ROCM_DIR}/bin:${PATH}"
 export LD_LIBRARY_PATH="${ROCM_DIR}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
 
-# ── Step 5: verify the runtime enumerates the GPU ────────────────────────────
+# ── Step 5: verify the runtime enumerates the GPU ──
 say "Verifying rocminfo enumerates the GPU over DXG"
-# Capture first: `grep -q` SIGPIPEs rocminfo, which pipefail reports as a failure.
+# `grep -q` would SIGPIPE rocminfo, which pipefail reports as a failure.
 _rocminfo_out="$(rocminfo 2>/dev/null || true)"
-# gfx[1-9] skips the gfx000 CPU agent; drop the generic fallback ISA.
+# gfx[1-9] skips the gfx000 CPU agent.
 _detected_gfx="$(printf '%s\n' "$_rocminfo_out" | grep -E 'Name:[[:space:]]*gfx[1-9]' | grep -v 'generic' | grep -oE 'gfx[1-9][0-9a-z]*' | head -1 || true)"
 if [ -z "$_detected_gfx" ]; then
     printf '%s\n' "$_rocminfo_out" | head -25 >&2 || true
     die "rocminfo did not enumerate any GPU agent. Most common cause: the Windows AMD driver predates production ROCDXG -- update Adrenalin (install.ps1 offers this), reboot, and re-run."
 fi
-# Consuming grep, not -q: under pipefail -q would SIGPIPE printf and misreport the arch.
+# Not grep -q: under pipefail it would SIGPIPE printf and misreport the arch.
 if [ -n "$GFX" ] && ! printf '%s\n' "$_rocminfo_out" | grep -E "Name:[[:space:]]*${GFX}([^0-9]|$)" >/dev/null; then
     die "rocminfo enumerated '${_detected_gfx}' but not the requested UNSLOTH_WSL_GFX='${GFX}'."
 fi
 GFX="${GFX:-$_detected_gfx}"
-# Best effort: head's early pipe close must not fail the run under pipefail.
 printf '%s\n' "$_rocminfo_out" | grep -E 'Marketing Name|Device Type|Compute Unit' | grep -iE "Radeon|GPU|Compute" | head -3 || true
 note "ROCm-on-WSL runtime is live for ${GFX}."
 
-# ── Step 6 (optional): torch smoke test from AMD's per-arch wheel index ───────
 if [ "$SMOKE_TEST" = "1" ]; then
     say "Smoke-testing PyTorch on ${GFX} (throwaway venv)"
     case "$GFX" in
         gfx1200|gfx1201)                 _fam="gfx120X-all" ;;
         gfx1100|gfx1101|gfx1102|gfx1103) _fam="gfx110X-all" ;;
-        *)                               _fam="$GFX" ;;   # gfx1150/gfx1151/gfx90a: own index
+        *)                               _fam="$GFX" ;;
     esac
     TORCH_INDEX="${UNSLOTH_AMD_ROCM_MIRROR:-https://repo.amd.com/rocm/whl}/${_fam}/"
     _venv="${HOME}/.unsloth/rocm-smoketest"
     rm -rf "$_venv"; python3 -m venv "$_venv"
     "$_venv/bin/pip" install --quiet --upgrade pip
-    # The constraint keeps pip on the ROCm wheel rather than a newer PyPI CUDA torch.
     "$_venv/bin/pip" install --index-url "$TORCH_INDEX" \
         --extra-index-url https://pypi.org/simple "$TORCH_CONSTRAINT" || \
         die "torch install from ${TORCH_INDEX} failed."

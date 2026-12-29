@@ -1,20 +1,18 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Gemini CLI: ``<home>/.gemini/tmp/<project>/chats/session-*.jsonl`` (legacy ``.json``). A JSONL file is
-replayed in order: repeated ids replace, ``$rewindTo`` truncates, ``$set`` merges."""
-
 from __future__ import annotations
 
 import json
-import os
 from pathlib import Path
 
 from core.external_import import (
+    Machine,
     Source,
     SourceProject,
     Transcript,
     clean_text,
+    file_stamp,
     file_times_ms,
     folder_projects,
     iso_ms,
@@ -25,9 +23,9 @@ from core.external_import import (
 )
 
 
-def _locate() -> Path:
-    home = (os.environ.get("GEMINI_CLI_HOME") or "").strip()
-    return (Path(home).expanduser() if home else Path.home()) / ".gemini"
+def _locate(machine: Machine) -> Path:
+    home = (machine.env.get("GEMINI_CLI_HOME") or "").strip()
+    return (Path(home).expanduser() if home else machine.home) / ".gemini"
 
 
 def _project_folders(home: Path) -> dict[str, str]:
@@ -49,8 +47,7 @@ def _project_folders(home: Path) -> dict[str, str]:
 
 
 def _replay(path: Path) -> tuple[dict, list[dict], int, set[str]]:
-    """(meta, messages, rewrites, ids no rewrite touched): rewinds, removals and content patches
-    rewrite the tail, so a re-import replays everything past the untouched prefix."""
+    """Returns (meta, messages, rewrite count, ids no rewrite touched)."""
     if path.suffix == ".json":
         data = json.loads(path.read_text(encoding = "utf-8"))
         data = data if isinstance(data, dict) else {}
@@ -244,5 +241,6 @@ SOURCE = Source(
     list_projects = list_projects,
     read_transcript = read_transcript,
     count_sessions = count_sessions,
+    stamp = file_stamp,
     locate = _locate,
 )

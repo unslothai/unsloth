@@ -20,7 +20,7 @@ _DOCUMENT_OVERVIEW = re.compile(
     re.IGNORECASE,
 )
 _DOCUMENT_OVERVIEW_EXCLUSION = re.compile(
-    r"(?:[.!?;\n]\s*|\band\s+)(?:please\s+)?"
+    r"(?:[.!?;]\s*|\n[^\S\n]*|\band\s+)(?:please\s+)?"
     r"(?:ignore|exclude|omit|skip|leave out|do not (?:include|cover))\b"
     r"|\b(?:except|excluding|other than)\b",
     re.IGNORECASE,
@@ -28,6 +28,21 @@ _DOCUMENT_OVERVIEW_EXCLUSION = re.compile(
 _KNOWLEDGE_BASE_TARGET = re.compile(
     r"\s*in\s+(?:the |my |this )?knowledge[- ]?base\b", re.IGNORECASE
 )
+
+
+_MAX_PICKED_KBS = 50
+
+
+def picked_kb_ids(rag_scope: dict) -> list[str]:
+    more = rag_scope.get("kb_ids")
+    ids = [rag_scope.get("kb_id"), *(more if isinstance(more, list) else [])]
+    return list(dict.fromkeys(i for i in ids if isinstance(i, str) and i))[:_MAX_PICKED_KBS]
+
+
+def searched_threads(rag_scope: dict) -> str | list[str] | None:
+    given = (rag_scope.get("thread_id"), rag_scope.get("main_thread_id"))
+    ids = list(dict.fromkeys(str(i) for i in given if i))
+    return ids if len(ids) > 1 else next(iter(ids), None)
 
 
 def requested_document_set_size(query: str, *, project: bool = False) -> int | None:

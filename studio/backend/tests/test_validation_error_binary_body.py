@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A binary body on a JSON route must yield 422, since jsonable_encoder cannot decode raw bytes."""
-
 from __future__ import annotations
 
 import sys
@@ -23,7 +21,7 @@ from utils.api_errors import (  # noqa: E402
     safe_validation_errors,
 )
 
-# Non-UTF-8: 0x80 is an invalid start byte, exactly like a RIFF/WAV payload.
+# 0x80 is an invalid UTF-8 start byte.
 _BINARY = b"RIFF\x00\x00\x80\xff\xfe\xfd" * 64
 
 
@@ -43,7 +41,7 @@ def _client() -> TestClient:
 
 
 def _post_multipart_binary(client: TestClient):
-    # FastAPI puts the raw multipart bytes in the error's "input".
+    # FastAPI puts raw multipart bytes in the error's "input".
     return client.post("/api/thing", files = {"file": ("audio.wav", _BINARY, "audio/wav")})
 
 
@@ -100,7 +98,6 @@ def test_nested_binary_inside_a_dict_is_summarized():
 
 
 def test_a_huge_array_of_small_values_is_bounded():
-    # 200k integers are individually tiny but the list was copied whole.
     errors = [{"type": "x", "loc": ("body",), "msg": "bad", "input": list(range(200_000))}]
     safe = safe_validation_errors(errors)
     out = safe[0]["input"]
@@ -130,7 +127,6 @@ def test_deep_nesting_does_not_explode():
 
 
 def test_a_validator_message_quoting_the_value_is_bounded():
-    # models/training.py::_parse_lr raises f"... (got {v!r})".
     msg = "learning_rate must be parseable as float (got '" + "9" * 500_000 + "')"
     safe = safe_validation_errors([{"type": "x", "loc": ("body",), "msg": msg, "input": "x"}])
     assert len(safe[0]["msg"]) < 300, len(safe[0]["msg"])
@@ -153,7 +149,7 @@ def test_a_long_dictionary_key_is_truncated():
 
 
 def test_non_finite_numbers_do_not_break_json():
-    # JSONResponse uses allow_nan = False, so an echoed NaN turns the 422 into a 500.
+    # JSONResponse uses allow_nan=False, so an echoed NaN becomes a 500.
     import json
 
     errors = [
@@ -185,7 +181,6 @@ def test_the_v1_surface_gets_the_same_message_cap():
 
 
 def test_a_long_loc_element_is_truncated():
-    # A typed mapping copies the offending key into loc, so it is user-controlled.
     errors = [{"type": "x", "loc": ("body", "budgets", "k" * 2_000_000), "msg": "bad", "input": 1}]
     out = safe_validation_errors(errors)[0]["loc"]
     assert all(not isinstance(p, str) or len(p) < 300 for p in out), [len(str(p)) for p in out]
@@ -207,7 +202,6 @@ def test_an_ordinary_integer_is_left_alone():
 
 
 def test_a_lone_surrogate_can_still_be_encoded():
-    # A lone surrogate survives JSON parsing but cannot be UTF-8 encoded.
     errors = [{"type": "x", "loc": ("body", "batch_size"), "msg": "bad", "input": "\ud800bad"}]
     safe = safe_validation_errors(errors)
     import json

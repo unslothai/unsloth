@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""openssh-server's postinst writes host keys at build time; the published image must not carry them."""
-
 from __future__ import annotations
 
 import re

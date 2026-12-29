@@ -1,10 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Create image (the one image switch, global like the image model) on a local or Unsloth Studio-tools model
-// renders on the image or video model loaded in Unsloth Studio (generate_image / generate_video);
-// a hosted image model keeps the provider's own image_generation.
-
 import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
@@ -66,7 +62,6 @@ test("a hosted image model keeps its builtin; a local turn sends the loaded medi
     localMediaToolsForTurn({ ...LOCAL, localImageModelReady: false, localVideoModelReady: true }),
     ["generate_video"],
   );
-  // Off, no Unsloth Studio tools, or nothing loaded: nothing is sent.
   assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, createImageEnabled: false }), []);
   assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, supportsTools: false }), []);
   assert.deepEqual(localMediaToolsForTurn({ ...LOCAL, localImageModelReady: false }), []);
@@ -83,7 +78,7 @@ test("hosted wins over the local tool", () => {
 test("the Create image pill takes composer room only while on, hosted or local", () => {
   assert.equal(createImagePillCount({ enabled: false }), 0);
   assert.equal(createImagePillCount({ enabled: true }), 1);
-  // Loading an image model with Create image off keeps the shared composer at 4 pills (labels stay).
+  // 4 pills keeps the labels when an image model loads with Create image off.
   assert.match(readSrc("features/chat/shared-composer.tsx"), /4 \+\s*createImagePills \+/);
   const thread = readSrc("components/assistant-ui/thread.tsx");
   assert.match(thread, /3 \+\s*\(ragEnabled \? 1 : 0\) \+\s*createImagePills \+/);
@@ -186,7 +181,6 @@ test("every adapter tool gate opens for, and every tool list carries, the local 
   assert.equal(adapter.split("localMediaTools.length > 0 ||").length - 1, 2, "external and local gates");
   assert.ok(adapter.includes("localMediaTools.length === 0"), "token-count early exit");
   assert.match(adapter, /images:\s*imageGenerationEnabledForThisTurn \|\| localMediaTools\.length > 0,/);
-  // The hosted name only ever follows the hosted flag.
   assert.match(
     adapter,
     /\.\.\.\(imageGenerationEnabledForThisTurn\s*\?\s*\["image_generation"\]\s*:\s*\[\]\)/,

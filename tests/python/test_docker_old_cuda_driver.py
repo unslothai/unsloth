@@ -1,12 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""The CUDA image starts and finds the GPU on a pre-570 host driver (GeForce / RTX on 550-565, CUDA 12.4-12.7).
-
-Two things stopped it: the base image's NVIDIA_REQUIRE_CUDA=cuda>=12.8 (the toolkit refuses to create the
-container), and the base's CUDA 12.8 forward-compat libcuda, which recent toolkits load ahead of the host driver
-and which fails with error 804 on non data center GPUs. The driver is mocked: two tiny C libraries stand in for
-the compat and host libcuda, and ldconfig / nvidia-smi are stubs.
-"""
 
 import os
 import re
@@ -27,12 +20,11 @@ _needs_shell_and_cc = pytest.mark.skipif(
     os.name != "posix" or shutil.which("bash") is None or _CC is None or sys.platform == "darwin",
     reason = "POSIX shell, a C compiler and Linux /proc/self/maps required",
 )
-# As root the entrypoint rewrites the real /etc/ld.so.conf.d; that branch was checked on hardware instead.
+# As root the entrypoint rewrites the real /etc/ld.so.conf.d.
 _not_root = pytest.mark.skipif(
     hasattr(os, "geteuid") and os.geteuid() == 0, reason = "would edit the host loader config"
 )
 
-# What load_libcuda prints: the libcuda a fresh process loads by default, its CUDA version and cuInit result.
 _LOAD = (
     "import ctypes; l = ctypes.CDLL('libcuda.so.1'); v = ctypes.c_int(); l.cuDriverGetVersion(ctypes.byref(v)); "
     "rc = l.cuInit(0); f = [x.split()[-1] for x in open('/proc/self/maps') if 'libcuda.so' in x]; "
@@ -47,7 +39,6 @@ def _stub(path, body):
 
 
 def _fake_libcuda(directory, file_version, version, init_rc):
-    """libcuda.so.<file_version> answering cuDriverGetVersion / cuInit, plus its libcuda.so.1 link"""
     os.makedirs(directory, exist_ok = True)
     src = os.path.join(directory, f"fake_cuda_{file_version}.c")
     with open(src, "w", encoding = "utf-8") as f:
@@ -72,12 +63,7 @@ def _run(
     extra_env = None,
     layout = "ldconfig",
 ):
-    """Boot the entrypoint with the compat libcuda (570.124.06) loaded by default, as the toolkit leaves it.
-
-    layout "ldconfig": compat dir first in the loader cache (cuda-compat-mode=ldconfig, what Vast hosts showed);
-    "mount": compat file next to the host's in the driver dir, libcuda.so.1 pointing at it (the default mount mode);
-    "none": a driver new enough that the toolkit injects nothing.
-    """
+    """layout: "ldconfig" or "mount" loads compat libcuda; "none" injects nothing."""
     compat_dir = str(tmp_path / "usr" / "local" / "cuda-12.8" / "compat")
     host_dir = str(tmp_path / "usr" / "lib" / "x86_64-linux-gnu")
     host_link = _fake_libcuda(host_dir, host_driver, *host)
@@ -107,7 +93,7 @@ def _run(
         "TMPDIR": str(tmp_path),
         "UNSLOTH_STUDIO_HOME": str(tmp_path / "studio"),
         "UNSLOTH_SKIP_GPU_CHECK": "1",
-        # the loader cache order, modelled by the search path so the test never edits /etc
+        # The search path models loader cache order, so the test never edits /etc.
         "LD_LIBRARY_PATH": search,
         "NVIDIA_CTK_LIBCUDA_DIR": host_dir,
     }
@@ -140,7 +126,7 @@ class TestCompatLibcudaOnOldDriver:
         assert "UNSLOTH_CUDA_COMPAT=1" in err, err
 
     def test_cuda_12_2_host_gets_the_host_driver_and_a_llama_cpp_warning(self, tmp_path):
-        # only reachable when the requirement is bypassed (NVIDIA_DISABLE_REQUIRE): torch works, llama.cpp kernels do not
+        # Only reachable when NVIDIA_DISABLE_REQUIRE bypasses the requirement.
         ver, rc, path, err = _run(tmp_path, host = (12020, 0), host_driver = "535.274.02")
         assert (ver, rc) == (12020, 0) and path != "libcuda.so.570.124.06", (ver, rc, path, err)
         assert "llama.cpp needs CUDA 12.4" in err, err
@@ -150,13 +136,11 @@ class TestCompatLibcudaOnOldDriver:
         assert "llama.cpp needs" not in err, err
 
     def test_mount_mode_compat_file_beside_the_host_one_is_replaced(self, tmp_path):
-        # docker run --gpus with libnvidia-container's default cuda-compat-mode=mount: no "compat" in the loaded path
         ver, rc, path, err = _run(tmp_path, layout = "mount")
         assert (ver, rc, path) == (12040, 0, "libcuda.so.550.144.03"), (ver, rc, path, err)
         assert "host driver 550.144.03 supports CUDA 12.4" in err, err
 
     def test_working_compat_driver_is_kept(self, tmp_path):
-        # data center GPU: forward compat is supported, so nothing changes
         ver, rc, path, err = _run(tmp_path, compat = (12080, 0))
         assert (ver, rc) == (12080, 0) and path == "libcuda.so.570.124.06", (ver, rc, path, err)
         assert "forward-compat driver (this GPU supports it)" in err, err
@@ -174,7 +158,6 @@ class TestCompatLibcudaOnOldDriver:
         assert "UNSLOTH_CUDA_COMPAT=0" in err, err
 
     def test_pre_cuda12_host_driver_is_left_alone(self, tmp_path):
-        # a CUDA 11 driver cannot run the image's CUDA 12 userspace; swapping would only hide the real error
         ver, rc, path, err = _run(tmp_path, host = (11080, 0), host_driver = "470.256.02")
         assert (ver, rc) == (12080, 804) and path == "libcuda.so.570.124.06", (ver, rc, path, err)
 
@@ -185,7 +168,6 @@ class TestCompatLibcudaOnOldDriver:
 
 
 def _requirement(dockerfile):
-    """NVIDIA_REQUIRE_CUDA the runtime stage sets, or None when it only inherits the base's."""
     text = open(dockerfile, encoding = "utf-8").read()
     runtime = text[text.index("AS runtime") :]
     m = re.search(r'^ENV NVIDIA_REQUIRE_CUDA="([^"]+)"', runtime, re.M)
@@ -221,22 +203,19 @@ class TestImageRequirement:
     def test_runtime_stage_requires_cuda_12_4_not_12_8(self):
         req = _requirement(_DOCKERFILE)
         assert req, "runtime stage inherits the base's cuda>=12.8 requirement"
-        # the reporter: Debian, RTX 3090, driver 550 (CUDA 12.4)
         assert _satisfied(req, "12.4", "550.144.03", "geforce")
         assert _satisfied(req, "12.6", "560.35.03", "geforcertx")
         assert _satisfied(req, "12.8", "570.26", "geforce")
         assert _satisfied(req, "13.0", "580.65.06", "nvidiartx")
-        # everything the base admitted still starts: data center GPUs on 470 / 535 use forward compat
         assert _satisfied(req, "11.4", "470.256.02", "tesla")
         assert _satisfied(req, "12.2", "535.274.02", "tesla")
         assert _satisfied(req, "12.2", "535.274.02", "nvidiartx")
-        # below 12.4 the llama.cpp prebuilt cannot load its kernels on a GeForce, so keep refusing there
+        # Below 12.4 the llama.cpp prebuilt cannot load its kernels on a GeForce.
         assert not _satisfied(req, "12.2", "535.274.02", "geforce")
         assert not _satisfied(req, "12.0", "525.105.17", "geforcertx")
         assert not _satisfied(req, "11.4", "470.256.02", "geforce")
 
     def test_base_requirement_would_refuse_the_reporters_host(self):
-        # guards the evaluator itself: the base image's value really does refuse GeForce on 550
         base = "cuda>=12.8 brand=tesla,driver>=550,driver<551 brand=nvidia,driver>=550,driver<551"
         assert not _satisfied(base, "12.4", "550.144.03", "geforce")
         assert _satisfied(base, "12.4", "550.144.03", "tesla")

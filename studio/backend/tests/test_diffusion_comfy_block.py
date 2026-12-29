@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""ComfyUI nvfp4 and mxfp8 single-file tests; the encoder shares no code with the module under test."""
+"""Test encoders share no code with the module under test, so round trips are not circular."""
 
 from __future__ import annotations
 
@@ -43,7 +43,7 @@ def _ceil(x: int, m: int) -> int:
 
 
 def _tile_offsets(rows: int, blocks: int) -> torch.Tensor:
-    """Flat offset of scale (r, b) in the cuBLAS 1D block-scaling-factor layout, element by element."""
+    """Flat offset of scale (r, b) in the cuBLAS tiled block-scale layout."""
     r = torch.arange(rows).view(-1, 1)
     b = torch.arange(blocks).view(1, -1)
     tiles_per_row = _ceil(blocks, 4) // 4
@@ -68,7 +68,7 @@ def _untile(tiled: torch.Tensor, rows: int, blocks: int) -> torch.Tensor:
 
 
 def nvfp4_encode(w: torch.Tensor) -> dict:
-    """ComfyUI nvfp4 layout of ``w`` (round-to-nearest e2m1; exactness of the encoder is not under test)."""
+    """Round-to-nearest e2m1; the encoder's exactness is not under test."""
     rows, cols = w.shape
     w = w.float()
     tensor_scale = w.abs().amax() / (448.0 * 6.0)
@@ -344,7 +344,7 @@ class _Tiny(nn.Module):
 
 
 def _convert(checkpoint = None, **_kwargs):
-    """What the diffusers converters do to a ComfyUI DiT: split the fused qkv by rows, rename the rest."""
+    """Mimics diffusers converters: split fused qkv by rows, rename the rest."""
     out = {}
     for key, value in checkpoint.items():
         if ".qkv." in key:
@@ -604,7 +604,7 @@ def test_a_failed_mxfp8_probe_is_not_cached(monkeypatch):
     def boom(*_a, **_k):
         raise torch.OutOfMemoryError("CUDA out of memory")
 
-    # the probe's first allocation fails, as it would on a full GPU (and before CPU-only torch can object)
+    # The probe's first allocation fails, as on a full GPU.
     monkeypatch.setattr(torch, "randn", boom)
     assert "OutOfMemoryError" in cb.mxfp8_runtime_reason(_target("cuda:0"))
     assert cb._MX_PROBE == {}
@@ -632,8 +632,7 @@ def test_mxfp8_e8m0_scales_are_priced_one_byte(tmp_path):
 
 
 def test_dequantized_nvfp4_is_priced_at_its_unpacked_width(block_file, monkeypatch):
-    """nvfp4 packs two columns per byte, so the header's numel is half the dense N x K the dequantization
-    allocates; the host RAM check must price the dense weight."""
+    """nvfp4 packs two columns per byte, so the file's numel is half the dense weight to price."""
     import core.inference.diffusion_single_file_converters as conv
 
     path, _tensors, expected = block_file("nvfp4")
@@ -645,7 +644,6 @@ def test_dequantized_nvfp4_is_priced_at_its_unpacked_width(block_file, monkeypat
 
 
 def _tight_host(monkeypatch, headroom_mib):
-    """A host whose free RAM leaves ``headroom_mib`` above the small-host reserve; every byte priced."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -661,21 +659,17 @@ def _tight_host(monkeypatch, headroom_mib):
 
 
 def test_layers_the_runtime_filter_rejects_are_charged_as_dequantized(block_file, monkeypatch):
-    """A runtime for the format keeps only layers passing its filter (size, name exclusions, ...); the
-    rest are expanded to the compute dtype, each checked before its expansion."""
     conv = _tight_host(monkeypatch, headroom_mib = 1 << 20)
     seen = []
     monkeypatch.setattr(conv.HostRamBudget, "charge", lambda self, n: seen.append(int(n)))
     path, _tensors, _expected = block_file("mxfp8")
     model = _load(path, dtype = torch.bfloat16, mxfp8_backend = "kept", min_features = 1 << 20)
     assert model._unsloth_comfy_quant["dequantized"] == 8
-    # every bf16 to_q / to_k / to_v / to_out, checked for at least its dense size
     assert sum(1 for n in seen if n >= DIM * DIM * 2) >= 8
 
 
 def test_kept_nvfp4_codes_are_charged_for_their_nibble_swapped_copy(block_file, monkeypatch):
-    """With an nvfp4 runtime the codes are kept, but decode_layer writes a nibble-swapped uint8 copy of
-    the packed weight (plus untiled scales): new host RAM, checked even though nothing is dequantized."""
+    """Kept nvfp4 codes still get a nibble-swapped copy in decode_layer, which must be charged."""
     conv = _tight_host(monkeypatch, headroom_mib = 1 << 20)
     seen = []
     monkeypatch.setattr(conv.HostRamBudget, "charge", lambda self, n: seen.append(int(n)))
@@ -683,14 +677,12 @@ def test_kept_nvfp4_codes_are_charged_for_their_nibble_swapped_copy(block_file, 
     try:
         _load(path, dtype = torch.bfloat16, nvfp4_backend = "kept")
     except ImportError:
-        pass  # no flashinfer here: the checks ran while decoding, before any runtime Linear is built
+        pass  # No flashinfer here; the checks already ran while decoding.
     packed = tensors["blocks.0.out.weight"]
     assert any(n >= packed.numel() * packed.element_size() for n in seen), seen
 
 
 def test_a_runtime_linear_checks_its_tiled_scale_buffer(block_file, monkeypatch):
-    """A kept mxfp8 layer re-tiles its scales for the runtime Linear (a zero-padded buffer and the
-    permuted copy it keeps): both are new host memory, checked before they are allocated."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -751,8 +743,7 @@ def _rss_anon_bytes():
 
 
 def test_a_many_layer_nvfp4_fallback_load_that_fits_is_not_refused(tmp_path, monkeypatch):
-    """Without an nvfp4 runtime, each layer is dequantized then freed; free RAM is this process's
-    RssAnon, and the charge is dense plus 10% and one chunk, so a fitting load is not refused."""
+    """Free RAM is this process's RssAnon; charge dense plus 10% and one chunk so a fit is not refused."""
     import core.inference.diffusion_single_file_converters as conv
     import core.inference.diffusion_small_host as small_host
 
@@ -809,15 +800,14 @@ def test_a_many_layer_nvfp4_fallback_load_that_fits_is_not_refused(tmp_path, mon
 
 
 def test_a_small_file_that_widens_past_the_floor_is_still_checked(block_file, monkeypatch):
-    """The check floor applies to what the load writes, not to the file: nvfp4 packs 8 dense float32
-    bytes into half a byte, so a file under the floor can still widen far past it."""
+    """The floor applies to what the load writes; nvfp4 widens a file 8x when read as float32."""
     import os
 
     conv = _tight_host(monkeypatch, headroom_mib = 1)
     path, _tensors, _expected = block_file("nvfp4")
     monkeypatch.setattr(conv, "HOST_RAM_CHECK_MIN_MIB", os.path.getsize(path) // (1 << 20) + 1)
     with pytest.raises(conv.HostRamShortfallError, match = "needs about"):
-        _load(path)  # float32: 8 MiB dense from a ~1 MiB file
+        _load(path)
 
 
 _PEAK_PROBE = r"""
@@ -879,9 +869,7 @@ print("PEAK " + json.dumps({"seen": seen, "growth": growth}))
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
 def test_block_dequant_is_checked_for_its_peak_intermediates(fmt):
-    """Fallback dequant builds int32/float32 intermediates several times the bf16 output, so check
-    the peak, not the output; measure in a fresh process, since earlier tests in one pytest
-    worker add ~7 MB of RssAnon."""
+    """Dequant intermediates exceed the bf16 output, so check the peak; measure in a fresh process."""
     import subprocess
     import sys
     from pathlib import Path
@@ -1001,7 +989,7 @@ print("PEAK " + json.dumps({"seen": seen, "growth": growth}))
 
 
 def _host_peak_in_a_fresh_process(kind):
-    """(charges, growth) for one host-side op, measured with nothing else in the process."""
+    """Returns (charges, growth), measured in a fresh process."""
     import subprocess
     import sys
     from pathlib import Path
@@ -1021,9 +1009,7 @@ def _host_peak_in_a_fresh_process(kind):
 
 @pytest.mark.parametrize("kind", ["int8_convrot", "fp8"])
 def test_int8_fp8_dequant_is_checked_for_its_float32_peak(kind):
-    """int8/fp8 dequant holds float32 codes and their product (plus ConvRot's float32 matmul), so
-    the check must cover that peak; run in a fresh process, since worker readings carry earlier
-    tests' memory."""
+    """int8/fp8 dequant peaks in float32, so the check must cover it; run in a fresh process."""
     if _rss_anon_bytes() is None:
         pytest.skip("needs /proc/self/status RssAnon")
     seen, growth = _host_peak_in_a_fresh_process(kind)
@@ -1031,8 +1017,7 @@ def test_int8_fp8_dequant_is_checked_for_its_float32_peak(kind):
 
 
 def test_a_load_under_the_floor_is_checked_once_its_allocations_reach_it(block_file, monkeypatch):
-    """File and estimate sit under the floor, but the mxfp8 runtime filter rejects every layer, so
-    they are dequantized; the check must still run once allocations reach it."""
+    """Sits under the floor yet is dequantized, so the check must still run."""
     import os
 
     conv = _tight_host(monkeypatch, headroom_mib = 0)
@@ -1051,14 +1036,12 @@ def test_swap_nibbles_is_bit_identical_and_checked_for_its_peak(monkeypatch):
     monkeypatch.undo()
     if _rss_anon_bytes() is None:
         pytest.skip("needs /proc/self/status RssAnon")
-    # Peak in a fresh process, like the dequant checks above.
     seen, growth = _host_peak_in_a_fresh_process("swap_nibbles")
     assert seen and max(seen) >= 0.9 * growth, (seen, growth)
 
 
 def test_untiling_padded_blocks_checks_both_live_copies(monkeypatch):
-    """With a block count that is not a multiple of 4 the permuted padded buffer and the trimmed copy are
-    live together; both are checked before either is made."""
+    """With blocks not a multiple of 4, the padded buffer and trimmed copy are live together."""
     import core.inference.diffusion_single_file_converters as conv
 
     rows, blocks = 200, 6
@@ -1072,8 +1055,6 @@ def test_untiling_padded_blocks_checks_both_live_copies(monkeypatch):
 
 @pytest.mark.parametrize("fmt", ["nvfp4", "mxfp8"])
 def test_a_compact_storage_load_holds_block_layers_at_their_file_size(block_file, fmt):
-    """The fp8-storage pick (widening would offload) keeps nvfp4 / mxfp8 layers no runtime takes near their file
-    size, not as a bf16 copy, and their weights stay the dense load's."""
     path, _tensors, _expected = block_file(fmt)
     dense = _load(path, dtype = torch.bfloat16)
     compact = _load(path, dtype = torch.bfloat16, fp8_storage = True)
@@ -1128,7 +1109,7 @@ def test_full_precision_block_layers_stay_packed_and_widen_per_forward(
 
 
 def test_full_precision_mxfp8_keeps_its_runtime_where_nothing_packed_runs(block_file, monkeypatch):
-    """No compact form to widen from: widening at load would raise resident memory, so the runtime keeps it."""
+    """No packed form to widen from; widening at load would raise resident memory."""
     import core.inference.diffusion_packed_block as pb
 
     monkeypatch.setattr(pb, "packed_block_runs_on", lambda fmt, target = None: False)

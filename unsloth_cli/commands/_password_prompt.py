@@ -1,18 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Masked password prompt, mirror of studio/backend/auth/terminal_prompt.py (keep in sync)."""
-
 from __future__ import annotations
 
 import os
 import sys
 from typing import Callable, TextIO
 
-# Keep in sync with ChangePasswordRequest new_password min_length (studio/backend/models/auth.py) and auth/storage.py.
+# As storage.py
 MIN_PASSWORD_LENGTH = 8
 
-# Mirror of studio/backend/auth/terminal_prompt.py; keep the name in sync.
 SUPPLIED_PASSWORD_ENV = "UNSLOTH_STUDIO_PASSWORD"
 
 _BACKSPACE_CHARS = ("\x7f", "\x08")
@@ -20,17 +17,10 @@ _SUBMIT_CHARS = ("\r", "\n")
 
 
 class PromptUnattended(Exception):
-    """A terminal is attached but nobody answered before the deadline.
-
-    A pty is not a person: ``tmux new -d`` / ``docker run -dt`` allocate a real
-    foreground pty nobody reads, so isatty() is True on both streams and the read
-    never returns. Callers that must not block a launch treat this as a refusal.
-    Mirror of studio/backend/auth/terminal_prompt.py -- keep the two in sync.
-    """
+    """No key"""
 
 
 def _wait_for_first_key(timeout: float) -> bool:
-    """Keystroke within timeout; needs cbreak (canonical mode holds input); True when unsure."""
     if os.name == "nt":
         import time
 
@@ -55,13 +45,6 @@ def _wait_for_first_key(timeout: float) -> bool:
 
 
 class _RestoreTtyOnSignals:
-    """Restore terminal attrs if SIGTERM/SIGHUP kills the prompt mid-read.
-
-    A finally block can't run when a signal terminates the process, leaving the
-    shared terminal in cbreak/no-echo. Best-effort: no-op off the main thread or
-    where the signals are absent.
-    """
-
     def __init__(self, fd: int, old_attrs) -> None:
         self._fd = fd
         self._old_attrs = old_attrs
@@ -111,20 +94,17 @@ def _read_masked_posix(
     chars: list[str] = []
     try:
         with _RestoreTtyOnSignals(fd, old_attrs):
-            # ISIG off (mirrors terminal_prompt.py): Ctrl-Z would suspend mid-read and leave no-echo.
             tty.setcbreak(fd)
             new_attrs = termios.tcgetattr(fd)
             new_attrs[3] &= ~termios.ISIG
             termios.tcsetattr(fd, termios.TCSADRAIN, new_attrs)
-            # First keystroke only: a detached pty would block forever and the socket never binds.
             if first_key_timeout is not None and not _wait_for_first_key(first_key_timeout):
                 raise PromptUnattended
-            # os.read with incremental decoder, errors=replace: text-mode read(1) can raise or yield a lone surrogate that crashes pbkdf2.
             decoder = codecs.getincrementaldecoder(sys.stdin.encoding or "utf-8")("replace")
             submitted = False
             while not submitted:
                 raw = os.read(fd, 1)
-                if not raw:  # stream ended mid-line: abort, don't submit
+                if not raw:
                     raise EOFError
                 for ch in decoder.decode(raw):
                     if ch in _SUBMIT_CHARS:

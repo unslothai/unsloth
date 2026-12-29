@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Muon split_fused for GatedDeltaNet in_proj_qkv (Qwen3.5 / Qwen3.5-MoE / Qwen4Exp): Q, K and V are
-orthogonalized as separate matrices, checked against a float64 Newton-Schulz oracle on real gradients."""
-
 import importlib.util
 import math
 import os
@@ -31,7 +28,7 @@ qwen3_5 = pytest.importorskip("transformers.models.qwen3_5.modeling_qwen3_5")
 from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5TextConfig
 
 LR = 2e-3
-# On a GPU host the gated delta net binds fla's Triton kernels, which cannot read CPU tensors.
+# fla's Triton kernels, bound on GPU hosts, cannot read CPU tensors.
 DEVICE = torch.device("cuda" if has_real_cuda() else "cpu")
 
 
@@ -98,16 +95,15 @@ def test_gdn_qkv_registered_as_three_row_blocks():
         0,
         [slice(0, k), slice(k, 2 * k), slice(2 * k, 2 * k + v)],
     )
-    # The default 8-bit policy reads fused_blocks_for, which keeps GDN out of it.
+    # The default 8-bit policy reads fused_blocks_for, which must keep GDN out.
     assert id(weight) not in M.fused_blocks_for(model)
-    # Frozen (LoRA base) weights are not registered.
     weight.requires_grad_(False)
     assert id(weight) not in M.gdn_blocks_for(model)
 
 
 @pytest.fixture
 def _ieee_float32_matmul():
-    # TF32 misses the 1e-4 fp64 oracle bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
+    # TF32 misses the 1e-4 bound; torch >= 2.9 rejects allow_tf32 with fp32_precision.
     matmul = torch.backends.cuda.matmul
     name, value = (
         ("fp32_precision", "ieee") if hasattr(matmul, "fp32_precision") else ("allow_tf32", False)

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A minted key only counts if it authenticates alone, and a corrupted key must be refused."""
-
 from __future__ import annotations
 
 import ast
@@ -29,12 +27,11 @@ def test_the_key_is_created_through_the_real_endpoint():
 
 
 def test_the_session_token_is_set_aside_while_the_key_is_driven():
-    """Set the session token aside: left in place, the call succeeds regardless of the key."""
     body = _assert_api_key_body()
     assert "saved = self.studio.token" in body
     assert "self.studio.token = saved" in body, "the session token must be restored"
 
-    # Structural, not substring: the corrupted-key assignment contains the swap line's text.
+    # The corrupted-key line contains the swap's text.
     tree = ast.parse(body)
     swaps = [
         node
@@ -51,14 +48,13 @@ def test_the_session_token_is_set_aside_while_the_key_is_driven():
 
 
 def test_a_corrupted_key_must_be_rejected():
-    """A server that ignores the Authorization header would pass the positive check."""
+    """A server ignoring the Authorization header would pass the positive check."""
     body = _assert_api_key_body()
     assert "bad_key_status" in body
     assert "a corrupted API key was accepted" in body
 
 
 def test_the_raw_key_is_registered_as_a_secret_before_it_is_used():
-    """The key reaches request headers and the evidence bundle, so register it before use."""
     body = _assert_api_key_body()
     add_at = body.index("self.secrets.add(raw_key)")
     use_at = body.index("self.studio.token = raw_key")
@@ -66,7 +62,6 @@ def test_the_raw_key_is_registered_as_a_secret_before_it_is_used():
 
 
 def test_the_session_token_is_restored_even_when_the_call_raises():
-    """Restore the token in a finally, or an exception leaves the session on a corrupted key."""
     tree = ast.parse(_assert_api_key_body())
     tries = [n for n in ast.walk(tree) if isinstance(n, ast.Try) and n.finalbody]
     restores = [
@@ -79,7 +74,6 @@ def test_the_session_token_is_restored_even_when_the_call_raises():
 
 
 def test_it_runs_before_the_long_gpu_work():
-    """Must run before the long training, so a training failure cannot hide whether keys work."""
     api_at = SRC.index("self.assert_api_key()")
     train_at = SRC.index("trained = self.assert_training()")
     assert api_at < train_at

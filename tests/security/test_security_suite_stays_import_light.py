@@ -18,7 +18,6 @@ _WORKFLOW = _REPO / ".github" / "workflows" / "workflow-trigger-lint.yml"
 
 
 def _constant_truth(test):
-    """True/False for a statically decidable condition, else None."""
     if isinstance(test, ast.Constant):
         return bool(test.value)
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
@@ -28,8 +27,7 @@ def _constant_truth(test):
 
 
 def _own_expressions(node):
-    """Every expression node belonging to `node` itself, not to a body it holds.
-    Lambdas are pruned by EXPANSION, since a lambda DEFAULT really does load."""
+    """Lambdas are pruned by expansion: their bodies are deferred, but their defaults load at import."""
 
     def _expansion(current):
         if isinstance(current, ast.Lambda):
@@ -47,8 +45,7 @@ def _own_expressions(node):
 
 
 def _module_level_statements(body):
-    """Statements that run at import time, including inside module-level control flow.
-    Function bodies are excluded; a CLASS body is not, since it runs at import."""
+    """Class bodies run at import, so they count; function bodies do not."""
     for node in body:
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
             for part in _definition_time_expressions(node):
@@ -60,7 +57,6 @@ def _module_level_statements(body):
         if isinstance(node, ast.If) and isinstance(node.test, (ast.Constant, ast.UnaryOp)):
             decided = _constant_truth(node.test)
             if decided is not None:
-                # `if False: import torch` never runs, so it needs no ignore entry.
                 yield from _module_level_statements(node.body if decided else node.orelse)
                 continue
         for field in ("body", "orelse", "finalbody", "handlers"):
@@ -75,7 +71,6 @@ def _module_level_statements(body):
 
 
 def _definition_time_expressions(node):
-    """The parts of a `def`/`class` header that run at import time."""
     yield from node.decorator_list
     if isinstance(node, ast.ClassDef):
         yield from node.bases
@@ -112,8 +107,6 @@ _ALIAS_SCOPES = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
 
 def _scope_bindings(scope):
-    """The import and assignment nodes written directly in this scope, not `ast.walk`:
-    a nested `def`'s bindings belong to that scope rather than to this one."""
     found = []
     pending = list(ast.iter_child_nodes(scope))
     while pending:
@@ -127,8 +120,6 @@ def _scope_bindings(scope):
 
 
 def _settled_aliases(bindings, inherited):
-    """Names bound to one of those helpers, by `from <origin> import <helper> as
-    <alias>` or `alias = <helper>`. Nothing else is guessed at."""
     aliases: dict = dict(inherited)
     for _round in range(_ALIAS_ROUNDS):
         previous = aliases
@@ -170,8 +161,7 @@ def _settled_aliases(bindings, inherited):
 
 
 def _alias_scopes(tree):
-    """One alias table per lexical scope, each built on its enclosing one: a file-wide
-    table let a binding in one function decide how an unrelated call was read."""
+    """One alias table per lexical scope, so one function's binding cannot relabel another's call."""
     scopes: dict = {}
 
     def visit(scope, inherited):
@@ -192,13 +182,10 @@ def _alias_scopes(tree):
 
 
 def _loader_aliases(tree):
-    """The module-scope alias table, for callers that read module level only."""
     return _alias_scopes(tree)[id(tree)]
 
 
 def _loader_call_names(call, loaders):
-    """The module names a dynamic loader call names outright, else an empty list.
-    Literal arguments only, positionally or by the keyword each helper documents."""
     if not isinstance(call, ast.Call):
         return []
     function = call.func
@@ -221,7 +208,6 @@ def _loader_call_names(call, loaders):
 
 
 def _is_importorskip(call, loaders):
-    """Whether a call is `pytest.importorskip`, under any recorded spelling."""
     function = call.func
     attribute = (
         function.attr
@@ -232,14 +218,12 @@ def _is_importorskip(call, loaders):
 
 
 def _is_pytest_skip(attribute, loaders) -> bool:
-    """Whether this callee is `pytest.importorskip`, under any recorded spelling."""
     if attribute == "importorskip":
         return True
     return loaders.get(attribute) == "importorskip"
 
 
 def _module_level_heavy_imports(path):
-    """Top-level import names only. An import inside a function is paid lazily."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     loaders = _loader_aliases(tree)
     found = set()
@@ -261,8 +245,7 @@ def _module_level_heavy_imports(path):
 
 
 def _body_level_heavy_imports(path):
-    """Heavy dependencies a test BODY imports unconditionally. A body-level
-    `importorskip` skips only that test, so unlike at module scope it does not count."""
+    """A body-level importorskip skips only that test, so it does not count here."""
     tree = ast.parse(path.read_text(encoding = "utf-8"))
     scopes = _alias_scopes(tree)
     module_loaders = scopes[id(tree)]
@@ -289,7 +272,6 @@ def _body_level_heavy_imports(path):
 
 
 def _reaches_a_heavy_dependency(statement, loaders):
-    """Whether a statement loads a heavy dependency, however it spells the load."""
     for child in ast.walk(statement):
         names = []
         if isinstance(child, ast.Import):
@@ -304,8 +286,7 @@ def _reaches_a_heavy_dependency(statement, loaders):
 
 
 def _guarded_roots(node, loaders):
-    """Roots this body skips on before it does anything else with them. Only an
-    UNCONDITIONAL top-level call counts, since one inside an `if` may not run."""
+    """Only an unconditional top-level skip call guards, since one inside an `if` may not run."""
     roots = set()
     for statement in node.body:
         held = None
@@ -327,8 +308,7 @@ def _guarded_roots(node, loaders):
             else (function.id if isinstance(function, ast.Name) else "")
         )
         if not _is_pytest_skip(attribute, loaders):
-            # An import ABOVE the guard is reached first, so the scan stops here.
-            # The same stop, for calls: a non-guard call may be the load itself.
+            # An import or loader call above the guard is reached first, so the scan stops here.
             if _reaches_a_heavy_dependency(statement, loaders):
                 break
             continue
@@ -343,7 +323,6 @@ def _guarded_roots(node, loaders):
 
 
 def _needs_the_heavy_runner(path):
-    """Either kind of import: one breaks collection there, the other breaks the run."""
     return _module_level_heavy_imports(path) | _body_level_heavy_imports(path)
 
 
@@ -356,7 +335,6 @@ def _ignored_by_the_workflow():
 
 
 def test_the_workflow_still_runs_the_security_suite():
-    """Guards the guard: if the step stops naming the suite, the rest is vacuous."""
     assert _WORKFLOW.exists(), _WORKFLOW
     assert "tests/security" in _WORKFLOW.read_text(encoding = "utf-8")
 
@@ -380,7 +358,6 @@ def test_heavy_imports_are_declared_to_the_light_runner():
 
 
 def test_the_ignore_list_has_no_stale_entries():
-    """An ignore for a file that no longer needs it hides the file for no reason."""
     stale = []
     for name in sorted(_ignored_by_the_workflow()):
         path = _HERE / name
@@ -392,7 +369,6 @@ def test_the_ignore_list_has_no_stale_entries():
 
 
 def test_a_body_level_heavy_import_also_needs_the_redirect():
-    """The light runner RUNS these tests, so a body import is red there too."""
     sample = _HERE / "test_inherited_custom_dtype_is_neutralized.py"
     if not sample.exists():
         pytest.skip("the suite this pins has moved")
@@ -402,7 +378,6 @@ def test_a_body_level_heavy_import_also_needs_the_redirect():
 
 
 def test_the_guard_is_not_vacuous():
-    """The list must actually be non-empty, or the two tests above prove nothing."""
     ignored = _ignored_by_the_workflow()
     assert ignored, "the workflow names no --ignore, so this suite is not being checked"
     with_heavy = [path.name for path in _HERE.glob("test_*.py") if _needs_the_heavy_runner(path)]
@@ -410,7 +385,6 @@ def test_the_guard_is_not_vacuous():
 
 
 def test_a_renamed_loader_helper_is_still_recognised(tmp_path):
-    """Recognised by the name it was IMPORTED under, not the spelling at the call."""
     spellings = {
         "aliased importlib helper": 'from importlib import import_module as load\ntorch = load("torch")\n',
         "aliased builtin": 'from builtins import __import__ as bring\ntorch = bring("torch")\n',
@@ -423,7 +397,6 @@ def test_a_renamed_loader_helper_is_still_recognised(tmp_path):
 
 
 def test_an_assignment_alias_of_a_loader_is_still_recognised(tmp_path):
-    """`load = importlib.import_module` is the same helper under another name."""
     spellings = {
         "attribute assignment": 'import importlib\nload = importlib.import_module\ntorch = load("torch")\n',
         "importorskip by assignment": 'import pytest\nneed = pytest.importorskip\ntorch = need("torch")\n',
@@ -436,8 +409,6 @@ def test_an_assignment_alias_of_a_loader_is_still_recognised(tmp_path):
 
 
 def test_a_body_that_skips_first_does_not_redirect_the_file(tmp_path):
-    """`importorskip` then `import` never reaches the import on the light runner; the
-    third case pins that a guard which may not run does not count."""
     cases = {
         'import pytest\n\n\ndef t():\n    pytest.importorskip("torch")\n    import torch\n': set(),
         'from pytest import importorskip as need\n\n\ndef t():\n    need("torch")\n    import torch\n': set(),
@@ -453,7 +424,6 @@ def test_a_body_that_skips_first_does_not_redirect_the_file(tmp_path):
 
 
 def test_a_guard_after_the_import_does_not_count(tmp_path):
-    """The light runner reaches the import first and fails there."""
     cases = {
         'import pytest\n\n\ndef t():\n    import torch\n    pytest.importorskip("torch")\n': {
             "torch"
@@ -468,8 +438,6 @@ def test_a_guard_after_the_import_does_not_count(tmp_path):
 
 
 def test_a_dynamic_import_inside_a_body_also_needs_the_redirect(tmp_path):
-    """A body can load a dependency with no `Import` node at all; `importorskip` is
-    still exempt, since it skips that one test rather than erroring."""
     cases = {
         'import importlib\n\n\ndef t():\n    importlib.import_module("torch")\n': {"torch"},
         'from importlib import import_module\n\n\ndef t():\n    import_module("torch")\n': {
@@ -487,7 +455,6 @@ def test_a_dynamic_import_inside_a_body_also_needs_the_redirect(tmp_path):
 
 
 def test_a_renamed_importlib_alias_is_not_a_skip_guard(tmp_path):
-    """Both helpers can be renamed, and only the pytest one suppresses the dep."""
     cases = {
         'from importlib import import_module as load\n\n\ndef t():\n    load("torch")\n': {"torch"},
         'from pytest import importorskip as load\n\n\ndef t():\n    load("torch")\n': set(),
@@ -502,8 +469,6 @@ def test_a_renamed_importlib_alias_is_not_a_skip_guard(tmp_path):
 
 
 def test_every_ignored_suite_runs_somewhere_else():
-    """An --ignore must be a redirect, not a deletion: each ignored file has to be
-    named by some workflow that is not the ignoring one."""
     ignored = _ignored_by_the_workflow()
     assert ignored, "no suite is ignored any more, so this guard has nothing to check"
 
@@ -526,7 +491,6 @@ def test_every_ignored_suite_runs_somewhere_else():
 
 
 def _redirect_workflow() -> pathlib.Path:
-    """The workflow file whose steps run the ignored suites."""
     ignored = _ignored_by_the_workflow()
     for path in sorted(_WORKFLOW.parent.glob("*.yml")):
         document = yaml.safe_load(path.read_text(encoding = "utf-8")) or {}
@@ -542,8 +506,6 @@ def _redirect_workflow() -> pathlib.Path:
 
 
 def test_the_redirect_job_is_triggered_by_what_it_protects():
-    """A job that only runs after the merge is not a gate: if the redirect workflow's
-    path filter omits the code the suites cover, a PR touching it skips the job."""
     host = _redirect_workflow()
     document = yaml.safe_load(host.read_text(encoding = "utf-8")) or {}
     triggers = document.get(True, document.get("on")) or {}
@@ -593,7 +555,6 @@ def test_the_redirect_job_is_triggered_by_what_it_protects():
 
 
 def test_a_lambda_body_is_not_a_module_level_import(tmp_path):
-    """A `lambda` runs when it is CALLED, and collection never calls this one."""
     spellings = {
         "assigned lambda": 'import pytest\nunused = lambda: pytest.importorskip("torch")\n',
         "lambda in a list": 'import pytest\nunused = [lambda: pytest.importorskip("torch")]\n',
@@ -611,8 +572,6 @@ def test_a_lambda_body_is_not_a_module_level_import(tmp_path):
 
 
 def test_a_lambda_default_is_still_a_module_level_import(tmp_path):
-    """The half of a lambda that is NOT deferred: a default is evaluated where the
-    lambda is written, so it loads torch during collection."""
     spellings = {
         "positional default": 'import pytest\nunused = lambda x = pytest.importorskip("torch"): x\n',
         "keyword-only default": (
@@ -630,7 +589,6 @@ def test_a_lambda_default_is_still_a_module_level_import(tmp_path):
 
 
 def test_a_later_assignment_replaces_an_imported_alias(tmp_path):
-    """`load` stops being a skip guard once it is assigned the real importer. An alias recorded from an import could never be replaced, so a call through the reassigned name was still read as a pytest skip and the file stayed on the runner where that call fails."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "from pytest import importorskip as load\n"
@@ -643,7 +601,6 @@ def test_a_later_assignment_replaces_an_imported_alias(tmp_path):
 
 
 def test_an_imported_alias_still_wins_where_it_is_written_last(tmp_path):
-    """The other direction: source order decides, so the import can replace too."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "import importlib\n"
@@ -657,7 +614,6 @@ def test_an_imported_alias_still_wins_where_it_is_written_last(tmp_path):
 
 
 def test_an_assigned_skip_guard_still_guards(tmp_path):
-    """`torch = pytest.importorskip("torch")` skips exactly as the bare call does."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "import pytest\n"
@@ -670,7 +626,6 @@ def test_an_assigned_skip_guard_still_guards(tmp_path):
 
 
 def test_an_import_before_the_assigned_guard_is_still_reported(tmp_path):
-    """Order still decides: an import above the guard is reached first."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "import pytest\n"
@@ -683,7 +638,6 @@ def test_an_import_before_the_assigned_guard_is_still_reported(tmp_path):
 
 
 def test_a_dynamic_load_before_the_guard_is_still_reported(tmp_path):
-    """A dynamic load above the skip is reached first, exactly as an `import` is."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "import importlib\n"
@@ -696,7 +650,6 @@ def test_a_dynamic_load_before_the_guard_is_still_reported(tmp_path):
 
 
 def test_a_local_alias_does_not_reclassify_another_scope(tmp_path):
-    """A binding inside one function must not relabel a call in an unrelated one."""
     sample = tmp_path / "sample.py"
     sample.write_text(
         "from importlib import import_module as load\n"

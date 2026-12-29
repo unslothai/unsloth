@@ -33,8 +33,7 @@ test("the layer rule keeps containing blocks and never uses :has()", () => {
 });
 
 test("Prompt Storage search suggestions stay above the editor grid while dialog children are layers", () => {
-  // Each promoted dialog child is a stacking context, so the inline suggestions (z-50 inside the
-  // toolbar) only clear the following editor grid if the toolbar itself is stacked above it.
+  // Dialog children are stacking contexts, so the toolbar must stack above the grid for suggestions to show.
   const toolbar = PROMPT_STORAGE.indexOf('<div className="relative z-10 px-6 pt-4 pb-3 shrink-0 flex flex-col gap-3">');
   assert.ok(toolbar > 0, "the search toolbar wrapper carries relative z-10");
   const dropdown = PROMPT_STORAGE.indexOf("dropdown-surface absolute top-full", toolbar);

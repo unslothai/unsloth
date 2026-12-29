@@ -13,6 +13,7 @@ from core.rag import store, tool
 from core.rag.chunking import Chunk
 
 VOCAB = ["alpha", "bravo", "company", "customer", "thread"]
+KB_PICKS = pytest.mark.parametrize("pick", [{"kb_id": "K"}, {"kb_ids": ["K"]}])
 
 
 def _embed(text):
@@ -70,7 +71,8 @@ def test_search_with_kb_also_reads_project(rag_conn, bow_embeddings):
     assert {s["filename"] for s in sources} == {"company.pdf", "customer.pdf"}
 
 
-def test_autoinject_with_kb_also_reads_project(rag_conn, bow_embeddings, monkeypatch):
+@KB_PICKS
+def test_autoinject_with_kb_also_reads_project(rag_conn, bow_embeddings, monkeypatch, pick):
     from core.inference import tools
     from storage import rag_db
 
@@ -80,7 +82,7 @@ def test_autoinject_with_kb_also_reads_project(rag_conn, bow_embeddings, monkeyp
     out = tools.build_rag_autoinject(
         [{"role": "user", "content": "alpha bravo"}],
         {
-            "kb_id": "K",
+            **pick,
             "thread_id": "T",
             "project_id": "P",
             "autoinject": True,
@@ -91,14 +93,15 @@ def test_autoinject_with_kb_also_reads_project(rag_conn, bow_embeddings, monkeyp
     assert "company.pdf" in blob and "customer.pdf" in blob and "thread.pdf" not in blob
 
 
-def test_roster_with_kb_also_names_project(rag_conn):
+@KB_PICKS
+def test_roster_with_kb_also_names_project(rag_conn, pick):
     from routes import inference
 
     _seed(rag_conn)
     tools = [{"type": "function", "function": {"name": "search_knowledge_base"}}]
     out = asyncio.run(
         inference._apply_rag_nudge(
-            "", tools, rag_scope = {"kb_id": "K", "thread_id": "T", "project_id": "P"}
+            "", tools, rag_scope = {**pick, "thread_id": "T", "project_id": "P"}
         )
     )
     assert '"company.pdf"' in out and '"customer.pdf"' in out and '"thread.pdf"' not in out
@@ -131,6 +134,15 @@ def test_exact_filename_prioritizes_the_named_document_in_its_scope(rag_conn, bo
     )
     assert result is not None
     assert [source["documentId"] for source in result[1]] == ["named"]
+
+
+def test_a_file_in_a_folder_is_found_by_its_bare_name(rag_conn, bow_embeddings):
+    _add_doc(rag_conn, "kb_K", "named", "Book/one/May.md", "The total was 178 dollars.")
+    _add_doc(rag_conn, "kb_K", "other", "Book/April.md", "invoice total total may may")
+    _, sources = tool.search_knowledge_base_with_sources(
+        query = "What was the invoice total in may.md?", scope_kb_id = "K", top_k = 1, mode = "lexical"
+    )
+    assert [source["documentId"] for source in sources] == ["named"]
 
 
 def test_a_filename_inside_a_longer_named_filename_gets_no_slot(rag_conn):
@@ -227,7 +239,8 @@ def test_each_named_file_gets_a_slot_before_a_same_named_copy(rag_conn):
     assert len(ids) == 2 and "details" in ids
 
 
-def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_embeddings):
+@KB_PICKS
+def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_embeddings, pick):
     from core.inference import tools as inf_tools
 
     _add_doc(rag_conn, "kb_K", "report", "report.pdf", "alpha company")
@@ -236,7 +249,7 @@ def test_kb_autoinject_below_the_floor_keeps_the_unfloored_retry(rag_conn, bow_e
 
     result = inf_tools.build_rag_autoinject(
         [{"role": "user", "content": "Explain alpha and bravo using report.pdf"}],
-        {"kb_id": "K", "autoinject": True, "mode": "hybrid"},
+        {**pick, "autoinject": True, "mode": "hybrid"},
     )
     injected = next(m for m in result["messages"] if m.get("role") == "tool")["content"]
     assert injected.index("alpha company") < injected.index("customer")

@@ -1,17 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Native FSDP2, gloo CPU worlds of 2 (and 4 for the 2-D mesh):
-
-* per-modality presence agreement (fsdp2_vision): a vision `get_image_features` with a required
-  argument no dummy supplies, and an audio tower, raise on every rank when present on some ranks
-  only (instead of one rank raising or skipping collectives); a buildable image dummy still runs
-  on the ranks without images; all-present / all-absent batches train;
-* native_clip_grad_norm_ on an HSDP (2 replicate x 2 shard) mesh matches torch on an unsharded copy;
-* a prebuilt optimizer + LR scheduler over mixed DTensor / replicated groups is refused, and one
-  built from split_param_groups is accepted with its groups intact;
-* Unsloth block swap is refused before sharding, and the post-init check recognises native FSDP2."""
-
 import multiprocessing
 import os
 
@@ -67,8 +56,6 @@ class _LM(torch.nn.Module):
 
 
 class _MM(torch.nn.Module):
-    """Llava-like: vision tower + projector via get_image_features, an audio tower run inline."""
-
     def __init__(self, high_res):
         super().__init__()
         torch.manual_seed(0)
@@ -164,7 +151,7 @@ def _case_clip_hsdp(native):
     for name in ("a", "b", "dead"):
         fully_shard(getattr(model, name), mesh = mesh)
     fully_shard(model, mesh = mesh, ignored_params = {model.rep})
-    x = torch.randn(4, 7, generator = torch.Generator().manual_seed(1))  # same batch everywhere
+    x = torch.randn(4, 7, generator = torch.Generator().manual_seed(1))
     res = {"placements": str(model.a.weight.placements)}
     for norm_type in NORM_TYPES:
         for m in (model, reference):
@@ -203,7 +190,7 @@ def _case_prebuilt_optimizer(native, tmp):
     except RuntimeError as exc:
         res["mixed"] = {"error": str(exc)}
     if not hasattr(native, "split_param_groups"):
-        return res  # (before the helper existed)
+        return res
     optimizer = torch.optim.AdamW(native.split_param_groups(trainable), lr = 1e-3)
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, lambda step: 1.0)
     trainer = Trainer(
@@ -298,9 +285,8 @@ def test_modality_presence_is_agreed_over_ranks(tmp_path):
             # Audio has no dummy: a mixed audio batch raises on every rank.
             assert r[f"{name}.mixed_audio"].startswith("RuntimeError"), (rank, r)
             assert "audio on 1 of 2 ranks" in r[f"{name}.mixed_audio"], (rank, r)
-        # A buildable image dummy runs on the rank without images.
         assert r["plain.mixed_image"] == "ok", (rank, r)
-        # get_image_features needs high_res_pixel_values, which no dummy supplies: raise everywhere.
+        # No dummy supplies high_res_pixel_values, so every rank must raise.
         assert r["high_res.mixed_image"].startswith("RuntimeError"), (rank, r)
         assert "high_res_pixel_values" in r["high_res.mixed_image"], (rank, r)
 
@@ -323,13 +309,7 @@ def test_prebuilt_mixed_optimizer_with_scheduler_is_refused(tmp_path):
     pytest.importorskip("peft")
     for rank, r in _run("prebuilt_optimizer", tmp_path).items():
         assert "split_param_groups" in r["mixed"].get("error", ""), (rank, r)
-        assert r["split"]["groups"] == r["split"]["base_lrs"] == 2, (
-            rank,
-            r,
-        )  # split before the scheduler
-
-
-# ---- CPU unit checks (no process group) -------------------------------------------------------
+        assert r["split"]["groups"] == r["split"]["base_lrs"] == 2, (rank, r)
 
 
 @pytest.fixture
@@ -358,7 +338,7 @@ def test_block_swap_is_refused_before_sharding(native_env, monkeypatch):
     model._unsloth_offload_layers_auto = 1
     with pytest.raises(ValueError, match = r"offload_layers = 'auto' \(this rank swapped 0"):
         native.shard_model(model, native.FSDP2Config(param_dtype = torch.float32))
-    with pytest.raises(_Stop):  # no block swap: sharding proceeds
+    with pytest.raises(_Stop):
         native.shard_model(_tiny_llama(), native.FSDP2Config(param_dtype = torch.float32))
 
 

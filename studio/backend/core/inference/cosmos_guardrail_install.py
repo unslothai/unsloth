@@ -1,10 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Install NVIDIA's cosmos-guardrail package into Studio's own environment on request (Cosmos3-Nano needs it).
-
-Every distribution already installed is held at its version through a constraints file, so the install can only
-add packages; a requirement that would move one fails the install instead."""
+"""Constraints pin every installed distribution, so the install can only add packages or fail."""
 
 from __future__ import annotations
 
@@ -45,11 +42,9 @@ def _quote(parts: list[str]) -> str:
 
 
 def manual_install_command(uv: Any = ...) -> str:
-    """The command a user runs to install the guardrail into this Studio's environment (uv, else pip)."""
     if uv is ...:
         uv = _uv()
     if uv:
-        # The bare name when it is the one on PATH, so the command reads as users expect.
         exe = "uv" if shutil.which("uv") == uv else uv
         return _quote([exe, "pip", "install", "--python", sys.executable, GUARDRAIL_DISTRIBUTION])
     return _quote([sys.executable, "-m", "pip", "install", GUARDRAIL_DISTRIBUTION])
@@ -91,7 +86,7 @@ def _set(**values: Any) -> None:
 
 
 def run_install(run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
-    """Install synchronously; returns the final state. Callers go through ``start_install``."""
+    """Call through `start_install`."""
     from .diffusion_nvfp4_install import (
         _child_env,
         _installer_config,
@@ -161,10 +156,8 @@ def run_install(run: Callable[..., Any] = subprocess.run) -> dict[str, Any]:
 
 
 def start_install() -> dict[str, Any]:
-    """Start the install on a daemon thread, or report the one already running / the package already there."""
     global _thread
     from .video_cosmos3 import guardrail_installed
-
     with _lock:
         if _thread is not None and _thread.is_alive():
             return {**_state, "installed": False, "command": manual_install_command()}

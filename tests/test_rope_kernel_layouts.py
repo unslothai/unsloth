@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""fast_rope_embedding against an fp64 oracle over head dims, head counts, GQA, input layouts,
-packed position ids, dtypes and gradient strides, plus the in-place contract callers see."""
 
 import pytest
 import torch
@@ -12,7 +10,6 @@ pytestmark = [
 ]
 
 BF16 = torch.bfloat16
-# (batch, seq, heads, kv heads, head_dim): pow2 and not (80, 96), 1 to 40 heads, GQA, decode.
 SHAPES = [
     (2, 37, 8, 8, 64),
     (1, 64, 32, 8, 128),
@@ -34,7 +31,6 @@ def _cos_sin(rows, head_dim, dtype):
 
 
 def _packed_ids(batch, seq):
-    # Packed sequences restart at 0; rows differ per batch.
     lens = [max(1, seq // 3), max(1, seq // 3)]
     if seq - sum(lens) > 0:
         lens.append(seq - sum(lens))
@@ -49,7 +45,6 @@ def _oracle(
     ids,
     backward = False,
 ):
-    # x [b, h, s, d]; fp64 rotation of the exact low-precision inputs.
     x, cos, sin = x.double(), cos.double(), sin.double()
     seq = x.shape[2]
     if ids is None:
@@ -62,7 +57,7 @@ def _oracle(
     if backward:
         s = -s
     out = torch.cat((x0 * c - x1 * s, x1 * c + x0 * s), -1)
-    # Magnitude of the terms, for a rounding bound that survives cancellation.
+    # Term magnitudes give a rounding bound that survives cancellation.
     scale = torch.cat(((x0 * c).abs() + (x1 * s).abs(), (x1 * c).abs() + (x0 * s).abs()), -1)
     return out, scale
 
@@ -79,7 +74,6 @@ def _assert_rounding_close(got, ref, scale, dtype):
 def _inputs(shape, dtype, layout, g):
     b, s, h, kv, d = shape
     if layout == "projection":
-        # As the attention modules build them: [b, h, s, d] views of [b, s, h * d] projections.
         q_lin = torch.randn(b, s, h * d, device = "cuda", generator = g).to(dtype)
         k_lin = torch.randn(b, s, kv * d, device = "cuda", generator = g).to(dtype)
         q_lin.requires_grad_(True)
@@ -134,7 +128,6 @@ def test_rope_matches_fp64_oracle(shape, dtype, with_ids, layout, grad_kind):
 
 
 def test_rope_float32_tables_with_half_inputs():
-    """Gemma-style fp32 cos / sin with bf16 Q / K computes in fp32 and stores bf16."""
     from unsloth.kernels.rope_embedding import fast_rope_embedding
 
     shape = (2, 19, 8, 2, 128)
@@ -152,8 +145,6 @@ def test_rope_float32_tables_with_half_inputs():
 
 @pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
 def test_rope_output_layout_and_aliasing(with_ids):
-    """Layouts and aliasing the attention modules see: outputs keep the projection layout, a
-    strided position-id input is not mutated, gradients come back contiguous."""
     from unsloth.kernels.rope_embedding import fast_rope_embedding
 
     b, s, h, kv, d = 2, 24, 8, 2, 64
@@ -167,7 +158,7 @@ def test_rope_output_layout_and_aliasing(with_ids):
     if with_ids:
         assert torch.equal(Q.detach(), Q_before), "a strided input was rotated in place"
     else:
-        # The position path rotates the [b, s, h, d] buffer in place, as it always has.
+        # The position path rotates the [b, s, h, d] buffer in place.
         assert q.data_ptr() == Q.data_ptr()
     torch.autograd.backward((q, k), (torch.ones_like(q), torch.ones_like(k)))
     assert q_lin.grad.is_contiguous() and k_lin.grad.is_contiguous()
@@ -175,7 +166,6 @@ def test_rope_output_layout_and_aliasing(with_ids):
 
 @pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
 def test_rope_contiguous_qk_input_rotates_in_place(with_ids):
-    """[b, h, s, d]-contiguous Q / K on the position-id path are rotated in place (no copy)."""
     from unsloth.kernels.rope_embedding import Fast_RoPE_Embedding_QK
 
     b, s, h, kv, d = 1, 8, 4, 2, 64
@@ -204,8 +194,6 @@ def triton_next_pow2(n):
 
 @pytest.mark.parametrize("layout", ["projection", "contiguous"])
 def test_rope_positions_pair_matches_two_single_calls(layout):
-    """The fused Q + K position path keeps the bytes, strides, aliasing and gradient layout of
-    Fast_RoPE_Embedding applied to Q and K separately."""
     from unsloth.kernels.rope_embedding import Fast_RoPE_Embedding, fast_rope_embedding
 
     shape = (2, 21, 8, 2, 64)
@@ -236,8 +224,7 @@ def test_rope_positions_pair_matches_two_single_calls(layout):
 
 @pytest.mark.parametrize("compiled", [False, True])
 def test_rope_broadcasts_one_row_position_ids(compiled):
-    # [1, seq] int32 ids at the front of a buffer of ones: an unbroadcast read past them
-    # rotates batch rows >= 1 by position 1.
+    # Ones follow the [1, seq] ids, so an unbroadcast read rotates batch rows >= 1 by position 1.
     from unsloth.kernels.rope_embedding import fast_rope_embedding
 
     if compiled and not hasattr(torch.library, "triton_op"):

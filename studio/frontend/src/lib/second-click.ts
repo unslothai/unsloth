@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+const DOUBLE_CLICK_MS = 500;
+
+export function isSecondClick(startedAt: number | null, now: number): boolean {
+  return startedAt !== null && now - startedAt < DOUBLE_CLICK_MS;
+}

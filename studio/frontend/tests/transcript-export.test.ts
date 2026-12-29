@@ -113,6 +113,8 @@ test("each format has its media type, and file names drop the extension and unsa
     ["tab\there", "tab_here.srt"],
     ["", "transcript.srt"],
     [".wav", "transcript.srt"],
+    ["Dr. Smith interview", "Dr. Smith interview.srt"],
+    ["Recording 27 Dec, 14.05 in English", "Recording 27 Dec, 14.05 in English.srt"],
   ])
     assert.equal(exportFileName(title, "srt"), name);
 });

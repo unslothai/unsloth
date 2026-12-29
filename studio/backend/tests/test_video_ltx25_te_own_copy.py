@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""LTX-2.5 text encode: when the worker owns its host weights instead of encoding from the checkpoint's mapping."""
-
 import sys
 
 import pytest
@@ -38,7 +36,9 @@ def _host(
     total_gib,
     commit_gib = None,
 ):
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: int(available_gib * 1024))
+    monkeypatch.setattr(
+        dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: int(available_gib * 1024)
+    )
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: int(total_gib * 1024))
     headroom = available_gib if commit_gib is None else commit_gib
     monkeypatch.setattr(dm, "_windows_commit_headroom_mib", lambda: int(headroom * 1024))
@@ -49,7 +49,6 @@ def _sized(nbytes):
 
 
 def test_floor_only_prices_the_fixed_floor(monkeypatch):
-    # The L4 host: 52 GB, ~16.8 GB available at the first encode, 10.3 GB of encoder weights to own.
     _host(monkeypatch, 16.75, 52)
     need = _sized(10.26 * GIB)
     assert not worker._host_fits(need, copies = 1)  # 15 % of 52 GB = 7.8 GB reserve
@@ -66,7 +65,7 @@ def test_pin_keeps_the_fraction_reserve(monkeypatch):
 
 
 def test_unreadable_host_memory_keeps_the_mapping(monkeypatch):
-    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: None)
+    monkeypatch.setattr(dm, "_allocatable_host_memory_mib", lambda keep_mib = 0: None)
     monkeypatch.setattr(dm, "_host_ram_capacity_mib", lambda: 52 * 1024)
     assert not worker._host_fits(_sized(GIB), copies = 1, floor_only = True)
 
@@ -81,7 +80,7 @@ def test_owned_tensors_skip_the_host_table_and_count_ties_once(tmp_path, monkeyp
     assert (
         len(worker._owned_tensors(model)) == 3
     )  # table, proj (tied once), gain: no host table yet
-    model.embed_tokens.__dict__[eh.ATTR] = ["hook"]  # engaged host table
+    model.embed_tokens.__dict__[eh.ATTR] = ["hook"]
     owned = worker._owned_tensors(model)
     assert id(model.embed_tokens.weight) not in {id(t) for t in owned}
     assert len(owned) == 2
@@ -131,7 +130,7 @@ def test_windows_commit_headroom_caps_host_fits(monkeypatch):
     need = _sized(10.26 * GIB)
     monkeypatch.setattr(worker.sys, "platform", "win32")
 
-    # 40 GiB physically available but 12 GiB commit headroom: 1.74 GiB left is under the 4 GiB floor.
+    # 12 GiB commit headroom leaves 1.74 GiB, under the 4 GiB floor.
     _host(monkeypatch, 40.0, 64, commit_gib = 12.0)
     assert not worker._host_fits(need, copies = 1, floor_only = True)
 

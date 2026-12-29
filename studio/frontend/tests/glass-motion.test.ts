@@ -15,8 +15,7 @@ const MATERIAL = readSrc("features/chat-background/material.ts");
 
 type Listener = (event: { target: unknown }) => void;
 
-// Tags stand for the selectors glass-motion.ts asks about: "surface" (GLASS_MOTION_SURFACES), "tooltip",
-// "sidebar", "frame", "thread" (the chat viewport), "field", "huge" (must never be searched), "class:NAME".
+// "huge" must never be searched.
 class FakeElement {
   attrs = new Map<string, string>();
   children: FakeElement[] = [];
@@ -383,8 +382,7 @@ test("the motion flag is keyed on the surface, never on html or body, and never 
   }
   for (const rule of movingRules) {
     for (const sel of rule.selectors) {
-      // Chromium indexes invalidation by attribute name: a descendant rule on data-state would search the
-      // subtree of every element whose data-state changes (the sidebar, collapsibles in the chat).
+      // A descendant rule on data-state makes Chromium search every changing subtree.
       assert.doesNotMatch(sel, /\[data-state[^\]]*\][^,]*\s+[^\s]/, `${sel}: no descendant keyed on data-state`);
       assert.ok(!/\[data-state/.test(sel) || /\[data-slot\$?="[^"]*-content"\]/.test(sel), `${sel}: only Radix content closing`);
     }
@@ -464,4 +462,36 @@ test("the API monitor's script fade and the Settings pane's scrolling skip per-f
     rule.nodes.filter((n) => n.type === "decl").map((n) => `${(n as postcss.Declaration).prop}: ${(n as postcss.Declaration).value}`),
     ["will-change: scroll-position"],
   );
+});
+
+test("a sidebar painted from its still copy sits holds out: no flag, so its blurred copy is not rasterised again", () => {
+  for (const host of ["sidebar", "frame"] as const) {
+    const p = page();
+    p[host].setAttribute(motion.STATIC_GLASS_ATTR, "");
+    p.sidebar.writes = p.frame.writes = 0;
+    p.doc.fire("scroll", p.viewport);
+    p.doc.fire("keydown", p.viewport);
+    assert.deepEqual(moving(p.composer, p.sidebar, p.frame), [true, false, host === "sidebar"]);
+    tick(motion.SETTLE_MS + motion.SETTLING_MS);
+    assert.equal(p.sidebar.writes, 0);
+    p.ctl.stop();
+  }
+});
+
+test("losing the still copy mid-hold puts the sidebar on what is left of the hold, once", () => {
+  const { doc, ctl, sidebar, viewport } = page();
+  sidebar.setAttribute(motion.STATIC_GLASS_ATTR, "");
+  doc.fire("scroll", viewport);
+  tick(150);
+  sidebar.removeAttribute(motion.STATIC_GLASS_ATTR);
+  motion.resumeStandingGlass();
+  motion.resumeStandingGlass();
+  assert.ok(sidebar.hasAttribute(ATTR));
+  tick(motion.SETTLE_MS - 150);
+  assert.ok(!sidebar.hasAttribute(ATTR), "released with the rest");
+  tick(motion.SETTLE_MS);
+  motion.resumeStandingGlass();
+  assert.ok(!sidebar.hasAttribute(ATTR), "nothing left to resume");
+  ctl.stop();
+  motion.resumeStandingGlass();
 });

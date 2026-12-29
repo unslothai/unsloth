@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Assert on the emitted request, so dropping, blanking or merging away the header fails.
-
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -49,7 +47,7 @@ test("a progress request with a token carries it, alongside the session credenti
   const headers = await emittedHeaders({ headers: hubTokenHeader("hf_secret") });
 
   assert.equal(headers.get("X-Unsloth-HF-Token"), "hf_secret");
-  // authFetch seeds Headers from init: a caller passing `headers` must not displace these.
+  // authFetch seeds Headers from init; a caller's `headers` must not displace these.
   assert.equal(headers.get("Authorization"), "Bearer access-token");
   assert.ok(headers.get("X-Unsloth-Timezone"));
 });
@@ -109,7 +107,7 @@ test("a local load is not gated behind Hub token preparation", () => {
   assert.notEqual(start, -1, "the local-load guard is missing");
   const guarded = chatRuntime.slice(start, start + 600);
   assert.match(guarded, /!isLocal/);
-  // An Ollama id is an opaque reference, not a path, so isLocalModelPath alone lets it through.
+  // isLocalModelPath alone passes Ollama ids.
   assert.match(guarded, /!isOllamaModelId\(modelId\)/);
   assert.match(guarded, /nativePathToken\s*==\s*null/);
   assert.match(guarded, /if\s*\(mayReachHub\)\s*\{[\s\S]*prepareHfTokenForUse\(hfToken\)/);

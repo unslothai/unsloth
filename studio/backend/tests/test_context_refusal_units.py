@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Estimated turns must not claim prompt dominance; a respawn refit refusal must reach the diagnosis."""
-
 import contextlib
 
 import httpx
@@ -12,7 +10,6 @@ from core.inference import context_refusal
 from core.inference.context_window import fit_rolling_context
 
 
-# Token counts measured with gemma-4.jinja back the constants below: empty prompt 16, system 8009.
 _FLOOR = 16
 _SYSTEM = 8009
 _USER = 30
@@ -21,7 +18,7 @@ _TOOL = 557
 
 
 def _gemma_like_counter(messages: list[dict]) -> int:
-    """A counter that renders like gemma-4: a LONE tool message renders as nothing."""
+    """Mirrors gemma-4, where a lone tool message renders as nothing."""
     if len(messages) == 1 and messages[0].get("role") == "tool":
         return _FLOOR
     total = _FLOOR
@@ -45,7 +42,6 @@ def _sparse_tool_conversation() -> list[dict]:
 
 
 def test_an_estimated_turn_never_claims_to_be_most_of_the_prompt():
-    """Dominance ratio must not compare an estimated turn size against a tokenizer count of the prompt."""
     messages = _sparse_tool_conversation()
     context_length = 8192
 
@@ -73,7 +69,6 @@ def test_an_estimated_turn_never_claims_to_be_most_of_the_prompt():
 
 
 def test_a_dominant_tool_result_still_gets_the_tool_advice():
-    """An estimated turn that is nearly the whole prompt must keep the tool advice, not generic wording."""
     messages = [message for message in _sparse_tool_conversation() if message["role"] != "system"]
     context_length = 512
 
@@ -99,7 +94,7 @@ def test_a_dominant_tool_result_still_gets_the_tool_advice():
 
 
 def test_a_respawn_refit_that_refuses_is_not_lost_when_the_retry_is_refused():
-    """A respawn refit refusal is drained only in the stream, so a retry refused at the door loses it."""
+    """Only the stream drains refusals, so a refused retry loses them."""
     from core.inference.llama_cpp import LlamaCppBackend
 
     backend = object.__new__(LlamaCppBackend)
@@ -126,7 +121,6 @@ def test_a_respawn_refit_that_refuses_is_not_lost_when_the_retry_is_refused():
     forwarded = {"value": False}
 
     def _on_respawn() -> None:
-        # Recording is the only carrier: the forwarding loop lives in a stream that is never opened.
         refit_ran["value"] = True
         context_refusal.record_fit({"fits": False, "context_length": 4096})
 
@@ -148,7 +142,7 @@ def test_a_respawn_refit_that_refuses_is_not_lost_when_the_retry_is_refused():
 
 
 def test_the_respawn_refits_record_the_refusal_rather_than_only_forwarding_it():
-    """Source pin: refit callbacks sit in generate_chat_completion_with_tools, unreachable by behaviour."""
+    """The callbacks are unreachable by behaviour, so this pins their source."""
     import inspect
 
     from core.inference.llama_cpp import LlamaCppBackend

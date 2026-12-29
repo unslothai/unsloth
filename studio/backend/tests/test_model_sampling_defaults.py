@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Sampling defaults saved for one model (#10631): a /v1 request that leaves a field unset gets
-the saved value, an explicit value and an operator pin still win, and nobody who never saved one
-sees any change."""
+"""Per-model sampling defaults for /v1 (#10631)."""
 
 import asyncio
 import math

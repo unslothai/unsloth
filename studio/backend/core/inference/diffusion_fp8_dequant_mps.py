@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Apple MPS one-pass widen for ``dequant_rows``: one Metal kernel, bitwise equal to the torch MPS path (same
-float32 table, one float32 multiply, one rounding on store). A first-use self-check against torch on every code
-byte gates it; a mismatch or launch failure keeps the torch loop for the process."""
+"""One Metal kernel for dequant_rows, bitwise equal to the torch MPS path; a self-check gates it."""
 
 from __future__ import annotations
 
@@ -101,7 +99,7 @@ def _suffix(dtype: Any) -> Optional[str]:
 
 
 def _table(fmt: Optional[str], device: Any) -> Any:
-    """float32 value of every code byte: the fp8 table the MPS torch path indexes, or the int8 values."""
+    """float32 value of every code byte, indexed by the byte as uint8."""
     import torch
 
     key = (fmt, str(device))
@@ -168,7 +166,7 @@ def _reference(codes: Any, table: Any, scale: Any, dtype: Any) -> Any:
 
 
 def _self_check() -> Optional[str]:
-    """Every code byte, every table, every output dtype, scales that round, overflow and go subnormal."""
+    """Scales cover rounding, overflow and subnormal results."""
     import torch
 
     device = torch.device("mps")
@@ -212,7 +210,7 @@ def _is_oom(exc: BaseException) -> bool:
 
 
 def _modes() -> bool:
-    """A torch function / dispatch mode is active (DeviceContext aside): the shader write is invisible to it."""
+    """True when a torch function / dispatch mode other than DeviceContext is active: it can't see the shader write."""
     import torch
 
     depth = getattr(torch._C, "_len_torch_dispatch_stack", None)
@@ -255,8 +253,7 @@ def _library() -> Any:
 
 
 def eligible(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
-    """MPS only, one-byte codes the kernel decodes (stored fp8 bits as uint8, or int8), a contiguous 2-D layer
-    whose rows are a multiple of 4 wide, an output dtype the kernel stores. Does not compile anything."""
+    """MPS only: contiguous 2-D one-byte codes, cols % 4 == 0, storable output dtype. Compiles nothing."""
     import torch
 
     if _FAILED[0] or disabled():
@@ -275,7 +272,7 @@ def eligible(codes: Any, dtype: Any, fmt: Optional[str]) -> bool:
 
 
 def widen(codes: Any, scale: Any, dtype: Any, fmt: Optional[str]) -> Optional[Any]:
-    """The widened layer, or None when the kernel declines (the caller keeps the torch loop)."""
+    """None when the kernel declines (the caller keeps the torch loop)."""
     import torch
 
     if not eligible(codes, dtype, fmt):

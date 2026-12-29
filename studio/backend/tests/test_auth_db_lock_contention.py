@@ -1,15 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A busy auth.db must not log the user out.
-
-On a Colab session a large GGUF download saturated the disk, /api/auth/refresh hit "database is
-locked" after the busy timeout, the route answered a plain 500 after the old token was already
-consumed, and the UI signed the user out. These pin the three links: auth.db commits skip the WAL
-fsync, the refresh rotation is one transaction (a failure leaves the old token valid), and a busy
-database answers a retryable 503.
-"""
-
 import hashlib
 import inspect
 import logging

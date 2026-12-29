@@ -6,6 +6,7 @@ import test from "node:test";
 import { mergeTaskIterators } from "../src/features/hub/lib/merge-task-iterators.ts";
 import * as filters from "../src/features/hub/lib/model-search-filters.ts";
 import { LruMap } from "../src/features/hub/lib/lru-map.ts";
+import { fingerprintToken } from "../src/features/hub/lib/token-fingerprint.ts";
 import * as searchText from "../src/features/hub/lib/search-text.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import type * as SearchModule from "../src/features/hub/hooks/use-hub-model-search.ts";
@@ -133,7 +134,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       },
       "@huggingface/hub": { listModels: hub.listModels, modelInfo: hub.modelInfo },
       "../lib/hf-cache": {
-        // The real cache runs three lookups at a time; one at a time here keeps the test simple.
+        // The real cache runs several lookups at a time; one at a time here keeps the test simple.
         cachedModelInfo: hub.modelInfo,
         primeCacheFromListing: () => {},
       },
@@ -153,6 +154,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       },
       "../lib/model-search-filters": filters,
       "../lib/lru-map": { LruMap },
+      "../lib/token-fingerprint": { fingerprintToken },
       "../lib/search-text": searchText,
       "./use-hub-paginated-search": {
         MAX_RAW_ITEMS_PER_BATCH: 192,
@@ -238,7 +240,7 @@ test("the Unsloth pass asks the Hub for the three rows it reads, unless a filter
     [
       ["gguf", "20"],
       ["unsloth", "3"],
-      ["general", "192"],
+      ["general", "193"],
     ],
   );
   search.controller().abort();
@@ -250,7 +252,7 @@ test("the Unsloth pass asks the Hub for the three rows it reads, unless a filter
     .next();
   await ticks();
   const unsloth = hub.requests.find((r) => kind(r) === "unsloth");
-  assert.equal(unsloth?.url.searchParams.get("limit"), "500");
+  assert.equal(unsloth?.url.searchParams.get("limit"), "193");
   search.controller().abort();
   await assert.rejects(filtered, { name: "AbortError" });
   await ticks();
@@ -375,7 +377,7 @@ test("channel first pages and the fresh trending pool ask only for the rows they
     hub.requests.map((r) => [r.url.searchParams.get("sort"), r.url.searchParams.get("limit")]),
   );
   // The newest listing is read past its pool of 100; the trending one never is.
-  assert.deepEqual(limits, { createdAt: "192", trendingScore: "100" });
+  assert.deepEqual(limits, { createdAt: "193", trendingScore: "100" });
   for (const request of hub.requests) request.release();
   await fresh;
   assert.deepEqual(hub.unhandled, []);

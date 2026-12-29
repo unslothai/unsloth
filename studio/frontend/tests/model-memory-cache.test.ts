@@ -106,10 +106,9 @@ test("a 404 is an absent route, not a failed read", async () => {
 });
 
 test("a forced read does not join one already in flight", async () => {
-  // A read started before a policy save describes the old policy, so it must not be shared.
   calls = [];
   const joined = loadModelMemorySettings();
-  // The fake snapshots the body when the request goes out, so only the second GET sees this.
+  // The fake snapshots the body at send time, so only the second GET sees this.
   nextBody = { ...API, reload_required: true };
   const forced = loadModelMemorySettings({ force: true });
   assert.equal(calls.length, 2, "the forced read must issue its own GET");
@@ -128,7 +127,6 @@ test("a forced read does not join one already in flight", async () => {
 });
 
 test("a displaced read neither publishes nor frees the slot", async () => {
-  // A displaced in-flight read must not repaint subscribers or clear a handle it no longer owns.
   const original = globalThis.fetch;
   const pending: ((body: Record<string, unknown>) => void)[] = [];
   let issued = 0;
@@ -243,7 +241,7 @@ test("subscribers receive every published value", async () => {
 });
 
 test("saving model memory drops the auto-switch cache", async () => {
-  // Residency vetoes idle_unload_active, so the other endpoint's cache goes stale on write.
+  // Residency vetoes idle_unload_active, so a write stales the auto-switch cache.
   const first = await autoSwitch.loadOpenAIAutoSwitchSettings();
   assert.ok(first);
   calls = [];

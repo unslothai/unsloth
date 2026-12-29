@@ -21,6 +21,8 @@ import _launch_plan_harness as H  # noqa: E402
 import core.inference.llama_cpp as lc  # noqa: E402
 import utils.models.gguf_metadata as gm  # noqa: E402
 
+pytestmark = pytest.mark.xdist_group("gemma_prefill_pair")
+
 ON = {"supports_spec_draft_n_ubatch": True}
 
 
@@ -82,6 +84,7 @@ CELLS = {
 
 @pytest.fixture(scope = "module")
 def plans(tmp_path_factory):
+    H.needs_fork()
     root = tmp_path_factory.mktemp("gemma_pair")
     out = root / "plan.json"
     pat = "^(" + "|".join(c.replace("|", r"\|") for c in CELLS.values()) + ")$"

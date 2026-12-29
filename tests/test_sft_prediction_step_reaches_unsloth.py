@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""TRL >= 1.15 SFTTrainer.prediction_step must still reach Unsloth's Trainer.prediction_step; ast-loaded, CPU-only."""
-
 from __future__ import annotations
 
 import ast
@@ -41,7 +39,6 @@ TRL_114_PREDICTION_STEP = """\
 
 
 def _patched(function):
-    # Every RL_FUNCTIONS["sft_trainer"] edit, in registration order, as patch_functions applies them.
     tree = ast.parse(SOURCE_PATH.read_text(encoding = "utf-8"))
     names = [
         node.value.args[0].id
@@ -59,7 +56,6 @@ def _patched(function):
 
 
 class _PatchedTrainer:
-    # Stands in for Trainer.prediction_step, which PatchRL replaces with unsloth_prediction_step.
     def prediction_step(
         self,
         model,
@@ -84,7 +80,7 @@ class _PatchedTrainer:
 @pytest.mark.parametrize("prediction_loss_only", [True, False])
 def test_trl_115_prediction_step_reaches_the_unsloth_step(prediction_loss_only):
     source = _patched(TRL_115_PREDICTION_STEP)
-    # Compiled into a class body, as in the generated trainer, so the zero-argument super() resolves.
+    # Compiled into a class body so that the zero-argument super() resolves.
     namespace = {"torch": torch, "_PatchedTrainer": _PatchedTrainer}
     exec(
         "class Generated(_PatchedTrainer):\n" + textwrap.indent(textwrap.dedent(source), "    "),

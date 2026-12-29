@@ -1,5 +1,4 @@
 # SPDX-License-Identifier: AGPL-3.0-only
-"""unload_model cancels generation first, so unload never queues behind a running generate."""
 
 import inspect
 import queue
@@ -24,8 +23,6 @@ class _Unsloth:
 
 
 class _RecordOfStops:
-    """Stands in for the ledger; only whether the worker reads it matters here."""
-
     def __init__(self, read_by_worker: bool):
         self.stopped: list = []
         self._read_by_worker = read_by_worker
@@ -39,7 +36,6 @@ class _RecordOfStops:
 
 
 def _bare_orchestrator(reads_stops = False):
-    """An orchestrator without the real __init__ subprocess/network."""
     o = InferenceOrchestrator.__new__(InferenceOrchestrator)
     o._stop_ledger = _RecordOfStops(True) if reads_stops else None
     o._pending_teardowns = None
@@ -207,7 +203,7 @@ def test_unload_falls_back_to_shutdown_when_generation_wont_yield(monkeypatch):
 
 
 def test_unload_tears_down_when_compare_dispatcher_wedged(monkeypatch):
-    # Compare-mode generations bypass _gen_lock, so unload must tear the subprocess down.
+    # Compare-mode generations bypass _gen_lock.
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
     monkeypatch.setattr(orch_mod, "_DISPATCH_IDLE_TIMEOUT", 0.2)
@@ -248,7 +244,6 @@ def test_unload_tears_down_when_compare_dispatcher_wedged(monkeypatch):
 
 
 def test_consume_token_stream_bails_when_subprocess_swapped(monkeypatch):
-    # After a teardown a reload swaps _proc/_resp_queue; the live gen must bail on the swap.
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
     monkeypatch.setattr(
@@ -559,7 +554,6 @@ def test_a_fault_from_a_replaced_worker_leaves_the_replacement_alone(monkeypatch
 
 
 def test_a_fault_with_no_worker_behind_it_clears_nothing(monkeypatch):
-    """``None is not None`` is False, so the check alone would let an absent worker through."""
     o = _bare_orchestrator()
     torn_down = _watch_teardown(o, monkeypatch)
     o._proc = None
@@ -669,8 +663,6 @@ def test_audio_response_bails_when_unload_pending(monkeypatch):
 
 
 def test_worker_drain_skip_emits_cancelled_gen_done_when_draining():
-    # The worker clears cancel_event per generate; drain_event is the durable skip signal.
-
     import queue as _queue
 
     from core.inference.worker import _drain_skip_generate
@@ -706,8 +698,6 @@ def test_worker_generate_branches_check_drain_before_clearing_cancel():
 
 
 def test_worker_generate_rechecks_drain_after_clearing_cancel():
-    # Re-check drain after clearing cancel, or a drain set in between is missed.
-
     import queue as _queue
 
     from core.inference.worker import _drain_skip_generate
@@ -771,8 +761,6 @@ def test_unload_clears_drain_event_even_on_wedged_teardown(monkeypatch):
 
 
 def _announcing_lock(lock, reached):
-    """The held lock, saying so when someone starts waiting for it."""
-
     class _Announcing:
         def __enter__(self):
             reached.set()
@@ -785,7 +773,7 @@ def _announcing_lock(lock, reached):
 
 
 def test_generation_rechecks_model_after_lock_wait(monkeypatch):
-    # The unload's finally may already reset _unload_pending; the under-lock model recheck must bail.
+    # The unload may already have reset _unload_pending, so the under-lock model recheck must bail.
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
     monkeypatch.setattr(
@@ -856,7 +844,6 @@ def test_unload_of_stale_name_does_not_touch_active_model(monkeypatch):
 
 
 def test_unload_matches_active_model_case_insensitively(monkeypatch):
-    # active_model_name is canonicalized; the stale-name guard must match case-insensitively.
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
     sent = []
@@ -888,8 +875,6 @@ def test_unload_of_stale_name_still_no_ops_after_case_insensitive_match(monkeypa
 
 
 def test_load_does_not_accumulate_stale_models_defeating_the_unload_guard(monkeypatch):
-    # Each load spawns a fresh subprocess, so self.models must not accumulate old names.
-
     from utils import transformers_version as _tv
     import types
 
@@ -1013,8 +998,6 @@ def test_unload_model_cancels_a_loading_model_via_cancel_load(monkeypatch):
 
 
 def test_unload_route_cancels_in_flight_load_without_waiting_on_gate(monkeypatch):
-    # /load holds the gate for the whole load, so Stop-loading must cancel off-gate.
-
     from models.inference import LoadRequest, UnloadRequest
     import asyncio
     import routes.inference as inference_route
@@ -1461,7 +1444,6 @@ def test_stale_unload_does_not_hide_an_update_refusal():
 
 
 def test_dispatched_bails_when_unload_flips_before_mailbox_registration(monkeypatch):
-    # An unload set after the pre-work check must make the request bail, or its mailbox orphans.
     o = _bare_orchestrator()
     o._mailbox_lock = threading.Lock()
     o._mailboxes = {}
@@ -1486,8 +1468,6 @@ def test_dispatched_bails_when_unload_flips_before_mailbox_registration(monkeypa
 
 
 class _AliveDispatcher:
-    """Stand-in dispatcher thread that reports itself alive."""
-
     def is_alive(self):
         return True
 
@@ -1573,7 +1553,6 @@ def test_dispatched_happy_path_registers_and_sends(monkeypatch):
 
 
 def test_load_model_aborts_when_cancelled_before_spawn(monkeypatch):
-    # cancel_load during GPU placement has no child to kill; load_model must not spawn.
     from utils import transformers_version as tv
 
     o = _bare_orchestrator()
@@ -1608,8 +1587,6 @@ def test_load_model_aborts_when_cancelled_before_spawn(monkeypatch):
 
 
 def test_load_model_aborts_when_old_worker_survives_shutdown(monkeypatch):
-    # A wedged worker outliving kill: do not spawn a second worker over it.
-
     from utils import transformers_version as tv
     import types
 
@@ -1834,8 +1811,6 @@ def test_failed_load_keeps_the_timeout_when_teardown_raises(monkeypatch):
 
 
 def test_load_model_aborts_when_cancelled_during_spawn(monkeypatch):
-    # Cancel can land while _spawn_subprocess runs (teardown no-ops); recheck after spawn.
-
     from utils import transformers_version as tv
     import types
 
@@ -1956,8 +1931,6 @@ def test_unload_loaded_gguf_still_uses_gate(monkeypatch):
 
 
 def test_unload_of_mismatched_loading_gguf_skips_off_gate_fast_path(monkeypatch):
-    # The off-gate fast path means 'stop loading THIS model'; another target must use the gate.
-
     from core.inference import llama_keepwarm
     import asyncio as _asyncio
     import routes.inference as ri
@@ -2001,7 +1974,6 @@ def test_unload_of_mismatched_loading_gguf_skips_off_gate_fast_path(monkeypatch)
 
 
 def test_cancel_load_clears_marker_before_shutdown(monkeypatch):
-    # Clear the marker before the blocking teardown, or a racing load passes its recheck.
     o = _bare_orchestrator()
     o.loading_models = {"m"}
     o.active_model_name = "m"
@@ -2032,8 +2004,6 @@ def test_cancel_load_clears_marker_before_shutdown(monkeypatch):
 
 
 def test_cancel_load_reclears_state_when_racing_load_repopulates_during_teardown(monkeypatch):
-    # A racing load can consume 'loaded' during teardown; cancel_load must re-clear after it.
-
     from utils import transformers_version as _tv
     import types
 
@@ -2094,7 +2064,6 @@ def test_cancel_load_reclears_state_when_racing_load_repopulates_during_teardown
 
 
 def test_dispatched_bail_stops_orphan_dispatcher_it_started(monkeypatch):
-    # A bail must stop the dispatcher it started, or it steals the worker's 'unloaded' reply.
     o = _bare_orchestrator()
     o._mailbox_lock = threading.Lock()
     o._mailboxes = {}
@@ -2136,7 +2105,6 @@ def test_dispatched_bail_stops_orphan_dispatcher_it_started(monkeypatch):
 
 
 def test_dispatched_bail_keeps_dispatcher_with_other_active_mailbox(monkeypatch):
-    # Do not stop a dispatcher another compare request has registered on.
     o = _bare_orchestrator()
     o._mailbox_lock = threading.Lock()
     o._mailboxes = {}
@@ -2170,7 +2138,6 @@ def test_dispatched_bail_keeps_dispatcher_with_other_active_mailbox(monkeypatch)
 
 
 def test_dispatched_bail_keeps_preexisting_dispatcher(monkeypatch):
-    # A dispatcher already running before this request is not this request's to stop.
     o = _bare_orchestrator()
     o._mailbox_lock = threading.Lock()
     o._mailboxes = {}
@@ -2198,8 +2165,6 @@ def test_dispatched_bail_keeps_preexisting_dispatcher(monkeypatch):
 
 
 def test_load_model_aborts_publish_when_cancelled_after_wait_response(monkeypatch):
-    # A publish after cancel_load returns survives its re-clear; load_model must recheck the marker.
-
     from utils import transformers_version as _tv
     import types
 
@@ -2258,9 +2223,6 @@ def test_load_model_aborts_publish_when_cancelled_after_wait_response(monkeypatc
     assert "m" not in o.loading_models
 
 
-# Compare mode bypasses _gen_lock, so _dispatcher_lifecycle_lock must serialize check-then-spawn.
-
-
 def test_concurrent_start_dispatcher_spawns_exactly_one():
     import queue as _queue
 
@@ -2308,10 +2270,6 @@ def test_concurrent_start_dispatcher_spawns_exactly_one():
         t for t in threading.enumerate() if t.name == "inference-dispatcher" and t.is_alive()
     ]
     assert remaining == [], "dispatcher must be stopped and joined"
-
-
-# unload_model sets _unload_pending under the lifecycle lock before stopping, so a queued
-# _start_dispatcher must refuse.
 
 
 def test_start_dispatcher_refuses_while_unload_pending():
@@ -2412,7 +2370,6 @@ def test_queued_start_behind_unload_stop_spawns_no_dispatcher():
 
 
 def _dispatch(o, resps):
-    """Run the dispatcher over a fixed response list and stop it."""
     import queue as _queue
 
     o._resp_queue = _queue.Queue()
@@ -2429,8 +2386,6 @@ def _dispatch(o, resps):
 
 
 def test_worker_ownership_follows_the_worker_not_the_consumer():
-    # The worker can start B before A's consumer drains; A must release ownership at gen_done.
-
     import queue as _queue
 
     o = _bare_orchestrator()
@@ -2474,7 +2429,6 @@ def test_status_responses_do_not_transfer_worker_ownership():
 
 
 def test_only_the_latest_responder_executes():
-    # Answering B means the worker left A; both must not count as executing.
     o = _bare_orchestrator()
     a_cancel, b_cancel = threading.Event(), threading.Event()
     o._claim_worker(a_cancel)
@@ -2490,8 +2444,6 @@ def test_only_the_latest_responder_executes():
 
 
 def test_a_stale_mailbox_read_does_not_cancel_the_running_generation():
-    # Stopping a retired consumer must not signal the shared worker event.
-
     import queue as _queue
 
     o = _bare_orchestrator()
@@ -2540,8 +2492,6 @@ def test_a_stale_mailbox_read_does_not_cancel_the_running_generation():
 
 
 def test_a_dispatcher_started_mid_stream_still_reaches_the_direct_reader():
-    # Once the dispatcher owns resp_queue, a direct reader needs a mailbox or its tokens drop.
-
     o = _bare_orchestrator()
 
     read_one, _drain, release = o._direct_reader("direct-1")
@@ -2588,7 +2538,6 @@ def test_the_direct_reader_hands_back_a_compare_response_it_took():
 
 
 def test_a_direct_mailbox_is_not_mistaken_for_compare_activity():
-    # _mailboxes means compare requests in flight; keep an ordinary chat's mailbox elsewhere.
     o = _bare_orchestrator()
     o._mailbox_lock = threading.Lock()
     o._mailboxes = {}
@@ -2602,8 +2551,6 @@ def test_a_direct_mailbox_is_not_mistaken_for_compare_activity():
 
 
 def test_replacing_the_subprocess_clears_worker_scoped_state():
-    # Ownership is keyed by cancel-event identity; a stale consumer must not block the new worker.
-
     import queue as _queue
 
     o = _bare_orchestrator()
@@ -2648,7 +2595,6 @@ def test_audio_input_claims_the_worker_before_sending():
 
 
 def test_generation_stopped_while_queued_is_never_sent(monkeypatch):
-    # Cancel is only checked on a token, so a cancelled waiter must not be sent at all.
     o = _bare_orchestrator()
     monkeypatch.setattr(o, "_ensure_subprocess_alive", lambda: True)
     monkeypatch.setattr(
@@ -2685,7 +2631,6 @@ def test_audio_input_stopped_while_queued_is_never_sent(monkeypatch):
 
 
 def test_a_scoped_load_cancel_that_never_reports_back_releases_the_load():
-    """A load cancel must release even if nothing reports back, or it parks the lifecycle gate forever."""
     from models.inference import LoadRequest, UnloadRequest
     import asyncio
 
@@ -2744,14 +2689,12 @@ def test_a_cancelled_row_stream_shows_no_token_a_single_reply_would_have_dropped
 
 
 def _real_send_order_lock():
-    """The send-order lock exactly as InferenceOrchestrator.__init__ makes it."""
     source = inspect.getsource(InferenceOrchestrator.__init__)
     line = next(one for one in source.splitlines() if "self._send_order_lock = " in one)
     return eval(line.split("=", 1)[1].strip(), {"threading": threading})
 
 
 def test_a_recovering_caller_resets_the_worker_without_deadlocking_on_itself():
-    """The reset decides under the send-order lock and then sends under it."""
     from types import SimpleNamespace
 
     backend = InferenceOrchestrator.__new__(InferenceOrchestrator)
@@ -2786,7 +2729,6 @@ def test_the_idle_wait_is_bounded_when_no_timeout_is_asked_for():
 
 
 def test_shutdown_cancels_loads_that_have_not_reached_the_backend():
-    """Shutdown must cancel loads that have not reached the backend, through each attempt's own event."""
     import importlib
 
     inf = importlib.import_module("routes.inference")
@@ -2860,7 +2802,6 @@ def _mk_attempt(
 
 
 def test_shutdown_closes_the_cancel_handshake_itself():
-    """Shutdown must set the cancel handshake itself, since only /unload sets cancel_complete."""
     import importlib
 
     inf = importlib.import_module("routes.inference")
@@ -2881,10 +2822,7 @@ def test_shutdown_closes_the_cancel_handshake_itself():
 
 
 def test_a_load_registering_after_the_sweep_is_still_cancelled():
-    """uvicorn's should_exit stops new connections but not admitted request tasks, so a /load can
-    register after the shutdown snapshot and must still be cancelled."""
     import importlib
-
     inf = importlib.import_module("routes.inference")
     try:
         assert inf.cancel_pending_loads() == 0
@@ -2904,9 +2842,7 @@ def test_a_load_registering_after_the_sweep_is_still_cancelled():
 
 
 def test_the_latch_is_scoped_to_a_lifecycle_not_the_process():
-    """A permanent latch would refuse every /load in an embedded host's second run_server."""
     import importlib
-
     inf = importlib.import_module("routes.inference")
     try:
         inf.cancel_pending_loads()
@@ -2938,7 +2874,7 @@ def test_run_server_clears_the_route_latch_too():
 
 
 def _run_server_call_lines(name, *, owner = None):
-    """Finds the first line of each call to a name inside run_server by AST, since text offsets go stale."""
+    """Uses the AST to find call lines, since text offsets go stale."""
     import ast
     from pathlib import Path
 
@@ -2964,7 +2900,6 @@ def _run_server_call_lines(name, *, owner = None):
 
 
 def test_the_route_latch_clears_only_after_the_backend_lifecycle_reopens():
-    """Route latch clears after the backend reopens, or an old-lifecycle load adopts the new generation."""
     backend_reset = _run_server_call_lines("_begin_server_lifecycle")
     route_reset = _run_server_call_lines("begin_load_lifecycle")
     serve = _run_server_call_lines("start", owner = "thread")
@@ -2977,7 +2912,6 @@ def test_the_route_latch_clears_only_after_the_backend_lifecycle_reopens():
 
 
 def _load_impl_ast():
-    """(module source, the _load_model_impl node) from routes/inference.py."""
     import ast
     from pathlib import Path
 
@@ -2993,7 +2927,6 @@ def _load_impl_ast():
 
 
 def test_the_shutdown_latch_is_enforced_in_the_load_impl_not_only_at_the_route():
-    """The shutdown latch must be enforced in the load impl, since auto-switch and preview bypass /load."""
     import ast
 
     src, impl = _load_impl_ast()
@@ -3026,7 +2959,6 @@ def test_the_shutdown_latch_is_enforced_in_the_load_impl_not_only_at_the_route()
 
 
 def test_the_impl_cancel_check_refuses_a_load_once_shutdown_has_latched():
-    """Runs the shipped cancel-check closure, so a load past shutdown is refused before it spawns."""
     import ast
     import textwrap
     import threading
@@ -3066,9 +2998,7 @@ def test_the_impl_cancel_check_refuses_a_load_once_shutdown_has_latched():
 
 
 def test_a_second_backend_instance_is_covered_by_the_shutdown_latch():
-    """Helper and advisor loads build their own LlamaCppBackend (hub/utils/llm_assist.py,
-    utils/datasets/llm_assist.py); run.py tears down only the routes singleton, and
-    _shutting_down is per-instance, so such a backend could Popen after terminate_all's snapshot."""
+    """LlamaCppBackend._shutting_down is per instance, and run.py tears down only the routes singleton."""
     from core.inference.llama_cpp import LlamaCppBackend
     from utils import process_lifetime
 
@@ -3092,7 +3022,6 @@ def test_a_second_backend_instance_is_covered_by_the_shutdown_latch():
 
 
 def test_the_worker_spawn_refuses_once_shutdown_has_latched():
-    """The worker spawn must check the latch itself, since the preview path's earlier read goes stale."""
     from core.inference.orchestrator import InferenceOrchestrator
     from utils import process_lifetime
 
@@ -3106,7 +3035,6 @@ def test_the_worker_spawn_refuses_once_shutdown_has_latched():
 
 
 def test_the_process_latch_clears_between_the_backend_and_the_route():
-    """The process latch must clear between the backend and the route, after teardown and before serving."""
     backend = _run_server_call_lines("_begin_server_lifecycle")
     process = _run_server_call_lines("begin_process_lifecycle")
     route = _run_server_call_lines("begin_load_lifecycle")
@@ -3119,7 +3047,6 @@ def test_the_process_latch_clears_between_the_backend_and_the_route():
 
 
 def test_shutdown_latches_the_process_before_any_subsystem_is_torn_down():
-    """Shutdown must latch the process before any teardown step, not beside the llama-server kill."""
     import ast
     import textwrap
     from pathlib import Path
@@ -3145,7 +3072,6 @@ def test_shutdown_latches_the_process_before_any_subsystem_is_torn_down():
 
 
 def test_a_shutdown_that_begins_during_the_spawn_reaps_the_new_worker():
-    """A shutdown during the spawn must reap the new worker, since the post-spawn recheck closes the gap."""
     from unittest import mock
 
     from core.inference.orchestrator import InferenceOrchestrator
@@ -3184,7 +3110,6 @@ def test_a_shutdown_that_begins_during_the_spawn_reaps_the_new_worker():
 
 
 def test_a_llama_server_spawned_as_shutdown_began_is_reaped():
-    """A llama-server spawned as shutdown began must be reaped by the recheck after its pid is recorded."""
     import ast
     import textwrap
     from pathlib import Path
@@ -3210,7 +3135,6 @@ def test_a_llama_server_spawned_as_shutdown_began_is_reaped():
 
 
 def test_a_load_that_finishes_during_shutdown_is_not_published_as_resident():
-    """A load that finishes during shutdown must not be published as resident; the fast path trusts it."""
     from core.inference.orchestrator import InferenceOrchestrator
     from utils import process_lifetime
 
@@ -3238,7 +3162,6 @@ def test_a_load_that_finishes_during_shutdown_is_not_published_as_resident():
 
 
 def test_the_publish_branch_rechecks_shutdown_before_recording_the_model():
-    """Pins the recheck in the shipped code, ahead of the first field it publishes."""
     import ast
     import textwrap
     from pathlib import Path
@@ -3271,7 +3194,6 @@ def _fn_named(source, name):
 
 
 def test_the_primary_llama_launch_rechecks_after_recording_the_pid():
-    """The launch must recheck the shutdown latch after recording the pid; the in-lock check races it."""
     import ast
     from pathlib import Path
 
@@ -3302,7 +3224,6 @@ def test_the_primary_llama_launch_rechecks_after_recording_the_pid():
 
 
 def test_the_worker_mirrors_are_published_under_the_shutdown_lock():
-    """Publish worker mirrors under the shutdown lock; active_model_name does not test liveness."""
     import ast
     from pathlib import Path
 
@@ -3346,7 +3267,6 @@ def test_the_worker_mirrors_are_published_under_the_shutdown_lock():
 
 
 def test_the_worker_handle_is_captured_before_start_not_after():
-    """Capture the worker handle before start(); a concurrent shutdown can clear _proc afterwards."""
     import ast
     from pathlib import Path
 
@@ -3355,7 +3275,6 @@ def test_the_worker_handle_is_captured_before_start_not_after():
     ).read_text(encoding = "utf-8")
     fn = _fn_named(src, "_spawn_subprocess")
 
-    # The local must be bound from the Process(...) construction, never from self._proc.
     binds = [
         n
         for n in ast.walk(fn)
@@ -3369,7 +3288,6 @@ def test_the_worker_handle_is_captured_before_start_not_after():
             "shutdown can have cleared by then; build it from Process(...) instead"
         )
 
-    # And start() must be called through the local, not through the attribute.
     starts = [
         n
         for n in ast.walk(fn)
@@ -3385,9 +3303,7 @@ def test_the_worker_handle_is_captured_before_start_not_after():
 
 
 def test_the_rag_embed_server_spawn_is_gated_and_rechecked():
-    """No _graceful_shutdown step stops this backend, so the process-wide latch is the
-    only thing standing between an in-flight encode and a server that outlives quit.
-    """
+    """No _graceful_shutdown step stops this backend; only the process-wide latch does."""
     import ast
     from pathlib import Path
 
@@ -3423,7 +3339,6 @@ def test_the_rag_embed_server_spawn_is_gated_and_rechecked():
 
 
 def test_the_stt_sidecar_spawns_are_gated_and_rechecked():
-    """STT sidecar spawns must be gated, since no shutdown step or cancel_pending_loads reaches them."""
     import ast
     from pathlib import Path
 
@@ -3461,7 +3376,6 @@ def test_the_stt_sidecar_spawns_are_gated_and_rechecked():
 
 
 def test_the_latch_is_set_before_the_atexit_sweep():
-    """The latch must be set before the atexit sweep, which runs ahead of the backend's cleanup hook."""
     import ast
     from pathlib import Path
 
@@ -3491,12 +3405,12 @@ def test_the_latch_is_set_before_the_atexit_sweep():
 
 
 def test_every_long_lived_spawner_consults_the_shutdown_latch():
-    """Every long-lived spawner must consult the shutdown latch, or it is a hole in the guarantee."""
     import ast
     from pathlib import Path
 
     backend = Path(__file__).resolve().parent.parent
     guarded = {
+        "core/data_recipe/packages.py",
         "core/export/orchestrator.py",
         "core/inference/audio_cpp_server.py",
         "core/inference/diffusion_card_replicas.py",
@@ -3515,6 +3429,7 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         "core/inference/stt_transformers_worker.py",
         "core/inference/video_ltx25.py",
         "core/rag/embed_llama_server.py",
+        "core/rag/pdf_worker.py",
         "core/systemone/clef_runtime.py",
         "core/systemone/native_worker.py",
         "core/systemone/laya_worker.py",
@@ -3546,19 +3461,10 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         f"shutdown gate and put it in one of them: {adopters ^ (guarded | not_gated_here)}"
     )
     for rel in sorted(guarded):
-        src = (backend / rel).read_text(encoding = "utf-8")
-        tree = ast.parse(src)
-        adopts = [
-            n.lineno
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "adopt_pid"
-        ]
-        checks = [
-            n.lineno
-            for n in ast.walk(tree)
-            if isinstance(n, ast.Call) and getattr(n.func, "id", None) == "is_process_shutting_down"
-        ]
+        tree = ast.parse((backend / rel).read_text(encoding = "utf-8"))
+        adopts = _lines_calling(tree, {"adopt_pid"})
         assert adopts, f"{rel} no longer adopts a child"
+        checks = _lines_calling(tree, _shutdown_checks(tree))
         assert checks, f"{rel} adopts a child without ever consulting the shutdown latch"
         assert any(c > min(adopts) for c in checks), (
             f"{rel} never rechecks the latch after adopting, so a spawn that raced it "
@@ -3566,9 +3472,31 @@ def test_every_long_lived_spawner_consults_the_shutdown_latch():
         )
 
 
+def _lines_calling(tree, names):
+    import ast
+    return [
+        n.lineno
+        for n in ast.walk(tree)
+        if isinstance(n, ast.Call) and getattr(n.func, "id", None) in names
+    ]
+
+
+def _shutdown_checks(tree):
+    """The latch, and the module's own functions that only return what it says."""
+    import ast
+
+    latch = "is_process_shutting_down"
+    return {latch} | {
+        fn.name
+        for fn in tree.body
+        if isinstance(fn, ast.FunctionDef)
+        and isinstance(fn.body[-1], ast.Return)
+        and isinstance(fn.body[-1].value, ast.Call)
+        and getattr(fn.body[-1].value.func, "id", None) == latch
+    }
+
+
 def test_the_adapter_path_accepts_the_same_images_kwarg_as_the_locked_one():
-    """The tool loop passes both paths one common_kwargs; without images on the dispatched path, an
-    adapter vision chat raises TypeError and its markers have no pixels."""
     import inspect
 
     from core.inference.orchestrator import InferenceOrchestrator
@@ -3595,11 +3523,9 @@ def test_the_adapter_path_forwards_images_to_the_worker_command():
 
 
 def test_both_generation_paths_forward_the_image_ordinal():
-    """Both paths must forward the image ordinal, or the marker top-up hits the wrong turn."""
     import inspect
 
     from core.inference.orchestrator import InferenceOrchestrator
-
     for method in (
         InferenceOrchestrator._generate_dispatched,
         InferenceOrchestrator._generate_inner,

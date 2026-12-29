@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team.
 
-"""torch >= 2.12 caches get_hash() and save_config_portable() per thread (ContextVars). A direct config
-write mirrored to every thread by fix_dynamo_config_thread_visibility must also drop those caches, or a
-worker thread that already hashed the config (autograd / checkpoint recompute) keeps a stale Inductor
-FX-graph cache key. CPU only."""
-
 import importlib.util
 import threading
 from pathlib import Path
@@ -43,6 +38,10 @@ def _view(name):
 
 def test_worker_thread_hash_follows_mirrored_write():
     _apply_fix()
+    # Below torch 2.14 Unsloth sets a pass object here whose per-thread address skews the hash.
+    marker = inductor_config.post_grad_custom_post_pass
+    if marker is not None:
+        inductor_config.post_grad_custom_post_pass = None
     name = "max_autotune"
     before = getattr(inductor_config, name)
     first, second, seen = threading.Event(), threading.Event(), {}
@@ -73,4 +72,7 @@ def test_worker_thread_hash_follows_mirrored_write():
         second.set()
         thread.join()
         setattr(inductor_config, name, before)
-    assert inductor_config.get_hash() != main_hash
+        restored_hash = inductor_config.get_hash()
+        if marker is not None:
+            inductor_config.post_grad_custom_post_pass = marker
+    assert restored_hash != main_hash

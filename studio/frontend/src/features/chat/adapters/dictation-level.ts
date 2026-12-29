@@ -19,7 +19,6 @@ function publishLevel(level: number): void {
   }
 }
 
-/** Returns an idempotent cleanup function. */
 export function startDictationLevelMeter(
   source: MediaStream,
   onFrame?: FrameListener,
@@ -38,7 +37,7 @@ export function startDictationLevelMeter(
     }
     levelRaf = 0;
     audioContext?.close().catch(() => {
-      // A closing or already-closed context is harmless.
+      // Closing or closed: fine.
     });
     audioContext = null;
     publishLevel(0);
@@ -54,7 +53,7 @@ export function startDictationLevelMeter(
     }
     audioContext = new Ctx();
     audioContext.resume().catch(() => {
-      // Some browsers resume automatically after microphone permission.
+      // Browsers may auto-resume on mic grant.
     });
     const node = audioContext.createMediaStreamSource(source);
     const analyser = audioContext.createAnalyser();
@@ -73,13 +72,12 @@ export function startDictationLevelMeter(
       }
       const rms = Math.sqrt(sum / data.length);
       onFrame?.(rms, performance.now());
-      // Perceptual boost so normal speech remains clearly visible.
+      // Boost to show normal speech.
       publishLevel(Math.min(1, rms * 3.2));
       levelRaf = requestAnimationFrame(tick);
     };
     levelRaf = requestAnimationFrame(tick);
   } catch {
-    // The waveform is cosmetic; recording can continue without Web Audio.
     stop();
   }
 

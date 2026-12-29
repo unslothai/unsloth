@@ -1,8 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The FSDP2 prepare hook falls back to uint8 4-bit storage before unifying frozen dtypes (torch < 2.8,
-forced here), so float-packed weights from an explicit bnb_4bit_quant_storage do not trip it."""
+"""torch < 2.8 behaviour is forced here."""
 
 import types
 

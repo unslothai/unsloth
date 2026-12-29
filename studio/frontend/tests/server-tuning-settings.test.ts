@@ -39,10 +39,9 @@ test("every documented load mode is offered, and auto is the unset sentinel", ()
     [...LOAD_MODES],
     ["auto", "none", "mmap", "mlock", "mmap+mlock", "dio"],
   );
-  // "auto" is llama.cpp's default, so it is stored as null and never emitted.
   assert.equal(canonicalizeLoadMode("auto"), null);
   assert.equal(canonicalizeLoadMode(" MMAP+MLOCK "), "mmap+mlock");
-  // Repaired spellings are refused, not guessed at: llama-server exits on one.
+  // llama-server exits on a bad spelling, so refuse rather than repair.
   assert.equal(canonicalizeLoadMode("mmap + mlock"), null);
   assert.equal(canonicalizeLoadMode("swap"), null);
   assert.equal(canonicalizeLoadMode(42), null);
@@ -53,7 +52,6 @@ test("checkpoints and cache RAM clamp instead of refusing", () => {
   assert.equal(normalizeCtxCheckpoints(1e6), CTX_CHECKPOINTS_MAX);
   assert.equal(normalizeCtxCheckpoints(-5), 0);
   assert.equal(normalizeCtxCheckpoints(null), null);
-  // -1 (no limit) and 0 (disabled) are values here, not "unset"
   assert.equal(normalizeCacheRam(-1), CACHE_RAM_MIN);
   assert.equal(normalizeCacheRam(0), 0);
   assert.equal(normalizeCacheRam(-99), CACHE_RAM_MIN);
@@ -82,7 +80,6 @@ test("a stored draft cache dtype needs a mode that loads a separate drafter", ()
 });
 
 test("the four take part in the editor's identity", () => {
-  // loadedConfigSignature keys the Run settings instance; a missing field shows stale values.
   const base = loadedConfigSignature(normalizePerModelConfig({}));
   for (const patch of [
     { loadMode: "dio" },
@@ -100,7 +97,6 @@ test("the four take part in the editor's identity", () => {
 });
 
 test("a record only claims the new schema version when it carries one", () => {
-  // toStoredConfig stamps the oldest version that understands every field present.
   const source = readSrc("features/model-picker/model-config/per-model-config.ts");
   assert.match(source, /const STORAGE_SCHEMA_VERSION = 18;[^\n]*\nconst PRE_KV_F16_PIN_SCHEMA_VERSION = 17;\nconst PRE_MLX_PRESERVE_DTYPE_SCHEMA_VERSION = 16;\nconst PRE_NPU_FLM_SCHEMA_VERSION = 15;\nconst PRE_ENGRAM_SCHEMA_VERSION = 14;\nconst PRE_MLX_FAST_VERIFY_SCHEMA_VERSION = 13;\nconst PRE_MLX_ANE_PREFILL_SCHEMA_VERSION = 12;\nconst PRE_MLX_OFFLOAD_SCHEMA_VERSION = 11;\nconst PRE_MLX_DRAFTER_SCHEMA_VERSION = 10;/);
   assert.match(source, /specDraftCacheDtype === "f16"\)\s*\{\s*return STORAGE_SCHEMA_VERSION;/);
@@ -136,7 +132,7 @@ test("a record only claims the new schema version when it carries one", () => {
 });
 
 test("blank knobs are omitted from the load payload", () => {
-  // A null counts as set on the backend and strips the flag from extras, so blank is omitted.
+  // The backend counts null as set and strips the flag from extras.
   assert.deepEqual(
     serverTuningLoadPayload({
       loadMode: null,
@@ -172,7 +168,6 @@ test("a launch commits the click-time values, and diffusion commits none", () =>
   assert.equal(committed.loadMode, "mmap");
   assert.equal(committed.loadedLoadMode, "mmap");
   assert.equal(committed.loadedCtxCheckpoints, 8);
-  // The diffusion runner launches no llama-server, so values here would leak via presets.
   assert.deepEqual(
     committedServerTuningState(values, true),
     clearedServerTuningState(),
@@ -188,12 +183,11 @@ test("a typed flag is told which control it duplicates", () => {
   assert.match(named("-cram 2048"), /Cache RAM/);
   assert.match(named("--spec-draft-type-k q8_0"), /Spec Decoding KV Cache Dtype/);
   assert.match(named("--swa-checkpoints 4"), /Checkpoints/);
-  // Extras are appended last, so the typed flag is what runs.
   assert.match(named("--ctx-checkpoints 8"), /wins/);
 });
 
 test("the load mode is reported as removed, not as winning, under Model Memory", () => {
-  // apply_model_memory_policy runs before the extras, so a typed --load-mode does not win.
+  // Memory policy runs before extras, so a typed --load-mode loses.
   const messages = diagnoseExtraArgs("--load-mode dio", null, {
     keepResident: true,
   }).map((entry) => entry.message);
@@ -204,7 +198,6 @@ test("the load mode is reported as removed, not as winning, under Model Memory",
 });
 
 test("a config whose only change is one of the four is not read as default", () => {
-  // savePerModelConfig deletes entries judged default, so tuning-only saves must count.
   for (const patch of [
     { loadMode: "mmap" },
     { specDraftCacheDtype: "q8_0", speculativeType: "dspark" },

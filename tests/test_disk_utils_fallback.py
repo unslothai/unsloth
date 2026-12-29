@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""The fallback half of unsloth/disk_utils.py, used when unsloth_zoo has no disk_utils."""
-
 import importlib.util
 import pathlib
 import sys
@@ -14,7 +12,7 @@ _DISK_UTILS = pathlib.Path(__file__).resolve().parents[1] / "unsloth" / "disk_ut
 
 @pytest.fixture
 def disk_utils(monkeypatch):
-    # A None entry in sys.modules makes `from unsloth_zoo.disk_utils import ...` raise ImportError.
+    # A None entry in sys.modules makes the import raise ImportError.
     monkeypatch.setitem(sys.modules, "unsloth_zoo", None)
     monkeypatch.setitem(sys.modules, "unsloth_zoo.disk_utils", None)
     for key in ("UNSLOTH_IS_KAGGLE", "KAGGLE_KERNEL_RUN_TYPE"):
@@ -82,7 +80,7 @@ def test_colab_detected_from_any_colab_variable(disk_utils, monkeypatch):
 def test_free_bytes_walks_up_to_an_existing_parent(disk_utils, monkeypatch, tmp_path):
     import shutil
 
-    # Assert the probed path, not two free-space readings: other writers move them on a shared disk.
+    # Assert the probed path: other writers move free space on a shared disk.
     probed = []
     real_disk_usage = shutil.disk_usage
     monkeypatch.setattr(
@@ -118,7 +116,7 @@ def test_logical_numel_uses_numel_and_never_raises(disk_utils):
 
 
 def test_sizing_stubs_report_unmeasurable(disk_utils):
-    # 0 tells callers the size is unknown, so the disk guard never blocks a save.
+    # 0 means the size is unknown, so the disk guard never blocks a save.
     assert disk_utils.model_logical_numel(object()) == 0
     assert disk_utils.model_16bit_bytes(object()) == 0
     assert disk_utils.estimate_gguf_export_bytes(object(), "q4_k_m", extra = 1) == 0

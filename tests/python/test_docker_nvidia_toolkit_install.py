@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-Present the Unsloth team. See /studio/LICENSE.AGPL-3.0
 
-"""docker/install_nvidia_toolkit.sh against stubbed package managers, drivers and
-Docker daemons, plus docker/run.sh's offer to run it."""
-
 from __future__ import annotations
 
 import os
@@ -113,7 +110,6 @@ def _setup(
         if driver
         else "exit 9\n",
     )
-    # The installer picks the verification platform from uname -m.
     _stub(bindir / "uname", 'if [ "$1" = -s ]; then echo Linux; else echo x86_64; fi\n')
     ctk = bindir / "nvidia-ctk"
     runtime = bindir / "nvidia-container-runtime"
@@ -327,7 +323,7 @@ def test_rootless_docker_is_refused_before_anything_runs(tmp_path: Path):
 
 
 def test_rootless_docker_is_still_caught_when_piped_into_sudo_bash(tmp_path: Path):
-    """env_reset strips DOCKER_HOST but keeps SUDO_UID, so the user's socket is probed through it."""
+    """sudo's env_reset strips DOCKER_HOST but keeps SUDO_UID, so that user's socket is probed."""
     import socket
 
     _, log, env = _setup(tmp_path, rootless = "via_sudo_uid", uid = 0)
@@ -405,7 +401,7 @@ def test_an_unsupported_architecture_is_refused_before_any_install(tmp_path: Pat
 
 
 def test_an_installed_toolkit_is_only_registered(tmp_path: Path):
-    """nvidia-ctk present, runtime entry gone: no repository or package work, as an offline host needs."""
+    """An offline host needs registration without any repository or package work."""
     _, log, env = _setup(tmp_path, toolkit_installed = True)
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
@@ -501,7 +497,7 @@ def test_the_default_sockets_are_accepted(tmp_path: Path):
 
 
 def test_docker_desktop_is_still_seen_when_the_daemon_answers_in_pieces(tmp_path: Path):
-    """grep -q exiting early sends the producer SIGPIPE (141), so under pipefail a match reads as a miss."""
+    """grep -q exiting early SIGPIPEs the producer, so under pipefail a match reads as a miss."""
     _, log, env = _setup(tmp_path, desktop = True, driver = False, uid = 1000, chunked = True)
     res = _run(env)
     assert res.returncode == 2, res.stdout + res.stderr
@@ -510,7 +506,6 @@ def test_docker_desktop_is_still_seen_when_the_daemon_answers_in_pieces(tmp_path
 
 
 def test_a_chunked_daemon_does_not_hide_the_nvidia_runtime(tmp_path: Path):
-    """Same pipeline shape in `configured()`, and the cost is a pointless reinstall."""
     _, log, env = _setup(tmp_path, configured = True, chunked = True)
     res = _run(env)
     assert res.returncode == 0, res.stdout + res.stderr
@@ -536,8 +531,7 @@ def test_docker_desktop_on_macos_says_cpu_only(tmp_path: Path):
 
 
 def test_macos_says_cpu_only_whatever_runs_the_daemon(tmp_path: Path):
-    """On macOS, colima and Rancher Desktop sockets sit outside /var/run, so the endpoint check must
-    not ask users to configure a daemon for a toolkit no Mac can use."""
+    """On macOS, colima and Rancher Desktop sockets sit outside /var/run."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_HOST": "unix:///Users/u/.colima/default/docker.sock"})
@@ -547,8 +541,6 @@ def test_macos_says_cpu_only_whatever_runs_the_daemon(tmp_path: Path):
 
 
 def test_a_mac_driving_a_remote_daemon_is_sent_to_that_host(tmp_path: Path):
-    """The one Mac the toolkit concerns: a CLI pointed at a Linux box over tcp:// or
-    ssh://. "Nothing to install" there is wrong; the box needs it."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_HOST": "tcp://gpu-box:2376"})
@@ -571,8 +563,7 @@ def test_a_mac_driving_a_remote_daemon_is_sent_to_that_host(tmp_path: Path):
     ["tcp://localhost:2375", "tcp://127.0.0.1:2375", "tcp://[::1]:2375", "localhost:2375"],
 )
 def test_a_loopback_tcp_endpoint_is_this_machine(tmp_path: Path, endpoint: str):
-    """Docker Desktop can expose its daemon on tcp://localhost:2375, and a socket can be
-    proxied through localhost; both are the local daemon, not a box to run this on."""
+    """A tcp://localhost endpoint is the local daemon, not a remote box."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_HOST": endpoint})
@@ -585,9 +576,6 @@ def test_a_loopback_tcp_endpoint_is_this_machine(tmp_path: Path, endpoint: str):
     "kernel", ["MINGW64_NT-10.0-22631", "MSYS_NT-10.0-22631", "CYGWIN_NT-10.0"]
 )
 def test_a_windows_shell_is_sent_to_docker_desktops_wsl2_backend(tmp_path: Path, kernel: str):
-    """Git Bash / MSYS2 / Cygwin drive Docker Desktop, whose WSL 2 backend has the GPU
-    support built in. The Linux path read Desktop as "Docker Desktop for Linux" (exit 2)
-    and, with a plain daemon, tried apt on Windows."""
     _, log, env = _setup(tmp_path, desktop = True, driver = False)
     _stub(
         tmp_path / "bin" / "uname", f'if [ "$1" = -s ]; then echo {kernel}; else echo x86_64; fi\n'
@@ -601,8 +589,6 @@ def test_a_windows_shell_is_sent_to_docker_desktops_wsl2_backend(tmp_path: Path,
 
 @pytest.mark.parametrize("kernel", ["MINGW64_NT-10.0-22631", "MSYS_NT-10.0"])
 def test_a_windows_shell_driving_a_remote_daemon_is_sent_to_that_host(tmp_path: Path, kernel: str):
-    """Same rule as on a Mac: DOCKER_HOST or a context pointing at a Linux box means that
-    box may need the toolkit, so the Desktop shortcut must not answer for it."""
     _, log, env = _setup(tmp_path, desktop = True, driver = False)
     _stub(
         tmp_path / "bin" / "uname", f'if [ "$1" = -s ]; then echo {kernel}; else echo x86_64; fi\n'
@@ -621,9 +607,7 @@ def test_a_windows_shell_driving_a_remote_daemon_is_sent_to_that_host(tmp_path: 
 
 
 def test_a_windows_shell_on_the_hyper_v_backend_is_told_to_switch(tmp_path: Path):
-    """Docker Desktop's GPU support is the WSL 2 backend only; the Hyper-V backend runs a
-    LinuxKit VM no GPU reaches, so "nothing to install" there leaves --gpus failing at the
-    daemon. The backends are told apart by the kernel `docker info` reports."""
+    """The Hyper-V backend reaches no GPU; the `docker info` kernel tells the backends apart."""
     _, log, env = _setup(tmp_path, desktop = True, driver = False, desktop_kernel = "6.6.87.2-linuxkit")
     _stub(
         tmp_path / "bin" / "uname",
@@ -638,7 +622,6 @@ def test_a_windows_shell_on_the_hyper_v_backend_is_told_to_switch(tmp_path: Path
 
 
 def test_a_windows_shell_that_cannot_reach_docker_desktop_says_so(tmp_path: Path):
-    """With Desktop stopped the backend is unknowable, so neither answer can be given."""
     _, log, env = _setup(tmp_path, driver = False, desktop_info_fails = True)
     _stub(
         tmp_path / "bin" / "uname",
@@ -652,9 +635,6 @@ def test_a_windows_shell_that_cannot_reach_docker_desktop_says_so(tmp_path: Path
 
 
 def test_a_windows_shell_on_a_non_desktop_daemon_is_sent_into_the_distro(tmp_path: Path):
-    """A Docker Engine inside a WSL distro, reached through its pipe or socket, and Rancher
-    Desktop both answer `docker info` with something other than Docker Desktop. Neither can
-    be configured from a Windows shell, and neither is an error."""
     _, log, env = _setup(
         tmp_path,
         driver = False,
@@ -673,8 +653,7 @@ def test_a_windows_shell_on_a_non_desktop_daemon_is_sent_into_the_distro(tmp_pat
 
 
 def test_a_mac_never_asks_the_daemon_which_backend_it_is(tmp_path: Path):
-    """No Mac takes an NVIDIA GPU whatever the daemon is, so the backend probe added for
-    Windows must not make macOS depend on a reachable daemon."""
+    """macOS must not depend on a reachable daemon."""
     _, log, env = _setup(tmp_path, driver = False, desktop_info_fails = True)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env)
@@ -684,7 +663,6 @@ def test_a_mac_never_asks_the_daemon_which_backend_it_is(tmp_path: Path):
 
 
 def test_a_mac_with_an_uninspectable_context_gets_the_error_not_nothing_to_install(tmp_path: Path):
-    """As in the endpoint check further down, a context lookup failure is an error, not a local daemon."""
     _, _, env = _setup(tmp_path, driver = False, uid = 1000)
     _stub(tmp_path / "bin" / "uname", 'if [ "$1" = -s ]; then echo Darwin; else echo arm64; fi\n')
     res = _run(env, extra_env = {"DOCKER_CONTEXT": "missing-in-root-config"})
@@ -830,7 +808,6 @@ def test_run_sh_installs_the_toolkit_when_told_to_then_runs(tmp_path: Path):
 
 
 def test_run_sh_still_runs_the_container_when_the_installer_fails(tmp_path: Path):
-    """Exit 3 (only the driver is old) and exit 1 (cancelled sudo) must not stop the docker run."""
     log, argv, env = _run_sh_env(tmp_path, nvidia_runtime = False)
     _stub(tmp_path / "bin" / "sudo", f'echo "$(basename "$0") $*" >> {log}\nexit 3\n')
     env["UNSLOTH_INSTALL_TOOLKIT"] = "1"

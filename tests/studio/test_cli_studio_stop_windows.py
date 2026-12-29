@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""stop used os.kill(pid, 0), which raises WinError 87 on Windows; _pid_alive uses psutil, else tasklist, there."""
+"""os.kill(pid, 0) raises WinError 87 on Windows."""
 
 import ast
 import os
@@ -20,7 +20,6 @@ _SOURCE = _STUDIO_CMD_PY.read_text(encoding = "utf-8")
 
 
 def _func_source(name: str) -> str:
-    """Return the source of a top-level function `name` in studio.py."""
     tree = ast.parse(_SOURCE)
     for node in ast.walk(tree):
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == name:
@@ -29,7 +28,7 @@ def _func_source(name: str) -> str:
 
 
 def _load_pid_alive(platform: str, fake_run = None):
-    """Execs only _pid_alive with injectable sys and subprocess, so the win32 branch runs on any host."""
+    """Execs only _pid_alive with fake sys and subprocess, so the win32 branch runs on any host."""
     src = _func_source("_pid_alive")
     fake_sys = types.SimpleNamespace(platform = platform)
     fake_sub = types.SimpleNamespace(run = fake_run) if fake_run is not None else subprocess
@@ -125,10 +124,8 @@ def test_pid_alive_posix_never_consults_psutil(monkeypatch):
     assert calls == []
 
 
-# `stop` delegates to `_signal_stop`, so both must be guarded against os.kill(pid, 0).
 @pytest.mark.parametrize("func", ["stop", "_signal_stop"])
 def test_stop_does_not_use_bare_oskill_liveness_probe(func):
-    """The signalling path must not call os.kill(pid, 0) -- WinError 87 on Windows."""
     stop_src = _func_source(func)
     tree = ast.parse(stop_src)
     for call in ast.walk(tree):
@@ -155,7 +152,6 @@ def test_pid_alive_helper_is_defined_and_used_by_stop():
     assert "_pid_alive(pid)" in _func_source("stop"), "stop() must use _pid_alive"
     assert "def _signal_stop(" in _SOURCE, "_signal_stop helper missing"
     assert "taskkill" in _func_source("_signal_stop")
-    # os.kill(pid, 0) is invalid on Windows, so the helper uses tasklist there.
     helper = _func_source("_pid_alive")
     assert 'sys.platform == "win32"' in helper
     assert "tasklist" in helper

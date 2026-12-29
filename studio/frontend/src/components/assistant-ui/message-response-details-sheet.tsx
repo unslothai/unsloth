@@ -126,10 +126,12 @@ const TOOL_CALL_LABELS: Record<string, string> = {
   edit_file: "Edit",
   image_generation: "Images",
   generate_image: "Images",
+  edit_picture: "Images",
   generate_video: "Video",
   search_knowledge_base: "Docs",
   render_html: "Canvas",
   ask_user: "Question",
+  connect_app: "Connect an app",
 };
 
 function uniqueValues(values: string[]): string[] {
@@ -151,6 +153,7 @@ function toolCategoryFromCall(toolName: string): string | null {
   if (
     normalized === "image_generation" ||
     normalized === "generate_image" ||
+    normalized === "edit_picture" ||
     normalized === "generate_video"
   ) {
     return "images";

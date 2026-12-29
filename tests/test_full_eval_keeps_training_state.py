@@ -13,6 +13,7 @@ import pytest
 import torch
 
 from real_accelerator import has_real_cuda
+from method_to_wrap_by_path import method_to_wrap
 
 
 SOURCE_PATH = Path(__file__).resolve().parents[1] / "unsloth" / "models" / "rl.py"
@@ -37,7 +38,7 @@ def _load_helpers():
     found = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name in HELPERS]
     missing = set(HELPERS) - {n.name for n in found}
     assert not missing, f"missing module-level defs in {SOURCE_PATH}: {sorted(missing)}"
-    namespace = {"torch": torch, "logger": _Logger()}
+    namespace = {"torch": torch, "logger": _Logger(), "method_to_wrap": method_to_wrap}
     exec(compile(ast.Module(body = found, type_ignores = []), str(SOURCE_PATH), "exec"), namespace)
     return namespace
 

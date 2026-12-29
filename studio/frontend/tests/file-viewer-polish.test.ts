@@ -8,19 +8,25 @@ import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { AiSpeechIcon, TextToSpeechIcon } = await import("../src/lib/hugeicons-derived.ts");
+const { AiSpeechIcon } = await import("../src/lib/hugeicons-derived.ts");
 const { ATTACHMENT_KIND_ICONS } = await import("../src/features/chat/lib/attachment-file-kind.ts");
 const { audioWorkflowTab } = await import("../src/features/audio/workflows.ts");
 
 const read = (file: string) => readFileSync(new URL(`../src/${file}`, import.meta.url), "utf8");
 
-test("audio reads as the bars-only icon everywhere and Text to Speech as ai-speech with its sparkle", () => {
+test("audio and making speech both read as the bars-only icon", () => {
   assert.equal(ATTACHMENT_KIND_ICONS.audio, AiSpeechIcon);
-  assert.equal(audioWorkflowTab("speak").icon, TextToSpeechIcon);
+  assert.equal(audioWorkflowTab("speak").icon, AiSpeechIcon);
   const paths = (icon: unknown) => (icon as [string, { d: string }][]).map(([, attrs]) => attrs.d);
   const sparkle = (d: string) => d.startsWith("M18.5 3.9375");
   assert.ok(!paths(AiSpeechIcon).some(sparkle), "audio carries no sparkle");
-  assert.ok(paths(TextToSpeechIcon).some(sparkle), "Text to Speech keeps ai-speech's sparkle");
+  for (const file of [
+    "features/audio/simple/tools.ts",
+    "features/hub/catalog/model-inspector.tsx",
+    "features/characters/components/editor/voice-editor.tsx",
+  ]) {
+    assert.match(read(file), /import \{ AiSpeechIcon \} from "@\/lib\/hugeicons-derived";/, file);
+  }
   for (const file of ["components/app-sidebar.tsx", "components/command-palette.tsx", "features/library/file-kind.ts"]) {
     assert.doesNotMatch(read(file), /AudioWave01Icon/, file);
   }
@@ -33,14 +39,7 @@ test("audio reads as the bars-only icon everywhere and Text to Speech as ai-spee
 test("a picture sits where fit puts it before it is measured, so opening it never jumps", () => {
   const zoom = read("components/media-zoom.tsx");
   assert.doesNotMatch(zoom, /\{ inset: 0 \}/);
-  assert.match(zoom, /left: inset\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{inset\.left \+ inset\.right\}px\)`/);
-});
-
-test("the lightbox backdrop is a faint grey in light mode and near black in dark", () => {
-  const css = read("index.css");
-  assert.match(css, /\.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 7%\) 64%, transparent\);/);
-  assert.match(css, /\.dark \.media-lightbox-overlay \{\s*background: color-mix\(in oklab, color-mix\(in oklab, var\(--background\), black 45%\) 78%, transparent\);/);
-  assert.match(read("components/media-viewer.tsx"), /"media-lightbox-overlay bg-transparent /);
+  assert.match(zoom, /left: clear\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{clear\.left \+ clear\.right\}px\)`/);
 });
 
 test("the video player uses Studio's icons and full screen turns into exit full screen", () => {

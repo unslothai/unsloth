@@ -1,11 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""MIG hosts: a MIG mask is honoured, MIG slices are not GPUs, and a MIG card is sized by its slice.
-
-nvidia-smi rows are whole cards and ``nvidia-smi -L`` lists each MIG instance as an indented
-row under its card. CUDA sees a MIG card as one slice, so whole-card numbers over-fit it, and
-a numeric pin over a MIG mask hands the child the whole host.
-"""
+"""MIG masks are honoured, MIG slices are not GPUs, and a MIG card is sized by its slice."""
 
 from __future__ import annotations
 
@@ -33,7 +28,6 @@ A100_MIB = 40960
 
 
 def _smi_list(cards):
-    """``nvidia-smi -L``: cards = [(uuid, [(profile, mig_uuid), ...]), ...]; old_form uses MIG-GPU-<uuid>/gi/ci."""
     lines = []
     for i, (uuid, slices) in enumerate(cards):
         lines.append(f"GPU {i}: NVIDIA A100-SXM4-40GB (UUID: {uuid})")
@@ -64,7 +58,6 @@ def _nvml_row(
 
 @pytest.fixture
 def host(tmp_path, monkeypatch):
-    """A fake nvidia-smi (``-L``, memory and uuid queries) plus a fake NVML probe script."""
     for var in ("CUDA_VISIBLE_DEVICES", "HIP_VISIBLE_DEVICES", "ROCR_VISIBLE_DEVICES"):
         monkeypatch.delenv(var, raising = False)
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "PCI_BUS_ID")
@@ -142,7 +135,7 @@ TWO_SLICES_NVML = [
     _nvml_row(0, MIG0A, 15000, 19968, mig = True),
     _nvml_row(0, MIG0B, 19000, 19968, mig = True),
 ]
-# Three whole A100s, card 0 split into three 2g.10gb slices (9856 MiB each).
+# Three A100s; card 0 is split into three 2g.10gb slices (9856 MiB each).
 MIXED = [
     (GPU0, [("2g.10gb", MIG0A), ("2g.10gb", MIG0B), ("2g.10gb", MIG0C)]),
     (GPU1, []),
@@ -163,16 +156,15 @@ class TestAMigMaskIsHonouredByLlamaCpp:
     def test_a_mig_mask_is_sized_by_its_slice_and_kept_for_the_child(self, host, monkeypatch, mask):
         host(MIXED, [39000, 30000, 40000], MIXED_NVML)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
-        # Not three whole 40 GB cards the parent never exposed.
         assert LlamaCppBackend._get_gpu_memory() == [(0, 9500, 9856)]
         assert LlamaCppBackend._pinned_child_visibility([0]) == MIG0B
 
     def test_the_old_mig_gpu_form_is_never_widened_to_a_numeric_pin(self, host, monkeypatch):
-        # Pre-R470 form: NVML on a newer driver names the slice MIG-<uuid>, so nothing matches.
+        # Pre-R470 mask form: NVML names the slice MIG-<uuid>, so nothing matches.
         host(TWO_SLICES, [38000], TWO_SLICES_NVML)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"MIG-{GPU0}/1/0")
         assert LlamaCppBackend._get_gpu_memory() == []
-        # Placement from another source (torch ordinal 0) must not become CUDA_VISIBLE_DEVICES=0.
+        # Torch ordinal 0 must not become CUDA_VISIBLE_DEVICES=0.
         assert LlamaCppBackend._pinned_child_visibility([0]) is None
 
     def test_a_mig_mask_without_nvml_keeps_the_inherited_mask(self, host, monkeypatch):
@@ -194,7 +186,6 @@ class TestAMigCardIsSizedByItsSlice:
     def test_a_numeric_mask_on_a_mig_card_reads_the_slice(self, host, monkeypatch):
         host(TWO_SLICES, [38000], TWO_SLICES_NVML)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-        # CUDA exposes the first slice, not the 38 GB free on the card.
         assert LlamaCppBackend._get_gpu_memory() == [(0, 15000, 19968)]
 
     def test_an_unmasked_mixed_host_reads_slice_and_whole_cards(self, host):
@@ -215,7 +206,6 @@ class TestAMigCardIsSizedByItsSlice:
             "estimate_required_model_memory_gb",
             lambda *a, **k: (20.0, {"required_gb": 20.0, "model_size_source": "config"}),
         )
-        # Whole-card telemetry: card 0 looks freer (39 GB) than card 1 (30 GB).
         monkeypatch.setattr(
             hw,
             "get_visible_gpu_utilization",
@@ -227,7 +217,6 @@ class TestAMigCardIsSizedByItsSlice:
             },
         )
         selected, metadata = hw.auto_select_gpu_ids("unsloth/test")
-        # The 9.6 GB slice cannot hold 20 GB; card 1 can, alone.
         assert selected == [1]
         assert metadata["selection_mode"] == "auto"
 
@@ -258,8 +247,7 @@ TWO_GPU_INSTANCES[1]["gpu_instance_id"], TWO_GPU_INSTANCES[2]["gpu_instance_id"]
 
 
 class TestOneSlicePerMigCard:
-    # R570+ CUDA enumerates every slice; Studio still sizes and pins one per card, so a
-    # tensor split or a single-device load never counts memory the child cannot use.
+    # R570+ CUDA enumerates every slice; Studio still sizes and pins one per card.
     @pytest.mark.parametrize(
         "mask, expected, uuid",
         [
@@ -278,7 +266,7 @@ class TestOneSlicePerMigCard:
 
     @pytest.mark.parametrize("mask", [None, "0"])
     def test_an_unnamed_slice_is_the_least_free_one(self, host, monkeypatch, mask):
-        # The budget must not exceed the slice the child is pinned to, whichever CUDA lists first.
+        # The budget must not exceed the pinned slice, whichever CUDA lists first.
         rows = [dict(r) for r in TWO_SLICES_NVML]
         rows[1]["memory_free_mib"], rows[2]["memory_free_mib"] = "19000", "4000"
         host(TWO_SLICES, [38000], rows)
@@ -289,14 +277,13 @@ class TestOneSlicePerMigCard:
 
     @pytest.mark.parametrize("mask", ["1,1", "1gpu,1gpu", "0,2,0"])
     def test_a_repeated_index_hides_every_gpu(self, host, monkeypatch, mask):
-        # CUDA empties the device set on a repeat (torch's _parse_visible_devices agrees).
+        # CUDA empties the device set on a repeated index.
         host(MIXED, [39000, 30000, 40000], MIXED_NVML)
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
         assert LlamaCppBackend._nvml_rows_visible(MIXED_NVML) == []
 
     def test_torch_ordinals_ignore_rows_cached_by_an_earlier_probe(self, host, monkeypatch):
-        # Mask order is card 1's slice then card 0's: torch ordinal 0 is MIG1A, while the cached
-        # rows are keyed by physical index and would name card 0's slice.
+        # Torch ordinal 0 is MIG1A, but cached rows keyed by physical index would name card 0's slice.
         rows = [
             _nvml_row(0, GPU0, 38000, A100_MIB),
             _nvml_row(0, MIG0A, 15000, 19968, mig = True),
@@ -370,14 +357,13 @@ class TestMigSlicesAreNotGpus:
         host(MIXED, [0, 0, 0], None)
         assert nvidia.get_mig_gpu_indices() == {0}
         host([(GPU0, []), (GPU1, [("1g.5gb", MIG0A)])], [0, 0], None)
-        # Cached until the inventory generation moves (hotplug, driver reset).
+        # Cached until the inventory generation moves.
         assert nvidia.get_mig_gpu_indices() == {0}
         nvidia.gpu_query.invalidate_static("test")
         assert nvidia.get_mig_gpu_indices() == {1}
 
 
 def test_auto_select_and_llama_cpp_budget_the_same_slice(host):
-    # One selected id is one worker device: training and llama.cpp both see one slice per card.
     host(TWO_SLICES, [38000], TWO_GPU_INSTANCES, driver = "570.86.15")
     devices = [{"index": 0, "vram_total_gb": 40.0, "vram_used_gb": 2.0}]
     out = hw._with_mig_instance_memory(devices)
@@ -387,7 +373,7 @@ def test_auto_select_and_llama_cpp_budget_the_same_slice(host):
 
 
 def test_mig_overlay_skips_a_non_cuda_backend(host, monkeypatch):
-    # Intel XPU indices are not NVIDIA indices: an NVIDIA MIG card at 0 must not touch XPU 0.
+    # Intel XPU indices are not NVIDIA indices.
     host(TWO_SLICES, [38000], TWO_SLICES_NVML)
     monkeypatch.setattr(hw, "get_device", lambda: hw.DeviceType.XPU)
     devices = [{"index": 0, "vram_total_gb": 24.0, "vram_used_gb": 2.0}]
@@ -431,8 +417,6 @@ def calls(monkeypatch):
 
 
 class TestOrdinaryHostsKeepTheirReadings:
-    """Whole-GPU uuid masks and plain polls on hosts without MIG behave as before MIG support."""
-
     @pytest.mark.parametrize("token", [GPU0, GPU0[:12], GPU0.lower()])
     def test_a_uuid_mask_under_fastest_first_reads_its_card(self, host, monkeypatch, calls, token):
         host([(GPU0, [])], [14000], None)
@@ -482,9 +466,7 @@ class TestOrdinaryHostsKeepTheirReadings:
         assert LlamaCppBackend._get_gpu_memory() == [(1, 30000, A100_MIB), (2, 40000, A100_MIB)]
         assert LlamaCppBackend._pinned_child_visibility([2]) == GPU2
         assert LlamaCppBackend._pinned_child_visibility([2, 1]) == f"{GPU2},{GPU1}"
-        # A card the mask does not name is never pinned.
         assert LlamaCppBackend._pinned_child_visibility([0]) is None
-        # The mask is re-read: a card the new mask drops is no longer mapped.
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", GPU1)
         assert LlamaCppBackend._pinned_child_visibility([2]) is None
 
@@ -545,7 +527,6 @@ class TestOrdinaryHostsKeepTheirReadings:
 
         monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", boom)
         assert nvidia.get_physical_gpu_count() is None
-        # The newest probe failed: the older "no MIG" answer is no longer served.
         assert nvidia._mig_entry[3] is None
         monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", real)
         assert nvidia.get_mig_gpu_indices_or_none() is None
@@ -564,7 +545,7 @@ class TestMigListingFreshness:
         assert nvidia.get_physical_gpu_count(gpu_rows_only = True) == 1
         monkeypatch.setattr(nvidia, "_mig_entry", None)
         clock[0] += 59
-        # Served from gpu_query's own cache: stamped with that answer's time, not now.
+        # The answer from gpu_query's cache keeps its own time stamp, not now.
         assert nvidia.get_mig_gpu_indices() == {0}
         assert calls["list"] == 1
         assert nvidia._mig_entry[2] == 1000.0
@@ -603,7 +584,6 @@ def test_a_reordered_uuid_mask_orders_the_pinned_child(host, monkeypatch):
     monkeypatch.setenv("CUDA_DEVICE_ORDER", "FASTEST_FIRST")
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", f"{GPU2},{GPU1}")
     LlamaCppBackend._get_gpu_memory()
-    # Auto fit hands ascending ids; the launch reorders them (and their shares) to the mask.
     assert LlamaCppBackend._inherited_child_gpu_order([1, 2]) == [2, 1]
     assert LlamaCppBackend._pinned_child_visibility([2, 1]) == f"{GPU2},{GPU1}"
     assert LlamaCppBackend._inherited_child_gpu_order([2]) is None
@@ -659,7 +639,6 @@ def test_a_superseded_listing_is_not_cached(host, monkeypatch, calls):
     assert nvidia.get_physical_gpu_count(gpu_rows_only = True) == 1
     assert nvidia._listing_taken_at(1e9, _smi_list(TWO_SLICES)) is not None
     assert nvidia._listing_taken_at(1e9, _smi_list([(GPU0, [])])) is None
-    # The query hands back an older listing than the one the cache now holds.
     real = nvidia.gpu_query.run_nvidia_smi
 
     def stale(argv, **kw):
@@ -668,7 +647,7 @@ def test_a_superseded_listing_is_not_cached(host, monkeypatch, calls):
 
     monkeypatch.setattr(nvidia, "_mig_entry", None)
     monkeypatch.setattr(nvidia.gpu_query, "run_nvidia_smi", stale)
-    # Neither published nor acted on: discovery is unknown, not "no MIG".
+    # A stale listing means discovery is unknown, not "no MIG".
     assert nvidia.get_mig_gpu_indices_or_none() is None
     assert nvidia._mig_entry is None
 
@@ -688,7 +667,6 @@ class TestAnEmptyEntryEndsAUuidMask:
         monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
         assert LlamaCppBackend._get_gpu_memory() == expected
         if mask.startswith(","):
-            # Nothing visible: no uuid order or uuid pin is derived from the rows.
             monkeypatch.setattr(LlamaCppBackend, "_GPU_IDS_ARE_PCI_INDICES", True)
             assert LlamaCppBackend._smi_uuid_mask_order() is None
             assert LlamaCppBackend._smi_uuids_for(mask, [1]) is None
@@ -772,7 +750,6 @@ class TestUnknownMigDiscovery:
 
 
 def test_cli_rows_retire_an_old_nvml_inventory(host, monkeypatch):
-    # MIG was on (NVML rows cached), then disabled: the CLI now reports whole cards.
     host([(GPU0, []), (GPU1, [])], [39000, 30000], None)
     monkeypatch.setattr(LlamaCppBackend, "_NVML_ROWS", [dict(r) for r in MIXED_NVML])
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", GPU0)
@@ -818,7 +795,6 @@ class TestAUuidSubsetPinSurvivesAFailedMigRecheck:
         calls["list_fails"] = True
         LlamaCppBackend._get_gpu_memory()
         monkeypatch.setattr(LlamaCppBackend, "_NVML_ROWS", [dict(r) for r in MIXED_NVML])
-        # The MIG card is pinned to its slice through the NVML rows, never its whole uuid.
         assert LlamaCppBackend._smi_uuids_for(f"{GPU0},{GPU1}", [0]) is None
         assert LlamaCppBackend._pinned_child_visibility([0]) == MIG0A
         assert LlamaCppBackend._smi_uuids_for(f"{GPU0},{GPU1}", [1]) == GPU1
