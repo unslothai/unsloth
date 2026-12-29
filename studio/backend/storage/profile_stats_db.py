@@ -255,6 +255,14 @@ def _usage_role(role: str) -> str:
     return role if role in ("user", "assistant", "system", "tool") else "other"
 
 
+def _fork_origin(mid, clones):
+    seen = set()
+    while mid in clones and mid not in seen:
+        seen.add(mid)
+        mid = clones[mid][0]
+    return mid
+
+
 def _fork_clones(
     conn,
     deleting: Optional[set[str]] = None,
@@ -264,6 +272,7 @@ def _fork_clones(
     sources = {}
     keepers = {}
     children = {}
+    removed_copies = set()
     for mid, thread, source, stamp, role, prior, original, archived in conn.execute(
         """
         SELECT m.id, m.thread_id, t.forked_from_thread_id, m.created_at, m.role, c.usage_id,
@@ -296,17 +305,22 @@ def _fork_clones(
         clones[mid] = (usage_id, not original and bool(archived))
         if deleting:
             children.setdefault(usage_id, []).append(mid)
+            if thread in deleting and (pruned is None or mid in pruned):
+                removed_copies.add(mid)
 
     inherited = []
-    for mid in children.keys() - clones.keys():
-        if pruned is not None and mid not in pruned:
+    for mid in list(children):
+        if mid not in children or (pruned is not None and mid not in pruned):
             continue
+        if mid in clones and mid not in removed_copies:
+            continue
+        origin = _fork_origin(mid, clones)
         live = conn.execute(
-            "SELECT thread_id, metadata_json FROM chat_messages WHERE id = ?", (mid,)
+            "SELECT thread_id, metadata_json FROM chat_messages WHERE id = ?", (origin,)
         ).fetchone()
-        if not live or live[0] not in deleting:
+        if mid == origin and (not live or live[0] not in deleting):
             continue
-        usage_id = _usage_source(live[1]) or sources.get(mid, mid)
+        usage_id = (live and _usage_source(live[1])) or sources.get(origin, origin)
         pending = [mid]
         while pending:
             for child in children.pop(pending.pop(), ()):
@@ -446,7 +460,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                 usage = _usage_json(raw) if role == "assistant" else None
                 if source and source != mid:
                     if timelines is None:
-                        timelines = _restored_usage(conn, clones, kept)[0]
+                        timelines, _, _, owners = _restored_usage(conn, clones, kept)
                         conn.executemany(
                             "UPDATE chat_usage_history SET thread_id = ?, pair_id = ? WHERE thread_id = ?",
                             ((owner, group, key) for key, (owner, group) in timelines.items()),
@@ -458,7 +472,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                             "SELECT metadata_json FROM chat_messages WHERE id = ?", (keeper,)
                         ).fetchone()[0]
                         usage = _better_usage(_usage_json(current), usage)
-                    if owner := _usage_owner(conn, keeper or source):
+                    if owner := _usage_owner(conn, keeper or source) or owners.get(source):
                         timeline = timelines.get(owner[0], owner[:2])
                         stamp = owner[2]
                 counted = True
@@ -495,12 +509,12 @@ def _restored_usage(conn, clones, kept):
             thread, group = timelines[thread]
         return thread, group
 
-    for mid, tid, pair, role, raw, inherited in conn.execute(
-        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json,
-                  t.fork_boundary_message_id IS NOT NULL AND m.created_at < t.created_at
+    for mid, tid, pair, role, raw, stamp, inherited in conn.execute(
+        """SELECT m.id, m.thread_id, t.pair_id, m.role, m.metadata_json, m.created_at,
+                  t.fork_boundary_message_id IS NOT NULL AND m.created_at < t.created_at AS inherited
            FROM chat_messages m JOIN chat_threads t ON t.id = m.thread_id
            WHERE instr(m.metadata_json, '"usageSourceId"') > 0
-           ORDER BY COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
+           ORDER BY inherited, COUNT(*) OVER (PARTITION BY m.thread_id) DESC, m.thread_id, m.created_at, m.id"""
     ):
         if mid in clones or not (source := _usage_source(raw)) or source == mid:
             continue
@@ -518,10 +532,10 @@ def _restored_usage(conn, clones, kept):
             target = root(*owner[:2])
             if current != target[0]:
                 timelines[current] = target
-        seen[source] = (tid, pair)
+        seen.setdefault(source, (tid, pair, stamp))
     for tid in timelines:
         timelines[tid] = root(tid, None)
-    return timelines, duplicates, snapshots
+    return timelines, duplicates, snapshots, seen
 
 
 def _fold_messages(
@@ -533,7 +547,7 @@ def _fold_messages(
     clones, sources = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
     kept = {source: mid for mid, source in sources.items()}
-    timelines, duplicates, snapshots = _restored_usage(conn, clones, kept)
+    timelines, duplicates, snapshots, _ = _restored_usage(conn, clones, kept)
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,

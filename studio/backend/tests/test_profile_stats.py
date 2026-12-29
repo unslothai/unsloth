@@ -2270,12 +2270,17 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
 
 
-@pytest.mark.parametrize("bridge", [False, True])
-def test_archiving_overlapping_restores_keeps_one_timeline(stats_db, bridge):
+@pytest.mark.parametrize("mode", ["continued", "bridge", "detached"])
+def test_archiving_overlapping_restores_keeps_timelines(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
-    if bridge:
+    if mode == "detached":
+        snapshots = {"fork": (0, ["src", "branch"]), "parent": (0, ["src"])}
+        deletes = ("fork", "parent")
+        expected = (2, 20, 300)
+    elif mode == "bridge":
         snapshots = {"A": (0, ["src"] * 2), "B": (2, ["src"] * 2), "C": (1, ["src"] * 2)}
         deletes = ("B", "C", "A")
+        expected = (1, 70, 600)
     else:
         snapshots = {
             "root": (0, [None]),
@@ -2283,6 +2288,7 @@ def test_archiving_overlapping_restores_keeps_one_timeline(stats_db, bridge):
             "copy": (0, ["root", "continued"]),
         }
         deletes = ("copy", "continued")
+        expected = (1, 50, 450)
     for tid, (offset, owners) in snapshots.items():
         turns = [
             (start + timedelta(seconds = (offset + i) * 20), _metadata(100, 50))
@@ -2290,6 +2296,11 @@ def test_archiving_overlapping_restores_keeps_one_timeline(stats_db, bridge):
         ]
         with closing(studio_db.get_connection()) as conn:
             _seed_thread(conn, tid, "m", turns)
+            if tid == "fork":
+                conn.execute(
+                    "UPDATE chat_threads SET fork_boundary_message_id = 'fork-a0', created_at = ? WHERE id = 'fork'",
+                    (_ms(start) + 15000,),
+                )
             conn.commit()
         for message in studio_db.list_chat_messages(tid):
             index = int(message["id"][-1])
@@ -2305,9 +2316,7 @@ def test_archiving_overlapping_restores_keeps_one_timeline(stats_db, bridge):
         if tid:
             studio_db.delete_chat_threads([tid])
         totals = _usage_view()["totals"]
-        assert (totals["threads"], totals["chatSeconds"], totals["totalTokens"]) == (
-            (1, 70, 600) if bridge else (1, 50, 450)
-        )
+        assert (totals["threads"], totals["chatSeconds"], totals["totalTokens"]) == expected
 
 
 @pytest.mark.parametrize("prune", [True, False])
@@ -2359,14 +2368,20 @@ def test_fork_preserves_distinct_replies_with_the_same_timestamp(stats_db):
     assert len(profile_stats_db.export_usage_csv().splitlines()) == 3
 
 
-def test_reparented_fork_passes_on_archived_ownership(stats_db):
+@pytest.mark.parametrize("legacy", [False, True])
+def test_reparented_fork_passes_on_archived_ownership(stats_db, legacy):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:
         _seed_thread(conn, "root", "m", [(start, _metadata(100, 50))])
         conn.commit()
     studio_db.fork_chat_thread("root", None, "mid", _ms(start) + 20000, iter("ab").__next__)
+    if legacy:
+        with closing(studio_db.get_connection()) as conn:
+            conn.execute("DELETE FROM chat_usage_links")
+            conn.commit()
     studio_db.fork_chat_thread("mid", None, "leaf", _ms(start) + 30000, iter("cd").__next__)
     studio_db.sync_chat_messages("mid", [], prune_missing = True, deleted_message_ids = ["a", "b"])
+    assert _usage_view()["totals"]["totalTokens"] == 150
     studio_db.delete_chat_threads(["root", "mid"])
     studio_db.fork_chat_thread("leaf", None, "next", _ms(start) + 40000, iter("ef").__next__)
     studio_db.sync_chat_messages("leaf", [], prune_missing = True, deleted_message_ids = ["c", "d"])
