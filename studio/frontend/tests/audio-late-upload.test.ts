@@ -13,6 +13,7 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 type Source = ReturnType<typeof useAudioSource>;
 
 const uploads: { name: string; land: () => void }[] = [];
+let session = 0;
 const { useAudioSource: use } = loadWithStubs<{
   useAudioSource: (host: unknown) => Source;
 }>(
@@ -31,6 +32,10 @@ const { useAudioSource: use } = loadWithStubs<{
             (action: unknown) => set((now: unknown) => reduce(now, action)),
           ];
         },
+      },
+      "@/features/auth": {
+        ensureAuthSessionMark: () => session,
+        getAuthSessionMark: () => session,
       },
       "@/features/settings": { loadUploadLimitSettings: async () => ({}) },
       "../api": {
@@ -96,6 +101,15 @@ test("an upload goes on while another tool is open", async () => {
   first.close();
   await land("a.wav");
   assert.equal(kept.value?.id, "a.wav");
+});
+
+test("signing out during the file limit check stops the upload before it starts", async () => {
+  const view = await tool("limits").draw();
+  const adding = view.add("pending.wav");
+  session++;
+  await adding;
+  view.close();
+  assert.ok(!uploads.some(({ name }) => name === "pending.wav"));
 });
 
 test("it gives way to a recording that was added meanwhile", async () => {
@@ -174,4 +188,8 @@ test("leaving Transcribe keeps the upload unless a newer source takes its place"
   store.setState({ source: { kind: "input", id: "recording" } });
   await land("newer.wav");
   assert.equal(store.getState().source.id, "recording");
+  await leave("last.wav");
+  session++;
+  await land("last.wav");
+  assert.equal(store.getState().source, null);
 });
