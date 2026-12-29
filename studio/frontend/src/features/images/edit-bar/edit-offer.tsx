@@ -53,19 +53,19 @@ export function offerFrom(option: StarterOption, body: DiffusionLoadRequest, pla
   };
 }
 
-/** Every recommended model that edits and fits here, the ones on disk first; not those the menu already lists. */
+/** Every recommended model that edits and is not in the menu yet. None while one arrives: a second download would take over its state. */
+export function editOffers(cards: readonly StarterCard[], models: readonly EditModel[], edits: (repoId: string) => boolean): StarterCard[] {
+  if (models.some(({ kind }) => kind === "arriving")) return [];
+  return cards.filter(
+    ({ entry, option }) =>
+      (entry.workflow === "edit" || edits(option.id)) && !models.some(({ id }) => id.startsWith(`local:${option.id}:`)),
+  );
+}
+
 function useEditOffers(models: readonly EditModel[]): StarterCard[] {
   const cards = useStarterCards("image", useHostClass());
   const catalog = useImageCatalog();
-  return useMemo(
-    () =>
-      cards.filter(
-        ({ entry, option }) =>
-          (entry.workflow === "edit" || modelEdits(option.id, catalog)) &&
-          !models.some(({ id }) => id.startsWith(`local:${option.id}:`)),
-      ),
-    [cards, catalog, models],
-  );
+  return useMemo(() => editOffers(cards, models, (id) => modelEdits(id, catalog)), [cards, catalog, models]);
 }
 
 function BeforeAfter() {
