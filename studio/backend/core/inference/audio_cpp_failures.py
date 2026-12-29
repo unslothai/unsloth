@@ -223,7 +223,21 @@ def gpu_estimate_applies(audio_type: Optional[str]) -> bool:
     )
 
 
-def estimate_resident_gb(size_bytes: int, family: Optional[str] = None) -> float:
+def estimate_resident_gb(
+    size_bytes: int,
+    family: Optional[str] = None,
+    *,
+    gguf_path: Optional[str] = None,
+    cpu_expert_layers: Optional[int] = None,
+) -> float:
+    """cpu_expert_layers: routed expert layers a MoE family keeps in CPU RAM; None is the runtime default."""
+    from core.inference import audio_cpp_moe
+
+    split = audio_cpp_moe.expert_split(family, size_bytes, gguf_path)
+    if split is not None:
+        if cpu_expert_layers is None:
+            cpu_expert_layers = audio_cpp_moe.default_cpu_layers(family)
+        return audio_cpp_moe.resident_gb(split, family, cpu_expert_layers)
     weights_gb = size_bytes / (1024**3)
     backend = _runtime_backend()
 
