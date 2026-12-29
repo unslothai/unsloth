@@ -6162,9 +6162,20 @@ def _wheelhouse_torchcodec_version(torch_version: "str | None") -> "str | None":
     return _wheelhouse_best_version("torchcodec", spec.split("torchcodec", 1)[1])
 
 
+def _install_sqlite_vec_for_x64_python() -> None:
+    """An x64 Python on Windows ARM64 reports the machine, so the requirement skips a wheel that fits it."""
+    if not IS_WINDOWS or _installed_distribution_version("sqlite-vec") is not None:
+        return
+    text = (REQ_ROOT / "studio.txt").read_text(encoding = "utf-8")
+    pin = re.search(r"^sqlite-vec==[^\s;]+", text, re.MULTILINE)
+    if pin and not pip_install_try(f"Installing {pin[0]}", "--no-deps", pin[0], constrain = False):
+        _note("could not install sqlite-vec; searching documents stays off")
+
+
 def _install_wheelhouse_optionals() -> None:
     """--no-deps stops xformers pulling torch off its CUDA build."""
     if not _is_win_arm64_interpreter():
+        _install_sqlite_vec_for_x64_python()
         return
     for name, floor in WINDOWS_ARM64_WHEELHOUSE_OPTIONALS.items():
         version = _wheelhouse_best_version(name, floor)
@@ -6636,6 +6647,7 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
     return keep_skipping
 
 
+# Lowercase, matched as prefixes of the requirement lines.
 # librosa is skipped without torch: its numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
     "torchaudio",
@@ -6643,7 +6655,25 @@ NO_TORCH_SKIP_PACKAGES = {
     "torchcodec",
     "openai-whisper",
     "librosa",
+    "descript-audio",
+    "snac",
+    "julius",
+    "pyloudnorm",
+    "argbind",
+    "randomname",
+    "einx",
+    "uroman",
+    "mecab",
+    "spandrel",
+    "tensorboard",
+    "soxr",
+    "msgpack",
+    "ftfy",
+    "openai",
 }
+# MLX imports these on a Mac. Data Recipes install tiktoken themselves.
+if not IS_MACOS:
+    NO_TORCH_SKIP_PACKAGES |= {"sentencepiece", "protobuf", "tiktoken"}
 
 # No PyPI wheel at any version, except claude-agent-sdk, whose wheels bundle a ~150 MB CLI Studio never runs.
 # Keep in sync with .github/scripts/clean-machine-assert.sh and .github/scripts/assert-nobuild.ps1.
@@ -9529,7 +9559,7 @@ def _effective_requirements(req: Path) -> "tuple[Path, list[Path]]":
         if arm64_skip:
             actual = _filter_requirements(actual, arm64_skip)
             temps.append(actual)
-    if NO_TORCH and NO_TORCH_SKIP_PACKAGES:
+    if NO_TORCH and NO_TORCH_SKIP_PACKAGES and req.name != "data-designer-deps.txt":
         actual = _filter_requirements(actual, NO_TORCH_SKIP_PACKAGES)
         temps.append(actual)
     if PLATFORM_LACKS_TORCHCODEC_WHEEL and not _wheelhouse_hosts("torchcodec"):
@@ -10761,7 +10791,7 @@ def install_python_stack() -> int:
     base_total = 14 if IS_WINDOWS else 15
     if IS_WINDOWS:
         base_total += 1
-    if IS_MACOS:
+    if IS_MACOS or (NO_TORCH and not IS_WINDOWS):
         base_total -= 1
     if not IS_MACOS and not NO_TORCH:
         base_total += 1
@@ -11086,10 +11116,9 @@ def install_python_stack() -> int:
         _progress("dependency overrides")
         _install_torchao_for_torch(_probe_installed_torch_version())
 
-    if not IS_WINDOWS and not IS_MACOS:
+    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:
         _triton_kernels_step()
-        if not NO_TORCH:
-            _ensure_user_c_compiler()
+        _ensure_user_c_compiler()
 
     if not IS_MACOS and not NO_TORCH:
         _progress("flash-attn")

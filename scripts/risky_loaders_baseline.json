@@ -659,6 +659,14 @@
       "reason": "Loads mapper.py from the installed unsloth package, located via find_spec."
     },
     {
+      "file": "studio/backend/utils/native_parts.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f4a2664d0a7688a2",
+      "count": 1,
+      "reason": "Loads constants.py (plain tables) of the installed gguf package, located via find_spec, because importing the package loads NumPy."
+    },
+    {
       "file": "studio/backend/utils/native_path_leases.py",
       "rule": "dynamic-import",
       "sink": "import_module",

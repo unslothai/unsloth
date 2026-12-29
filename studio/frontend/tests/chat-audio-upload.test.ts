@@ -334,7 +334,7 @@ test("readiness status passes the queue's abort signal to authFetch", () => {
   );
   assert.match(
     hookSource,
-    /queue\.run\(silent, async \(attempt, signal\)[\s\S]*?fetchSttStatus\(undefined, targetModel, signal\)/,
+    /queue\.run\(silent, async \(attempt, signal\)[\s\S]*?fetchSttStatus\(\s*undefined,\s*targetModel,\s*signal,/,
   );
 });
 

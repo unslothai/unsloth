@@ -245,6 +245,7 @@ async def generate_image(
     studio_status image has dimension_multiple, generation_defaults, prompt_hint, workflows and max_condition_images.
     With ``init_image`` it is img2img (``strength`` 0 to 1: how much is redrawn); add ``mask_image`` to inpaint its white part, or ``upscale`` up to 4 to enlarge.
     ``workflow`` "edit": the prompt is an instruction for init_image; "reference": a new image of the subject in init_image (required) plus ``reference_images``; "outpaint": fill the borders of a padded init_image under its mask_image.
+    Leave ``width`` and ``height`` out of an edit or reference to keep the shape of init_image; the answer names the size of each image.
     ``seeds`` or ``prompts`` (one per image) make a batch. Out of memory: fewer input images or a lower ``reference_resolution``; ``allow_oversized`` overrides a memory refusal."""
     if upscale is not None and init_image is None:
         raise ToolError("upscale needs init_image: it enlarges that image.")

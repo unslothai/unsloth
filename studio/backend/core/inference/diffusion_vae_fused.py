@@ -4107,6 +4107,10 @@ def install_structural(vae: Any, logger: Any = None) -> int:
                 if state.status == "pending":
                     try:
                         calibrate(z, args, kwargs)
+                    except StopRequested:
+                        _structural_unpatch(norms, silus)
+                        _clear_decoder_cache(vae)
+                        raise
                     except Exception as exc:  # noqa: BLE001 - never fail a decode over the probe
                         state.status = "rejected"
                         _structural_unpatch(norms, silus, vae)

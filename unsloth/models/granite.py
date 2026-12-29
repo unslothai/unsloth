@@ -122,6 +122,9 @@ def GraniteAttention_fast_forward(
     assert position_embeddings is not None
     cos, sin = position_embeddings
     rope_position_ids = position_ids if position_ids is not None else kwargs.get("position_ids")
+    sequence_tables = sequence_rope_tables(position_embeddings, bsz, q_len)
+    if sequence_tables is not None:
+        cos, sin, rope_position_ids = sequence_tables
     if rope_position_ids is not None:
         # Useful for LongRoPE.
         Q, K = fast_rope_embedding(Q, K, cos, sin, rope_position_ids)
@@ -186,7 +189,7 @@ def GraniteAttention_fast_forward(
         kv_seq_len = kv_seq_len,
         n_heads = n_heads,
         head_dim = head_dim,
-        requires_grad = hidden_states.requires_grad,
+        requires_grad = hidden_states.requires_grad or bool(dropout_p),
         seq_info = seq_info,
         training = self.training,
         attention_mask = attention_mask,

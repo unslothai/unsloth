@@ -684,7 +684,18 @@ def _native_audio_pipeline_is_servable_here(load_dir) -> bool:
     return not any((load_dir / name).is_file() for name in (*_ADAPTER_MARKERS, "modules.json"))
 
 
-def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
+def chat_weights_need_a_backend(info) -> bool:
+    """A checkpoint this server would list if its host could load anything but GGUF."""
+    return not _host_has_a_non_gguf_backend() and (
+        _local_weights_entry(getattr(info, "id", "") or "", info, any_host = True) is not None
+    )
+
+
+def _local_weights_entry(
+    loader_id: str,
+    info,
+    any_host: bool = False,
+) -> Optional[_LocalGgufEntry]:
     from pathlib import Path
 
     from utils.checkpoint_config import read_checkpoint_config
@@ -692,7 +703,7 @@ def _local_weights_entry(loader_id: str, info) -> Optional[_LocalGgufEntry]:
     path = getattr(info, "path", None)
     if not isinstance(path, str) or getattr(info, "partial", False):
         return None
-    if not _host_has_a_non_gguf_backend():
+    if not (any_host or _host_has_a_non_gguf_backend()):
         return None
     try:
         p = Path(path)

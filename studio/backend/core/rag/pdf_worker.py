@@ -27,23 +27,35 @@ _MIN_CALL_SECONDS = 600
 _CALL_SECONDS_PER_PAGE = 5
 _IDLE_SECONDS = 120
 _RETRY_SECONDS = 300
+# Of all files together; a file that arrives while they are all taken still gets one.
+_MAX_READERS = 4
+# A long PDF's other readers get less: they start only while this much memory is free for each.
+_MAX_SPARE_BYTES = 1024 * 1024 * 1024
 _READY = "ready"
 
 _slots = threading.BoundedSemaphore(2)
 _idle: list[_Reader] = []
 _idle_lock = threading.Lock()
+_files = _spares = 0  # readers at work: one for each file, and the others of long files
+_count_lock = threading.Lock()
 _in_child = False
 _unavailable_until = 0.0
 _stop: contextvars.ContextVar[Callable[[], object] | None] = contextvars.ContextVar(
     "pdf_stop", default = None
 )
+_placed: contextvars.ContextVar[bool] = contextvars.ContextVar("pdf_placed", default = False)
 
 
 class PdfStopped(ValueError):
-    """``page`` is 1-based; None when unknown."""
+    """``page`` is 1-based; None when unknown. Not ``timed_out``: its memory, or it crashed."""
 
-    def __init__(self, page: int | None):
+    def __init__(
+        self,
+        page: int | None,
+        timed_out: bool = False,
+    ):
         self.page = page
+        self.timed_out = timed_out
         where = f"page {page} of this file" if page else "this file"
         super().__init__(f"{where} takes too much time or memory to read")
 
@@ -121,27 +133,43 @@ class _Reader:
         from ..inference.web_documents import _outgrown
         return _outgrown(self.pid, size)
 
-    def _watch(self, done: threading.Event, stopped: Callable[[], object] | None) -> None:
+    def _watch(
+        self, done: threading.Event, stopped: Callable[[], object] | None, spare: bool
+    ) -> None:
         while not done.wait(0.1):
-            if (stopped is not None and stopped()) or self.larger_than(_MAX_BYTES):
+            if stopped is not None and stopped():
+                self.process.kill()
+                return
+            if self.larger_than(_MAX_SPARE_BYTES if spare else _MAX_BYTES):
+                self.outgrown = spare
                 self.process.kill()
                 return
 
-    def run(self, job: tuple, stopped: Callable[[], object] | None):
-        page = None
+    def run(
+        self,
+        job: tuple,
+        stopped: Callable[[], object] | None,
+        spare: bool = False,
+    ):
+        page, reported = None, time.monotonic()
+        self.outgrown = False
         done = threading.Event()
-        watcher = threading.Thread(target = self._watch, args = (done, stopped), daemon = True)
+        watcher = threading.Thread(target = self._watch, args = (done, stopped, spare), daemon = True)
         watcher.start()
         try:
             pickle.dump(job, self.process.stdin)
             self.process.stdin.flush()
             while isinstance(answer := pickle.load(self.process.stdout), int):
-                page = answer
+                page, reported = answer, time.monotonic()
             return answer
         except (EOFError, OSError, pickle.UnpicklingError):
             if _quitting() or (stopped is not None and stopped()):
                 raise PdfCancelled from None
-            raise PdfStopped(page or None) from None
+            if self.outgrown:
+                raise MemoryError("a spare reader needs more memory") from None
+            # Its clock starts just before the report arrives here; page 0 is the whole file's limit.
+            timed_out = page == 0 or time.monotonic() - reported > 0.9 * job[3]
+            raise PdfStopped(page or None, timed_out) from None
         finally:
             done.set()
             watcher.join()
@@ -164,6 +192,25 @@ def _take_reader() -> _Reader:
     return kept or _Reader()
 
 
+@contextlib.contextmanager
+def place_for_file():
+    """One place for all calls inside, so that a file is counted from its first step to its last."""
+    global _files
+    if _placed.get():
+        yield
+        return
+    with _slots if _stop.get() is None else contextlib.nullcontext():
+        with _count_lock:
+            _files += 1
+        token = _placed.set(True)
+        try:
+            yield
+        finally:
+            _placed.reset(token)
+            with _count_lock:
+                _files -= 1
+
+
 def call(
     function: Callable,
     args: tuple,
@@ -171,31 +218,130 @@ def call(
     seconds: float | None = None,
 ):
     """``function(*args, **kwargs)`` in a reader. ``seconds`` is for one page, or for a step without pages."""
+    with place_for_file():
+        return _call(function, args, kwargs, seconds, _stop.get())
+
+
+def _call(
+    function,
+    args,
+    kwargs,
+    seconds,
+    stopped,
+    spare = False,
+):
     global _unavailable_until
-    stopped = _stop.get()
-    slots = _slots if stopped is None else contextlib.nullcontext()
-    with slots:
-        try:
-            reader = _take_reader()
-        except PdfCancelled:
+    try:
+        reader = _take_reader()
+    except PdfCancelled:
+        raise
+    except Exception:
+        if spare:
             raise
-        except Exception:
-            logger.warning("PDFs are read in the main process: no reader starts", exc_info = True)
-            _unavailable_until = time.monotonic() + _RETRY_SECONDS
-            return function(*args, **kwargs)
-        kept = False
-        try:
-            ok, value = reader.run((function, args, kwargs, seconds or _MAX_PAGE_SECONDS), stopped)
-            kept = reader.process.poll() is None and not reader.larger_than(_MAX_BYTES // 4)
-        finally:
-            if kept:
-                with _idle_lock:
-                    _idle.append(reader)
-            else:
-                reader.close()
+        logger.warning("PDFs are read in the main process: no reader starts", exc_info = True)
+        _unavailable_until = time.monotonic() + _RETRY_SECONDS
+        return function(*args, **kwargs)
+    kept = False
+    try:
+        job = (function, args, kwargs, seconds or _MAX_PAGE_SECONDS)
+        ok, value = reader.run(job, stopped, spare)
+        limit = _MAX_SPARE_BYTES if spare else _MAX_BYTES
+        kept = reader.process.poll() is None and not reader.larger_than(limit // 4)
+    finally:
+        if kept:
+            with _idle_lock:
+                _idle.append(reader)
+        else:
+            reader.close()
     if ok:
         return value
     raise value
+
+
+def spare_readers() -> int:
+    """How many readers may start beside the one of a file that is about to be read."""
+    if here():
+        return 0
+    try:
+        from utils.cpu_threads import _cpu_quota_cpus, _usable_cpus
+        from utils.host_memory import usable_host_ram_mib
+
+        cpus = min(_usable_cpus(), _cpu_quota_cpus() or sys.maxsize)
+        free = (usable_host_ram_mib() or 0) * 1024 * 1024
+    except Exception:  # noqa: BLE001 - unknown means none to spare
+        return 0
+    readers, files = min(_MAX_READERS, cpus // 2), _files + (not _placed.get())
+    return max(
+        0,
+        min(
+            readers // files - 1,
+            readers - files - _spares,
+            # Room for each to reach its limit: a computer short of memory keeps reading with one.
+            (free - files * _MAX_BYTES) // _MAX_SPARE_BYTES - _spares,
+        ),
+    )
+
+
+@contextlib.contextmanager
+def spare_places(most: int):
+    """How many of ``most`` further readers may start; their places are taken until the end."""
+    global _spares
+    with _count_lock:  # asked and taken in one step: two files may arrive together
+        taken = max(0, min(most, spare_readers()))
+        _spares += taken
+    try:
+        yield taken
+    finally:
+        with _count_lock:
+            _spares -= taken
+
+
+def call_together(function: Callable, jobs: list[tuple]) -> list | None:
+    """``function(*args)`` for each job at the same time; the first one waits for a place as in call(),
+    the others have theirs from spare_places().
+
+    None when it has to be done as one job: a job failed, but not by its time limit."""
+    stopped = _stop.get()
+    answers: list = [None] * len(jobs)
+    errors: list[BaseException] = []
+    failed = threading.Event()
+
+    def ended() -> bool:
+        return failed.is_set() or bool(stopped is not None and stopped())
+
+    def do(number: int) -> None:
+        try:
+            with contextlib.nullcontext() if number else place_for_file():
+                answers[number] = _call(function, jobs[number], {}, None, ended, spare = number > 0)
+        except BaseException as exc:  # noqa: BLE001 - raised below
+            errors.append(exc)
+            if not (isinstance(exc, PdfStopped) and exc.timed_out):
+                failed.set()
+
+    threads = []
+    try:
+        for number in range(1, len(jobs)):
+            thread = threading.Thread(target = do, args = (number,), daemon = True)
+            thread.start()
+            threads.append(thread)
+    except RuntimeError as exc:  # the system has no thread left
+        errors.append(exc)
+        failed.set()
+    do(0)
+    for thread in threads:
+        thread.join()
+    if not errors:
+        return answers
+    for error in errors:
+        if not isinstance(error, Exception):
+            raise error
+    if (stopped is not None and stopped()) or _quitting():
+        raise PdfCancelled
+    if failed.is_set():
+        logger.info("a long PDF is read again by one reader: %s", errors[0])
+        return None
+    # One reader would have met this page first.
+    raise min(errors, key = lambda error: error.page or sys.maxsize)
 
 
 def _serve() -> None:
