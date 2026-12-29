@@ -181,6 +181,47 @@ def test_allow_opens_what_each_call_opens(code, places):
     assert set(_host_path_operands("python", code)) == places
 
 
+def test_many_derived_values_keep_outside_paths():
+    names = [f"item{i}" for i in range(24)] + [_FILE]
+    code = (
+        "import os\nfor root in ['a', 'b', 'c', 'd']:\n"
+        f"    for name in {names!r}:\n        p = os.path.join(root, name)\n        open(p)"
+    )
+    assert (_FILE, False) in _host_path_operands("python", code)
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return os.path.join('/media/alice', n)",
+        "return Path('/media/alice') / n",
+        "path = f'/media/alice/{n}'; return path",
+    ],
+)
+def test_folded_helper_keeps_caller_order(body):
+    code = (
+        f"import os\nfrom pathlib import Path\ndef full(n): {body}\n"
+        "open(full('a'), 'w')\nopen(full('b'))"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, False)}
+
+
+@pytest.mark.parametrize("pair", ["(root, name)", "[root, name]", "{'root': root, 'name': name}"])
+def test_independent_loops_in_containers(pair):
+    body = (
+        "root, name = pair"
+        if not pair.startswith("{")
+        else "root, name = pair['root'], pair['name']"
+    )
+    code = (
+        f"def read(pair):\n    {body}\n    open(root + '/' + name)\n"
+        f"for root in ['{_A}', '{_B}']:\n    for name in ['x', 'y']:\n        read({pair})"
+    )
+    assert set(_host_path_operands("python", code)) == {
+        (root + "/" + name, False) for root in (_A, _B) for name in ("x", "y")
+    }
+
+
 def test_literal_calls_are_only_scanned_once():
     tree = ast.parse(f"open('{_FILE}', mode='r')")
     assert tool_path_approval._python_followed_operands(tree) == [(_FILE, False)]

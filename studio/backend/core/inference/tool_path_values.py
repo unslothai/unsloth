@@ -211,6 +211,7 @@ class _Values:
             (*ctors, *joins, "join", "joinpath", "format", "glob", "rglob", "iglob")
         ) | (_gate._tools._PATH_NAME_REWRITES | _gate._tools._PATH_PASSTHROUGH_ATTRS)
         self._ranks: dict = {}
+        self._folded_from: dict = {}
         self._seen: dict = {}
         self._scopes = {tree: _Scope(tree, None)}
         self._changed: dict = {}
@@ -375,6 +376,8 @@ class _Values:
                 if owner.is_class:
                     self._put(owner, target.attr, source, _START, values)
         elif isinstance(target, (ast.Tuple, ast.List)):
+            if len(values) > 3 * _MAX_VALUES:
+                values = self._kept(values)
             parts = [t.value if isinstance(t, ast.Starred) else t for t in target.elts]
             columns = zip(*(_spread(target.elts, _placed(value)) for value in values))
             for part, column in zip(parts, columns):
@@ -387,7 +390,9 @@ class _Values:
         return scope
 
     def _put(self, scope, name: str, source, at, values) -> None:
-        values = [None if _too_big(value) else value for value in values[: 3 * _MAX_VALUES]]
+        values = [None if _too_big(value) else value for value in values]
+        if len(values) > 3 * _MAX_VALUES:
+            values = self._kept(values)
         held = scope.held.setdefault(name, {})
         if held.get(source) != (at, values):
             held[source] = at, values
@@ -517,7 +522,7 @@ class _Values:
         if isinstance(node, (ast.List, ast.Tuple, ast.Set)):
             if not node.elts:
                 return [()]
-            rows = _rows([self._values(e, scope) for e in node.elts])
+            rows = _rows(self._columns(node.elts, scope).values())
             stars = [isinstance(e, ast.Starred) for e in node.elts]
             if any(stars):
                 rows = [
@@ -528,9 +533,11 @@ class _Values:
         if isinstance(node, ast.Dict):
             if not node.keys:
                 return [_Pairs()]
-            keys = [self._values(k, scope) if k else [] for k in node.keys]
-            rows = _rows(keys + [self._values(v, scope) for v in node.values])
-            return [_Pairs(zip(row[: len(keys)], row[len(keys) :])) for row in rows]
+            parts = [*node.keys, *node.values]
+            columns = self._columns(parts, scope)
+            rows = _rows([columns[p] for p in parts])
+            size = len(node.keys)
+            return [_Pairs(zip(row[:size], row[size:])) for row in rows]
         if isinstance(node, ast.Subscript):
             return _picked(self._values(node.value, scope), node.slice, self._in_turn(node, scope))
         if isinstance(node, ast.IfExp):
@@ -600,28 +607,42 @@ class _Values:
                 return [values[i] for i in sent]
         return list(map(_maybe, values))
 
-    def _per_argument(self, expr, scope) -> bool:
+    def _per_argument(
+        self,
+        expr,
+        scope,
+        depth = 0,
+    ) -> bool:
         # Equal numbers of branches and callers do not establish an order.
-        for part in ast.walk(expr):
-            if isinstance(part, ast.Name):
-                if self._filled_by(part, scope) != {(scope, "args")}:
-                    return False
-            elif isinstance(part, ast.Call):
-                if not (
-                    isinstance(part.func, ast.Attribute)
-                    and part.func.attr == "get"
-                    and part.args
-                    and isinstance(part.args[0], ast.Constant)
-                ):
-                    return False
-            elif isinstance(part, ast.Attribute):
-                if part.attr != "get":
-                    return False
-            elif isinstance(part, ast.expr) and not isinstance(
-                part, (ast.Constant, ast.JoinedStr, ast.FormattedValue, ast.BinOp)
-            ):
+        if depth > _MAX_DEPTH:
+            return False
+        if isinstance(expr, ast.Name):
+            sources = self._filled_by(expr, scope)
+            if len(sources) != 1:
                 return False
-        return True
+            home, source = next(iter(sources))
+            if home is not scope:
+                return False
+            return source == "args" or (
+                isinstance(source, ast.Assign)
+                and self._per_argument(source.value, scope, depth + 1)
+            )
+        if isinstance(expr, ast.Constant):
+            return True
+        if expr in self._folded_from:
+            return all(self._per_argument(p, scope, depth + 1) for p in self._folded_from[expr])
+        if isinstance(expr, ast.Subscript) and isinstance(expr.slice, ast.Constant):
+            return self._per_argument(expr.value, scope, depth + 1)
+        if isinstance(expr, ast.Call) and isinstance(expr.func, ast.Attribute):
+            if expr.func.attr == "get" and expr.args and isinstance(expr.args[0], ast.Constant):
+                return all(
+                    self._per_argument(p, scope, depth + 1)
+                    for p in (expr.func.value, *expr.args[1:])
+                )
+        return False
+
+    def _columns(self, parts, scope):
+        return self._combine_loops({part: self._values(part, scope) for part in parts}, scope)
 
     def _combine_loops(self, pieces, scope):
         if sum(len(values) > 1 for values in pieces.values()) < 2:
@@ -661,6 +682,7 @@ class _Values:
                 pieces[part] = texts
             else:
                 stack.extend(ast.iter_child_nodes(part))
+        self._folded_from[node] = tuple(pieces)
         out: list = []
         for row in _rows(self._combine_loops(pieces, scope).values()) or [()]:
             known = {id(part): text for part, text in zip(pieces, row) if text is not None}
@@ -677,7 +699,7 @@ class _Values:
         args: "list[list]" = []
         named: "dict[str | None, list]" = {}
         parts = [*node.args, *(kw.value for kw in node.keywords)]
-        columns = self._combine_loops({p: self._values(p, scope) for p in parts}, scope)
+        columns = self._columns(parts, scope)
         for argument in node.args:
             if isinstance(argument, ast.Starred):
                 held = columns[argument]
