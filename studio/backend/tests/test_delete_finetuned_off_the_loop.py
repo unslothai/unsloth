@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import os
 import shutil
 import threading
@@ -15,7 +16,10 @@ import pytest
 from fastapi import HTTPException
 
 import routes.models as models_module
+from core.inference import local_model_resolver, model_slots
+from core.inference.npu_local_models import find_local_models
 from storage import library_db
+from utils import deferred_delete
 from utils.models import model_config
 from utils.paths import storage_roots
 
@@ -177,6 +181,21 @@ def test_a_folder_that_cannot_be_renamed_is_deleted_in_place(roots, monkeypatch)
     assert list(outputs.iterdir()) == []
 
 
+def test_a_file_that_is_really_open(roots):
+    """Windows refuses both the rename and the delete: the open file stays where it was."""
+    outputs, _ = roots
+    run = _run_folder(outputs)
+    with open(run / "adapter_model.safetensors", "rb"):
+        if os.name == "nt":
+            with pytest.raises(HTTPException) as failed:
+                asyncio.run(_delete(run))
+            assert failed.value.status_code == 500
+            assert (run / "adapter_model.safetensors").exists()
+        else:
+            asyncio.run(_delete(run))
+    assert not (outputs / ".deleting").exists()
+
+
 def test_the_next_delete_frees_what_a_killed_studio_left(roots):
     outputs, _ = roots
     left = outputs / ".deleting" / ("0" * 16) / "0"
@@ -199,7 +218,7 @@ def test_a_linked_holding_folder_is_not_used(roots):
 
     run = _run_folder(outputs)
     assert asyncio.run(_delete(run))["status"] == "deleted"
-    assert not run.exists() and elsewhere.exists()
+    assert not run.exists() and list(exports.iterdir()) == [elsewhere]
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "symlinks need a privilege on Windows")
@@ -244,3 +263,129 @@ def test_two_deletes_of_one_folder_answer_like_one_after_the_other(roots):
     answers = asyncio.run(both())
     assert [a for a in answers if isinstance(a, dict)] == [{"status": "deleted", "path": str(run)}]
     assert [a.status_code for a in answers if isinstance(a, HTTPException)] == [404]
+
+
+def test_a_load_that_starts_while_the_folder_is_read_keeps_it(roots, monkeypatch):
+    outputs, _ = roots
+    run = _run_folder(outputs)
+    real = models_module._read_before_delete
+
+    def read(*args):
+        monkeypatch.setattr(model_slots, "filling_model", lambda: str(run))
+        return real(*args)
+
+    monkeypatch.setattr(models_module, "_read_before_delete", read)
+    with pytest.raises(HTTPException) as refused:
+        asyncio.run(_delete(run))
+    assert refused.value.status_code == 409
+    assert [p.name for p in outputs.iterdir()] == ["my-run"]
+
+
+def _crash_during(monkeypatch, *deletes):
+    """The files of ``deletes`` stay where a Studio killed after the rename leaves them."""
+    with monkeypatch.context() as killed:
+        killed.setattr(deferred_delete.DeferredDelete, "purge", lambda self: None)
+        for delete in deletes:
+            asyncio.run(delete)
+
+
+def test_what_a_crash_left_is_no_model_and_the_next_start_frees_it(roots, monkeypatch):
+    outputs, exports = roots
+    nested = exports / "run" / "checkpoint-5"
+    nested.mkdir(parents = True)
+    merged = exports / "merged"
+    merged.mkdir()
+    for folder in (nested, merged):
+        (folder / "config.json").write_text("{}", encoding = "utf-8")
+        (folder / "model.safetensors").write_bytes(b"x")
+    gguf = exports / "quants" / "model-Q4_K_M.gguf"
+    gguf.parent.mkdir()
+    gguf.write_bytes(b"x")
+    assert len(model_config.scan_exported_models(str(exports))) == 3
+
+    _crash_during(
+        monkeypatch,
+        _delete(_run_folder(outputs)),
+        _delete(nested, "exported"),
+        _delete(merged, "exported"),
+        _delete(gguf, "exported", "gguf", "Q4_K_M"),
+    )
+    assert any((outputs / ".deleting").rglob("*.safetensors"))
+    assert len([p for p in (exports / ".deleting").rglob("*") if p.is_file()]) == 5
+    assert model_config.scan_trained_models(str(outputs)) == []
+    assert model_config.scan_exported_models(str(exports)) == []
+    assert find_local_models(exports) == []
+
+    deferred_delete.sweep_leftovers()
+    assert list(outputs.iterdir()) == list(exports.iterdir()) == []
+
+
+def test_the_start_of_studio_frees_every_account(monkeypatch):
+    import main
+
+    source = inspect.getsource(main.lifespan)
+    body = source.split("def _free_deleted_models", 1)[1].split("threading.Thread(", 1)[0]
+    assert "for account in _reconcile_accounts" in body
+    assert "_run_as(account, sweep_leftovers)" in body
+
+
+def test_two_quants_deleted_at_once_leave_nothing_behind(roots):
+    """The second one must not count the file the first took after both had listed the folder."""
+    _, exports = roots
+    export = exports / "my-export"
+    export.mkdir()
+    quants = {name: export / f"model.{name}.gguf" for name in ("Q4_K_M", "Q8_0")}
+    for path in (*quants.values(), export / "mmproj-model.F16.gguf", export / "Modelfile"):
+        path.write_bytes(b"x")
+
+    async def both():
+        return await asyncio.gather(
+            *(_delete(path, "exported", "gguf", name) for name, path in quants.items())
+        )
+
+    assert [a["status"] for a in asyncio.run(both())] == ["deleted"] * 2
+    assert list(exports.iterdir()) == []
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_the_model_index_is_dropped_before_and_after_the_files_go(roots, monkeypatch, fails):
+    outputs, _ = roots
+    run = _run_folder(outputs)
+    seen = []
+
+    def purge(self):
+        seen.append("purge")
+        if fails:
+            self._restore()
+            raise PermissionError(13, "in use")
+
+    monkeypatch.setattr(deferred_delete.DeferredDelete, "purge", purge)
+    monkeypatch.setattr(
+        local_model_resolver, "invalidate_index", lambda: seen.append(("index", run.exists()))
+    )
+    if fails:
+        with pytest.raises(HTTPException):
+            asyncio.run(_delete(run))
+    else:
+        asyncio.run(_delete(run))
+    assert seen[:3] == [("index", False), "purge", ("index", fails)]
+
+
+def test_a_new_file_at_the_old_place_is_not_overwritten(tmp_path, monkeypatch):
+    root = tmp_path.resolve()
+    first, second = root / "a.gguf", root / "b.gguf"
+    first.write_text("old", encoding = "utf-8")
+    second.write_text("old", encoding = "utf-8")
+    doomed = deferred_delete.DeferredDelete(root)
+    doomed.take(first)
+    doomed.take(second)
+    first.write_text("new", encoding = "utf-8")
+
+    def locked(path):
+        raise PermissionError(13, "in use", str(path))
+
+    monkeypatch.setattr(deferred_delete, "_remove", locked)
+    with pytest.raises(PermissionError):
+        doomed.purge()
+    assert first.read_text(encoding = "utf-8") == "new"
+    assert second.read_text(encoding = "utf-8") == "old"

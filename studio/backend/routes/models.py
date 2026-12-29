@@ -2795,9 +2795,12 @@ def _delete_gguf_variant_files(
 
     if weights is None:
         weights = _gguf_weights_under(root)
+    else:
+        # Another delete may have taken some since.
+        weights = [weight for weight in weights if weight[0].is_file()]
     keys = gguf_variant_keys_by_checkpoint(relative for _path, relative in weights)
     for path, relative in weights:
-        if keys[relative].lower() != variant.lower() or not path.is_file():
+        if keys[relative].lower() != variant.lower():
             continue
         try:
             deleted_bytes += path.stat().st_size
@@ -2877,6 +2880,16 @@ def _read_before_delete(target: Path, source: str, gguf: bool):
     if gguf:
         return _gguf_weights_under(target)
     return source == "exported" and has_nested_export(target)
+
+
+async def _purge_off_the_loop(doomed) -> None:
+    await _invalidate_local_scans()
+    try:
+        await asyncio.to_thread(doomed.purge)
+    except BaseException:
+        # The model is back.
+        await _invalidate_local_scans()
+        raise
 
 
 @router.delete("/delete-finetuned")
@@ -3119,7 +3132,7 @@ async def delete_finetuned_model(
                 except OSError:
                     pass
             finally:
-                await asyncio.to_thread(doomed.purge)
+                await _purge_off_the_loop(doomed)
             _forget_gone_library_entries(source, target_path)
             await _invalidate_local_scans()
             logger.info(
@@ -3154,7 +3167,7 @@ async def delete_finetuned_model(
             )
 
         _prune_empty_parents(target_path, allowed_root)
-        await asyncio.to_thread(doomed.purge)
+        await _purge_off_the_loop(doomed)
         _forget_gone_library_entries(source, target_path)
 
         await _invalidate_local_scans()

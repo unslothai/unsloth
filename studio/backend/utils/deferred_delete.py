@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 import re
@@ -40,13 +41,16 @@ class DeferredDelete:
         # Short names: Windows limits the length of the paths inside too.
         held = self._batch / str(len(self._taken))
         try:
-            self._batch.mkdir(parents = True, exist_ok = True)
             if self._holding.resolve() != self._holding:
                 raise OSError(f"{self._holding} leads out of the model folder")
+            self._batch.mkdir(parents = True, exist_ok = True)
             path.rename(held)
         except OSError as e:
             # Another drive, or a file that is open on Windows.
             logger.debug("Deleting %s in place: %s", path, e)
+            for folder in (self._batch, self._holding):
+                with contextlib.suppress(OSError):
+                    folder.rmdir()
             _remove(path)
             return
         self._taken.append((path, held))
@@ -70,6 +74,8 @@ class DeferredDelete:
                 continue
             try:
                 path.parent.mkdir(parents = True, exist_ok = True)
+                if os.path.lexists(path):
+                    raise FileExistsError(f"{path} is in use again")
                 held.rename(path)
             except OSError:
                 logger.exception("Could not move %s back to %s", held, path)
@@ -85,3 +91,10 @@ class DeferredDelete:
             self._holding.rmdir()
         except OSError:
             pass
+
+
+def sweep_leftovers() -> None:
+    """For the start of Studio: frees what one killed during a delete left in this account's folders."""
+    from utils.paths.storage_roots import exports_root, outputs_root
+    for root in (outputs_root(), exports_root()):
+        DeferredDelete(root.resolve()).purge()
