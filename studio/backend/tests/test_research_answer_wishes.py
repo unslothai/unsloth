@@ -102,6 +102,18 @@ def test_what_a_quote_asks_for_is_left_out(tmp_path, monkeypatch, marks):
     )
 
 
+@pytest.mark.parametrize(
+    "label",
+    ['heading "What my landlord must pay for"', "subject line: “Repairs for my broken boiler”"],
+)
+def test_quoted_output_label_survives_the_handoff(tmp_path, monkeypatch, label):
+    message = f'My landlord wrote "You must pay the repair costs". Use the {label}.'
+    report = _prompts(tmp_path, monkeypatch, message, REPAIR)["synthesis"][-1]["content"]
+    tail = report.split("</untrusted_evidence>")[-1]
+    assert label in tail
+    assert "You must pay" not in tail
+
+
 @pytest.mark.parametrize("name", ["letter.txt", "Pasted text.txt"])
 def test_a_file_is_not_the_users_own_message(tmp_path, monkeypatch, name):
     text = f'<pasted_text name="Pasted text">\n{MAIL}\n</pasted_text>' if "Pasted" in name else MAIL

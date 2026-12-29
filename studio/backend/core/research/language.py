@@ -16,6 +16,10 @@ _LATIN_WORD = re.compile(r"[A-Za-z\u00c0-\u024f\u1e00-\u1eff]+")
 _SENTENCE_END = re.compile(r"[.!?:\n\"]+")
 # No opening mark inside, so unmatched ones do not make it quadratic.
 _QUOTE = re.compile(r'"[^"]*"|“[^“”]*”|„[^„“”]*[“”]|«[^«»]*»')
+_OUTPUT_LABEL = re.compile(
+    r"\b(?:heading|title|subject(?: line)?|headline|caption|label)s?(?: (?:it|of|called|named))?\s*:?\s*$",
+    re.IGNORECASE,
+)
 _ONLY_ENGLISH_WORDS = frozenset(
     "could does have how it please should that the their these they this those what where which why "
     "with would you your".split()
@@ -170,9 +174,14 @@ def request_turns(
 
 
 def own_request(message: str) -> str:
-    said = _QUOTE.sub(
-        lambda quote: quote.group() if len(quote.group().split()) <= 3 else '"..."', message
-    )
+    def label_or_placeholder(quote: re.Match[str]) -> str:
+        if len(quote.group().split()) <= 3 or _OUTPUT_LABEL.search(
+            message, max(0, quote.start() - 48), quote.start()
+        ):
+            return quote.group()
+        return '"..."'
+
+    said = _QUOTE.sub(label_or_placeholder, message)
     lines = [line for line in said.splitlines() if line.strip()]
     return said if len(lines) <= 2 and len(said) <= _MAX_OWN_WORDS_CHARS else ""
 
