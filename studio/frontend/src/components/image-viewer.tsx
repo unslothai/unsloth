@@ -45,28 +45,57 @@ type ImageViewerState = {
 
 let edits: ViewerImage[] = [];
 
-type Place = { put: NonNullable<ViewerImage["replace"]>; holds: string; edits: number; named: number };
+type Place = { put: NonNullable<ViewerImage["replace"]>; holds?: string; edits: number; applied: number; pending: number };
 const places = new Map<string, Place>();
 export const isInMessage = (key: string): boolean => places.has(key);
+
+function prunePlaces(images: ViewerImage[]) {
+  if (!places.size) return;
+  const visible = new Set(images.map(({ key }) => key));
+  for (const [key, place] of places) if (!place.pending && !visible.has(key)) places.delete(key);
+}
+
+export function retainPhoto(key: string) {
+  const place = places.get(key);
+  if (!place) return;
+  place.pending++;
+  return () => {
+    place.pending--;
+    if (!place.pending) prunePlaces(useImageViewerStore.getState().images);
+  };
+}
 
 export async function placeEdit(from: string, edit: PictureEdit): Promise<((key: string) => void) | undefined> {
   const place = places.get(from);
   if (!place) return;
   const turn = ++place.edits;
-  if (!(await place.put(edit))) return;
+  const release = retainPhoto(from);
+  try {
+    if (!(await place.put(edit))) return;
+  } finally {
+    release?.();
+  }
+  // The message changes before the Library save, which can fail or finish out of order.
+  if (turn > place.applied) {
+    place.applied = turn;
+    place.holds = undefined;
+  }
   return (key) => {
-    // An older edit can be saved after a newer one took its place.
-    if (turn > place.named) Object.assign(place, { holds: key, named: turn });
+    if (places.get(from) !== place) return;
+    if (turn === place.applied) place.holds = key;
     places.set(key, place);
   };
 }
 
 export function holdMessage(key: string): (done: boolean) => void {
+  const place = places.get(key);
+  if (!place) return () => {};
+  const unpin = retainPhoto(key);
   let release: (done: boolean) => void = () => {};
   const ended = new Promise<null>((resolve, reject) => {
     release = (done) => (done ? resolve(null) : reject(new Error("The edit failed.")));
   });
-  placeEdit(key, { picture: () => ended }).catch(() => undefined);
+  place.put({ picture: () => ended }).finally(unpin).catch(() => undefined);
   ended.catch(() => undefined);
   return release;
 }
@@ -90,10 +119,19 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
     if (images.length === 0) return;
     const opened = images[Math.min(Math.max(index, 0), images.length - 1)];
     const all = withEdits(images);
-    for (const { key, replace } of images) if (replace) places.set(key, { put: replace, holds: key, edits: 0, named: 0 });
+    prunePlaces(all);
+    for (const { key, replace } of images) {
+      if (!replace) continue;
+      const place = places.get(key);
+      if (place) place.put = replace;
+      else places.set(key, { put: replace, holds: key, edits: 0, applied: 0, pending: 0 });
+    }
     set({ images: all, index: all.indexOf(opened), open: true });
   },
-  close: () => set({ images: [], index: 0, open: false }),
+  close: () => {
+    prunePlaces([]);
+    set({ images: [], index: 0, open: false });
+  },
   step: (delta) => {
     const { images, index } = get();
     const next = index + delta;
@@ -131,6 +169,7 @@ export const useImageViewerStore = create<ImageViewerState>((set, get) => ({
     const at = find();
     if (at < 0) return;
     const left = images.filter((image) => image.key !== key);
+    prunePlaces(left);
     if (left.length === 0) close();
     else set({ images: left, index: Math.min(at < index ? index - 1 : index, left.length - 1) });
   },

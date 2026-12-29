@@ -475,8 +475,10 @@ export default function ImageEditBar({
     return { picture, from: { galleryId, temporaryChat, original: galleryId ? undefined : await originalUrl(blob, picture) } };
   };
   const keep = async (canvas: HTMLCanvasElement, workflow: "erase" | "cutout" | "resize" | "markup", from: EditSource) => {
-    const placed = await placeEdit(itemKey, { picture: (type) => toBlob(canvas, type), cutout: workflow === "cutout" });
-    const image = await blobToDataUrl(await toBlob(canvas, "image/png"));
+    let png: Promise<Blob> | undefined;
+    const picture = (type: string) => type === "image/png" ? (png ??= toBlob(canvas, type)) : toBlob(canvas, type);
+    const placed = await placeEdit(itemKey, { picture, cutout: workflow === "cutout" });
+    const image = await blobToDataUrl(await picture("image/png"));
     return keepCopy(itemKey, { image, workflow, prompt: name, from }, placed);
   };
   const shownKey = useRef<string | null>(null);

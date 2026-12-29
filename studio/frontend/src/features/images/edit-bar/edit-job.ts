@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 
-import { type ViewerImage, isInMessage, openImageViewer, placeEdit } from "@/components/image-viewer";
+import { type ViewerImage, isInMessage, openImageViewer, placeEdit, retainPhoto } from "@/components/image-viewer";
 import { AUTH_SESSION_CLEARED_EVENT, authFetch, getAuthSessionEpoch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
@@ -250,6 +250,7 @@ export async function startEdit(ask: {
   again?: () => void;
 }): Promise<boolean> {
   if (useEditJob.getState().job) return false;
+  const release = retainPhoto(ask.key);
   const epoch = getAuthSessionEpoch();
   const stop = { asked: false };
   const stillOurs = () => {
@@ -334,6 +335,7 @@ export async function startEdit(ask: {
     }
     return false;
   } finally {
+    release?.();
     if (key) forgetEdit(key);
     stopRequest = null;
     useEditJob.setState({ job: null });

@@ -275,6 +275,35 @@ test("deleting an edit in the viewer puts back the picture it was made from", as
   assert.equal(await remove("g3"), "photo");
 });
 
+test("reopening during encoding still lets the user undo the crop", async (t) => {
+  const { box, open, state, canvas, edit, send, sent } = page(t);
+  await box.addAttachment(png("original"));
+  open();
+  let finish = () => {};
+  canvas.encode = (text, type) => new Promise((resolve) => (finish = () => resolve(new Blob([text], { type }))));
+  const saving = edit(0, "crop");
+  await settled();
+  state().close();
+  open();
+  finish();
+  await saving;
+  await state().drop("image:g1");
+  await send();
+  assert.deepEqual(sent(), ["image/png:original"]);
+});
+
+test("deleting an older copy cannot undo a newer edit the Library failed to save", async (t) => {
+  const { box, open, state, server, edit, send, sent } = page(t);
+  await box.addAttachment(png("original"));
+  open();
+  await edit(0, "crop");
+  server.save = async () => { throw new Error("disk full"); };
+  assert.equal(await edit(1, "marked"), false);
+  await state().drop("image:g1");
+  await send();
+  assert.deepEqual(sent(), ["image/png:marked"]);
+});
+
 test("deleting an older crop that was saved last leaves the newer one in the message", async (t) => {
   const { box, open, state, server, edit, holds } = page(t);
   const saved: (() => void)[] = [];
