@@ -2188,10 +2188,18 @@ def test_reimporting_the_external_prefix_keeps_studio_replies(stats_db):
     assert _usage_view() == before
 
 
-@pytest.mark.parametrize("mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy"])
+@pytest.mark.parametrize(
+    "mode", ["clear_first", "twice", "live", "overlap", "suffix", "legacy", "server"]
+)
 def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     start = datetime.now() - timedelta(hours = 1)
     for tid, metadata in (("a", {}), ("b", _metadata(100, 50))):
+        if mode == "server":
+            metadata = (
+                {"timing": {"tokenCount": 50}}
+                if tid == "a"
+                else {"serverTimings": {"prompt_n": 90, "cache_n": 10, "predicted_n": 50}}
+            )
         with closing(studio_db.get_connection()) as conn:
             turns = [(start, metadata)]
             if mode == "suffix":
@@ -2232,6 +2240,33 @@ def test_finalized_snapshot_supplies_missing_counters(stats_db, mode):
     if mode == "legacy":
         _, _, messages = studio_db.build_chat_history_export()
         assert {m["metadata"]["usageSourceId"] for m in messages} == {"source-u0", "source-a0"}
+
+
+def test_archiving_a_backup_of_a_continued_restore_keeps_one_timeline(stats_db):
+    start = datetime.now() - timedelta(hours = 1)
+    turns = [(start + timedelta(seconds = n), _metadata(100, 50)) for n in (0, 20, 40)]
+    for tid, owners in (
+        ("root", [None]),
+        ("continued", ["root", None, None]),
+        ("copy", ["root", "continued"]),
+    ):
+        with closing(studio_db.get_connection()) as conn:
+            _seed_thread(conn, tid, "m", turns[: len(owners)])
+            conn.commit()
+        for message in studio_db.list_chat_messages(tid):
+            if owner := owners[int(message["id"][-1])]:
+                message["metadata"] = {
+                    **(message.get("metadata") or {}),
+                    "usageSourceId": owner + message["id"][len(tid) :],
+                }
+                studio_db.upsert_chat_message(message)
+        if tid == "root":
+            studio_db.clear_chat_history()
+    for tid in (None, "copy", "continued"):
+        if tid:
+            studio_db.delete_chat_threads([tid])
+        totals = _usage_view()["totals"]
+        assert (totals["threads"], totals["chatSeconds"], totals["totalTokens"]) == (1, 50, 450)
 
 
 @pytest.mark.parametrize("prune", [True, False])

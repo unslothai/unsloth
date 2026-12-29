@@ -373,20 +373,31 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
     return json.dumps(usage, separators = (",", ":"))
 
 
+def _token_counts(usage, server, timing):
+    # llama.cpp's prompt_n excludes cache hits, unlike contextUsage.
+    prompt = _as_int(usage.get("promptTokens")) or (
+        _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
+    )
+    completion = (
+        _as_int(usage.get("completionTokens"))
+        or _as_int(server.get("predicted_n"))
+        or _as_int(timing.get("tokenCount"))
+    )
+    total = _as_int(usage.get("totalTokens")) or prompt + completion
+    cached = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
+    return prompt, completion, total, cached
+
+
 def _better_usage(first, second):
     if not first or not second or first == second:
         return first or second
 
     def rank(raw):
         data = json.loads(raw)
-        context = data.get("contextUsage", {})
-        server = data.get("serverTimings", {})
-        completion = (
-            _as_int(context.get("completionTokens"))
-            or _as_int(server.get("predicted_n"))
-            or _as_int(data.get("timing", {}).get("tokenCount"))
+        prompt, completion, total, cached = _token_counts(
+            data.get("contextUsage", {}), data.get("serverTimings", {}), data.get("timing", {})
         )
-        return completion, _as_int(context.get("totalTokens")), _as_int(context.get("promptTokens"))
+        return completion, total, prompt, cached
 
     return max(first, second, key = rank)
 
@@ -428,7 +439,7 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                         timelines = _restored_usage(conn, clones, kept)[0]
                     timeline = timelines.get(tid)
                     if owner := _usage_owner(conn, source):
-                        timeline = owner[:2]
+                        timeline = timelines.get(owner[0], owner[:2])
                         stamp = owner[2]
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
@@ -601,25 +612,11 @@ def _fold_messages(
             usage = usage if isinstance(usage, dict) else {}
             timing = timing if isinstance(timing, dict) else {}
 
-            # llama.cpp reports serverTimings when no usage chunk is sent.
             server = metadata.get("serverTimings")
             server = server if isinstance(server, dict) else {}
-
-            # prompt_n is only what llama.cpp evaluated; usage promptTokens includes cache hits.
-            prompt_tokens = _as_int(usage.get("promptTokens")) or (
-                _as_int(server.get("prompt_n")) + _as_int(server.get("cache_n"))
+            prompt_tokens, completion_tokens, total_tokens, cached_tokens = _token_counts(
+                usage, server, timing
             )
-            completion_tokens = _as_int(usage.get("completionTokens")) or _as_int(
-                server.get("predicted_n")
-            )
-            total_tokens = _as_int(usage.get("totalTokens"))
-            if completion_tokens == 0:
-                # Local engines occasionally omit the usage chunk.
-                completion_tokens = _as_int(timing.get("tokenCount"))
-            if total_tokens == 0:
-                total_tokens = prompt_tokens + completion_tokens
-
-            cached_tokens = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
             fold.prompt_tokens += prompt_tokens
             fold.completion_tokens += completion_tokens
             fold.total_tokens += total_tokens
