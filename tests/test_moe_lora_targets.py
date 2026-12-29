@@ -858,7 +858,7 @@ def test_text_core_probe_keeps_the_wrapper_prefix(target_modules):
     ]
 
 
-def _get_peft_model(model, target_modules, monkeypatch):
+def _get_peft_model(model, target_modules, monkeypatch, **kwargs):
     from transformers.trainer import Trainer
     from unsloth.models.vision import FastBaseModel
 
@@ -869,7 +869,7 @@ def _get_peft_model(model, target_modules, monkeypatch):
     monkeypatch.setattr(Trainer, "_inner_training_loop", _fast_inner_training_loop)
     model.max_seq_length = 32
     return FastBaseModel.get_peft_model(
-        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False
+        model, r = 2, target_modules = target_modules, use_gradient_checkpointing = False, **kwargs
     )
 
 
@@ -913,3 +913,55 @@ def test_default_targets_warn_only_when_the_experts_stay_frozen(target_modules, 
         "experts" in name for name, param in model.named_parameters() if param.requires_grad
     )
     assert any("will NOT be trained" in message for message in records) is not trained
+
+
+def _stacked_moe(name):
+    transformers = pytest.importorskip("transformers")
+    if not hasattr(transformers, f"{name}ForCausalLM"):
+        pytest.skip(reason = f"{name} needs a newer transformers than the oldest one supported")
+    sizes = dict(_TINY, intermediate_size = 16, num_local_experts = 4, num_experts_per_tok = 2)
+    config = getattr(transformers, f"{name}Config")(pad_token_id = 0, **sizes)
+    torch.manual_seed(0)
+    return getattr(transformers, f"{name}ForCausalLM")(config)
+
+
+_MLP_LEAVES = ["gate_proj", "up_proj", "down_proj"]
+_STACKED = ["GptOss", "Qwen3Moe", "Qwen2Moe", "Olmoe", "Mixtral"]
+
+
+@pytest.mark.parametrize("name", _STACKED)
+@pytest.mark.parametrize(
+    "target_modules, attention",
+    [(None, False), (_MLP_LEAVES, False), (_MLP_LEAVES, True), (["q_proj", *_MLP_LEAVES], False)],
+)
+def test_a_request_for_the_mlp_alone_trains_the_experts(
+    name, target_modules, attention, monkeypatch
+):
+    model = _stacked_moe(name)
+    if name == "Mixtral" and target_modules and any(".w1" in n for n, _ in model.named_modules()):
+        pytest.skip(reason = "Transformers 4 names Mixtral's expert layers w1, w2 and w3")
+    model = _get_peft_model(
+        model, target_modules, monkeypatch, finetune_attention_modules = attention
+    )
+    trained = [n for n, p in model.named_parameters() if p.requires_grad]
+    assert trained and all(".mlp." in n or ".block_sparse_moe." in n for n in trained), trained
+    ids = torch.randint(1, 100, (2, 12))
+    model(input_ids = ids, labels = ids).loss.backward()
+    grads = {n: p.grad for n, p in model.named_parameters() if ".lora_B." in n}
+    # Qwen2 MoE also has a shared expert, the only one that Transformers 4 finds by default.
+    assert any(".experts." in n or ".shared_expert." in n for n in grads)
+    assert any(g is not None and g.any() for g in grads.values())
+    if name == "GptOss":
+        assert len(grads) == 4  # gate_up_proj and down_proj in both layers
+
+
+@pytest.mark.parametrize("off", ["finetune_mlp_modules", "finetune_language_layers"])
+def test_nothing_to_train_still_stops(off, monkeypatch):
+    with pytest.raises(RuntimeError):
+        _get_peft_model(
+            _stacked_moe("GptOss"),
+            None,
+            monkeypatch,
+            finetune_attention_modules = False,
+            **{off: False},
+        )
