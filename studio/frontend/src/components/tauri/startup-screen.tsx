@@ -93,7 +93,7 @@ function NotInstalledContent({
   const [phase, setPhase] = useState<
     "idle" | "checking" | "explain" | "elevating"
   >("idle");
-  // PyTorch is several gigabytes, so it waits until something needs it. A Mac trains with the small MLX stack.
+  // A Mac trains with the small MLX stack; elsewhere it is gigabytes of PyTorch.
   const [training, setTraining] = useState(
     () => usePlatformStore.getState().deviceType === "mac",
   );

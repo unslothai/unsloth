@@ -231,7 +231,6 @@ def test_without_torch_speech_to_text_defaults_to_whisper_cpp(
     monkeypatch.setattr(ggml_module, "is_available", lambda: whisper_cpp_runs)
     for model in (None, "small", "openai/whisper-tiny"):
         assert ri._resolve_serving_stt_engine(ri._default_stt_engine(model)) == "gguf"
-    # No GGML build of it: Transformers runs an MLX one on a Mac and names PyTorch elsewhere.
     assert ri._default_stt_engine("owner/whisper-finetune") == "transformers"
 
 
