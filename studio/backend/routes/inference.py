@@ -715,8 +715,8 @@ _MIN_SPEECH_OUTPUT_TOKENS = 64
 # Headroom for the codec delimiters backends wrap around the text.
 _TTS_PROMPT_FORMAT_RESERVE = 32
 _MINIMAX_MUSIC3_DEFAULT_FRAMES = 750
-# audio_cpp_backend caps a clip at 240 seconds; 25 frames per second.
-_AUDIO_CPP_MUSIC_MAX_FRAMES = 240 * 25
+# audio_cpp_backend reads 25 frames a second, up to 600 seconds and to each model's own longest.
+_AUDIO_CPP_MUSIC_MAX_FRAMES = 600 * 25
 # 24 GB cards report slightly under 24 GiB free when idle.
 _MINIMAX_MUSIC3_RESIDENT_GB = 23.0
 _MINIMAX_PROMPT_OVERFLOW = _re.compile(r"The assembled prompt has \d+ tokens; the maximum is \d+")
@@ -19155,7 +19155,7 @@ async def _validate_reasoning_budget_preflight(
     request: LoadRequest | ValidateModelRequest,
 ) -> None:
     """Only explicit config counts; an inherited LLAMA_ARG_THINK_BUDGET* env must not reject a load."""
-    if not config.is_gguf:
+    if not config.is_gguf or _server_engine_takes_gguf(request, config):
         return
     effective_budget = resolve_reasoning_budget(extra_args, request.reasoning_budget)
     effective_message = resolve_reasoning_budget_message(
@@ -22750,6 +22750,10 @@ def _server_engine_takes_gguf(request, config) -> bool:
     return bool(config.is_gguf and _engine_takes_gguf(request.engine))
 
 
+def _takes_no_llama_args(request, config, placement) -> bool:
+    return placement.diffusion_kind is True or _server_engine_takes_gguf(request, config)
+
+
 def _gguf_config_for_server_engine(config, options):
     from dataclasses import replace
     if config.gguf_file and not options.get("gguf_file"):
@@ -23540,9 +23544,9 @@ async def _load_model_impl(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, extra_llama_args, request
         )
-        if placement.diffusion_kind is True and extra_llama_args:
+        if extra_llama_args and _takes_no_llama_args(request, config, placement):
             logger.info(
-                "Dropping %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Dropping %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(extra_llama_args),
                 model_log_label,
             )
@@ -24820,10 +24824,10 @@ async def validate_model(
         await _validate_reasoning_budget_preflight(
             config, placement.diffusion_kind, effective_extra_args, request
         )
-        if placement.diffusion_kind is True and effective_extra_args:
-            # Drop diffusion args only after placement, or a ctx-size estimate approves an impossible load.
+        if effective_extra_args and _takes_no_llama_args(request, config, placement):
+            # Drop them only after placement, or a ctx-size estimate approves an impossible load.
             logger.info(
-                "Ignoring %d extra llama-server arg(s) for %s: the diffusion runner takes none.",
+                "Ignoring %d extra llama-server arg(s) for %s: its engine takes none.",
                 len(effective_extra_args),
                 model_log_label,
             )
@@ -27009,6 +27013,10 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     model_slots.in_slot, other, _slot_entries_and_checkpoints
                 )
                 response.loaded += [e["id"] for e in entries if e["id"] not in response.loaded]
+                if model is None:
+                    other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
+                    if response.gpu_memory_squeezed is None or other_squeezed:
+                        response.gpu_memory_squeezed = other_squeezed
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27085,6 +27093,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
         return (mib, False) if mib > 0 else (None, None)
     except Exception:  # noqa: BLE001 - optional decoration on a status read
         return None, None
+
+
+def _slot_memory_squeezed() -> Optional[bool]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -27274,6 +27286,7 @@ async def _slot_status(current_subject: str):
                 ),
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
+                gpu_memory_squeezed = _slot_memory_squeezed(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -28026,6 +28039,7 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
     # /chat/completions passes its own request type, which has no voice_id or persist.
     voice_id = payload.voice_id if isinstance(payload, AudioGenerateRequest) else None
     persist = payload.persist if isinstance(payload, AudioGenerateRequest) else True
+    speech = payload if isinstance(payload, AudioGenerateRequest) else None
     builtin_voice = (
         payload.voice if isinstance(payload, AudioGenerateRequest) and not voice_id else None
     )
@@ -28046,11 +28060,19 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
                 options = payload.audio_options,
                 seed = payload.seed,
                 max_tokens = _effective_max_tokens(payload),
+                take = payload.take,
+                group_id = payload.group_id,
+                part = payload.part,
+                pronunciations = payload.pronunciations,
+                use_pronunciations = payload.use_pronunciations,
             )
         except ValidationError as exc:
             raise RequestValidationError(exc.errors()) from None
 
     tts_stats: dict = {}
+    sampling = {
+        name: value for name, value in _client_sampling(payload).items() if value is not None
+    }
     tts_kwargs = {
         # ``or``: an empty model would stop the auto-switch hook before the idle-stash restore.
         "requested_model": _switch_model_for_payload(payload) or _RELOAD_ONLY_MODEL,
@@ -28060,13 +28082,18 @@ async def _generate_audio(payload: AudioGenerateRequest, request: Request, curre
     async def generate():
         if run is not None:
             return await _speak(run, request, current_subject, persist = persist, **tts_kwargs)
+        spoken = await _pronounced(text, speech) if speech is not None else text
         wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-            text, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
+            spoken, payload, request, current_subject, voice = builtin_voice, **tts_kwargs
         )
         record = None
         if persist:
-            seed = _audio_stats(tts_stats).get("seed")
-            meta = {"settings": {"seed": seed}} if seed is not None else None
+            settings = _audio_generate_settings(
+                payload, sampling, _audio_stats(tts_stats).get("seed")
+            )
+            meta = {"settings": settings}
+            if speech is not None:
+                _mark_role(meta, speech)
             record = await asyncio.to_thread(
                 _persist_tts_clip, wav_bytes, sample_rate, text, model_name, audio_type, meta
             )
@@ -28141,17 +28168,58 @@ def _audio_stats(holder: dict) -> dict[str, Any]:
     return stats if isinstance(stats, dict) else {}
 
 
+async def _pronounced(text: str, body) -> str:
+    from core.inference import audio_pronounce
+    overrides = [entry.model_dump() for entry in body.pronunciations or ()]
+    return await asyncio.to_thread(audio_pronounce.spoken, text, overrides, body.use_pronunciations)
+
+
+def _audio_scalar_options(options: Optional[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        str(name): value
+        for name, value in (options or {}).items()
+        if isinstance(value, (bool, int, float)) or (isinstance(value, str) and len(value) <= 4000)
+    }
+
+
+def _pronunciation_settings(body) -> dict[str, Any]:
+    kept: dict[str, Any] = {}
+    if getattr(body, "use_pronunciations", True) is False:
+        kept["use_pronunciations"] = False
+    elif getattr(body, "pronunciations", None):
+        kept["pronunciations"] = [entry.model_dump() for entry in body.pronunciations]
+    return kept
+
+
+def _audio_generate_settings(payload, sampling: dict, seed: Optional[int]) -> dict[str, Any]:
+    """Call after the generation, which adds the built-in voice."""
+    from models.inference import _names_a_file
+
+    options = {
+        name: value
+        for name, value in _audio_scalar_options(payload.audio_options).items()
+        if not _names_a_file(name, value)
+    }
+    sent = {
+        "voice": options.get("voice"),
+        "language": payload.audio_language,
+        "instructions": payload.audio_instructions,
+        "options": options or None,
+        **sampling,
+        "max_tokens": _effective_max_tokens(payload),
+        **_pronunciation_settings(payload),
+        "seed": seed,
+    }
+    return {name: value for name, value in sent.items() if value is not None}
+
+
 def _audio_run_settings(
     body: AudioRunRequest,
     reference_text_used: bool,
     seed: Optional[int] = None,
 ) -> dict[str, Any]:
     """The run's recipe for history: scalar options only, and the seed the run used."""
-    options = {
-        str(name): value
-        for name, value in (body.options or {}).items()
-        if isinstance(value, (bool, int, float)) or (isinstance(value, str) and len(value) <= 4000)
-    }
+    options = _audio_scalar_options(body.options)
     return {
         "language": body.language,
         "instructions": body.instructions,
@@ -28159,6 +28227,8 @@ def _audio_run_settings(
         "reference_text_used": reference_text_used,
         "speed": body.speed,
         "seed": seed,
+        **({"max_tokens": body.max_tokens} if body.max_tokens is not None else {}),
+        **_pronunciation_settings(body),
     }
 
 
@@ -28208,7 +28278,10 @@ def _audio_run_response(
             clips = list(sources), model = model_name, audio = audio, ignored_options = ignored
         )
     return AudioRunResponse(
-        clips = [_audio_run_clip(record), *sources], model = model_name, ignored_options = ignored
+        clips = [_audio_run_clip(record, record.get("role") or "output"), *sources],
+        group_id = record.get("group_id"),
+        model = model_name,
+        ignored_options = ignored,
     )
 
 
@@ -28402,6 +28475,8 @@ def _music_length_words(seconds: float) -> str:
     if seconds >= 60 and float(seconds) % 60 == 0:
         minutes = int(seconds // 60)
         return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    if seconds > 120:
+        return f"{int(seconds // 60)} min {seconds % 60:g} s"
     return f"{seconds:g} s"
 
 
@@ -28982,12 +29057,21 @@ async def _dispatch_audio_workflow(
     return _audio_run_response(record, wav_bytes, sample_rate, model_name, [], _audio_stats(stats))
 
 
+def _mark_role(extra_meta: dict[str, Any], body) -> None:
+    if body.part:
+        extra_meta["role"] = "part"
+    elif body.take is not None:
+        extra_meta |= {"role": "variation", "group_id": body.group_id}
+        extra_meta["settings"]["variation"] = body.take
+
+
 async def _speak(
     body: AudioRunRequest,
     request: Request,
     current_subject: str,
     *,
     persist: bool = True,
+    pronounce: bool = True,
     **tts_kwargs,
 ) -> tuple[Optional[dict[str, Any]], bytes, int, str]:
     """Returns ``(record, wav_bytes, sample_rate, model_name)``."""
@@ -29018,8 +29102,9 @@ async def _speak(
         voice = await asyncio.to_thread(audio_voices.get, reference_source.id)
         reference_text = ((voice or {}).get("transcript") or "").strip() or None
 
+    spoken = await _pronounced(body.text, body) if pronounce else body.text
     payload = ChatCompletionRequest(
-        messages = [{"role": "user", "content": body.text}],
+        messages = [{"role": "user", "content": spoken}],
         max_tokens = body.max_tokens,
         audio_instructions = body.instructions,
         audio_language = body.language,
@@ -29028,7 +29113,7 @@ async def _speak(
     )
     stats = tts_kwargs.setdefault("stats_holder", {})
     wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
-        body.text,
+        spoken,
         payload,
         request,
         current_subject,
@@ -29048,6 +29133,7 @@ async def _speak(
             body, reference_text is not None, _audio_stats(stats).get("seed")
         ),
     }
+    _mark_role(extra_meta, body)
     if reference_source is not None:
         extra_meta["reference_name"] = reference_source.name
         if reference_source.kind == "clip":
@@ -29488,7 +29574,7 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         )
     speech = await _external_tts_speech(
         AudioSpeechRequest(
-            input = body.text,
+            input = await _pronounced(body.text, body),
             model = body.model,
             voice = body.voice,
             speed = body.speed,
@@ -29512,6 +29598,8 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         wav.writeframes(frames)
     wav_bytes, sample_rate = out.getvalue(), params.framerate
     settings = {"voice": body.voice, "instructions": body.instructions, "speed": body.speed}
+    extra_meta: dict[str, Any] = {"settings": {**settings, **_pronunciation_settings(body)}}
+    _mark_role(extra_meta, body)
     record = await asyncio.to_thread(
         _persist_tts_clip,
         wav_bytes,
@@ -29519,7 +29607,7 @@ async def _speak_on_connection(body: AudioRunRequest, request: Request) -> Audio
         body.text,
         body.model,
         "connection",
-        {"settings": settings},
+        extra_meta,
         "speak",
     )
     return _audio_run_response(record, wav_bytes, sample_rate, body.model)
@@ -29650,7 +29738,7 @@ async def openai_audio_speech(
         }
         if run is not None:
             _, wav_bytes, sample_rate, model_name = await _speak(
-                run, request, current_subject, **tts_kwargs
+                run, request, current_subject, pronounce = False, **tts_kwargs
             )
         else:
             wav_bytes, sample_rate, model_name, audio_type = await _generate_tts_wav(
@@ -31259,6 +31347,23 @@ def _accent_refused() -> HTTPException:
     )
 
 
+def _refuse_source_extras(
+    body: TranscribeSourceRequest, *, vocabulary: bool, translate: bool
+) -> None:
+    if body.vocabulary and body.vocabulary.strip() and not vocabulary:
+        raise HTTPException(
+            status_code = 422,
+            detail = "This model cannot listen for names or unusual words. Clear them, or pick "
+            "Qwen3-ASR.",
+        )
+    if body.translate and not translate:
+        raise HTTPException(
+            status_code = 422,
+            detail = "This model cannot translate. Pick a multilingual Whisper model such as "
+            "'small'.",
+        )
+
+
 async def _external_source_transcript(
     body: TranscribeSourceRequest, source, request: Request
 ) -> dict:
@@ -31293,7 +31398,7 @@ async def _external_source_transcript(
         timestamp_granularities = ["segment", "word"] if body.timestamps else None,
         encrypted_api_key = None,
         request = request,
-        prompt = stt_capabilities.accent_prompt(body.speaker_accent),
+        prompt = stt_capabilities.hint_prompt(body.speaker_accent, body.vocabulary),
     )
     data = json.loads(response.body) if "json" in response.media_type else {}
     if not isinstance(data, dict) or not isinstance(data.get("text"), str):
@@ -31391,6 +31496,11 @@ async def transcribe_audio_source(
     if body.provider_id is not None:
         if accent_prompt and not stt_capabilities.connection_takes_accent_hint(body.model):
             raise _accent_refused()
+        _refuse_source_extras(
+            body,
+            vocabulary = stt_capabilities.connection_takes_vocabulary(body.model),
+            translate = False,
+        )
 
         def _resolve():
             source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
@@ -31417,6 +31527,10 @@ async def transcribe_audio_source(
     _refuse_stt_caps(caps, timestamps = body.timestamps, speakers = body.speakers)
     if accent_prompt and not caps.get("accent_hint"):
         raise _accent_refused()
+    _refuse_source_extras(
+        body, vocabulary = bool(caps.get("vocabulary")), translate = bool(caps.get("translate"))
+    )
+    prompt = stt_capabilities.hint_prompt(body.speaker_accent, body.vocabulary)
     rate = stt_details.FIXED_SPAN_RATES.get(caps["family"], 16000)
     cap = stt_capabilities.max_seconds_for(serving_engine)
 
@@ -31450,8 +31564,9 @@ async def transcribe_audio_source(
             on_progress,
             source_path = source_path,
             timestamps = body.timestamps,
+            translate = body.translate,
             context_length = body.context_length,
-            prompt = accent_prompt,
+            prompt = prompt,
         )
 
     async def _run(on_progress):
@@ -31459,6 +31574,8 @@ async def transcribe_audio_source(
             result = await _transcribe_parts(path, _transcribe, on_progress)
         else:
             result = await _transcribe(b"", on_progress, path)
+        if body.translate:
+            result = {**result, "language": "en"}
         return _source_transcript(result, source, body.speakers)
 
     return StreamingResponse(
@@ -32093,7 +32210,7 @@ def _decode_audio_mono_with_soundfile(raw: bytes) -> "tuple[np.ndarray, int]":
             # One append-only buffer keeps decode order.
             joined[sample_count - len(block) : sample_count] = block
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice keeps the whole allocation alive; copy when oversized.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32196,7 +32313,7 @@ def _decode_audio_mono_with_av(
             for resampled in resampler.resample(None):
                 append_resampled(resampled)
     if not sample_count:
-        raise ValueError("audio container decoded to no samples")
+        raise _AudioTooShortError(_AUDIO_TOO_SHORT_DETAIL)
     # A slice pins the whole buffer, so copy when under half used.
     if sample_count * 2 < len(joined):
         return joined[:sample_count].copy(), sample_rate
@@ -32213,12 +32330,15 @@ def _decode_audio_mono(raw: bytes) -> "tuple[np.ndarray, int]":
         arr, sr = _decode_audio_mono_with_soundfile(raw)
     except _DecodedAudioTooLongError:
         raise
-    except Exception:
+    except Exception as soundfile_error:
         try:
             arr, sr = _decode_audio_mono_with_av(raw)
-        except _DecodedAudioTooLongError:
+        except (_DecodedAudioTooLongError, _AudioTooShortError):
             raise
         except Exception as av_error:
+            # Empty audio is a client error, with or without librosa installed.
+            if isinstance(soundfile_error, _AudioTooShortError):
+                raise soundfile_error from av_error
             try:
                 import librosa
             except ModuleNotFoundError:
@@ -45097,10 +45217,13 @@ def _media_owner(task: str) -> str:
 def _resident_media_status(task: str) -> Optional[dict]:
     if account_access.resident_hidden(_media_owner(task)):
         return None
+    from core.inference import media_load_ids
     from core.inference.media_keepwarm import engine_if_imported
 
     try:
         engine = engine_if_imported(_media_owner(task))
+        if media_load_ids.holds_anothers_model(_media_owner(task), engine):
+            return None
         status = engine.status() if engine is not None else None
     except Exception as exc:  # noqa: BLE001
         logger.debug("%s status unavailable for /v1/models: %s", task, exc)
@@ -58264,12 +58387,18 @@ async def _outgrows_torch_kwarg(
 
 def _refuse_mlx_loras(request: DiffusionLoadRequest, fam: Any) -> None:
     from core.inference.mlx_diffusion_routing import mlx_capabilities
+
     name = getattr(fam, "name", None)
     if _has_active_loras(request.loras) and not mlx_capabilities(name).loras:
         raise HTTPException(
             status_code = 400,
             detail = f"LoRA adapters are not supported on the MLX engine for {name} yet.",
         )
+    if _has_active_loras(request.loras):
+        from core.inference.diffusion_lora import native_lora_refusal
+        reason = native_lora_refusal(request.loras, name, request.hf_token, engine = "MLX")
+        if reason:
+            raise HTTPException(status_code = 400, detail = reason)
 
 
 _LORA_CHECK_SECONDS = 20.0
@@ -58300,12 +58429,10 @@ def _refuse_sd_cpp_loras(request: DiffusionLoadRequest, fam: Any) -> None:
         raise HTTPException(status_code = 400, detail = reason)
 
 
-async def _refuse_sd_cpp_loras_in_time(request: DiffusionLoadRequest, fam: Any) -> None:
+async def _refuse_loras_in_time(refuse: Any, request: DiffusionLoadRequest, fam: Any) -> None:
     """A Hub that does not answer must not hold up a cached model; the picture's own check decides then."""
     try:
-        await asyncio.wait_for(
-            asyncio.to_thread(_refuse_sd_cpp_loras, request, fam), _LORA_CHECK_SECONDS
-        )
+        await asyncio.wait_for(asyncio.to_thread(refuse, request, fam), _LORA_CHECK_SECONDS)
     except asyncio.TimeoutError:
         logger.info("diffusion.load: the LoRA check got no answer from the Hub in time")
 
@@ -58446,13 +58573,13 @@ async def diffusion_download_plan(
         refuse_diffusers_without_torch(fam, kind, predicted)
         if predicted == ENGINE_SD_CPP:
             _refuse_native_component_files(request)
-            await _refuse_sd_cpp_loras_in_time(request, fam)
+            await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             from core.inference.sd_cpp_backend import get_sd_cpp_backend
 
             planner = get_sd_cpp_backend()
         elif predicted == ENGINE_MLX:
             _refuse_native_component_files(request)
-            _refuse_mlx_loras(request, fam)
+            await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             from core.inference.mlx_diffusion_backend import get_mlx_diffusion_backend
 
             planner = get_mlx_diffusion_backend()
@@ -58626,6 +58753,9 @@ async def load_diffusion_model(
         # A raising load skips both wrappers, and the inner loader doesn't know inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -58960,9 +59090,9 @@ async def load_diffusion_model_gated(
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
             if pending_name == ENGINE_MLX:
-                _refuse_mlx_loras(request, fam)
+                await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
             else:
-                await _refuse_sd_cpp_loras_in_time(request, fam)
+                await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
             # The native engine silently ignores precision knobs, so refuse explicit ones.
             _assert_native_precision_unset(
                 transformer_quant = request.transformer_quant,
@@ -59053,9 +59183,9 @@ async def load_diffusion_model_gated(
             if activated in (ENGINE_SD_CPP, ENGINE_MLX):
                 _refuse_native_component_files(request)
                 if activated == ENGINE_MLX:
-                    _refuse_mlx_loras(request, fam)
+                    await _refuse_loras_in_time(_refuse_mlx_loras, request, fam)
                 else:
-                    await _refuse_sd_cpp_loras_in_time(request, fam)
+                    await _refuse_loras_in_time(_refuse_sd_cpp_loras, request, fam)
                 _assert_native_precision_unset(
                     transformer_quant = request.transformer_quant,
                     text_encoder_quant = request.text_encoder_quant,
@@ -59195,6 +59325,8 @@ async def load_diffusion_model_gated(
             _cancel_upsampler_warm_start()
             # Only after the engine accepted, so a refused pick never relabels the resident model.
             note_engine_pick(request.engine, engine, prior_state)
+            if media_load_ids.replaces_anothers_model("diffusion", engine):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         def _begin_load():
@@ -59544,8 +59676,14 @@ async def _input_image_memory_remedies(
     return remedies
 
 
-def _generate_failure_detail(message: str, memory_remedies: Sequence[str] = ()) -> str:
+def _generate_failure_detail(
+    message: str | BaseException, memory_remedies: Sequence[str] = ()
+) -> str:
     """A reason for a failed generation, in fixed text: engine text can carry local paths and argv."""
+    if isinstance(message, BaseException):
+        from core.inference.diffusion_batched import HOST_MEMORY_DETAIL, ran_out_of_host_memory
+        if ran_out_of_host_memory(message):
+            return f"{_GENERATE_FAILURE_FALLBACK} {HOST_MEMORY_DETAIL}"
     text = str(message or "").lower()
     for needles, detail in _GENERATE_FAILURE_CLASSES:
         if any(_failure_text_mentions(text, n) for n in needles):
@@ -60889,14 +61027,12 @@ async def _generate_diffusion_image_run(
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, msg)
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(msg, remedies))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
         except Exception as exc:
             logger.error("diffusion.generate_failed: %s", exc, exc_info = True)
             _reload_after_a_failed_render()
             remedies = await _input_image_memory_remedies(request, backend, status, str(exc))
-            raise HTTPException(
-                status_code = 500, detail = _generate_failure_detail(str(exc), remedies)
-            )
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc, remedies))
 
     if detailer is not None:
         # Hold "active" through the persist so recovery never sees the run finished early.
@@ -61278,7 +61414,7 @@ async def list_gallery_audio(
     )
     has_more = len(entries) > limit
     visible = entries[:limit]
-    audio = [AudioGalleryItem(**record) for record, _ in visible]
+    audio = [AudioGalleryItem(**audio_gallery.listed(record)) for record, _ in visible]
     next_cursor = visible[-1][1] if has_more and visible else None
     return AudioGalleryListResponse(
         audio = audio,
@@ -61728,10 +61864,7 @@ async def create_audio_voice(
 
     def _create() -> dict:
         source = audio_inputs.resolve_source(body.source.model_dump(exclude_none = True))
-        return audio_voices.create(
-            source.path,
-            {"name": body.name, "transcript": body.transcript, "language": body.language},
-        )
+        return audio_voices.create(source.path, body.model_dump(exclude = {"source"}))
 
     try:
         record = await asyncio.to_thread(_create)
@@ -61787,10 +61920,15 @@ async def list_gallery_transcripts(
     limit: int = Query(50, ge = 1, le = 200),
     before: Optional[str] = Query(None, max_length = 100),
     archived: bool = False,
+    search: Optional[str] = Query(None, max_length = 200),
+    sort: Literal["updated", "name", "size"] = "updated",
+    ascending: bool = False,
     current_subject: str = Depends(get_current_subject),
 ):
     from core.inference import transcript_gallery
-    return await asyncio.to_thread(transcript_gallery.list_transcripts, limit, before, archived)
+    return await asyncio.to_thread(
+        transcript_gallery.list_transcripts, limit, before, archived, search, sort, ascending
+    )
 
 
 @studio_router.get("/audio/transcripts/{transcript_id}")
@@ -61812,21 +61950,31 @@ async def archive_gallery_transcript(
     patch: TranscriptPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Archive or restore a transcript, and name its speakers; returns its list row."""
+    """Archive or restore a transcript, name its speakers, fix its words; returns its list row."""
     from core.inference import transcript_gallery
 
-    if patch.archived is None and patch.speaker_names is None:
+    fixed = any(value is not None for value in (patch.text, patch.segments, patch.words))
+    if patch.archived is None and patch.speaker_names is None and not fixed:
         raise HTTPException(status_code = 422, detail = "Specify whether to archive this transcript.")
     record = None
-    if patch.speaker_names is not None:
-        try:
+    try:
+        if fixed:
+            record = await asyncio.to_thread(
+                transcript_gallery.set_content,
+                transcript_id,
+                patch.text,
+                patch.segments,
+                patch.words,
+                patch.speaker_names,
+            )
+        elif patch.speaker_names is not None:
             record = await asyncio.to_thread(
                 transcript_gallery.set_speaker_names, transcript_id, patch.speaker_names
             )
-        except transcript_gallery.TranscriptPatchError as exc:
-            raise HTTPException(status_code = 422, detail = str(exc)) from None
-        if record is None:
-            raise HTTPException(status_code = 404, detail = "Transcript not found.")
+    except transcript_gallery.TranscriptPatchError as exc:
+        raise HTTPException(status_code = 422, detail = str(exc)) from None
+    if record is None and (fixed or patch.speaker_names is not None):
+        raise HTTPException(status_code = 404, detail = "Transcript not found.")
     if patch.archived is not None:
         archived = await asyncio.to_thread(
             transcript_gallery.set_archived, transcript_id, patch.archived
@@ -62137,13 +62285,21 @@ async def diffusion_status(
 
     # Don't import a never-used backend; off the loop since this can wait on the import.
     engine = await asyncio.to_thread(engine_if_imported, DIFFUSION)
+    hidden = media_load_ids.holds_anothers_model("diffusion", engine)
     # Load id from the same state snapshot, so an unload names exactly what this answer shows.
     raw_status, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids, "diffusion", engine, dict if engine is None else engine.status
     )
     status_dict = await asyncio.to_thread(annotate_status, raw_status)
-    if account_access.resident_hidden("diffusion", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("diffusion", engine)
+        or account_access.resident_hidden("diffusion", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(
+            media_load_ids.own_load_id("diffusion", engine)
+        )
     # Step-skip counters show only to the generating account, from one owner-then-stats read
     if (
         status_dict.get("transformer_cache_stats") is not None
@@ -64156,7 +64312,7 @@ async def _generate_openai_images(
                 )
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
-            raise HTTPException(status_code = 500, detail = _generate_failure_detail(str(exc)))
+            raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc))
 
     generation_seconds = time.perf_counter() - generation_started
     # A local-directory load puts the host path in repo_id, and the monitor row is tunnelled.

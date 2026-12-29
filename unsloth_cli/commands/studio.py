@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import atexit
 import contextlib
 import functools
 import importlib.util
@@ -77,6 +78,46 @@ def _is_managed_cmd_shim(path: Path) -> bool:
     except OSError:
         return False
     return all(marker in body for marker in _CMD_SHIM_MARKERS)
+
+
+# Gives up quietly: the next start or update tries again.
+_DELETE_ONCE_FREE = """import os, sys, time
+for _ in range(20):
+    try:
+        os.unlink(sys.argv[1])
+    except FileNotFoundError:
+        break
+    except OSError:
+        time.sleep(0.5)"""
+
+
+def _delete_after_exit(path: Path) -> None:
+    # The base interpreter: a python.exe of the venv would look like a running Studio to an update.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
+    quiet = subprocess.DEVNULL
+    with contextlib.suppress(OSError):
+        subprocess.Popen(
+            [python, "-I", "-c", _DELETE_ONCE_FREE, str(path)],
+            stdin = quiet,
+            stdout = quiet,
+            stderr = quiet,
+            creationflags = flags,
+        )
+
+
+def _drop_refused_shim() -> bool:
+    """With Smart App Control on, drop unsloth.exe so "unsloth" finds our unsloth.cmd. False if it is in use."""
+    shim = STUDIO_HOME / "bin" / "unsloth.exe"
+    if not shim.is_file() or not smart_app_control_is_on():
+        return True
+    if not _is_managed_cmd_shim(shim.with_name("unsloth.cmd")):
+        return True
+    try:
+        shim.unlink(missing_ok = True)
+    except OSError:
+        return False
+    return True
 
 
 def _resolve_studio_home() -> tuple[Path, bool]:
@@ -2210,6 +2251,7 @@ def studio_default(
             run_kwargs["ssl_keyfile"] = str(ssl_keyfile) if ssl_keyfile else None
         if resolved_frontend is not None:
             run_kwargs["frontend_path"] = resolved_frontend
+        _drop_refused_shim()
         run_server(**run_kwargs)
 
     _graceful_shutdown_on_sigterm()
@@ -2982,6 +3024,7 @@ def run(
     if resolved_frontend is not None:
         run_kwargs["frontend_path"] = resolved_frontend
     with _studio_runtime_launch_guard(inherited = runtime_gate_handoff):
+        _drop_refused_shim()
         app = run_server(**run_kwargs)
     actual_port = getattr(app.state, "server_port", port) or port
 
@@ -4931,11 +4974,10 @@ class _WindowsLauncherUpdateTransaction:
         # Keep the copies until the launcher is back: they are the only recovery material.
         if not self._is_valid_pe(self.launcher):
             return
-        orphans = [self.stale, self.backup, self.legacy_backup]
-        # As install.ps1 leaves it: beside an .exe, typing "unsloth" would start the refused .exe.
-        if smart_app_control_is_on() and _is_managed_cmd_shim(STUDIO_HOME / "bin" / "unsloth.cmd"):
-            orphans.append(self.shim)
-        for orphan in orphans:
+        # Not at a server's start: the server's job object would end the helper with it.
+        if not _drop_refused_shim():
+            atexit.register(_delete_after_exit, self.shim)
+        for orphan in (self.stale, self.backup, self.legacy_backup):
             if orphan is None:
                 continue
             try:
@@ -5033,7 +5075,7 @@ def _managed_llama_dir_ignoring_the_override() -> Path:
     """The desktop scrubs the studio home variables, so restore the inferred root or the legacy tree is graded."""
     from studio.install_llama_prebuilt import default_managed_llama_dir
 
-    # Master root first: runtimes sit beside studio/, which default_managed_llama_dir does not see.
+    # Master root first: runtimes sit beside studio/.
     master_dir = _master_root_llama_dir()
     if master_dir is not None:
         return master_dir

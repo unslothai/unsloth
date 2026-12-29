@@ -45,6 +45,7 @@ export interface VideoGenerationDefaults {
   canvas_max_pixels?: number | null;
   canvas_from_presets?: boolean;
   keyframe_keeps_canvas?: boolean;
+  keyframe_match_source?: boolean;
   default_resolution?: [number, number] | null;
   flow_shift?: number | null;
   audio_flow_shift?: number | null;
@@ -109,6 +110,7 @@ export interface VideoStatus {
   lora_strength_in_place?: boolean;
   lora_change_in_place?: boolean;
   switchable_loras?: string[];
+  suggested_lora?: string | null;
   multi_gpu?: MultiGpuStatus | null;
 }
 

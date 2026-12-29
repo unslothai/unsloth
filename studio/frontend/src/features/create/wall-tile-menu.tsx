@@ -35,6 +35,8 @@ export function WallTileMenu({
   leadingItems,
   tabIndex,
   className,
+  alone = false,
+  onGone,
 }: {
   item: LibraryItem;
   favorite: boolean;
@@ -44,10 +46,18 @@ export function WallTileMenu({
   leadingItems?: ReactNode;
   tabIndex?: number;
   className?: string;
+  alone?: boolean;
+  onGone?: () => void;
 }) {
   const navigate = useNavigate();
   const media = wallMedia(item.id);
-  const members = () => tileMembers(item, useLibraryStore.getState().items);
+  const members = () =>
+    alone ? [item] : tileMembers(item, useLibraryStore.getState().items);
+  const leaving = () => {
+    const gone = members();
+    onGone?.();
+    return gone;
+  };
   return (
     <GalleryItemMenu
       variant="overlay"
@@ -67,11 +77,11 @@ export function WallTileMenu({
       }
       onToggleArchive={() =>
         void archiveFromWall(
-          members(),
+          leaving(),
           useSettingsDialogStore.getState().openArchivedMedia,
         )
       }
-      onDelete={() => void deleteFromWall(members())}
+      onDelete={() => void deleteFromWall(leaving())}
       onDownload={() => void downloadLibraryItems(members())}
       onAddToProject={(projectId) => addWallItemToProject(item.id, projectId)}
       leadingItems={
@@ -87,6 +97,7 @@ export function WallTileMenu({
               />
               Edit image
             </DropdownMenuItem>
+            {leadingItems}
             <DropdownMenuItem
               onClick={() => void makeVideoFromLibraryImage(navigate, item)}
             >
@@ -97,13 +108,12 @@ export function WallTileMenu({
               />
               Make a video
             </DropdownMenuItem>
-            {leadingItems}
             <SavePromptMenuItem item={item} />
           </>
         ) : (
           <>
             {leadingItems}
-            <SavePromptMenuItem item={item} />
+            {media !== "audio" && <SavePromptMenuItem item={item} />}
           </>
         )
       }

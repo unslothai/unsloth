@@ -17,6 +17,7 @@ from ._utils import (
 )
 from ._custom_dtype import register_custom_dtype
 from .._fp8_adapter import point_adapters_at_original, record_fp8_source
+from .._no_network import loads_without_network
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
@@ -107,6 +108,7 @@ from .loader_utils import (
     prepare_device_map,
     requested_device_map,
     _offline_aware_load,
+    repos_loaded_instead,
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
@@ -2350,6 +2352,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
@@ -2891,7 +2894,15 @@ class FastLanguageModel(FastLlamaModel):
         if modelscope_pending_download is not None:
             snapshot_download(modelscope_pending_download)
 
-        _torchao_offload = _torchao_offload and _loaded_quant_method(model_config) == "torchao"
+        if _torchao_offload and _loaded_quant_method(model_config) != "torchao":
+            # Packed layers loaded in 4-bit have no `weight` for the llama path. FastModel unpacks all others after
+            # the load, when a layer on disk has no values left.
+            import copy
+            from .compressed_tensors_bnb import arm_compressed_tensors_bnb_loading
+            _torchao_offload = load_in_4bit and (
+                arm_compressed_tensors_bnb_loading(copy.deepcopy(model_config), verbose = False)
+                is not None
+            )
         if _torchao_offload:
             model_type = None
         if model_type == "llama":
@@ -3340,6 +3351,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
@@ -4052,12 +4064,16 @@ class FastModel(FastBaseModel):
                     "all;None;None;"
                     "x = 'gate_up_proj_bias'\n"
                     "dense = type(getattr(module, 'gate_up_proj', None)) is torch.nn.Parameter and module.gate_up_proj.is_floating_point()\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     "x = 'down_proj_bias'\n"
-                    "if hasattr(module, x) and not dense: "
-                    "setattr(module, x, torch.nn.Parameter(getattr(module, x).to(torch.float32)) if isinstance(getattr(module, x), torch.nn.Parameter) else getattr(module, x).to(torch.float32))\n"
+                    "if hasattr(module, x) and not dense and isinstance(getattr(module, x), torch.nn.Parameter): "
+                    "getattr(module, x).data = getattr(module, x).data.to(torch.float32)\n"
+                    "elif hasattr(module, x) and not dense: "
+                    "setattr(module, x, getattr(module, x).to(torch.float32))\n"
                     ""
                     ";"
                 )

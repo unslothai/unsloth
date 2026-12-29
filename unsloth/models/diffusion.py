@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
+from .._no_network import loads_without_network
 from .._lora_init_seed import seed_default_lora_init
 import os
 import re
@@ -196,6 +197,7 @@ def _load_diffusion_config(
 
 class FastDiffusionModel:
     @staticmethod
+    @loads_without_network
     def from_pretrained(
         model_name = "google/diffusiongemma-26B-A4B-it",
         max_seq_length = None,  # API-compat; diffusion uses canvas_length

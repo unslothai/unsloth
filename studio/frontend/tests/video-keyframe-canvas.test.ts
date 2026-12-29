@@ -11,8 +11,10 @@ import {
   keyframeSelectsMatchSource,
   keyframeSupport,
   matchedCanvas,
+  matchedCanvasAtSize,
   nearestPresetCanvas,
   requestCanvas,
+  stretchFactor,
 } from "../src/features/video/keyframe-canvas.ts";
 
 const h3: VideoGenerationDefaults = {
@@ -137,6 +139,51 @@ test("snapping never leaves the pixel cap, and matches the backend at its edges"
       assert.equal(height % multiple, 0);
     }
   }
+});
+
+const h3Page: VideoGenerationDefaults = {
+  ...h3,
+  keyframe_keeps_canvas: true,
+  keyframe_match_source: true,
+  custom_size_min_pixels: 864 * 480,
+  custom_size_max_pixels: 1024 * 1024,
+  custom_size_max_aspect: 4,
+};
+
+test("MiniMax-H3 takes the picture's shape at the pixel count of the chosen size", () => {
+  const at480 = (w: number, h: number) => matchedCanvasAtSize(w, h, h3Page, [864, 480]);
+  assert.deepEqual(at480(3024, 4032), [576, 768]); // phone, 3:4
+  assert.deepEqual(at480(4032, 3024), [768, 576]);
+  assert.deepEqual(at480(1080, 1920), [480, 864]);
+  assert.deepEqual(at480(1000, 1000), [672, 672]);
+  assert.deepEqual(at480(1920, 1080), [864, 480]);
+  // The makers' canvas where the chosen size has room for it.
+  assert.deepEqual(matchedCanvasAtSize(3024, 4032, h3Page, [1344, 768]), [768, 1024]);
+  // Other families keep their rule.
+  assert.deepEqual(matchedCanvasAtSize(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }, [864, 480]), matchedCanvas(1920, 1080, { ...h3, canvas_max_pixels: 1280 * 704 }));
+  assert.equal(matchedCanvasAtSize(400, 2000, h3Page, [864, 480]), null);
+});
+
+test("every shape and preset gives a size the backend takes, close to the shape and the pixel count", () => {
+  for (const chosen of [[864, 480], [480, 864], [960, 544], [1024, 768], [1344, 768], [1024, 1024]] as [number, number][]) {
+    for (let i = 250; i <= 4000; i += 3) {
+      const size = matchedCanvasAtSize(i, 1000, h3Page, chosen);
+      assert.ok(size);
+      const [w, h] = size;
+      const area = w * h;
+      assert.ok(w % 32 === 0 && h % 32 === 0 && area >= 864 * 480 && area <= 1024 * 1024, `${i} ${size}`);
+      assert.ok(Math.max(w, h) / Math.min(w, h) <= 4, `${i} ${size}`);
+      assert.ok(stretchFactor([i, 1000], size) < 1.09, `${i} ${size}`);
+      assert.ok(area <= chosen[0] * chosen[1] * 1.12, `${i} ${size}`);
+      // Adding the picture again to a restored clip changes nothing.
+      if (stretchFactor([i, 1000], size) <= 1.03) assert.deepEqual(matchedCanvasAtSize(i, 1000, h3Page, size), size);
+    }
+  }
+});
+
+test("a picked picture selects Match source where the backend asks for it", () => {
+  assert.equal(keyframeSelectsMatchSource(h3Page), true);
+  assert.equal(keyframeSelectsMatchSource({ ...h3Page, keyframe_match_source: false }), false);
 });
 
 test("a family whose keyframes keep the canvas does not switch to Match source on its own", () => {

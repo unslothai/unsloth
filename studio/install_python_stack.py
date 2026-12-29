@@ -288,6 +288,8 @@ _ROCM_MULTIARCH_BROKEN_TAGS = frozenset({"rocm7.14.1"})
 _ROCM_MULTIARCH_TORCH_VERSION = "2.11.0"
 _ROCM_MULTIARCH_TORCHVISION_VERSION = "0.26.0"
 _ROCM_MULTIARCH_TORCHAUDIO_VERSION = "2.11.0"
+_ROCM_MULTIARCH_BUILD = f"{_ROCM_MULTIARCH_TORCH_VERSION}+{_ROCM_MULTIARCH_TAG}"
+_PACK_DOWNLOAD_TRIES = 3
 # Deliberately no gfx1033: it is in _ROCM_MISCOMPUTING_GFX.
 _WINDOWS_MULTIARCH_GFX: "frozenset[str]" = frozenset(
     {
@@ -1026,6 +1028,22 @@ def _smart_app_control_state() -> int:
 
 def _smart_app_control_on() -> bool:
     return _smart_app_control_state() == 1
+
+
+def _use_signed_copies() -> None:
+    """After each install, before a later step imports a library that Smart App Control can refuse."""
+    if not _smart_app_control_on():
+        return
+    file = Path(__file__).resolve().parents[1] / "unsloth" / "_windows_signed_files.py"
+    try:
+        subprocess.run(
+            [sys.executable, "-I", str(file), sysconfig.get_path("platlib")],
+            stdout = subprocess.DEVNULL,
+            stderr = subprocess.DEVNULL,
+            **_windows_hidden_subprocess_kwargs(),
+        )
+    except OSError:
+        pass
 
 
 _TERMINAL_COMMANDS = {
@@ -1802,6 +1820,128 @@ def _hip_sdk_hipinfo() -> str | None:
     return None
 
 
+def _hipinfo_gfx_arches() -> list[str]:
+    hipinfo = _hip_sdk_hipinfo()
+    if not hipinfo:
+        return []
+    result = subprocess.run(
+        [hipinfo],
+        stdout = subprocess.PIPE,
+        stderr = subprocess.DEVNULL,
+        timeout = 10,
+    )
+    # Accept partial output when hipinfo crashes (0xC0000005 on some RDNA 4).
+    text = result.stdout.decode(errors = "replace")
+    return [
+        t.split(":")[0].strip().lower()
+        for t in re.findall(r"(?im)^\s*gcnArchName\s*:\s*(\S+)", text)
+    ]
+
+
+def _windows_amd_adapter_names() -> "list[str] | None":
+    result = subprocess.run(
+        [
+            "powershell.exe",
+            "-NoProfile",
+            "-NonInteractive",
+            "-Command",
+            "Get-CimInstance Win32_VideoController | Where-Object { "
+            "$_.Name -match 'AMD|Radeon' } | ForEach-Object { "
+            '"$($_.Name)|$($_.ConfigManagerErrorCode)" }',
+        ],
+        stdout = subprocess.PIPE,
+        stderr = subprocess.DEVNULL,
+        timeout = 30,
+        creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+    )
+    if result.returncode != 0:
+        return None
+    _all_names, _healthy = [], []
+    for _line in result.stdout.decode(errors = "replace").splitlines():
+        _line = _line.strip()
+        if not _line:
+            continue
+        _nm, _sep, _code = _line.rpartition("|")
+        if not _sep:
+            _nm, _code = _line, "0"
+        _nm = _nm.strip()
+        # Refilter by vendor: a non-AMD adapter would shift the mask index.
+        if not _nm or not re.search(r"AMD|Radeon", _nm, re.IGNORECASE):
+            continue
+        _all_names.append(_nm)
+        if _code.strip() in ("", "0"):
+            _healthy.append(_nm)
+    # Else use all adapters: code 45 is routine on muxless laptops.
+    return _healthy or _all_names
+
+
+def _pack_failures_file() -> Path:
+    return Path(sys.prefix) / ".unsloth-amd-pack-failures"
+
+
+def _failed_pack_downloads() -> list[str]:
+    try:
+        return _pack_failures_file().read_text(encoding = "utf-8").splitlines()
+    except (OSError, ValueError):
+        return []
+
+
+def _other_windows_cards_without_packs(gfx_arch: "str | None") -> list[str]:
+    """Torch's cuda:0 can be the card without a pack, so check every other card (#27136)."""
+    if not _windows_routes_multiarch(gfx_arch):
+        return []
+    try:
+        from importlib import metadata
+
+        # Packs match one torch build: adding ours to another build would replace that torch.
+        if metadata.version("torch") != _ROCM_MULTIARCH_BUILD:
+            return []
+    except Exception:  # noqa: BLE001
+        return []
+    failed = _failed_pack_downloads()
+    try:
+        arches = _hipinfo_gfx_arches()
+    except Exception:  # noqa: BLE001
+        arches = []
+    # Unlike hipinfo, WMI ignores a device mask.
+    if not arches and not _visible_devices_pinned():
+        try:
+            arches = [_gfx_arch_from_gpu_name(n) for n in _windows_amd_adapter_names() or ()]
+        except Exception:  # noqa: BLE001
+            return []
+    return [
+        arch
+        for arch in dict.fromkeys(arches)
+        if arch != _bare_gfx(gfx_arch)
+        and arch not in _SHADOWING_INTEGRATED_GFX | _STRIX_APU_GFX
+        and _is_windows_multiarch_gfx(arch)
+        and failed.count(f"{arch} {_ROCM_MULTIARCH_BUILD}") < _PACK_DOWNLOAD_TRIES
+        and not _multiarch_device_pack_installed(arch)
+    ]
+
+
+def _install_packs_of_other_windows_cards(gfx_arch: "str | None") -> None:
+    for arch in _other_windows_cards_without_packs(gfx_arch):
+        if pip_install_try(
+            f"ROCm kernels for this PC's other AMD GPU ({arch})",
+            "--index-url",
+            _windows_rocm_index_url(gfx_arch),
+            *_windows_multiarch_torch_pkg_specs(arch)[:2],
+            constrain = False,
+        ):
+            continue
+        try:
+            with open(_pack_failures_file(), "a", encoding = "utf-8") as fh:
+                fh.write(f"{arch} {_ROCM_MULTIARCH_BUILD}\n")
+        except OSError:
+            pass
+        _safe_print(
+            f"   Warning: no ROCm kernels for {arch}; PyTorch keeps running on {gfx_arch}. "
+            f"'unsloth studio update' tries {_PACK_DOWNLOAD_TRIES} times in all; after that, set "
+            f"UNSLOTH_ROCM_GFX_ARCH={arch} to install them."
+        )
+
+
 def _detect_windows_gfx_arch() -> str | None:
     _override = os.environ.get("UNSLOTH_ROCM_GFX_ARCH")
     if _override and _override.strip():
@@ -1858,61 +1998,16 @@ def _detect_windows_gfx_arch() -> str | None:
         )
         return _pick
 
-    hipinfo = _hip_sdk_hipinfo()
-    if hipinfo:
-        try:
-            result = subprocess.run(
-                [hipinfo],
-                stdout = subprocess.PIPE,
-                stderr = subprocess.DEVNULL,
-                timeout = 10,
-            )
-            # Keep partial output if hipinfo crashes (0xC0000005 on some RDNA 4).
-            text = result.stdout.decode(errors = "replace")
-            _tokens = [
-                t.split(":")[0].strip().lower()
-                for t in re.findall(r"(?im)^\s*gcnArchName\s*:\s*(\S+)", text)
-            ]
-            _pick = _dedup_pick(_tokens, mask_resolved = True)
-            if _pick:
-                return _pick
-        except Exception:
-            pass
+    try:
+        _pick = _dedup_pick(_hipinfo_gfx_arches(), mask_resolved = True)
+        if _pick:
+            return _pick
+    except Exception:
+        pass
 
     try:
-        result = subprocess.run(
-            [
-                "powershell.exe",
-                "-NoProfile",
-                "-NonInteractive",
-                "-Command",
-                "Get-CimInstance Win32_VideoController | Where-Object { "
-                "$_.Name -match 'AMD|Radeon' } | ForEach-Object { "
-                '"$($_.Name)|$($_.ConfigManagerErrorCode)" }',
-            ],
-            stdout = subprocess.PIPE,
-            stderr = subprocess.DEVNULL,
-            timeout = 30,
-            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
-        )
-        if result.returncode == 0:
-            _all_names, _healthy = [], []
-            for _line in result.stdout.decode(errors = "replace").splitlines():
-                _line = _line.strip()
-                if not _line:
-                    continue
-                _nm, _sep, _code = _line.rpartition("|")
-                if not _sep:
-                    _nm, _code = _line, "0"
-                _nm = _nm.strip()
-                # Refilter by vendor: a non-AMD adapter would shift the mask index.
-                if not _nm or not re.search(r"AMD|Radeon", _nm, re.IGNORECASE):
-                    continue
-                _all_names.append(_nm)
-                if _code.strip() in ("", "0"):
-                    _healthy.append(_nm)
-            # Else use all adapters: code 45 is routine on muxless laptops.
-            _names = _healthy or _all_names
+        _names = _windows_amd_adapter_names()
+        if _names is not None:
             _tokens = [_a for _a in map(_gfx_arch_from_gpu_name, _names) if _a]
             # Resolve the mask over the adapter list, not the shorter token list.
             _sel = _pick_visible_index(len(_names)) if _names else 0
@@ -4793,7 +4888,11 @@ def _windows_rocm_device_packs_need_dependency_pass() -> bool:
         return False
     if not tag.startswith("rocm"):
         return False
-    return tag in _ROCM_MULTIARCH_BROKEN_TAGS or not _multiarch_device_pack_installed(gfx_arch)
+    return (
+        tag in _ROCM_MULTIARCH_BROKEN_TAGS
+        or not _multiarch_device_pack_installed(gfx_arch)
+        or bool(_other_windows_cards_without_packs(gfx_arch))
+    )
 
 
 def _ensure_rocm_torch() -> "bool | None":
@@ -4821,6 +4920,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     and (_version or "").lower().rpartition("+")[2]
                     not in _ROCM_MULTIARCH_BROKEN_TAGS
                 )
+                if _torch_ok:
+                    _install_packs_of_other_windows_cards(_marker_gfx)
         if _torch_ok:
             _rocm_windows_torch_installed = True
             return
@@ -4914,6 +5015,8 @@ def _ensure_rocm_torch() -> "bool | None":
                     "later to retry ROCm."
                 )
                 return
+        if _win_rocm_pin is None:
+            _install_packs_of_other_windows_cards(gfx_arch)
         # No bitsandbytes on Windows: unsloth/bnb_shim replaces it.
         _rocm_windows_torch_installed = True
         return
@@ -7001,12 +7104,17 @@ def _remove_stale_ssm_kernels() -> None:
                 removed = _uninstall_distribution(distribution)
             except OSError:
                 removed = False
+        why = (
+            "is blocked by Windows Smart App Control"
+            if code_integrity_block_reason(tail)
+            else "does not load with this torch"
+        )
         if removed:
-            _step("warning", f"{name} does not load with this torch; removed it ({tail})", _warn)
+            _step("warning", f"{name} {why}; removed it ({tail})", _warn)
         else:
             _step(
                 "warning",
-                f"{name} does not load with this torch and could not be removed; "
+                f"{name} {why} and could not be removed; "
                 f"uninstall {distribution} manually ({tail})",
                 _warn,
             )
@@ -8372,6 +8480,7 @@ def pip_install_try(
     if result.returncode == 0:
         if VERBOSE and result.stdout:
             _safe_print(_redact_install_output(result.stdout))
+        _use_signed_copies()
         return True
     if VERBOSE and result.stdout:
         # pip/uv echo credentialed index URLs.
@@ -8671,6 +8780,7 @@ def pip_install(
         )
         if not _mirror_retry(args, _failed_install_output, rerun):
             raise
+    _use_signed_copies()
 
 
 def _pip_install_once(

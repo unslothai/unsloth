@@ -110,6 +110,7 @@ __all__ = [
     "auto_plan_depth",
     "block_swap_load_device",
     "begin_block_swap_load",
+    "check_layers_on_disk",
     "finish_block_swap_load",
     "planned_prefetch_depth",
     "trim_config_for_block_swap",
@@ -229,6 +230,10 @@ try:
     from unsloth_zoo.block_swap import _own_bytes as _block_swap_wrapper_bytes
 except ImportError:  # unsloth_zoo predates swapping the tensors inside torchao's FP8 weights
     _block_swap_wrapper_bytes = None
+try:
+    from unsloth_zoo.block_swap import _stays_in_ram, _swappable
+except ImportError:
+    _stays_in_ram = _swappable = None
 try:
     from unsloth_zoo.block_swap import auto_swap_indices, estimate_training_reserve_bytes
 except ImportError:  # unsloth_zoo predates offload_layers = "auto"
@@ -2210,6 +2215,8 @@ def _declares_no_sdpa(model_class):
 def _native_class_refuses_sdpa(model_class):
     # transformers raises on sdpa for its own classes without _supports_sdpa; remote code keeps the zoo's guess.
     module = getattr(model_class, "__module__", None) or ""
+    if module.startswith("unsloth_compiled_module"):
+        module = getattr(getattr(model_class, "config_class", None), "__module__", None) or ""
     if not (module == "transformers" or module.startswith("transformers.")):
         return False
     return getattr(model_class, "_supports_sdpa", None) is False
@@ -6584,6 +6591,7 @@ def _unsloth_load_begins():
         apply_cudnn_sdpa_for_unsloth_load()
     except Exception:
         pass
+    before_load()
 
 
 def _mark_unsloth_model(model):
@@ -8057,7 +8065,7 @@ def patch_gradient_accumulation_fix(Trainer):
         Trainer.training_step = _retry_step_on_oom(Trainer.training_step)
         Trainer._unsloth_retries_oom_step = True
 
-    if sys.platform == "win32" and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
+    if on_windows_pc() and not getattr(Trainer, "_unsloth_returns_cached_memory", False):
         _training_step_before_return = Trainer.training_step
 
         @functools.wraps(_training_step_before_return)
@@ -8289,8 +8297,10 @@ def patch_gradient_accumulation_fix(Trainer):
                 from .fsdp2 import fsdp2_trainer_setup
                 keep_fused, reason = fsdp2_trainer_setup(self)
                 if not keep_fused:
-                    from .llama import _decline_fused_lora_for_fsdp
+                    from .llama import _decline_fused_lora_for_fsdp, _restore_peft_lora_forwards
                     _decline_fused_lora_for_fsdp(getattr(self, "model", None), reason)
+                    if reason is None:  # FSDP1
+                        _restore_peft_lora_forwards()
             try:
                 from ..tiling import revalidate_for_trainer
                 revalidate_for_trainer(self)
@@ -10909,7 +10919,9 @@ def save_lora_relative_to_original_base(model):
     save_signature = inspect.signature(original_save)
 
     def _converted_state_dict(rows, state_dict):
-        state_dict = dict(model.state_dict() if state_dict is None else state_dict)
+        from .compressed_tensors_int4 import adapter_state_dict
+
+        state_dict = dict(adapter_state_dict(model) if state_dict is None else state_dict)
         for module, k, name in rows:
             key_A, key_B = f"{name}.lora_A.{k}.weight", f"{name}.lora_B.{k}.weight"
             A0, B0, scaling0 = module._unsloth_initial_lora[k]
@@ -11184,15 +11196,14 @@ def _vllm_plain_bnb_or_16bit(model_name):
 
 def save_lora_adapter(model, save_directory, *args, **kwargs):
     """Pass PEFT the whole state dict: filtering to lora_A / lora_B breaks modules_to_save and DoRA."""
-    from .compressed_tensors_int4 import adapter_only_state_dict
+    from .compressed_tensors_int4 import adapter_only_state_dict, adapter_state_dict
 
     def write():
         dtype = model.get_input_embeddings().weight.dtype
-        with adapter_only_state_dict():
-            kwargs["state_dict"] = {
-                key: (value.to(dtype) if "lora_" in key else value)
-                for key, value in model.state_dict().items()
-            }
+        kwargs["state_dict"] = {
+            key: (value.to(dtype) if "lora_" in key else value)
+            for key, value in adapter_state_dict(model).items()
+        }
         return model.save_pretrained(save_directory, *args, **kwargs)
 
     if _is_unsloth_pipeline_parallel(model):
@@ -13427,6 +13438,9 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
     if args and args[0] == "auto" and not hasattr(BlockSwap, "stats"):
         # unsloth_zoo before prefetch_depth = "auto" takes a count only.
         args = (2,) + args[1:]
+    from .compressed_tensors_int4 import save_swapped_int4_in_checkpoint_order
+
+    save_swapped_int4_in_checkpoint_order(layers)
     try:
         return BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:
@@ -13660,6 +13674,33 @@ def _block_swap_shaped_fallback(swapper):
                 p.data = e
 
 
+def check_layers_on_disk(state):
+    if _swappable is None or not getattr(state, "disk", None):
+        return
+    import sys
+
+    owners = {}
+    for i, layer in enumerate(state.layers):
+        for _, p in _swappable(layer):
+            owners.setdefault(id(p), set()).add(i)
+    for i in sorted(state.disk):
+        for name, p in _swappable(state.layers[i]):
+            if (
+                _stays_in_ram(p)
+                or len(owners[id(p)]) > 1
+                or getattr(p, "_unsloth_disk", None) is not None
+            ):
+                continue
+            compressors = sys.modules.get("compressed_tensors.compressors")
+            old = compressors is not None and not hasattr(compressors, "decompress_module")
+            raise RuntimeError(
+                f"Unsloth: offload_layers put layer {i} on disk while the model loaded, because host RAM is too "
+                f"small for it, and a later load step then replaced its weight {name}. Load this checkpoint without "
+                "offload_layers, or on a machine with more free RAM"
+                + (", or update compressed-tensors to 0.15 or newer." if old else ".")
+            )
+
+
 def finish_block_swap_load(
     model,
     state,
@@ -13855,8 +13896,8 @@ def _training_reserve_bytes(
 
 
 from .._gc_kwargs import _skip_aware_flag, _gc_keep_layers_env
-from .._windows_card_limit import plan_margin
-from .._windows_commit import return_cached_memory, spare_gpu_bytes
+from .._windows_card_limit import before_load, plan_margin, warn_if_too_large
+from .._windows_commit import on_windows_pc, return_cached_memory, spare_gpu_bytes
 from ._residual_width import residual_stream_width
 
 
@@ -15808,6 +15849,7 @@ def _retry_step_on_oom(training_step):
         if getattr(window, "passthrough", False):
             # One of several interleaved micro-batches: the window undoes a failed one itself.
             return training_step(self, *args, **kwargs)
+        warn_if_too_large(self)
         planner = getattr(getattr(self, "model", None), "_unsloth_auto_skip", None)
         if not isinstance(planner, _AutoCheckpointSkip):
             planner = None

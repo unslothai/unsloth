@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
+/* As in tailwindcss: a page can load this file before index.css, and the first mention sets the order. */
+@layer theme, base, components, utilities;
+
 /* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
 @layer utilities {
   .create-menu.create-menu.create-menu[data-slot] {
@@ -95,23 +98,27 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--create-edge) - var(--wide)) / 2);
 }
-.dark .create-dock {
+.dark :is(.create-dock, .create-select-bar) {
   --composer-shadow: 0 0 0 1px
     color-mix(in srgb, var(--foreground) 9%, transparent);
 }
 
 .create-rail-clear {
-  --dock: calc(140px * var(--ui-space-scale, 1));
-  bottom: clamp(
-    var(--create-top),
-    var(--create-top) +
-    var(--tall, 390px) *
-    var(--ui-space-scale, 1) +
-    2 *
-    var(--dock) -
-    100%,
-    var(--dock)
-  );
+  --dock: calc(142px * var(--ui-space-scale, 1));
+  bottom: var(--dock);
+}
+@media (pointer: coarse) and (min-height: 30.01rem) {
+  .create-rail-clear {
+    --dock: calc(186px * var(--ui-space-scale, 1));
+  }
+}
+
+html:not([data-input-modality="pointer"])
+  :is([data-media-rail-root], [role="dialog"])
+  :is(.unsloth-model-selector-trigger, .aui-composer-send):focus-visible {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 4px var(--ring);
 }
 
 .dark .create-rail {
@@ -147,9 +154,14 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     padding-inline: 0;
   }
 }
-@container composer (width < 22rem) {
-  .create-chips:has(> button:nth-of-type(3)) {
-    flex-basis: 100%;
+@container composer (width < 36rem) {
+  .create-chips [data-chip-unit],
+  .create-chips button > svg:last-child:not(:first-child),
+  .create-chips [data-short="icon"] > span:nth-child(2) {
+    display: none;
+  }
+  .create-chips button[data-short="icon"] {
+    width: calc(34px * var(--ui-space-scale, 1));
   }
 }
 @container composer (width < 30rem) {
@@ -159,14 +171,28 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   .create-chips > .create-ideas {
     order: -1;
   }
-  .create-chips [data-chip-unit] {
-    display: none;
-  }
   .create-chips button:not(:first-of-type):not(.create-ideas) {
     padding-inline: calc(10px * var(--ui-space-scale, 1));
   }
-  .create-chips button > svg:last-child:not(:first-child) {
+  .create-chips {
+    margin-right: -4px;
+    padding-right: 4px;
+    mask-image: linear-gradient(to right, #000 calc(100% - 4px), transparent);
+  }
+}
+@container composer (width < 25rem) {
+  .create-chips {
+    gap: 4px;
+  }
+  .create-chips [data-short="icon-narrow"] > span:nth-child(2),
+  .create-chips [data-short="text-narrow"] > :first-child {
     display: none;
+  }
+  .create-chips button[data-short="icon-narrow"] {
+    width: calc(34px * var(--ui-space-scale, 1));
+  }
+  .create-chips button:not(:first-of-type):not(.create-ideas) {
+    padding-inline: calc(7px * var(--ui-space-scale, 1));
   }
 }
 
@@ -301,7 +327,7 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   );
 }
 .create-count [data-count] {
-  font-size: clamp(22px, 14cqw, 40px * var(--ui-space-scale, 1));
+  font-size: clamp(22px, 14cqw, 40px / 0.9375 * var(--ui-font-scale, 1));
   line-height: 1.1;
   letter-spacing: -0.03em;
   counter-reset: count var(--count);

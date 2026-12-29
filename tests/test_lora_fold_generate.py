@@ -121,6 +121,10 @@ def _clean(monkeypatch):
     api = _RefApi()
     monkeypatch.setattr(fold, "_exact_api", lambda: api)
     monkeypatch.setattr(fold, "_POISONED", None)
+    # The LoRA calls are counted on lora_A, which Unsloth's forward (left by an earlier test) does not call.
+    forward = peft.tuners.lora.layer.Linear.forward
+    forward = getattr(forward, "_unsloth_original_forward", forward)
+    monkeypatch.setattr(peft.tuners.lora.layer.Linear, "forward", forward)
     fold.reset_stats()
     yield api
 

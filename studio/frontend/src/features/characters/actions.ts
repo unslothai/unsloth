@@ -248,6 +248,8 @@ export async function makePersonaFromCharacter(character: Character, t: T): Prom
         "{{user}}",
         "{{char}}",
       ),
+      isDefault: true,
+      characterId: character.id,
     });
     if (!sameSession()) return;
     const store = useCharactersStore.getState();

@@ -15,6 +15,7 @@ import {
 import { AppSidebar } from "@/components/app-sidebar";
 import { CommandPalette } from "@/components/command-palette";
 import { HolidaySnow } from "@/features/holiday";
+import { NowPlayingMount } from "@/features/library/now-playing-mount";
 import { useEditDownload } from "@/features/images/edit-bar/edit-download";
 import { hasUnfinishedEdits } from "@/features/images/edit-bar/edit-unfinished";
 import { Navbar } from "@/components/navbar";
@@ -45,6 +46,7 @@ import {
   newChatsStartTemporary,
 } from "@/features/chat/utils/temporary-chat-default";
 import { newChatAsDefaultAssistant } from "@/lib/default-assistant";
+import { useGpuMemoryNotice } from "@/features/chat/hooks/use-gpu-memory-notice";
 import { useSidebarSectionsSync } from "@/features/chat/hooks/use-sidebar-sections-sync";
 import { usePinnedChatsSync } from "@/features/chat/hooks/use-pinned-chats-sync";
 import { useExportRuntimeLifecycle } from "@/features/export";
@@ -316,6 +318,11 @@ function SttDeviceSyncMount() {
 
 function LowDiskNoticeMount() {
   useLowDiskNotice();
+  return null;
+}
+
+function GpuMemoryNoticeMount() {
+  useGpuMemoryNotice();
   return null;
 }
 
@@ -779,6 +786,7 @@ function RootLayout() {
       <ReloadSnapshotPrivacy />
       {!isAuthFlowRoute && <ChatSettingsHydrationMount />}
       {!isAuthFlowRoute && <LowDiskNoticeMount />}
+      {!isAuthFlowRoute && <GpuMemoryNoticeMount />}
       {!isAuthFlowRoute && <OnboardingMount />}
       {!isAuthFlowRoute && <ApiMonitorOverlay />}
       {hfTokenWarningDialog}
@@ -930,6 +938,7 @@ function RootLayout() {
       {/* Keep these mounts last so existing React useId paths do not shift. */}
       {!isAuthFlowRoute && <HubSourceNoticeMount />}
       {!isAuthFlowRoute && <ScheduledTaskRunNotifier />}
+      {!isAuthFlowRoute && <NowPlayingMount />}
       {!isAuthFlowRoute && <BlockedOriginPrompt />}
       {!isAuthFlowRoute && (
         <LazyImportBoundary fallback={null}>

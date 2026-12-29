@@ -166,6 +166,9 @@ import {
   COMPOSER_NOTE,
   COMPOSER_ROW,
   COMPOSER_RUN,
+  NARROW_HIDDEN,
+  RUN_AWAY,
+  PHONE_HIDDEN,
   COMPOSER_STOP,
   keepPlace,
   ComposerChip,
@@ -185,11 +188,10 @@ import {
   RatioGlyph,
   RatioTiles,
   StopRing,
-  TOOL_RAIL_OVER,
-  TOOL_RAIL_PANE,
   TOOL_STRIP_PANE,
   ToolBar,
   ToolRail,
+  useToolRailPane,
   WallControls,
   DictateButton,
   RunArrow,
@@ -206,7 +208,9 @@ import {
   SizeBoxes,
   type WallPending,
   readPicture,
+  showComposer,
   useCreateView,
+  wallMedia,
   usePromptHistory,
   useOverPictures,
   usePromptIdeas,
@@ -340,7 +344,7 @@ import {
 import { resolveDiffusionGgufFilename } from "@/lib/diffusion-gguf-filename";
 import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
-import { useDiffusionPickToast, usePickToastProgress } from "@/lib/use-diffusion-pick-toast";
+import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
@@ -687,6 +691,7 @@ import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
+import { FIRST_FAMILY } from "./train/train-families";
 import {
   TrainBaseSelector,
   type TrainFamilyOption,
@@ -935,7 +940,7 @@ function formatTimestamp(epochSeconds: number): string {
 
 function genStepLabel(p: DiffusionGenerateProgress): string {
   if (p.phase === "waiting") return p.message ?? "Waiting…";
-  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your picture…";
+  if ((p.phase ?? "denoise") === "denoise" && p.total_steps <= 0) return "Making your image…";
   return generatePhaseLabel({ ...p, total: p.total_steps }, { formatEta });
 }
 
@@ -1405,7 +1410,7 @@ function RecipePopover({
   active: boolean;
 }) {
   // PopoverContent portals to body, escaping the inert page wrapper.
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(() => useCreateView.getState().recipeOpen);
   const recipePlacement =
     image.offload_policy === "group" ? denoiserPlacement(image.denoiser_offload) : null;
   useEffect(() => {
@@ -1425,6 +1430,9 @@ function RecipePopover({
         align="end"
         side="top"
         collisionPadding={12}
+        onFocusOutside={(event) => {
+          if ((event.target as HTMLElement).matches("[role=menu], [role=dialog]")) event.preventDefault();
+        }}
         className="flex max-h-[var(--radix-popover-content-available-height)] w-80 flex-col gap-0 overflow-hidden p-0"
       >
         <div className="shrink-0 border-b border-border/60 px-4 py-2.5">
@@ -1750,36 +1758,32 @@ export function ImagesPage({
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const connections = useExternalProvidersStore((s) => s.providers);
-  const connectionsEnabled = useExternalProvidersStore((s) => s.connectionsEnabled);
   const imageConnections = useImageConnections(active);
   const { models: connectedImageModels, unreachable: unreachableComputers } = imageConnections;
   const externalModels = useMemo<ExternalModelOption[]>(
-    () =>
-      connectionsEnabled
-        ? [
-            ...connectedImageModels.map((m, order) => ({
-              order,
-              id: connectedModelId(m),
-              name: m.label,
-              description: m.remote ? `Runs on ${m.provider_name}` : m.note,
-              providerId: m.provider_id,
-              providerName: m.provider_name,
-              providerType: m.provider_type,
-            })),
-            ...connections
-              .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
-              .flatMap((c) =>
-                c.models.map((model) => ({
-                  id: buildExternalModelId(c.id, model),
-                  name: model,
-                  providerId: c.id,
-                  providerName: c.name,
-                  providerType: c.providerType,
-                })),
-              ),
-          ]
-        : [],
-    [connectedImageModels, connections, connectionsEnabled],
+    () => [
+      ...connectedImageModels.map((m, order) => ({
+        order,
+        id: connectedModelId(m),
+        name: m.label,
+        description: m.remote ? `Runs on ${m.provider_name}` : m.note,
+        providerId: m.provider_id,
+        providerName: m.provider_name,
+        providerType: m.provider_type,
+      })),
+      ...connections
+        .filter((c) => IMAGE_CONNECTION_TYPES.has(c.providerType) && !isDecisionConnection(c))
+        .flatMap((c) =>
+          c.models.map((model) => ({
+            id: buildExternalModelId(c.id, model),
+            name: model,
+            providerId: c.id,
+            providerName: c.name,
+            providerType: c.providerType,
+          })),
+        ),
+    ],
+    [connectedImageModels, connections],
   );
   const [runOn, setRunOn] = usePersistedChoice("unsloth_images_run_on", "");
   const externalModelId = runOn || null;
@@ -1973,7 +1977,7 @@ export function ImagesPage({
     enabled: active,
   });
   const [trainFamilies, setTrainFamilies] = useState<TrainFamilyOption[]>([]);
-  const [trainFamilyName, setTrainFamilyName] = useState("flux.1");
+  const [trainFamilyName, setTrainFamilyName] = useState(FIRST_FAMILY.image);
   const [trainBaseChoice, setTrainBaseChoice] = useState("");
   const [loraRefreshKey, setLoraRefreshKey] = useState(0);
   const [loraFoldersOpen, setLoraFoldersOpen] = useState(false);
@@ -2846,7 +2850,9 @@ export function ImagesPage({
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
+  const startRun = useCreateView((s) => s.startRun);
   const fullWidth = useCreateView((s) => s.fullWidth);
+  const railPane = useToolRailPane(fullWidth);
 
   const ensureSrc = useCallback(async (image: GalleryImage) => {
     if (galleryCache.srcById.has(image.id) || galleryCache.inflight.has(image.id)) return;
@@ -3148,6 +3154,7 @@ export function ImagesPage({
     if (maskOptions.maskBlur !== undefined) setMaskBlur(maskOptions.maskBlur);
     if (maskOptions.onlyMasked !== undefined) setInpaintOnlyMasked(maskOptions.onlyMasked);
     if (maskOptions.padding !== undefined) setInpaintPadding(maskOptions.padding);
+    showComposer();
     setWorkflow(reopened);
     const enhanceRestore = enhanceRestoreFor(image, exactCaption);
     setPromptFor(reopened, enhanceRestore.prompt);
@@ -4441,7 +4448,7 @@ export function ImagesPage({
   const pendingLoadEntries = useRef<StagedDownloadEntry[] | null>(null);
   const stagedPlan = useRef<"download" | { token: number } | null>(null);
 
-  const { stage, progress: stagedProgress } = useStagedDownload({
+  const { stage } = useStagedDownload({
     scopeId: "diffusion",
     onReady: () => {
       if (stagedPlan.current === "download") {
@@ -4489,7 +4496,6 @@ export function ImagesPage({
       startQueuedDownload();
     },
   });
-  usePickToastProgress(pickToast, stagedProgress);
 
   function planKey(entries: StagedDownloadEntry[]) {
     return JSON.stringify(
@@ -4526,7 +4532,8 @@ export function ImagesPage({
     }
     if (entries) {
       stagedPlan.current = { token: pending.token };
-      pickToast.setPhase(pending.toastId, "downloading", stage(entries));
+      stage(entries);
+      pickToast.setPhase(pending.toastId, "downloading");
     } else if (!active) {
       stagedLoadDeferred.current = true;
       pickToast.setPhase(pending.toastId, "ready");
@@ -4763,9 +4770,10 @@ export function ImagesPage({
             const downloadName = stagedDownloadLabel(entries, opts.displayRepoId ?? repoId);
             if (downloadOnlyPlans.current.length === 0 && pending) {
               stagedPlan.current = { token: pending.token };
-              pickToast.setPhase(pickToastId, "downloading", stage(entries), downloadName);
+              stage(entries);
+              pickToast.setPhase(pickToastId, "downloading", downloadName);
             } else {
-              pickToast.setPhase(pickToastId, "queued", undefined, downloadName);
+              pickToast.setPhase(pickToastId, "queued", downloadName);
             }
           }
           return true;
@@ -6364,6 +6372,7 @@ export function ImagesPage({
       if (busy !== null || !imagePresets.hydrated) return;
       compareOnce.current = run;
       setCompareRun(run);
+      startRun("image");
       try {
         await handleGenerate();
       } finally {
@@ -6371,7 +6380,7 @@ export function ImagesPage({
         setCompareRun(null);
       }
     },
-    [busy, handleGenerate, imagePresets.hydrated],
+    [busy, handleGenerate, imagePresets.hydrated, startRun],
   );
   const compareAvailable = runsHere && Boolean(status?.loaded) && workflow === "create";
   const canQueue = runsHere && Boolean(status?.loaded);
@@ -6577,9 +6586,10 @@ export function ImagesPage({
       };
       restoreSettings(image, true, "vary");
       setViewing(null);
+      startRun("image");
       setVaryQueued(true);
     },
-    [busy, loraCapable, restoreSettings, sdCaps, setViewing, status],
+    [busy, loraCapable, restoreSettings, sdCaps, setViewing, startRun, status],
   );
   useEffect(() => {
     if (!varyQueued || busy !== null) return;
@@ -6955,7 +6965,11 @@ export function ImagesPage({
         : 1;
   const choosing = noModel && !pickInFlight;
   const modelPicker = (
-    <ComposerModel choosing={choosing}>
+    <ComposerModel
+      choosing={choosing}
+      loading={busy === "loading"}
+      className={busy === "generating" ? NARROW_HIDDEN : undefined}
+    >
       {busy === "loading" && closedLoad && (
         <LoadInlineStatus p={closedLoad} />
       )}
@@ -6974,7 +6988,7 @@ export function ImagesPage({
         loaded={busy === "unloading" ? false : undefined}
         onEject={status?.loaded && busy !== "unloading" ? handleEject : undefined}
         variant="ghost"
-        className={choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL}
+        className={cn(choosing ? COMPOSER_MODEL_CHOOSE : COMPOSER_MODEL, busy === "loading" && NARROW_HIDDEN)}
         triggerLabel={choosing ? "Select model" : undefined}
         align="end"
         task={IMAGE_GEN_TASKS}
@@ -7001,7 +7015,7 @@ export function ImagesPage({
               className={COMPOSER_STOP}
               onClick={() => void handleCancelLoad()}
             >
-              Cancel load
+              <span>Cancel<span className={PHONE_HIDDEN}> load</span></span>
             </Button>
           </TooltipTrigger>
           <TooltipContent>Stop loading this model</TooltipContent>
@@ -7182,6 +7196,7 @@ export function ImagesPage({
         void navigateSelf({ to: "/video" });
       });
     const { prompt: words, style, size: [w, h] } = example;
+    showComposer();
     if (stageShown) flushSync(showWall);
     const typed = prompts.create.trim().replace(/[\s,.;]+$/, "");
     const subject = typed || "Your subject";
@@ -7258,6 +7273,7 @@ export function ImagesPage({
     if (starting.current) return;
     starting.current = true;
     startedAt.current = performance.now();
+    startRun("image");
     void handleGenerateWithRecall().finally(() => {
       starting.current = false;
     });
@@ -7278,6 +7294,7 @@ export function ImagesPage({
     }
     if (claimed !== editRequest.current) return;
     setViewing(null);
+    startRun("image");
     setWorkflow("upscale");
     setPromptFor("upscale", image.prompt);
     exactCaption.current = image.enhanced_prompt?.trim() || image.prompt;
@@ -7496,7 +7513,13 @@ export function ImagesPage({
             />
           )
         }
-        onHome={pageMode === "train" ? () => setPageMode("create") : stageShown ? showWall : undefined}
+        onHome={
+          pageMode === "train"
+            ? () => (useCreateView.getState().favorites ? showWall() : setPageMode("create"))
+            : stageShown
+              ? showWall
+              : undefined
+        }
         back={pageMode === "train"}
       >
         {pageMode !== "train" && <WallControls kind="images" wall={!stageShown} />}
@@ -7531,7 +7554,7 @@ export function ImagesPage({
           <div
             ref={previewDropRef}
             data-tour="images-preview"
-            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", fullWidth ? TOOL_RAIL_OVER : TOOL_RAIL_PANE, !wallShown && TOOL_STRIP_PANE)}
+            className={cn("relative flex min-w-0 flex-1 flex-col overflow-hidden", railPane, !wallShown && TOOL_STRIP_PANE)}
             onDragOver={onImportDragOver}
             onDrop={onImportDrop}
           >
@@ -7626,6 +7649,14 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
+                menuItems={(item) =>
+                  wallMedia(item.id) === "image" && !madeByHand(item.media ?? {}) ? (
+                    <DropdownMenuItem onClick={() => useCreateView.getState().viewRecipe(item.id)}>
+                      <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-icon" />
+                      Recipe
+                    </DropdownMenuItem>
+                  ) : null
+                }
                 toolStart={
                   workflow === "create"
                     ? undefined
@@ -7854,6 +7885,7 @@ export function ImagesPage({
                 >
                   <DeferredTextarea
                     data-type-to-activate="prompt"
+                    dir="auto"
                     rows={1}
                     aria-label={workflow === "edit" ? "Instruction" : "Prompt"}
                     className={COMPOSER_INPUT}
@@ -7897,24 +7929,24 @@ export function ImagesPage({
                       needs={missingPicture && prompt.trim() ? { id: "picture", label: "Add picture" } : undefined}
                     />
                     {workflow === "transform" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" popover={strengthControls}>
-                        Strength {Math.round(strength * 100)}%
+                      <ComposerChip icon={<HugeiconsIcon icon={MagicWand01Icon} strokeWidth={1.75} className="size-4" />} label="Strength" short="text-narrow" popover={strengthControls}>
+                        <span data-chip-unit={true}>Strength </span>{Math.round(strength * 100)}%
                       </ComposerChip>
                     ) : workflow === "extend" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" popover={extendControls}>
-                        Grow by {extendPct}%
+                      <ComposerChip icon={<HugeiconsIcon icon={ExpandArrowsIcon} strokeWidth={1.75} className="size-4" />} label="Expand by" short="text-narrow" popover={extendControls}>
+                        <span data-chip-unit={true}>Grow by </span>{extendPct}%
                       </ComposerChip>
                     ) : workflow === "upscale" ? (
-                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" popover={upscaleControls}>
+                      <ComposerChip icon={<HugeiconsIcon icon={ZoomInAreaIcon} strokeWidth={1.75} className="size-4" />} label="Scale" short="text-narrow" popover={upscaleControls}>
                         {upscaleFactor}×
                         {upscaled && (
-                          <span className="ml-1.5 font-normal text-muted-foreground">
+                          <span data-chip-unit={true} className="ml-1.5 font-normal text-muted-foreground">
                             {upscaled.width} × {upscaled.height}
                           </span>
                         )}
                       </ComposerChip>
                     ) : workflow === "inpaint" || (cloud && workflow === "edit") || unifiedEditActive || (workflow === "edit" && !unifiedEdit) ? null : (
-                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" popover={sizeControls}>
+                      <ComposerChip icon={<RatioGlyph ratio={width / height} />} label="Size" short={aspect === "custom" ? "icon" : "icon-narrow"} popover={sizeControls}>
                         {aspect === "custom" ? `${width} × ${height}` : portrait ? aspect.split(":").reverse().join(":") : aspect}
                       </ComposerChip>
                     )}
@@ -7955,8 +7987,8 @@ export function ImagesPage({
                     </span>
                   )}
                   {modelPicker}
-                  <div className={COMPOSER_RUN}>
-                    <DictateButton active={active} />
+                  <div className={cn(COMPOSER_RUN, busy === "loading" ? NARROW_HIDDEN : choosing && busy !== "generating" && RUN_AWAY)}>
+                    <DictateButton active={active} className={PHONE_HIDDEN} />
                     {busy === "generating" ? (
                       /* Replaces Generate while a run is in flight. Every workflow funnels through the same
                          handler, so one control stops all of them. */
@@ -7985,13 +8017,14 @@ export function ImagesPage({
                             <TooltipTrigger asChild={true}>
                               <Button
                                 type="button"
+                                aria-label="Reapply"
                                 className={COMPOSER_STOP}
                                 variant="secondary"
                                 disabled={busy !== null}
                                 onClick={handleReapply}
                               >
                                 <HugeiconsIcon icon={Refresh01Icon} className="size-4" />
-                                Reapply
+                                <span className={PHONE_HIDDEN}>Reapply</span>
                                 {reloadPending && <span aria-hidden={true} className="size-1.5 rounded-full bg-control-accent" />}
                               </Button>
                             </TooltipTrigger>
@@ -8635,6 +8668,7 @@ export function ImagesPage({
                                 if (typedLoraId.current !== sel.id) applyLoraRecipe(sel);
                               }}
                               list={availableLoras.length > 0 ? "diffusion-lora-suggestions" : undefined}
+                              aria-label={`LoRA ${i + 1}`}
                               placeholder="owner/name or owner/name:file.safetensors"
                               spellCheck={false}
                               autoCapitalize="none"

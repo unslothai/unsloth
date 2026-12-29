@@ -393,6 +393,9 @@ async def load_video_model(
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -583,7 +586,7 @@ async def load_video_model_gated(
         from core.inference.same_media_load import load_key, same_load
 
         same_key = (
-            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
             if user_initiated
             else None
         )
@@ -629,6 +632,8 @@ async def load_video_model_gated(
                 **_nvfp4_route_kwarg(backend.begin_load, nvfp4_route),
             )
             media_load_ids.admitted("video", backend, request.load_token, prior, same_key)
+            if media_load_ids.replaces_anothers_model("video", backend):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         from core.inference.chat_swap_kv import (
@@ -1680,14 +1685,20 @@ async def video_status(
 
     # A never-used backend is not imported; off the loop, as a first import can block.
     backend = await asyncio.to_thread(engine_if_imported, VIDEO)
+    hidden = media_load_ids.holds_anothers_model("video", backend)
     status_dict, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids,
         "video",
         backend,
         unloaded_video_status if backend is None else backend.status,
     )
-    if account_access.resident_hidden("video", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("video", backend)
+        or account_access.resident_hidden("video", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(media_load_ids.own_load_id("video", backend))
     # Step-skip counters are shown only to the clip's own account.
     if (
         status_dict.get("transformer_cache_stats") is not None
@@ -2746,6 +2757,7 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
     if not audios:
         return None
     from core.inference.video import _decode_b64_media
+    from utils.media_tracks import UnreadableTrack
 
     try:
         from core.inference.video_minimax_h3 import (
@@ -2760,6 +2772,10 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
             decoded.append(decode_h3_reference_audio(_decode_b64_media(item)))
         except ImportError:
             return None
+        except UnreadableTrack as exc:
+            raise _openai_video_error(
+                400, f"reference_audios[{index}]: {exc}", param = "reference_audios"
+            )
         except Exception:  # noqa: BLE001 -- any decode failure is client input feedback
             raise _openai_video_error(
                 400, f"reference_audios[{index}] is not readable audio.", param = "reference_audios"
@@ -3656,8 +3672,8 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
-    if fam is not None and request.first_frame and not (width and height):
-        # Use the start frame's resolved canvas, so queued size and batch key match the clip's own.
+    if fam is not None and (request.first_frame or request.last_frame) and not (width and height):
+        # Use the picture's resolved canvas, so queued size and batch key match the clip's own.
         try:
             canvas = _keyframe_canvas(
                 fam, h3_task, request.first_frame, request.last_frame, (width, height)

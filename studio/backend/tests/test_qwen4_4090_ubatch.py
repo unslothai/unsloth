@@ -63,7 +63,8 @@ def test_picked_8_bit_kv_keeps_it_on_an_empty_card(keeps):
     assert keeps(24100, picked_q8 = True) and not keeps(24100)
     assert not keeps(23200, picked_q8 = True)
     assert not keeps(24201, picked_q8 = True)
-    assert not keeps(24100, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
+    assert keeps(24126, picked_q8 = True, card = "NVIDIA GeForce RTX 3090")
+    assert not keeps(24100, picked_q8 = True, card = "NVIDIA RTX A5000")
     assert not keeps(24100, picked_q8 = True, env = {SWITCH: "0"})
 
 
@@ -104,6 +105,8 @@ def plans(tmp_path_factory):
         "f23200": _card("GeForce RTX 4090", "8.9", 24564, 23200),
         "f23500": _card("GeForce RTX 4090", "8.9", 24564, 23500),
         "r3090": _card("GeForce RTX 3090", "8.6", 24576, 23200),
+        "r3090_f22700": _card("GeForce RTX 3090", "8.6", 24576, 22700),
+        "f22700": _card("GeForce RTX 4090", "8.9", 24564, 22700),
         "ada4500": _card("RTX 4500 Ada Generation", "8.9", 24570, 23200),
         "q8": _card("GeForce RTX 4090", "8.9", 24564, 24100, kv = "q8_0"),
         "q8_4chats": _card("GeForce RTX 4090", "8.9", 24564, 24180, kv = "q8_0"),
@@ -136,13 +139,32 @@ def test_a_4090_with_a_desktop_keeps_the_launch_of_a_fuller_card(plans, free, ct
     assert new[0]["env_added"] == fuller[0]["env_added"]
 
 
+def test_picked_8_bit_kv_keeps_the_micro_batch_of_an_rtx_3090(plans):
+    new, old = plans["q8_3090"]
+    assert [H.flag(r[2], "--ubatch-size") for r in (new, old)] == ["2048", "1536"]
+    assert int(H.flag(new[2], "-c")) >= int(H.flag(old[2], "-c"))
+    env = new[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1"
+    assert not any(k.startswith("LLAMA_KV_LEND") for k in env)
+
+
+@pytest.mark.parametrize("cell", ["r3090_f22700", "f22700"])
+def test_8_bit_kv_that_auto_takes_keeps_the_prompt_chain_without_lending(plans, cell):
+    row = plans[cell][0]
+    assert [H.flag(row[2], f) for f in ("--cache-type-k", "--ubatch-size")] == ["q8_0", "2048"]
+    env = row[0]["env_added"]
+    assert env["LLAMA_MOE_PROMPT_CHAIN"] == "1" and "LLAMA_KV_LEND" not in env
+
+
 def test_picked_8_bit_kv_keeps_every_setting_of_the_default_launch(plans):
     (new, old), (auto, _), (typed, _) = (plans[k] for k in ("q8", "auto", "q8_2048"))
     assert [H.flag(r[2], "--ubatch-size") for r in (auto, new, old)] == ["2048", "2048", "1536"]
     assert H.flag(new[2], "-c") == H.flag(old[2], "-c") == "233728"
     assert H.flag(new[2], "--cache-type-k") == "q8_0"
-    assert new[0]["env_added"] == auto[0]["env_added"] != old[0]["env_added"]
-    assert "LLAMA_MOE_PROMPT_CHAIN" in new[0]["env_added"]
+    env = new[0]["env_added"]
+    # This switch belongs to 8-bit K/V; Auto takes 16-bit K/V on this card.
+    assert env == {**auto[0]["env_added"], "LLAMA_QSA_PROMPT_RANGE": "1"} != old[0]["env_added"]
+    assert "LLAMA_MOE_PROMPT_CHAIN" in env
     assert typed[2] == new[2] and typed[0]["env_added"] == new[0]["env_added"]
 
 
@@ -151,9 +173,7 @@ def test_picked_8_bit_kv_on_a_fuller_card_is_what_auto_picks_there(plans):
     assert picked[2] == auto[2] and picked[0]["env_added"] == auto[0]["env_added"]
 
 
-@pytest.mark.parametrize(
-    "cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q8_3090", "q4"]
-)
+@pytest.mark.parametrize("cell", ["f22900", "r3090", "ada4500", "win", "q8_4chats", "q4"])
 def test_other_launches_do_not_move(plans, cell):
     new, old = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]

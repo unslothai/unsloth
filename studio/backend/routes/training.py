@@ -3388,12 +3388,18 @@ async def start_training(
 
         if request.s3_config is not None and not request.resume_from_checkpoint:
             from core.training.s3_dataset import boto3_available
-            from utils.s3_runtime import S3DependencyUnavailable, ensure_boto3
+            from utils.s3_runtime import (
+                S3_INSTALLING_MESSAGE,
+                S3DependencyUnavailable,
+                ensure_boto3,
+            )
             if not boto3_available():
+                backend.note_start_request(reserved_start_request_id, S3_INSTALLING_MESSAGE)
                 try:
                     await asyncio.to_thread(ensure_boto3)
                 except S3DependencyUnavailable as exc:
                     raise HTTPException(status_code = 501, detail = str(exc)) from exc
+                backend.note_start_request(reserved_start_request_id)
 
         await _await_finished_worker_exit(backend)
         if await asyncio.to_thread(backend.is_training_active):
@@ -6283,6 +6289,8 @@ def _detect_caption_column(entry: dict, columns: list[str]) -> Optional[str]:
 def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
     from datasets import load_dataset
 
+    from core.inference.mcp_images import flattened_rgb
+
     kwargs = {"split": "train"}
     if entry.get("no_checks"):
         kwargs["verification_mode"] = "no_checks"
@@ -6315,7 +6323,7 @@ def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
         img = row[image_col]
         if img is None:
             continue
-        img = img.convert("RGB")
+        img = flattened_rgb(img, background = (255, 255, 255))
         stem = f"img_{written:04d}"
         img.save(dest / f"{stem}.png", format = "PNG")
         if caption_col:

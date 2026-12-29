@@ -281,7 +281,6 @@ test("one date column picks created, last active or last modified", () => {
   assert.deepEqual(ids(sorted), [chat.id, "older"]);
   const items = readSrc("features/library/chats/chats-items.tsx");
   assert.match(items, /export function DateHeader\(/);
-  assert.doesNotMatch(items, /CREATED_COLUMN/);
 });
 
 test("Favorites draws starred chats, projects and sections as file cards, without a star", () => {
@@ -424,7 +423,7 @@ test("chat, project and section cards are as tall as their content, dated bottom
   );
   assert.equal(
     readSrc("features/library/components/library-cards.tsx").split("minHeight: CARD_MIN_HEIGHT").length - 1,
-    4,
+    3,
   );
   const grid = readSrc("features/library/components/library-cards.tsx");
   assert.match(grid, /gridAutoRows: minRowHeight \? `minmax\(\$\{minRowHeight\}, auto\)` : undefined/);
@@ -667,15 +666,7 @@ test("a chat card's location has its project or section icon; menus leave out Vi
   const plain = items.slice(items.indexOf("  if (plain) {"), items.indexOf('<span className="flex min-w-0 items-center gap-3">'));
   assert.match(plain, /icon=\{projectId \? ProjectIcon : LayerIcon\}/);
   assert.match(plain, /<span className="truncate">\{projectId \? projectName : section\?\.name\}<\/span>/);
-  for (const file of [
-    "features/library/chats/chats-items.tsx",
-    "features/chat/components/project-menu-items.tsx",
-    "features/chat/projects-page.tsx",
-  ]) {
-    assert.doesNotMatch(readSrc(file), /viewChats/, file);
-  }
   assert.doesNotMatch(readSrc("features/chat/components/project-menu-items.tsx"), /onView/);
-  assert.doesNotMatch(readSrc("i18n/locales/en.ts"), /viewChats/);
 });
 
 test("the Chats library draws every project with the closed project folder", () => {

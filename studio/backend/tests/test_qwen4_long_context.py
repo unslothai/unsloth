@@ -170,6 +170,25 @@ def test_a_failed_launch_starts_again_without_lending(tmp_path, quant):
         assert H.normalize(row["retry_argv"], str(tmp_path / "models")) == want
 
 
+@pytest.mark.parametrize("files", ["", "_v35"])
+def test_iq3_on_a_12gb_card_with_more_free_keeps_its_settings_at_2048(tmp_path, files):
+    card = {"total_mib": 12288, "width": 16, "avail_mib": 57 * 1024}
+    profiles = {
+        "empty_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 11962},
+        "more_3060": {**card, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"), "free_mib": 12250},
+        "more_4070": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9"), "free_mib": 12250},
+    }
+    cells = [f"cuda-linux|qwen4_35b_a3b_iq3xxs{files}|v12|g4|r64|{name}" for name in profiles]
+    rows = H.plan_variants(tmp_path, [(cells, {}, {"LAUNCH_PLAN_RELEASE": "1"})], profiles)[0]
+    empty, more, rtx40 = (rows[cell] for cell in cells)
+    assert [H.flag(r[2], "--ubatch-size") for r in (empty, more, rtx40)] == ["1536", "2048", "2048"]
+    assert {H.flag(r[2], "-c") for r in (empty, more, rtx40)} == {"131072"}
+    assert more[0]["env_added"] == empty[0]["env_added"]
+    for name in ("GGML_CUDA_CACHE_ASSIGN_QUICK", "LLAMA_KV_LEND_KEEP", "LLAMA_KV_LEND_STEP"):
+        assert name in more[0]["env_added"], name
+        assert name not in rtx40[0]["env_added"], name
+
+
 def test_iq3_keeps_more_vram_free_while_it_lends():
     def target(
         quant,
@@ -387,58 +406,102 @@ def test_a_32gb_pc_keeps_64k_when_nothing_else_is_on_the_card(tmp_path):
     assert _flag(on[cell + "named"][2], "--ubatch-size") == "2048"
 
 
-def test_windows_grows_only_the_launches_timed_on_a_12gb_rtx_50(tmp_path):
+W12 = {
+    "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
+    "total_mib": 12227,
+    "free_mib": 11700,
+    "width": 16,
+}
+W12_40 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")}
+W12_30 = {**W12, "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6")}
+
+
+def test_windows_grows_only_the_launches_timed_on_a_12gb_card(tmp_path):
     iq3, q4 = (f"cuda-win|qwen4_35b_a3b_{q}|v12|g4|" for q in ("iq3xxs", "q4kxl"))
-    card = {
-        "cuda_card": ("NVIDIA GeForce RTX 5070", "12.0"),
-        "total_mib": 12227,
-        "free_mib": 11700,
-        "width": 16,
+    grow = {
+        "w50": W12,
+        "whole": {**W12, "free_mib": 12227},
+        "desktop": {**W12, "free_mib": 11520},
+        "busy": {**W12, "free_mib": 11000},
+        "least": {**W12, "free_mib": 10600},
+        "w40": W12_40,
+        "w40_busy": {**W12_40, "free_mib": 11000},
+        "w30": W12_30,
+        "w30_least": {**W12_30, "free_mib": 10600},
     }
-    profiles = {
-        "w50": card,
-        "whole": {**card, "free_mib": 12227},
-        "desktop": {**card, "free_mib": 11520},
-        "w40": {**card, "cuda_card": ("NVIDIA GeForce RTX 4070", "8.9")},
-        "x4": {**card, "width": 4},
-        "picked": {**card, "ctx": 65536},
-        "slots": {**card, "n_parallel": 2},
-        "target": {**card, "extra_args": ("--fit-target", "1536")},
+    keep = {
+        "full": {**W12, "free_mib": 10599},
+        "w40_full": {**W12_40, "free_mib": 10599},
+        "x4": {**W12, "width": 4},
+        "picked": {**W12, "ctx": 65536},
+        "slots": {**W12, "n_parallel": 2},
+        "busy_slots": {**W12, "free_mib": 10800, "n_parallel": 2},
+        "target": {**W12, "extra_args": ("--fit-target", "1536")},
+    }
+    by_hand = {
+        "ctx": {"ctx": 32768},
+        "ctx_arg": {"extra_args": ("-c", "32768")},
+        "ubatch": {"n_ubatch": 2048},
+        "ubatch_arg": {"extra_args": ("--ubatch-size", "1024")},
+        "batch": {"n_batch": 4096},
+        "bf16": {"kv": "bf16"},
+        "few_cpus": {"cpus": 4, "phys": 2},
+        "env_kv": {"env": {"LLAMA_ARG_CACHE_TYPE_K": "q8_0"}},
+        "env_step": {"env": {"LLAMA_KV_LEND_STEP": "4096"}},
+    }
+    keep |= {
+        f"{name}_{free}": {**W12, "free_mib": free, **asked}
+        for name, asked in by_hand.items()
+        for free in (10600, 11000)
     }
     release = {"LAUNCH_PLAN_RELEASE": "1"}
-    grown = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in ("w50", "whole")]
-    kept = [f"{q}r64|{p}" for q in (iq3, q4) for p in profiles if p not in ("w50", "whole")]
-    kept += [q4 + "r32|w50"]
+    grown = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in grow]
+    kept = [f"{quant}r64|{p}" for quant in (iq3, q4) for p in keep] + [q4 + "r32|w50"]
     on, off = H.plan_variants(
         tmp_path,
         [
             (grown + kept, {}, {**release, "LAUNCH_PLAN_TEXTONLY_RETRY": "1"}),
             (grown + kept, {ENV: "0"}, release),
         ],
-        profiles,
+        {**grow, **keep},
     )
     for cell in grown:
         row, _, argv = on[cell]
         was = off[cell][2]
-        assert _flag(was, "-c") == "32768" and _flag(argv, "-c") == "131072"
+        name = cell.rsplit("|", 1)[1]
+        assert _flag(was, "-c") == "32768" and _flag(argv, "-c") == "131072", cell
         assert _flag(argv, "--batch-size") == "3072" and _flag(argv, "--ubatch-size") == "1536"
-        assert _flag(argv, "--fit-target") == ("1104" if cell.startswith(iq3) else "1024")
+        drafts = _flag(argv, "--spec-draft-n-max"), _flag(argv, "--spec-draft-n-ubatch")
+        assert _flag(argv, "--spec-type") == "draft-mtp", cell
+        if cell.startswith(iq3):
+            assert _flag(argv, "--cache-type-k") is None and drafts == ("2", None), cell
+            assert _flag(argv, "--fit-target") == "1104", cell
+        else:
+            few = grow[name]["free_mib"] < 11430
+            assert _flag(was, "--spec-type") == ("none" if few else "draft-mtp"), cell
+            assert _flag(argv, "--cache-type-k") == "q8_0", cell
+            assert drafts == (("2", "256") if few else ("1", None)), cell
+            assert _flag(argv, "--fit-target") == ("1280" if few else "1024"), cell
         assert "--batch-size" not in was and "--fit-target" not in was
-        new = row["env_added"].items() - off[cell][0]["env_added"].items()
-        assert dict(new) == {
+        new = dict(row["env_added"].items() - off[cell][0]["env_added"].items())
+        want = {
             "LLAMA_KV_LEND": "20480",
             "LLAMA_KV_LEND_KEEP": "2",
             "LLAMA_KV_LEND_SHRINK": "1",
             "LLAMA_KV_LEND_SHRINK_FIRST": "1",
             "LLAMA_KV_LEND_STEP": "8192",
-            "LLAMA_MOE_EXPERTS_AT": "1",
-            "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
-            "LLAMA_MOE_PROMPT_CHAIN": "1",
-            "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
             "LLAMA_SHARE_COMPUTE_BUFFERS": "0",
         }
+        if cell.startswith(q4) or not name.startswith(("w40", "w30")):
+            want |= {
+                "LLAMA_MOE_EXPERTS_AT": "1",
+                "LLAMA_MOE_LAYER_MAJOR_POOL_MIB": "384",
+                "LLAMA_MOE_PROMPT_CHAIN": "1",
+                "LLAMA_MOE_PROMPT_CHAIN_LAYER": "1",
+            }
+        assert new == want, cell
         retry = row["retry_argv"]
-        assert _flag(retry, "-c") == "32768" and _flag(retry, "--fit-target") is None
+        assert _flag(retry, "-c") == "32768", cell
         assert "LLAMA_KV_LEND" not in row["retry_env_added"]
     for cell in kept:
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
@@ -550,9 +613,10 @@ def test_a_shorter_context_set_by_hand_keeps_autos_prompt_settings(tmp_path):
 def test_32gb_pcs_keep_the_launch_of_a_shorter_context_the_user_set(tmp_path):
     cell = "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r32|q8_32k"
     release = {"LAUNCH_PLAN_RELEASE": "1"}
+    before = {ENV: "0", "UNSLOTH_OWN_VALUES_AS_AUTO": "0"}
     on, off = H.plan_variants(
         tmp_path,
-        [([cell], {}, release), ([cell], {ENV: "0"}, release)],
+        [([cell], {}, release), ([cell], before, release)],
         {"q8_32k": {"ctx": 32768, "kv": "q8_0"}},
     )
     assert "LLAMA_KV_LEND" not in on[cell][0]["env_added"]

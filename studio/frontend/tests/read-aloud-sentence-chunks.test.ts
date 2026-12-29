@@ -46,6 +46,15 @@ class FakeAudio {
 }
 
 function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { canProbeLinuxVoice: () => false }) {
+  const player = {
+    stop: null as (() => void) | null,
+    soundStarted: (stop: () => void) => {
+      player.stop = stop;
+      return () => {
+        player.stop = null;
+      };
+    },
+  };
   const spoken: string[] = [];
   const answers: ((v: unknown) => void)[] = [];
   const adapter = loadWithStubs<Adapter>(
@@ -67,6 +76,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "@/lib/padded-reply": paddedReply,
       "../search-images/search-images": { stripSearchImageTokens: (text: string) => text },
       "../voice/speech-text": speechText,
+      "@/features/library/audio-playback": player,
       "../voice/linux-system-voice": linuxVoice,
       "../voice/speech-routing": { routeSpeech: () => null, speechIsAutomatic: () => false },
       "../voice/read-aloud-selection": { takeReadSelection: () => null },
@@ -85,7 +95,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "@/features/audio/audio-workspace-constants": { TTS_MAX_TOKENS: 1000 },
     },
   );
-  return { adapter, spoken, answers };
+  return { adapter, spoken, answers, player };
 }
 
 const tick = async (n = 20) => {
@@ -368,4 +378,21 @@ test("Translate falls back to Linux speech at the first unplayed sentence after 
   await tick(1);
   assert.deepEqual(said, [adapter.readAloudChunks(REPLY).slice(1).join(" ")]);
   assert.equal(u.status.type, "running");
+});
+
+test("a reply takes over from the player once it can be heard, and stops when a clip plays", async () => {
+  FakeAudio.live = [];
+  (globalThis as { Audio?: unknown }).Audio = FakeAudio;
+  const { adapter, answers, player } = load();
+  const held = () => player.stop;
+  const utterance = new adapter.StudioSpeechSynthesisAdapter().speak("Done.");
+  await tick();
+  assert.equal(held(), null, "still being made");
+  answers.shift()?.(undefined);
+  await tick();
+  held()?.();
+  assert.deepEqual(
+    [utterance.status.type, FakeAudio.live[0]?.paused, held()],
+    ["ended", true, null],
+  );
 });
