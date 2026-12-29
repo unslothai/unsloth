@@ -719,7 +719,7 @@ def git_changes(
     }
 
 
-def _capped_text(data: bytes) -> tuple[str, bool]:
+def _capped_text(data: bytes | bytearray) -> tuple[str, bool]:
     truncated = len(data) > DIFF_MAX_BYTES
     if truncated:
         data = data[:DIFF_MAX_BYTES].rpartition(b"\n")[0]
@@ -751,6 +751,8 @@ def _fewest_changes(old: list[str], new: list[str]) -> Optional[list[tuple]]:
     """Equal (old, new, length) index runs of a shortest diff, by Myers' algorithm; None if too slow."""
     # A line only one side has is in no run, so leaving it out changes only the time.
     shared = set(old).intersection(new)
+    if not shared:
+        return []
     left = array("q", (index for index, line in enumerate(old) if line in shared))
     right = array("q", (index for index, line in enumerate(new) if line in shared))
     ends, trace, steps = {1: 0}, [], 0
@@ -814,20 +816,25 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
         return None
     old, new = _text_lines(before), _text_lines(after)
     head = len(os.path.commonprefix([old, new]))
-    tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
+    tail = 0
+    if head < min(len(old), len(new)):
+        tail = len(os.path.commonprefix([old[head:][::-1], new[head:][::-1]]))
     old_end, new_end = len(old) - tail, len(new) - tail
-    runs = _fewest_changes(old[head:old_end], new[head:new_end])
-    if runs is None:
-        return unclear
-    runs = [
-        (0, 0, head),
-        *((head + i, head + j, size) for i, j, size in runs),
-        (old_end, new_end, tail),
-    ]
-    rows = "".join(_diff_rows(old, new, runs))
+    runs = [(0, 0, head)]
+    if head < min(old_end, new_end):
+        middle = _fewest_changes(old[head:old_end], new[head:new_end])
+        if middle is None:
+            return unclear
+        runs.extend((head + i, head + j, size) for i, j, size in middle)
+    runs.append((old_end, new_end, tail))
+    rows = bytearray()
+    for row in _diff_rows(old, new, runs):
+        rows.extend(row.encode())
+        if len(rows) > DIFF_MAX_BYTES:
+            break
     if not rows:
         return unclear
-    text, truncated = _capped_text(rows.encode())
+    text, truncated = _capped_text(rows)
     kept = sum(run[2] for run in runs)
     return {
         "path": path,

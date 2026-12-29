@@ -2646,6 +2646,15 @@ def test_a_cut_off_diff_still_counts_every_line(monkeypatch):
     assert (cut["added"], cut["removed"], cut["truncated"]) == (500, 500, True)
     assert whole["diff"].startswith(cut["diff"])
 
+    def limited_rows(*args):
+        yield "é" * 49 + "\n"
+        yield "é\n"
+        pytest.fail("formatted rows beyond the byte limit")
+
+    monkeypatch.setattr(project_files, "_diff_rows", limited_rows)
+    added = project_files.net_file_diff("a.txt", None, after)
+    assert (added["added"], added["diff"], added["truncated"]) == (500, "é" * 49, True)
+
 
 def test_a_file_too_large_to_compare_is_left_out_unless_restored(chat, monkeypatch):
     from core import project_files
