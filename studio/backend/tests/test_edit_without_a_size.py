@@ -60,6 +60,8 @@ class _Pipe(_FakePipe):
         callback_on_step_end = None,
         snapback = False,
         output_resolution = 1024,
+        max_area = None,
+        _auto_resize = True,
     ):
         self.last_kwargs = {"width": width, "height": height}
         size = (width, height) if width and height else reference_images[0][0].size

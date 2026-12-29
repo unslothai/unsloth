@@ -64180,25 +64180,6 @@ def _validate_openai_image_request(
         )
 
 
-async def _encode_openai_edit_upload(upload: UploadFile, *, param: str) -> str:
-    raw = await upload.read(_MAX_AUDIO_RAW_BYTES + 1)
-    if not raw:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body("Uploaded image is empty.", status = 400, param = param),
-        )
-    if len(raw) > _MAX_AUDIO_RAW_BYTES:
-        raise HTTPException(
-            status_code = 413,
-            detail = openai_error_body("Uploaded image is too large.", status = 413, param = param),
-        )
-    mime = (upload.content_type or "image/png").split(";", 1)[0].strip() or "image/png"
-    if not mime.startswith("image/"):
-        mime = "image/png"
-    encoded = base64.b64encode(raw).decode("ascii")
-    return f"data:{mime};base64,{encoded}"
-
-
 @router.post(
     "/images/generations",
     response_model = ImageGenerationResponse,
@@ -64241,59 +64222,37 @@ async def openai_image_generations(
 @account_access.gpu_busy_route
 async def openai_image_edits(
     request: Request,
-    prompt: str = Form(...),
-    model: Optional[str] = Form(None),
-    image: Optional[list[UploadFile]] = File(None),
-    image_array: Optional[list[UploadFile]] = File(None, alias = "image[]"),
-    mask: Optional[UploadFile] = File(None),
-    n: int = Form(1),
-    size: Optional[str] = Form(None),
-    response_format: str = Form("url"),
-    output_format: str = Form("png"),
-    seed: Optional[int] = Form(None),
-    steps: Optional[int] = Form(None),
-    guidance: Optional[float] = Form(None),
-    negative_prompt: Optional[str] = Form(None),
-    strength: Optional[float] = Form(None),
     current_subject: str = Depends(get_current_subject),
     hf_token: Optional[str] = Depends(get_hf_token),
 ):
-    """OpenAI-compatible instruction-based image editing (POST /v1/images/edits)."""
-    uploads = [u for u in (*(image or ()), *(image_array or ())) if u is not None]
-    if not uploads:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body("An input image is required.", status = 400, param = "image"),
-        )
-    encoded_images = [await _encode_openai_edit_upload(u, param = "image") for u in uploads]
-    encoded_mask = (
-        await _encode_openai_edit_upload(mask, param = "mask") if mask is not None else None
-    )
+    """OpenAI-compatible photo editing (POST /v1/images/edits).
+
+    A form with one or more ``image`` (or ``image[]``) files, or JSON with ``images`` as data URLs,
+    plus ``prompt`` and the fields of /v1/images/generations. Without ``size``, or with "auto", the
+    picture keeps the shape of the first photo. ``mask`` is a picture whose transparent part is
+    changed; the result then has the size of the photo. quality, moderation, input_fidelity,
+    background and user are accepted and have no effect."""
+    from fastapi.exceptions import RequestValidationError
+
+    from core.inference import openai_image_edits
+
     try:
-        body = ImageGenerationRequest(
-            prompt = prompt,
-            model = model or "dall-e-2",
-            n = n,
-            size = size,
-            response_format = response_format,
-            output_format = output_format,
-            seed = seed,
-            steps = steps,
-            guidance = guidance,
-            negative_prompt = negative_prompt,
+        fields, edit = await openai_image_edits.read_request(request)
+        body = ImageGenerationRequest(**fields)
+        # The direct route's own limits on photos.
+        DiffusionGenerateRequest(
+            prompt = body.prompt,
+            init_image = edit.photos[0],
+            reference_images = list(edit.photos[1:]) or None,
+            mask_image = edit.mask,
         )
+    except openai_image_edits.EditRequestError as exc:
+        raise _image_edit_refusal(exc) from None
     except ValidationError as exc:
-        raise HTTPException(
-            status_code = 400,
-            detail = openai_error_body(str(exc), status = 400),
-        ) from None
+        raise RequestValidationError(exc.errors()) from None
     width, height = _validate_openai_image_request(body, request)
-    edit_inputs: dict[str, Any] = {
-        "init_image": encoded_images[0],
-        "reference_images": encoded_images,
-        "mask_image": encoded_mask,
-        "strength": strength,
-    }
+    if body.width is None and body.height is None and body.size.strip().lower() in ("", "auto"):
+        width = height = None
     async with _monitored_media_request(
         request,
         model = public_model_id(body.model) or body.model,
@@ -64301,15 +64260,14 @@ async def openai_image_edits(
         subject = current_subject,
     ) as monitor_id:
         return await _generate_openai_images(
-            body,
-            request,
-            current_subject,
-            hf_token,
-            monitor_id,
-            width,
-            height,
-            edit_inputs = edit_inputs,
+            body, request, current_subject, hf_token, monitor_id, width, height, edit = edit
         )
+
+
+def _image_edit_refusal(exc: Any) -> HTTPException:
+    return HTTPException(
+        status_code = 400, detail = openai_error_body(str(exc), status = 400, param = exc.param)
+    )
 
 
 def _openai_image_loras(body: ImageGenerationRequest, status: dict) -> list[tuple[str, float]]:
@@ -64851,15 +64809,17 @@ async def _generate_openai_images(
     current_subject: str,
     hf_token: Optional[str],
     monitor_id: Optional[str],
-    width: int,
-    height: int,
+    width: Optional[int],
+    height: Optional[int],
     *,
-    edit_inputs: Optional[dict[str, Any]] = None,
+    edit: Any = None,
 ):
     from core.inference import image_gallery
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference import openai_image_edits
     from core.inference.media_auto_switch import maybe_auto_switch_media_model
+    from core.inference.mlx_diffusion_routing import FallbackLoadRefusedError
 
     # Before the loaded check: auto-switch may bring up the requested model.
     await maybe_auto_switch_media_model(
@@ -64868,6 +64828,7 @@ async def _generate_openai_images(
         current_subject = current_subject,
         openai_errors = True,
         hf_token = hf_token,
+        **({"edit_workflows": edit.workflows} if edit is not None else {}),
     )
     _note_image_account()
     generation_started = time.perf_counter()
@@ -64901,23 +64862,21 @@ async def _generate_openai_images(
                 await asyncio.to_thread(account_access.require_media_adapters, body)
 
         workflows = status.get("workflows") or []
-        if edit_inputs is not None:
-            if workflows and "edit" not in workflows:
-                raise HTTPException(
-                    status_code = 400,
-                    detail = openai_error_body(
-                        "The loaded image model does not support image editing; "
-                        "load an edit-capable model to use this endpoint.",
-                        status = 400,
-                        param = "model",
-                    ),
+        edit_kwargs: dict[str, Any] = {}
+        if edit is not None:
+            served = str(status.get("display_repo_id") or status.get("repo_id") or "")
+            try:
+                edit_kwargs = openai_image_edits.generate_kwargs(
+                    edit, status, public_model_id(served) or "The loaded model"
                 )
+            except openai_image_edits.EditRequestError as exc:
+                raise _image_edit_refusal(exc) from None
         elif workflows and "txt2img" not in workflows:
             raise HTTPException(
                 status_code = 400,
                 detail = openai_error_body(
                     "The loaded image model is edit-only (it requires an input image); "
-                    "load a text-to-image model to use this endpoint.",
+                    "send the photo to /v1/images/edits, or load a text-to-image model to use this endpoint.",
                     status = 400,
                     param = "model",
                 ),
@@ -64939,7 +64898,7 @@ async def _generate_openai_images(
         reset_media_generation_progress("image")
         try:
             with account_access.media_generation("diffusion"):
-                if edit_inputs is None:
+                if edit is None:
                     result = await _batched_openai_images(
                         backend,
                         status,
@@ -64953,15 +64912,6 @@ async def _generate_openai_images(
                         expected_load_loras,
                     )
                 if result is None:
-                    edit_kwargs: dict[str, Any] = {}
-                    if edit_inputs is not None:
-                        edit_kwargs["workflow"] = "edit"
-                        edit_kwargs["init_image"] = edit_inputs["init_image"]
-                        edit_kwargs["reference_images"] = edit_inputs["reference_images"]
-                        if edit_inputs.get("mask_image") is not None:
-                            edit_kwargs["mask_image"] = edit_inputs["mask_image"]
-                        if edit_inputs.get("strength") is not None:
-                            edit_kwargs["strength"] = edit_inputs["strength"]
                     result = await _image_generate_in_thread(
                         backend.generate,
                         prompt = body.prompt,
@@ -65015,6 +64965,11 @@ async def _generate_openai_images(
                     status_code = 400,
                     detail = openai_error_body(str(exc), status = 400, param = "size"),
                 )
+            if edit is not None and isinstance(exc, FallbackLoadRefusedError):
+                raise exc.http from exc
+            if edit is not None and isinstance(exc, ValueError):
+                # As on /images/generate: the photo, the size or their number does not suit the model.
+                raise _image_edit_refusal(openai_image_edits.EditRequestError(str(exc))) from None
             logger.error("openai_images.generate_failed: %s", exc)
             _reload_after_a_failed_render()
             raise HTTPException(status_code = 500, detail = _generate_failure_detail(exc))
@@ -65055,6 +65010,9 @@ async def _generate_openai_images(
         "workflow": result.get("workflow"),
         "created_at": float(created),
     }
+    if edit is not None:
+        recipe["reference_image_count"] = len(edit.photos) - 1 or None
+        recipe["localized_edit"] = result.get("localized_edit")
     per_image_seeds = result.get("seeds")
 
     def _gallery_saves() -> list:
@@ -65071,6 +65029,15 @@ async def _generate_openai_images(
                     image,
                     {
                         **recipe,
+                        # An edit takes its size from the photo.
+                        **(
+                            {
+                                "width": getattr(image, "width", None) or width,
+                                "height": getattr(image, "height", None) or height,
+                            }
+                            if edit is not None
+                            else {}
+                        ),
                         "batch_index": index,
                         "seed": seed,
                         "batch_seed": result["seed"],

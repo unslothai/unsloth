@@ -3,7 +3,10 @@
 
 from __future__ import annotations
 
+import io
+import base64
 import pytest
+from PIL import Image
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -823,6 +826,12 @@ def test_headless_requests_never_build_the_live_previewer(monkeypatch):
     assert backend.previews == [(False, False)]
 
 
+def _real_png(width, height):
+    out = io.BytesIO()
+    Image.new("RGB", (width, height), (90, 120, 40)).save(out, format = "PNG")
+    return out.getvalue()
+
+
 class _EditCapableBackend(_FakeBackend):
     def __init__(self, workflows = ("edit",)):
         super().__init__()
@@ -852,16 +861,16 @@ def test_openai_image_edits_multipart_b64_and_image_array(monkeypatch):
         "/v1/images/edits",
         data = {"prompt": "make it sunny", "size": "256x256", "response_format": "b64_json"},
         files = [
-            ("image[]", ("first.png", b"PNGDATA1", "image/png")),
-            ("image[]", ("second.png", b"PNGDATA2", "image/png")),
+            ("image[]", ("first.png", _real_png(64, 96), "image/png")),
+            ("image[]", ("second.png", _real_png(32, 32), "image/png")),
         ],
     )
     assert resp.status_code == 200, resp.json()
     assert resp.json()["data"] == [{"b64_json": "QUJD"}]
     call = backend.calls[0]
     assert call["workflow"] == "edit"
-    assert call["init_image"].startswith("data:image/png;base64,")
-    assert len(call["reference_images"]) == 2
+    assert base64.b64decode(call["init_image"]) == _real_png(64, 96)
+    assert [base64.b64decode(i) for i in call["reference_images"]] == [_real_png(32, 32)]
 
 
 def test_openai_image_edits_rejects_missing_image_and_non_edit_model(monkeypatch):
@@ -875,7 +884,7 @@ def test_openai_image_edits_rejects_missing_image_and_non_edit_model(monkeypatch
     unsupported = cli.post(
         "/v1/images/edits",
         data = {"prompt": "edit", "response_format": "b64_json"},
-        files = [("image", ("pic.png", b"PNGDATA", "image/png"))],
+        files = [("image", ("pic.png", _real_png(64, 96), "image/png"))],
     )
     assert unsupported.status_code == 400
     assert unsupported.json()["error"]["param"] == "model"

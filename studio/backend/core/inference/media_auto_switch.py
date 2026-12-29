@@ -12,7 +12,8 @@ from typing import Any, Callable, Optional
 
 from core.inference.gpu_arbiter import DIFFUSION, MULTI_MODEL_REFUSAL_HEADERS, VIDEO
 from core.inference import media_locality
-from core.inference.media_locality import cached_build, is_edit_only
+from core.inference.media_locality import cached_build, is_edit_only, offers_any
+from core.inference.openai_image_edits import CANNOT_EDIT_MSG
 from core.inference.media_model_index import (
     IMAGE_TASK,
     VIDEO_TASK,
@@ -443,7 +444,9 @@ async def maybe_auto_switch_media_model(
     openai_errors: bool,
     hf_token: Optional[str] = None,
     before_switch: Optional[Callable[[MediaModelPick], None]] = None,
+    edit_workflows: Optional[tuple[str, ...]] = None,
 ) -> None:
+    """``edit_workflows``: the request brings a photo, so the model must offer one of these."""
     from utils.openai_auto_switch_settings import get_media_auto_switch_enabled
 
     if not isinstance(requested_model, str) or not requested_model.strip():
@@ -485,8 +488,15 @@ async def maybe_auto_switch_media_model(
     if owner == DIFFUSION:
         pick = _retired_copy_as_base(pick)
 
+    if edit_workflows and not await asyncio.to_thread(offers_any, pick, edit_workflows):
+        raise refuse(
+            CANNOT_EDIT_MSG.format(model = pick.model_id),
+            status_code = 400,
+            openai_errors = openai_errors,
+            code = "invalid_value",
+        )
     # Before anything is evicted: the load would finish and then be refused for lacking txt2img.
-    if owner == DIFFUSION and await asyncio.to_thread(is_edit_only, pick):
+    if owner == DIFFUSION and not edit_workflows and await asyncio.to_thread(is_edit_only, pick):
         raise refuse(
             EDIT_ONLY_MSG.format(model = pick.model_id),
             status_code = 400,

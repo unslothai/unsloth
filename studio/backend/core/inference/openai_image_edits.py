@@ -1,0 +1,190 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""What POST /v1/images/edits reads from a request, and which workflow of the loaded model runs it."""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import binascii
+import io
+from dataclasses import dataclass
+from typing import Any, Mapping, Optional
+
+# The photo limits of /images/generate: 32 MiB of base64 each, 16 in all, 4096 px per side.
+MAX_PHOTOS = 16
+MAX_PHOTO_BYTES = 32 * 1024 * 1024 // 4 * 3
+_MAX_FORM_FIELDS = 64
+
+SEND_TO_EDITS_MSG = (
+    "This address makes pictures from text only. Send the photo to /v1/images/edits."
+)
+CANNOT_EDIT_MSG = (
+    "{model} cannot edit photos. Use one that can, for example FLUX.2 klein or Qwen-Image-Edit."
+)
+_AS_FILE_MSG = "Send the photo itself, as a file or a data URL."
+
+
+class EditRequestError(ValueError):
+    def __init__(
+        self,
+        message: str,
+        param: Optional[str] = None,
+    ):
+        super().__init__(message)
+        self.param = param
+
+
+@dataclass(frozen = True)
+class Edit:
+    photos: tuple[str, ...]
+    # White = change, as the engines read it.
+    mask: Optional[str] = None
+
+    @property
+    def workflows(self) -> tuple[str, ...]:
+        return ("edit", "inpaint") if self.mask is not None else ("edit", "reference")
+
+
+async def read_request(request: Any) -> tuple[dict[str, Any], Edit]:
+    """The plain fields, and the photos as base64. Files never reach a path named by the request."""
+    kind = (request.headers.get("content-type") or "").lower()
+    if kind.startswith(("multipart/form-data", "application/x-www-form-urlencoded")):
+        try:
+            form = await request.form(max_files = MAX_PHOTOS + 1, max_fields = _MAX_FORM_FIELDS)
+        except Exception:  # noqa: BLE001 - Starlette raises its own HTTPException or a parser error
+            raise EditRequestError(
+                f"Could not read the form. Send at most {MAX_PHOTOS} photos and one mask."
+            ) from None
+        photos = [v for k, v in form.multi_items() if k in ("image", "image[]")]
+        mask = form.get("mask")
+        fields = {k: v for k, v in form.items() if isinstance(v, str)}
+        if isinstance(fields.get("loras"), str):
+            fields["loras"] = _json_field(fields["loras"], "loras")
+    else:
+        try:
+            fields = await request.json()
+        except Exception:  # noqa: BLE001
+            fields = None
+        if not isinstance(fields, dict):
+            raise EditRequestError("Send a form with files (multipart/form-data) or a JSON object.")
+        photos = fields.get("images") or fields.get("image") or []
+        photos = photos if isinstance(photos, list) else [photos]
+        mask = fields.get("mask")
+    photos = [p for p in photos if p not in (None, "")]
+    if not photos:
+        raise EditRequestError("Send at least one photo as image.", "image")
+    if len(photos) > MAX_PHOTOS:
+        raise EditRequestError(f"Send at most {MAX_PHOTOS} photos.", "image")
+    _refuse_unsupported(fields)
+    fields = {k: v for k, v in fields.items() if k not in ("image", "image[]", "images", "mask")}
+    encoded = [await _base64_photo(p, "image") for p in photos]
+    if mask in (None, ""):
+        return fields, Edit(tuple(encoded))
+    painted = await asyncio.to_thread(_white_mask, await _base64_photo(mask, "mask"))
+    return fields, Edit(tuple(encoded), painted)
+
+
+def _json_field(text: str, name: str) -> Any:
+    import json
+    try:
+        return json.loads(text)
+    except ValueError:
+        raise EditRequestError(f"{name} must be JSON.", name) from None
+
+
+def _refuse_unsupported(fields: Mapping[str, Any]) -> None:
+    if str(fields.get("background") or "").lower() == "transparent":
+        raise EditRequestError("A transparent background is not supported.", "background")
+    if str(fields.get("partial_images") or "0") != "0":
+        raise EditRequestError("Partial images are not supported.", "partial_images")
+    if str(fields.get("output_format") or "").lower() in ("gif", "svg"):
+        raise EditRequestError("output_format must be png, jpeg or webp.", "output_format")
+
+
+async def _base64_photo(value: Any, param: str) -> str:
+    if isinstance(value, dict):
+        value = None if value.get("file_id") else value.get("image_url")
+    if hasattr(value, "read"):
+        data = await value.read(MAX_PHOTO_BYTES + 1)
+    elif isinstance(value, str) and not value.strip().lower().startswith(("http:", "https:")):
+        text = value.strip()
+        text = text.partition(",")[2] if text.lower().startswith("data:") else text
+        try:
+            data = await asyncio.to_thread(base64.b64decode, text)
+        except (binascii.Error, ValueError):
+            raise EditRequestError(_AS_FILE_MSG, param) from None
+    else:
+        raise EditRequestError(_AS_FILE_MSG, param)
+    if len(data) > MAX_PHOTO_BYTES:
+        limit = MAX_PHOTO_BYTES // (1024 * 1024)
+        raise EditRequestError(f"The {param} is too large; the limit is {limit} MB.", param)
+    return await asyncio.to_thread(_checked, data, param)
+
+
+def _checked(data: bytes, param: str) -> str:
+    """Reads the header only, so a wrong or huge picture is refused before a model is switched."""
+    from PIL import Image
+
+    from core.inference.diffusion import refuse_oversized_image
+
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            size = image.size
+    except Exception:  # noqa: BLE001 - PIL raises many kinds; its text names a memory address
+        raise EditRequestError(f"The {param} is not a picture Studio can read.", param) from None
+    try:
+        refuse_oversized_image(*size, 4096, None)
+    except ValueError as exc:
+        raise EditRequestError(str(exc), param) from None
+    return base64.b64encode(data).decode("ascii")
+
+
+def _white_mask(mask: str) -> str:
+    """This API marks the area to change as transparent; Studio's engines read white."""
+    from PIL import ImageChops
+
+    from core.inference.diffusion import decode_b64_image
+
+    try:
+        alpha = decode_b64_image(mask, mode = "RGBA").getchannel("A")
+    except ValueError as exc:
+        raise EditRequestError(str(exc), "mask") from None
+    if alpha.getextrema()[0] == 255:
+        raise EditRequestError(
+            "The mask has no transparent part. Make the area to change transparent.", "mask"
+        )
+    out = io.BytesIO()
+    ImageChops.invert(alpha).save(out, format = "PNG", compress_level = 1)
+    return base64.b64encode(out.getvalue()).decode("ascii")
+
+
+def generate_kwargs(edit: Edit, status: Mapping[str, Any], model: str) -> dict[str, Any]:
+    """The engine's arguments; the engine itself bounds the number of photos."""
+    from core.inference.diffusion_conditioning import LocalizedEdit
+    from core.inference.generate_image_tool import edit_workflow
+
+    workflows = status.get("workflows") or ()
+    first, others = edit.photos[0], list(edit.photos[1:]) or None
+    if edit.mask is None:
+        kind = edit_workflow(workflows)
+        if kind is None:
+            raise EditRequestError(CANNOT_EDIT_MSG.format(model = model), "model")
+        return {"workflow": kind, "init_image": first, "reference_images": others}
+    conditioning = status.get("conditioning") or {}
+    if "edit" in workflows and "mask" in (conditioning.get("localized_edit_modes") or ()):
+        localized = LocalizedEdit(mode = "mask", image = edit.mask)
+        return {
+            "workflow": "edit",
+            "init_image": first,
+            "reference_images": others,
+            "localized_edit": localized,
+        }
+    if "inpaint" not in workflows:
+        raise EditRequestError(
+            f"{model} takes no mask. Leave it out and describe the change.", "mask"
+        )
+    if others:
+        raise EditRequestError(f"{model} takes one photo with a mask.", "image")
+    return {"init_image": first, "mask_image": edit.mask}

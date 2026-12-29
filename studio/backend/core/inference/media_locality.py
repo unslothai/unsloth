@@ -80,6 +80,14 @@ def is_edit_only(pick: MediaModelPick) -> bool:
     return "txt2img" not in _family_workflows(fam)
 
 
+def offers_any(pick: MediaModelPick, workflows: tuple[str, ...]) -> bool:
+    """True also for a family that is only known after the load."""
+    from core.inference.diffusion import _family_workflows
+
+    fam = detected_image_family(normalized_pick(pick))
+    return fam is None or not set(workflows).isdisjoint(_family_workflows(fam))
+
+
 def _needs_external_encoder(pick: MediaModelPick) -> bool:
     fam = detected_image_family(pick)
     return fam is not None and getattr(fam, "name", "") in _EXTERNAL_ENCODER_FAMILIES

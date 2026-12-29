@@ -413,6 +413,7 @@ def _switch(
     *,
     owner = arb.DIFFUSION,
     openai_errors = True,
+    **options,
 ):
     return asyncio.run(
         mas.maybe_auto_switch_media_model(
@@ -420,6 +421,7 @@ def _switch(
             owner = owner,
             current_subject = "test-user",
             openai_errors = openai_errors,
+            **options,
         )
     )
 
@@ -1371,6 +1373,25 @@ def test_an_edit_only_single_file_directory_is_refused(catalog, enabled, tmp_pat
 
     assert excinfo.value.status_code == 400
     assert loads == []
+
+
+def test_a_photo_edit_switches_to_an_edit_only_model_but_not_to_one_that_cannot_edit(
+    catalog, flux, enabled, tmp_path, backend, loads
+):
+    directory = tmp_path / "mystuff"
+    directory.mkdir()
+    (directory / "qwen_image_edit_2509_fp8.safetensors").write_bytes(b"\0")
+    catalog.append(_info("local/edit", directory, task = mas.IMAGE_TASK))
+    backend.repo_id = "Qwen/Qwen-Image"
+
+    with pytest.raises(HTTPException) as excinfo:
+        _switch("black-forest-labs/FLUX.1-dev", edit_workflows = ("edit", "reference"))
+    assert excinfo.value.status_code == 400
+    assert "cannot edit photos" in str(excinfo.value.detail)
+    assert loads == []
+
+    _switch("local/edit", edit_workflows = ("edit", "reference"))
+    assert [pick.model_id for _owner, pick in loads] == ["local/edit"]
 
 
 def test_a_model_unloaded_during_resolution_is_not_reported_as_resident(
