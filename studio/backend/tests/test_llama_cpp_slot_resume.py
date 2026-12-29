@@ -43,7 +43,7 @@ def _slots_endpoint_unreachable(monkeypatch):
 
 @pytest.fixture(autouse = True)
 def _fixed_cap(monkeypatch):
-    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0, raising = False)
 
 
 def _fake_slots(
@@ -1111,6 +1111,21 @@ def test_save_keeps_a_chat_restored_onto_a_slot_with_no_task(monkeypatch, tmp_pa
 def _default_cap(monkeypatch):
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 10 << 30)
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 32 << 30)
+
+
+def test_keep_large_slot_when_server_underreports_size(monkeypatch, tmp_path):
+    backend = _resume_backend(tmp_path)
+    _default_cap(monkeypatch)
+    _fake_disk(monkeypatch)
+
+    def save(url, **kwargs):
+        with (tmp_path / kwargs["json"]["filename"]).open("wb") as f:
+            extend_sparse(f, 14 << 30)
+        return _Resp(200, {"n_saved": 105000, "n_written": 1})
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", save)
+    manifest = backend.save_slots_for_resume()
+    assert (tmp_path / manifest["slots"][0]["filename"]).stat().st_size == 14 << 30
 
 
 @pytest.mark.parametrize("free_gib, cap_gib", [(5, 10), (20, 10), (40, 20), (64, 32), (1000, 32)])

@@ -622,15 +622,9 @@ def _resume_bytes(manifest) -> int:
     return total
 
 
-def _kept_bytes() -> int:
-    """Caller holds _lock."""
-    resume = _resume_bytes(_kv_resume) if _kv_resume else 0
-    return resume + sum(map(_resume_bytes, _unload_kv))
-
-
 def kept_kv_bytes() -> int:
     with _lock:
-        return _kept_bytes()
+        return _resume_bytes(_kv_resume or {}) + sum(map(_resume_bytes, _unload_kv))
 
 
 def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
@@ -638,12 +632,20 @@ def _trim_unload_kv(stale: list, *, keep_newest: bool) -> None:
     global _kv_resume
     from core.inference.llama_cpp import _free_disk_bytes, _slot_save_cap
 
+    if len(_unload_kv) + int(_kv_resume is not None) <= 1:
+        return
     newest = _unload_kv[-1] if keep_newest else _kv_resume
     free = _free_disk_bytes((newest or {}).get("dir") or ".")
-    cap = _slot_save_cap(None if free is None else free + _kept_bytes())
-    while len(_unload_kv) > (1 if keep_newest else 0) and _kept_bytes() > cap:
-        stale.append(_unload_kv.pop(0))
-    if keep_newest and _kv_resume is not None and _kept_bytes() > cap:
+    sizes = list(map(_resume_bytes, _unload_kv))
+    total = _resume_bytes(_kv_resume or {}) + sum(sizes)
+    cap = _slot_save_cap(None if free is None else free + total)
+    drop = 0
+    while drop < len(sizes) - int(keep_newest) and total > cap:
+        total -= sizes[drop]
+        drop += 1
+    stale.extend(_unload_kv[:drop])
+    del _unload_kv[:drop]
+    if keep_newest and _kv_resume is not None and total > cap:
         stale.append(_kv_resume)
         _kv_resume = None
 

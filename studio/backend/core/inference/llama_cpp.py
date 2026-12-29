@@ -71759,9 +71759,10 @@ class LlamaCppBackend:
             return None
         slot_tokens = self._slot_tokens()
         skip: set[int] = set()
-        rate = held = None
-        if slot_tokens and self._slot_file_keeps_checkpoints():
-            held = self._slot_checkpoint_bytes()
+        rate = None
+        held = self._slot_checkpoint_bytes() if slot_tokens else None
+        if held and not compact_swa and not self._slot_file_keeps_checkpoints():
+            held = None
         if compact_swa and slot_tokens:
             rate = self._prompt_tokens_per_s()
             skip = self._slots_quicker_to_read_again(slot_tokens, rate)
@@ -71772,11 +71773,11 @@ class LlamaCppBackend:
             if slot_tokens is None
             else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
         )
-        from core.inference.llama_keepwarm import kept_kv_bytes
-
         free = _free_disk_bytes(save_dir)
-        # Older saves make way for this one, as in _trim_unload_kv.
-        cap = _slot_save_cap(None if free is None else free + kept_kv_bytes())
+        cap = _slot_save_cap(free)
+        if free is not None and cap < _SLOT_SAVE_ROOMY_MAX_BYTES:
+            from core.inference.llama_keepwarm import kept_kv_bytes
+            cap = _slot_save_cap(free + kept_kv_bytes())
         try:
             context_total = (
                 self._kv_cache_context_total

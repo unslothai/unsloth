@@ -1070,7 +1070,7 @@ def three_byte_cap(monkeypatch):
     import core.inference.llama_cpp as llama_cpp
 
     monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 3)
-    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0, raising = False)
     monkeypatch.setattr(kw, "_unload_kv", [], raising = False)
 
 
