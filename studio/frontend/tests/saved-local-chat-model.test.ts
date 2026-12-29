@@ -8,6 +8,7 @@ import * as zustand from "zustand";
 
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
+import ts from "./helpers/typescript.mjs";
 
 const { store: storage } = installLocalStorageFake();
 storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
@@ -212,6 +213,56 @@ test("another local model that was running all along does not keep the connected
   await loaded.opened;
   await loaded.render({ ...lists, loading: true });
   assert.equal(await loaded.render({ ...lists, listed: true }), "other/model");
+});
+
+test("a model that loads after its download stays selected, though its chat was saved or opened again meanwhile", () => {
+  const DOWNLOADED = "unsloth/downloaded-GGUF";
+  const callback = (from: string, to: string) =>
+    ts.transpileModule(`return ${slice(from, to)};`, {
+      compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None },
+    }).outputText;
+  const autoLoad = callback("(pending: PendingHubAutoLoad) => {\n      const store", ",\n    [stageOrLoad, readModelLoadEpochs]");
+  const autoSwitch = callback("(target: ChatModelSwitchTarget, stillWanted: () => boolean) => {", ",\n    [handleCheckpointChange, loraModels, noticeOpenKey]");
+  const chat = (picksAtOpen: number) => {
+    const store = { params: { checkpoint: CLOUD }, activeGgufVariant: null };
+    const scope = {
+      useChatRuntimeStore: { getState: () => store },
+      hubAutoLoadStillWanted: (pending: { wanted: boolean }) => pending.wanted,
+      readModelLoadEpochs: () => ({ intent: 0 }),
+      stageOrLoad: ({ id }: { id: string }) => (store.params.checkpoint = id),
+      userPickCountRef: { current: 1 },
+      picksAtOpenRef: { current: picksAtOpen },
+      localPicksInFlightRef: { current: 0 },
+      leaveConnectedModelRef: { current: () => undefined },
+      persistChatModelSelection: { isPending: () => false },
+      isExternalModelId: (id: string) => id.startsWith("external::"),
+      chatModelSwitchMeta: () => undefined,
+      handleCheckpointChange: (id: string, meta: { stillWanted: () => boolean }) => {
+        if (meta.stillWanted()) store.params.checkpoint = id;
+      },
+      loraModels: [],
+      noticeOpenKey: "chat",
+    };
+    const make = (source: string) => new Function(...Object.keys(scope), source)(...Object.values(scope));
+    return { scope, store, downloaded: make(autoLoad), backToOwn: make(autoSwitch) };
+  };
+  const { store, downloaded, backToOwn } = chat(1);
+  downloaded({ selection: { id: DOWNLOADED }, wanted: true });
+  backToOwn({ modelId: CLOUD }, () => true);
+  assert.equal(store.params.checkpoint, DOWNLOADED);
+
+  const later = chat(1);
+  later.downloaded({ selection: { id: DOWNLOADED }, wanted: false });
+  assert.equal(later.store.params.checkpoint, CLOUD, "a pick made by hand during the download wins");
+  later.store.params.checkpoint = "other/model";
+  later.backToOwn({ modelId: CLOUD }, () => true);
+  assert.equal(later.store.params.checkpoint, CLOUD, "opened without a pick, it goes back to its own model");
+
+  const openedSince = chat(1);
+  openedSince.downloaded({ selection: { id: DOWNLOADED }, wanted: true });
+  openedSince.scope.picksAtOpenRef.current = openedSince.scope.userPickCountRef.current;
+  openedSince.backToOwn({ modelId: CLOUD }, () => true);
+  assert.equal(openedSince.store.params.checkpoint, CLOUD, "so does a chat opened while it loads");
 });
 
 test("opening a saved chat checks its model again when the lists arrive, and never after a pick", () => {

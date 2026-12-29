@@ -4348,6 +4348,8 @@ export function ChatPage({
       ) {
         return;
       }
+      // Picked by hand, so it stands even if its chat was saved or opened again meanwhile.
+      userPickCountRef.current += 1;
       void stageOrLoad({ ...pending.selection, isDownloaded: true, engramStaged: true });
     },
     [stageOrLoad, readModelLoadEpochs],
