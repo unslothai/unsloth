@@ -101,7 +101,7 @@ test("Generate says why it is off and runs from Mod+Enter anywhere on the page",
     host,
     /const handlePageGenerate =\s*job === "design" \? handleDesign :\s*ttsWorkflow === "separate" \? separate\.handleGenerate :\s*ttsWorkflow === "clone" \? clone\.handleGenerate :\s*ttsWorkflow === "edit" \? edit\.handleGenerate :\s*ttsWorkflow === "convert" \? convert\.handleGenerate : handleGenerate;/,
   );
-  assert.match(host, /if \(useCreateView\.getState\(\)\.dictating\) return;/);
+  assert.match(host, /if \(storyOpen \|\| useCreateView\.getState\(\)\.dictating\) return;/);
   assert.match(host, /if \(generateBlocker === null\) void handlePageGenerate\(\);/);
 });
 

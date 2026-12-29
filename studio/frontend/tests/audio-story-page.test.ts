@@ -105,7 +105,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
         getState: () => ({ refresh: async () => undefined }),
       }),
     },
-    "@/features/create": { RunArrow: "RunArrow" },
+    "@/features/create": { RunArrow: "RunArrow", useCreateView: { getState: () => ({ dictating: false }) } },
     "../simple/box": { Getting: "Getting" },
     "../simple/look": { ...looks, colourAt: () => "", SmallButton: "SmallButton" },
     "./story-add": storyAdd,
@@ -195,6 +195,25 @@ const until = async (phase: string) => {
   for (let i = 0; i < 400 && run.useStoryRun.getState().phase !== phase; i += 1) await new Promise((go) => setTimeout(go, 1));
   assert.equal(run.useStoryRun.getState().phase, phase);
 };
+
+test("modified Enter in the podcast script runs the Read action without adding a speaker", async () => {
+  const { shown, view } = await page("");
+  view.find("textarea")[0].props.onChange({ target: { value: SHOW }, nativeEvent: {} });
+  await view.settle();
+  const button = view.find("RunArrow")[0].props;
+  assert.equal(button.disabled, false);
+  button.ref.current = { click: button.onClick };
+  const editor = view.find("textarea")[0].props;
+  let prevented = false;
+  const event = { key: "Enter", ctrlKey: true, preventDefault: () => { prevented = true; } };
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: true } });
+  assert.equal(prevented, false);
+  editor.onKeyDown({ ...event, nativeEvent: { isComposing: false } });
+  assert.equal(prevented, true);
+  await until("done");
+  assert.equal(shown.text, SHOW);
+  assert.equal(run.useStoryRun.getState().job?.kind, "talk");
+});
 
 test("a story that stopped is still there after something else was written", async () => {
   const { shown, voices, press, has, write, view } = await page(SHOW);
