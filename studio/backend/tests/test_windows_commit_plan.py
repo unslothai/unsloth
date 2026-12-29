@@ -41,6 +41,7 @@ def _backend(
         lc, "_windows_pagefile_state", lambda: lc._WindowsPagefile("system", growth_mib)
     )
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
+    backend._n_experts = 64
     monkeypatch.setattr(lc.sys, "platform", "win32")
     monkeypatch.setattr(LlamaCppBackend, "_sysmem_fallback_risk", staticmethod(lambda *a: True))
     backend._sched_commit_fits = True
@@ -74,8 +75,14 @@ def test_the_price_counts_the_card_and_every_expert_in_ram(monkeypatch):
 
 
 def test_a_kv_cache_in_ram_counts_beside_a_mapped_load(monkeypatch):
-    spare = _backend(monkeypatch, commit_mib = 40_000)._windows_commit_spare_mib
+    backend = _backend(monkeypatch, commit_mib = 40_000)
+    spare = backend._windows_commit_spare_mib
+    # Dense: 12,000 of 26,000 MiB fit the card, so 14/26 of the KV stays in RAM.
     on_card = spare(_fit(25_000), mapped = True)
+    backend._n_experts = 0
+    dense = spare(_fit(25_000), mapped = True)
+    backend._n_experts = 64
+    assert dense == on_card - 539
     assert spare(_fit(25_000, extra_args = ["--no-kv-offload"]), mapped = True) == on_card - 1_000
     in_env = _fit(25_000, env = {"LLAMA_ARG_KV_OFFLOAD": "0"})
     assert spare(in_env, mapped = True) == on_card - 1_000

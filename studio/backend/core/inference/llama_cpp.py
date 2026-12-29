@@ -36860,15 +36860,15 @@ class LlamaCppBackend:
         need = size(*self._COMMIT_CARD_TERMS) - size("lazy_read_bytes")
         if mapped:
             env = fit_kwargs.get("env")
-            # --no-kv-offload keeps the cache in RAM, which no card limit caps.
-            kv_host = (
-                0
-                if _kv_offload_from_args(
-                    fit_kwargs.get("extra_args"), env = os.environ if env is None else env
-                )
-                else size("kv_cache_bytes")
-            )
-            need = min(need - kv_host, self._fit_vram_bytes(fit_kwargs))
+            card = self._fit_vram_bytes(fit_kwargs)
+            kv_host = size("kv_cache_bytes")
+            if _kv_offload_from_args(
+                fit_kwargs.get("extra_args"), env = os.environ if env is None else env
+            ):
+                # A dense model's layers on the CPU keep their KV there; an MoE leaves only its experts.
+                moe = (getattr(self, "_n_experts", None) or 0) > 1
+                kv_host = 0 if moe else int(kv_host * max(0.0, 1 - card / max(1, need)))
+            need = min(need - kv_host, card)
             host = max(0, host - max(0, int(file_backed_bytes))) + kv_host
         need += host + max(0, int(expert_extra_bytes))
         # The server's own part beyond what its growth counts.
