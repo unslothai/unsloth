@@ -103,10 +103,13 @@ if triton is not None:
 def supported(device, n_heads, n_kv_heads, head_dim) -> bool:
     if triton is None or device.type != "cuda" or is_rocm_torch(torch):
         return False
-    # On a T4 the padding below costs up to 36%
-    if TRITON < (3, 5) and n_heads <= 4 * n_kv_heads:
-        if torch.cuda.get_device_capability(device)[0] < 8:
+    if TRITON < (3, 5):
+        card = torch.cuda.get_device_capability(device)[0]
+        # On a T4 the padding below costs up to 36%
+        if card < 8 and n_heads <= 4 * n_kv_heads:
             return False
+        if card >= 10 and TRITON < (3, 3):
+            return False  # aborts the process
     return n_heads % n_kv_heads == 0 and head_dim >= 16 and head_dim & (head_dim - 1) == 0
 
 
@@ -134,7 +137,7 @@ def decode_attention(Q, cache, keep, slot, scale):
         pad = max(16, pad)  # tl.dot refuses fewer rows
     precision = _precision(q.dtype)
     if TRITON < (3, 3) and q.is_cuda and torch.cuda.get_device_capability(q.device)[0] < 8:
-        precision = "ieee"  # TF32 does not compile there
+        precision = "ieee"  # a T4 cannot compile TF32
     programs = bsz * n_kv_heads * PARTS
     parts = torch.empty((programs * pad, head_dim + 2), dtype = torch.float32, device = q.device)
     _decode_attention_kernel[(programs,)](

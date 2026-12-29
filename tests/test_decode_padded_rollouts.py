@@ -213,7 +213,7 @@ def test_tf32_only_where_torch_may_use_it(allow_tf32):
     assert D._precision(torch.bfloat16) is None and D._precision(torch.float16) is None
 
 
-@pytest.mark.parametrize("card", [(7, 5), (8, 0)])
+@pytest.mark.parametrize("card", [(7, 5), (8, 0), (12, 0)])
 @pytest.mark.parametrize("version", [(3, 2), (3, 3), (3, 4), (3, 5), (3, 8)])
 def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, monkeypatch):
     pytest.importorskip("triton")
@@ -247,7 +247,8 @@ def test_rows_and_precision_this_triton_can_compile(version, card, allow_tf32, m
     assert rows == ([16, 16, 16, 16, 16, 32] if version < (3, 5) else [1, 2, 8, 8, 16, 32])
     used = [D.supported(torch.device("cuda", 1), groups * 2, 2, 64) for groups in (1, 2, 4, 5, 8)]
     slow = version < (3, 5) and card == (7, 5)
-    assert used == [not slow] * 3 + [True] * 2
+    aborts = version == (3, 2) and card == (12, 0)
+    assert used == [not (slow or aborts)] * 3 + [not aborts] * 2
     exact = version == (3, 2) and card == (7, 5)
     assert launch(7)[1] == ("ieee" if exact else None)
     allow_tf32(True)
