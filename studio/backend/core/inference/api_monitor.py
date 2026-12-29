@@ -352,7 +352,8 @@ class ApiMonitorEntry:
             ),
             "live_completion_tokens": (
                 (self.predicted_n if self.predicted_n is not None else self.stream_deltas or None)
-                if self.status == "running" else None
+                if self.status == "running"
+                else None
             ),
             "estimated_live_tokens": self.status == "running" and self.predicted_n is None,
             "stop_reason": self.stop_reason,
@@ -1020,10 +1021,17 @@ class ApiMonitor:
                 self._dropped_before = self._finished.popleft().ended
             self._finished.append(
                 _Finished(
-                    entry.id, entry.account_id, entry.subject, canonical_api_model(entry.model),
-                    entry.started_monotonic, entry.finished_monotonic,
-                    entry.completion_tokens if entry.completion_tokens is not None else entry.predicted_n,
-                    entry.predicted_n is not None, entry.status == "completed",
+                    entry.id,
+                    entry.account_id,
+                    entry.subject,
+                    canonical_api_model(entry.model),
+                    entry.started_monotonic,
+                    entry.finished_monotonic,
+                    entry.completion_tokens
+                    if entry.completion_tokens is not None
+                    else entry.predicted_n,
+                    entry.predicted_n is not None,
+                    entry.status == "completed",
                 )
             )
         callback_owner, callback = self._terminal_callback_locked()
@@ -1089,8 +1097,13 @@ class ApiMonitor:
         def row(model):
             if model not in models:
                 models[model] = dict(
-                    model = model, completed = 0, output_tokens = 0, missing = 0,
-                    live = 0, settled = 0, unmeasured = False,
+                    model = model,
+                    completed = 0,
+                    output_tokens = 0,
+                    missing = 0,
+                    live = 0,
+                    settled = 0,
+                    unmeasured = False,
                 )
             return models[model]
 
@@ -1098,7 +1111,10 @@ class ApiMonitor:
             now = time.monotonic()
             self._expire_activity(now)
             start = now - window
-            if since is None or not max(self._dropped_before, now - _ACTIVITY_SECONDS) < since < now:
+            if (
+                since is None
+                or not max(self._dropped_before, now - _ACTIVITY_SECONDS) < since < now
+            ):
                 since = None
             for record in reversed(self._finished):
                 if record.ended < min(start, since or now):
@@ -1112,12 +1128,18 @@ class ApiMonitor:
                     item["missing"] += int(record.tokens is None)
                 if since is not None and record.ended > since:
                     # No way to distribute a terminal-only usage total across earlier polls.
-                    if record.tokens is None or (not record.counted_live and record.started < since):
+                    if record.tokens is None or (
+                        not record.counted_live and record.started < since
+                    ):
                         item["unmeasured"] = True
                     else:
                         item["settled"] += record.tokens
             for entry in self._entries:
-                if entry.status != "running" or entry.kind != "request" or not self._visible(entry, subject):
+                if (
+                    entry.status != "running"
+                    or entry.kind != "request"
+                    or not self._visible(entry, subject)
+                ):
                     continue
                 item = row(canonical_api_model(entry.model))
                 if entry.predicted_n is not None:
@@ -1125,7 +1147,9 @@ class ApiMonitor:
                 elif entry.terminal_only or entry.running_phase == "token_generation":
                     item["unmeasured"] = True
             return dict(
-                sampled_at = now, since = since, window_seconds = window,
+                sampled_at = now,
+                since = since,
+                window_seconds = window,
                 truncated = self._dropped_before > 0 and self._dropped_before >= start,
                 models = list(models.values()),
             )

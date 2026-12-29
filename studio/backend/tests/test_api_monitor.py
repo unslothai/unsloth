@@ -1296,7 +1296,11 @@ def test_monitor_lists_kept_models_with_their_own_slots(monkeypatch):
 
     import routes.inference as inf
 
-    def llama(name, slots, context = 4096):
+    def llama(
+        name,
+        slots,
+        context = 4096,
+    ):
         return SimpleNamespace(
             is_loaded = bool(name),
             model_identifier = name,
@@ -2018,9 +2022,7 @@ def test_passthrough_marks_only_the_owner_after_admission(monkeypatch, wrapped):
 
     def unavailable():
         return {
-            row["model"]
-            for row in monitor.activity("u", 60, None)["models"]
-            if row["unmeasured"]
+            row["model"] for row in monitor.activity("u", 60, None)["models"] if row["unmeasured"]
         }
 
     async def admit(*args, **kwargs):

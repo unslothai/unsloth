@@ -1917,7 +1917,10 @@ def _intermediate_timings(data: dict) -> bool:
 
 
 def _cmpl_stream_event_out(
-    event: bytes, include_usage: bool, *, hide_timings: bool = False
+    event: bytes,
+    include_usage: bool,
+    *,
+    hide_timings: bool = False,
 ) -> Optional[bytes]:
     if include_usage and not hide_timings:
         return _rewrite_cmpl_id(event)
@@ -26760,7 +26763,8 @@ async def get_api_monitor(
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
         **(
             {"activity": api_monitor.activity(current_subject, window_seconds, since)}
-            if window_seconds > 0 else {}
+            if window_seconds > 0
+            else {}
         ),
     }
 
@@ -47299,7 +47303,9 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                             if progress_keepalive.due():
                                 yield _OPENAI_PREFILL_PROGRESS_SSE.encode()
                             continue
-                        out = _cmpl_stream_event_out(event, _include_usage, hide_timings = extra_timings)
+                        out = _cmpl_stream_event_out(
+                            event, _include_usage, hide_timings = extra_timings
+                        )
                         if out is not None:
                             yield out + b"\n\n"
                 if not disconnect_event.is_set() and buffer:
@@ -57491,7 +57497,9 @@ async def _openai_passthrough_stream_admitted(
         client_wants_progress = bool((payload.model_extra or {}).get("return_progress"))
         body["return_progress"] = True
         extra_timings = bool(
-            monitor_id and not body.get("timings_per_token") and not _wants_multiple_choices(payload)
+            monitor_id
+            and not body.get("timings_per_token")
+            and not _wants_multiple_choices(payload)
         )
         if extra_timings:
             body["timings_per_token"] = True
