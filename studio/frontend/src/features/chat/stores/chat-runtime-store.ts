@@ -1310,10 +1310,24 @@ const chatsBegunDuringLoad = new Set<string>();
 /** The chat just sent from New chat; `typed` is what a stopped load took off the screen before the chat had it. */
 let sentFromDraft: { threadId: string; typed: ThreadScopedSettings } | null = null;
 
+const NEW_CHAT_PARAM_KEYS = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"] as const;
+
 /** The chat's own from the start. The sliders follow the model, as in every new chat. */
 function typedForNewChat(state: ChatRuntimeStore): ThreadScopedSettings {
-  const keys = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"] as const;
-  return Object.fromEntries(keys.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
+  return Object.fromEntries(NEW_CHAT_PARAM_KEYS.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
+}
+
+async function saveChatsLeftDuringLoad(): Promise<void> {
+  const settingsDefaults = sanitizeThreadScopedSettings(
+    Object.fromEntries(NEW_CHAT_PARAM_KEYS.map((key) => [key, threadScopedDefault(key)])),
+  );
+  const left = [...chatsBegunDuringLoad].filter((id) => !keepTemporaryChatSettings(id));
+  const { updateStoredChatThread } = await import("../utils/chat-history-storage");
+  for (const id of left) {
+    void updateStoredChatThread(id, { settingsPatch: {}, settingsDefaults })
+      .then(() => chatsBegunDuringLoad.delete(id))
+      .catch(() => undefined);
+  }
 }
 
 /** A new chat stores the installation's level, which is not its own. */
@@ -2992,8 +3006,9 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   // Unowned sampling stays unset so a new model's load supplies it.
   const params: Record<string, unknown> = { ...state.params };
   const incoming = state.loadingModelPick && modelMemory(state, modelForEdits(state));
+  const typed = threadScopedSettingsThreadId === null ? typedForNewChat(state) : {};
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
-    if (incoming && !isRecommendedSamplingKey(key) && incoming[key] === undefined) continue;
+    if (key in typed || (incoming && !isRecommendedSamplingKey(key) && incoming[key] === undefined)) continue;
     if (firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === undefined) {
       params[key] = undefined;
     }
@@ -6091,6 +6106,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       set({ modelLoading: false });
       const threadId = threadScopedSettingsThreadId;
       if (threadId !== null && chatsBegunDuringLoad.delete(threadId)) scheduleThreadScopedSettingsWrite(threadId);
+      if (chatsBegunDuringLoad.size > 0 && !isExternalModelId(get().params.checkpoint)) void saveChatsLeftDuringLoad();
     }
   },
   setLoadingModelPick: (pick) =>

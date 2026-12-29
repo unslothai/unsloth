@@ -646,6 +646,67 @@ test("a queued question keeps the screen's settings when the model has none, the
   assert.deepEqual(only(sent(C), ALL), OF_A);
 });
 
+for (const end of ["arrives", "fails"] as const) {
+  test(`the first question keeps what was typed before sending when the load ${end}`, async () => {
+    useBoth();
+    let first!: (id: string) => Params;
+    let direct = live();
+    await during(B, () => {
+      change({ systemPrompt: "Be a teacher.", seed: 99 });
+      first = queue();
+      direct = withChatOwnedSettings(live());
+      begin("chat");
+    }, end);
+    const [id, other] = end === "arrives" ? [B, OF_B] : [A, OF_A];
+    const own = { ...only(other, STORED), systemPrompt: "Be a teacher.", seed: 99 };
+    assert.deepEqual(only(first(id), STORED), own);
+    const sent = withLoadedModelOverrides(withRunThreadScopedSettings(live(), direct), live()).params as unknown as Params;
+    assert.deepEqual(only(sent, STORED), own);
+    assert.deepEqual(row("chat"), own);
+  });
+}
+
+for (const [now, end] of [["other", "arrives"], [null, "arrives"], ["other", "fails"]] as const) {
+  test(`a chat left for ${now ?? "New chat"} before the load ${end} has its settings saved`, async () => {
+    useBoth();
+    await during(B, async () => {
+      begin("untouched");
+      begin("edited");
+      change({ systemPrompt: "Typed in the chat." });
+      if (now) open(now, { ...TYPED, systemPrompt: "Of the other chat." });
+      else openNewChat();
+    }, end);
+    const own = only(end === "arrives" ? OF_B : OF_A, STORED);
+    assert.deepEqual(row("untouched"), own);
+    assert.deepEqual(row("edited"), { ...own, systemPrompt: "Typed in the chat." });
+  });
+}
+
+test("a chat left for a connected model during the load does not get that model's prompt", async () => {
+  const cloud = "external::openai::gpt-4o-mini";
+  useBoth();
+  live().setCheckpoint(cloud);
+  change({ systemPrompt: "For the cloud." });
+  loaded(A);
+  await during(B, () => {
+    begin("chat");
+    openNewChat();
+    live().setCheckpoint(cloud);
+  }, "fails");
+  assert.notEqual(row("chat").systemPrompt, "For the cloud.");
+});
+
+test("a temporary chat left during a load is not saved", async () => {
+  useBoth();
+  await during(B, () => {
+    live().setActiveThreadId("temporary", { fromDraft: true });
+    beginThreadScopedPairing("temporary");
+    live().applyThreadScopedSettings("temporary", null, { temporary: true });
+    openNewChat();
+  });
+  assert.deepEqual(threadRows.writesFor("temporary"), []);
+});
+
 test("the composer and the adapter hand a queued question's settings over", () => {
   assert.match(
     readSrc("components/assistant-ui/thread.tsx"),
