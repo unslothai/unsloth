@@ -19713,6 +19713,79 @@ def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str])
     return timed and _qwen4_step_kernels(cmd, env)
 
 
+# Runs after the writing-kernel pass: chosen first, it would drop those kernels; in one pass, it can turn on CPU misses.
+_IQ3_LONG_CHAIN_SWITCH = "UNSLOTH_QWEN4_IQ3_LONG_CHAIN"
+_IQ3_LONG_CHAIN_SETS = (
+    ("LLAMA_MOE_EXPERTS_AT", "1"),
+    ("LLAMA_MOE_PROMPT_CHAIN_LAYER", "1"),
+    (_LM_POOL_ENV, "384"),
+    (_CUDA_GRAPH_RESERVE_ENV, "384"),
+)
+
+
+def _iq3_long_chain(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    if (
+        not _is_qwen4_iq3_xxs(cmd)
+        or not _qwen4_step_kernels_12gb_lending(cmd, env)
+        or _extra_args_n_parallel(cmd, env) != 1
+        or _extra_args_spec_draft_n_max(cmd) != 2
+        or _effective_lazy_mode(cmd, env) != "off"
+        or _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) != "3072"
+        or _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) != "1104"
+        or not fit_is_effectively_on(cmd, env)
+        or _LLAMA_MOE_CPU_MISS_ENV in env
+        or any(k in env for k, _ in _IQ3_LONG_CHAIN_SETS)
+        or any(
+            _moe_switch(k) == "off"
+            for k in (
+                "UNSLOTH_MOE_EXPERTS_AT",
+                "UNSLOTH_MOE_PROMPT_CHAIN_LAYER",
+                _PROMPT_FREE_FLOOR_SWITCH,
+            )
+        )
+    ):
+        return False
+    row = _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        _QWEN4_LONG_CTX_QUANTS[1],
+        _QWEN4_IQ3_12GB_FREE_MIB,
+        384,
+        384,
+        launch = (131072, 1536, "f16", "draft-mtp"),
+        pinned = True,
+    )
+    return _prompt_free_floor_launch(cmd, env, row = row)
+
+
+_IQ3_LONG_CHAIN = _PinOptIn(
+    "LLAMA_MOE_PROMPT_CHAIN",
+    "UNSLOTH_MOE_PROMPT_CHAIN",
+    _LLAMA_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    requires = (
+        *_QWEN4_STEP_KERNELS,
+        _RS_PENDING_FIRST_ENV,
+        _CUDA_GET_ROWS_JOIN_ENV,
+        *_QWEN4_STEP_EXPERT_KERNELS,
+        _MOE_CACHE_IDS_IN_PLACE_ENV,
+        _CUDA_CACHE_ASSIGN_QUICK_ENV,
+    ),
+    when = _iq3_long_chain,
+    sets = _IQ3_LONG_CHAIN_SETS,
+    markers = (
+        _MOE_CACHE_PLACED_MARKER,
+        b"LLAMA_MOE_EXPERTS_AT",
+        b"LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        _LM_POOL_ENV.encode(),
+    ),
+    free_mib = _QWEN4_IQ3_12GB_FREE_MIB,
+    cuda_sms = frozenset({86}),
+    min_link_gbps = _PCIE_4_X8_GBPS,
+    table_in_ram = True,
+    measured_card_only = True,
+)
+
+
 _QWEN4_STEP_CARDS = (
     (frozenset({89}), _KV_LEND_FREE_MIB_24, _qwen4_step_kernels),
     (frozenset({89}), _QWEN4_4090_FREE_MIB, _qwen4_step_kernels_24gb),
@@ -46874,6 +46947,26 @@ class LlamaCppBackend:
             link_gbps = _pin_link_gbps,
             table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
         )
+        if (
+            _CUDA_CACHE_ASSIGN_QUICK_ENV in _set
+            and _moe_switch(_IQ3_LONG_CHAIN_SWITCH) != "off"
+            and margin is None
+            and getattr(self, "_detected_gpu_count", None) == 1
+            and (child_gpu_physical_ids is None or len(child_gpu_physical_ids) == 1)
+        ):
+            if _pin_opt_in_env(
+                _cache_fit_target_argv(cmd, _env, _arch, user_args) or cmd,
+                _env,
+                rows = (_IQ3_LONG_CHAIN,),
+                architecture = _arch,
+                backend = _pin_backend,
+                n_gpus = 1,
+                gpu_free_mib = self._card_class_free_mib(),
+                cuda_sm = _pin_cuda_sm,
+                link_gbps = _pin_link_gbps,
+                table_in_ram = lambda: self._lookup_table_in_ram(cmd, _env),
+            ):
+                logger.info("Qwen4 IQ3: prompt chain with the RTX 30 writing kernels.")
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
         floor = row.grow_floor if row is not None else None
         one_key = False
