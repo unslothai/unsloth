@@ -236,6 +236,7 @@ def _another_thread_loads():
 
 @contextlib.contextmanager
 def _a_load():
+    """The default cache is process-global: wait while another thread has changed it."""
     me = threading.get_ident()
     with _cache_is_back:
         _cache_is_back.wait_for(lambda: _default_cache is None or _default_cache[0] == me)
@@ -302,6 +303,8 @@ def _the_base_from_cache_dir(model):
     name = getattr(getattr(model, "config", None), "_name_or_path", None)
     if name and constants.HF_HUB_OFFLINE and is_another_cache(folder):
         from .models.loader_utils import _complete_in_cache
+
+        # An online load with cache_dir leaves the config alone in the default cache.
         for repo in (_PREQUANTIZED.sub("", name), name):
             if _complete_in_cache(repo):
                 break

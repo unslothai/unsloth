@@ -7881,6 +7881,7 @@ def _load_from_disk(fn, args, kwargs):
             raise
         first_error = error
         _release_traceback_locals(error)
+    # Outside the except, which would keep the failed attempt's model alive.
     gc.collect()
     clean_gpu_cache()
     try:

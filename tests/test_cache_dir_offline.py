@@ -97,7 +97,7 @@ def test_nested_loaders_try_once(caches):
         outer(NAME, cache_dir = other, local_files_only = True)
     assert calls == [str(default), str(other)]
     assert _paths() == before
-    assert str(other) in "".join(getattr(error.value, "__notes__", [str(other)]))
+    assert repr(str(other)) in "".join(getattr(error.value, "__notes__", [repr(str(other))]))
 
 
 @pytest.mark.parametrize("folder", [None, "default", "empty", "missing"])
