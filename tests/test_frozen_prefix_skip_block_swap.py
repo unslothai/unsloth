@@ -113,3 +113,57 @@ def test_a_trained_input_keeps_the_whole_backward(monkeypatch, case):
 def test_an_older_unsloth_zoo_keeps_the_whole_backward(monkeypatch):
     monkeypatch.delattr(block_swap.BlockSwap, "end_backward_at")
     assert _run(monkeypatch, True)[2] == [2, 2, 2, 2]
+
+
+@pytest.mark.parametrize("training", [True, False])
+def test_a_forward_without_gradients_before_the_backward_keeps_the_cut(monkeypatch, training):
+    runs = {}
+    ids = torch.randint(0, 128, (2, 16), generator = torch.Generator().manual_seed(1))
+    for skip in (False, True):
+        monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "1" if skip else "0")
+        model = _model([2, 3])
+        swap = _swap(model, [0, 1, 2, 3])
+        for step in (1, 2):  # DPO runs its reference model between the forward and the backward
+            before = sum(block.fetches for block in swap.blocks)
+            loss = model(input_ids = ids, labels = ids).loss
+            cut = swap._backward_cut
+            with torch.no_grad():
+                model.train(training)(input_ids = ids)
+            model.train()
+            loss.backward()
+            assert cut == (2 if skip else 0) and swap._steps == step and swap.blocks[0].resident
+        runs[skip] = sum(block.fetches for block in swap.blocks) - before
+        # The next forward chooses again.
+        monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "0")
+        model(input_ids = ids)
+        assert not swap._backward_cut
+    assert runs[True] < runs[False]
+
+
+def test_the_cut_moves_with_the_trained_layers(monkeypatch):
+    monkeypatch.setenv("UNSLOTH_FROZEN_PREFIX_SKIP", "1")
+    model = _model([1, 3])
+    swap = _swap(model, [0, 1, 2, 3])
+    lora = [p for p in model.base_model.model.model.layers[1].parameters() if p.requires_grad]
+    ids = torch.zeros(1, 8, dtype = torch.long)
+    for trained, cut in ((True, 1), (False, 3), (True, 1)):
+        for param in lora:
+            param.requires_grad_(trained)
+        model(input_ids = ids, labels = ids).loss.backward()
+        assert swap._backward_cut == cut
+    embeds = model.get_input_embeddings()(ids).detach().requires_grad_()
+    model(inputs_embeds = embeds).logits.sum().backward()
+    assert not swap._backward_cut and embeds.grad.abs().sum() > 0
+    model.gradient_checkpointing_disable()
+    model(input_ids = ids, labels = ids)
+    model(input_ids = ids, labels = ids).loss.backward()
+    assert not swap._backward_cut
+
+
+@pytest.mark.parametrize("ranks", [1, 2])
+def test_several_ranks_keep_the_whole_backward(monkeypatch, ranks):
+    if not torch.distributed.is_available():
+        pytest.skip("this torch has no torch.distributed")
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_world_size", lambda *args: ranks)
+    assert _run(monkeypatch, True)[2] == ([1, 1, 1, 2] if ranks == 1 else [2, 2, 2, 2])
