@@ -122,7 +122,8 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         **kwargs,
     ):
         super().__init__(*args, **kwargs)
-        self._own_max_seq_length = len(args) > 2 or kwargs.get("max_seq_length") is not None
+        given = args[2] if len(args) > 2 else kwargs.get("max_seq_length")
+        self._own_max_seq_length = given is not None
         self._config_max_length = None
         self._checked_video_paths = set()
         self._padding_free = bool(padding_free)
@@ -172,7 +173,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
             return batch
         lengths = mask.ne(0).sum(-1).tolist()
         starts = mask.ne(0).int().argmax(-1).tolist()
-        if max(lengths) <= limit:
+        if max(lengths) <= limit or _has_other_token_inputs(batch, ids.shape):
             return batch
         pad_id = self._pad_token_id_or_fail()
         for row, length in enumerate(lengths):
@@ -244,8 +245,21 @@ _TOKEN_KEYS = (
     "labels",
     "token_type_ids",
     "mm_token_type_ids",
+    "moe_mm_token_type_ids",
     "cross_attention_mask",
 )
+
+
+def _has_other_token_inputs(batch, shape):
+    """An input per token that is not in _TOKEN_KEYS (remote code): cutting around it would break the forward."""
+    import torch
+    return any(
+        torch.is_tensor(value)
+        and not value.is_floating_point()
+        and shape in (value.shape[:2], value.shape[-2:])
+        for key, value in batch.items()
+        if key not in _TOKEN_KEYS
+    )
 
 
 def _collator_within(collator, limit):
@@ -253,7 +267,8 @@ def _collator_within(collator, limit):
     if (
         type(limit) is not int
         or limit <= 0
-        or not isinstance(collator, UnslothVisionDataCollator)
+        or type(collator)
+        is not UnslothVisionDataCollator  # a subclass may cut or count rows itself
         or getattr(collator, "_own_max_seq_length", True)
         or not collator.max_seq_length
         or collator.max_seq_length <= limit

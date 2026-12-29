@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """SFTConfig(max_length = ...) cuts the rows of a vision collator, but never through an image."""
 
+import pickle
 from types import SimpleNamespace
 
 import pytest
@@ -50,6 +51,7 @@ def _batch(rows, side = "right"):
         "attention_mask": mask,
         "labels": torch.where(mask == 1, ids, -100).masked_fill(ids == IMAGE, -100),
         "mm_token_type_ids": (ids == IMAGE).long(),
+        "moe_mm_token_type_ids": (ids == IMAGE).long(),
         "cross_attention_mask": ids[:, :, None, None].expand(-1, -1, 1, 2).clone(),
         "pixel_values": torch.ones(3, width, 4),
     }
@@ -121,7 +123,7 @@ def test_one_line_tells_the_user(capsys):
 
 def test_an_answer_that_is_cut_away_is_no_error(monkeypatch):
     if not hasattr(_UnslothVisionDataCollatorBase, "_check_supervised"):
-        pytest.skip("this unsloth_zoo has no supervision check")
+        pytest.skip(reason = "older unsloth_zoo releases have no supervision check to test")
     rows = ([1] * 40,)
 
     def masker(batch):
@@ -141,3 +143,36 @@ def test_an_answer_that_is_cut_away_is_no_error(monkeypatch):
             with pytest.raises(ValueError, match = "no trainable"):
                 collator(list(rows))
         assert collator.max_seq_length == 2048
+
+
+@pytest.mark.parametrize("shape", [(3, 7), (3, 7, 2), (4, 3, 7)])
+def test_an_unknown_input_per_token_keeps_the_batch_whole(monkeypatch, shape):
+    batch = {**_batch(ROWS), "position_ids": torch.zeros(shape, dtype = torch.long)}
+    monkeypatch.setattr(_UnslothVisionDataCollatorBase, "_collate", lambda self, rows: dict(batch))
+    out = _collator_within(_collator(), 4)._collate(ROWS)
+    assert all(out[key] is batch[key] for key in batch)
+
+
+def test_a_subclass_is_left_alone(capsys):
+    class Mine(UnslothVisionDataCollator):
+        pass
+
+    collator = object.__new__(Mine)
+    collator._own_max_seq_length, collator.max_seq_length = False, 2048
+    assert _collator_within(collator, 128) is collator
+    assert not capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "args, kwargs, own",
+    [((), {}, False), ((None,), {}, False), ((64,), {}, True), ((), {"max_seq_length": 64}, True)],
+)
+def test_only_a_given_length_counts_as_the_collators_own(monkeypatch, args, kwargs, own):
+    monkeypatch.setattr(_UnslothVisionDataCollatorBase, "__init__", lambda self, *a, **k: None)
+    collator = UnslothVisionDataCollator("model", "processor", *args, **kwargs)
+    assert collator._own_max_seq_length is own
+
+
+def test_the_copy_pickles_for_workers():
+    copied = pickle.loads(pickle.dumps(_collator_within(_collator(), 128)))
+    assert copied._config_max_length == 128 and copied.max_seq_length == 2048
