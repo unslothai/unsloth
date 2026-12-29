@@ -12,6 +12,7 @@ export const nl = {
     hostHint: "Bij gelijktijdige verzoeken van dezelfde gebruiker telt de overlappende tijd maar één keer.",
     activeTime: "Actieve verzoektijd",
     lastSaved: "Laatst opgeslagen",
+    damaged: "De totalen zijn onvolledig. De gegevens voor deze datums konden niet worden gelezen.",
     unclean: "De vorige sessie is onverwacht beëindigd. Sommige metingen kunnen ontbreken.",
     saveDelayed: "Opslaan is vertraagd",
     compare: "Perioden vergelijken",

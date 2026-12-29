@@ -12,6 +12,7 @@ export const vi = {
     hostHint: "Thời gian trùng nhau giữa các yêu cầu của cùng một người dùng chỉ được tính một lần.",
     activeTime: "Thời gian yêu cầu hoạt động",
     lastSaved: "Lần lưu gần nhất",
+    damaged: "Tổng số liệu chưa đầy đủ. Không thể đọc các bản ghi cho những ngày này.",
     unclean: "Phiên trước kết thúc đột ngột. Một số số liệu đo có thể bị thiếu.",
     saveDelayed: "Đang chậm lưu dữ liệu",
     compare: "So sánh kỳ",

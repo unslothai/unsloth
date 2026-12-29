@@ -12,6 +12,7 @@ export const es = {
     hostHint: "Si coinciden varias solicitudes de un usuario, el tiempo en común se cuenta una sola vez.",
     activeTime: "Tiempo de solicitudes activas",
     lastSaved: "Último guardado",
+    damaged: "Los totales están incompletos. No se pudieron leer los registros de estas fechas.",
     unclean: "La sesión anterior terminó de forma inesperada. Pueden faltar mediciones.",
     saveDelayed: "El guardado se retrasa",
     compare: "Comparar períodos",

@@ -6,6 +6,7 @@ export type MeterHealth = {
   savedAt: number | null;
   delayed: boolean;
   unclean?: boolean;
+  damaged?: string[];
   yesterday: string;
   previousMonth: string;
   dayBefore: Sum | null;
@@ -54,6 +55,9 @@ export function validHealth(
   return (
     (health.savedAt === null || timestamp(health.savedAt)) &&
     typeof health.delayed === "boolean" &&
+    (health.damaged === undefined ||
+      (Array.isArray(health.damaged) &&
+        health.damaged.every((day) => validDates({ first: day, last: day })))) &&
     (health.unclean === undefined || typeof health.unclean === "boolean") &&
     health.yesterday === previous.toISOString().slice(0, 10) &&
     health.previousMonth === month.toISOString().slice(0, 7) &&

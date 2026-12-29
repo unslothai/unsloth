@@ -57,6 +57,15 @@ export function EnergyHealth() {
         <bdi className="tabular-nums">
           {saved} · {zone}
         </bdi>
+        {health.damaged && health.damaged.length > 0 && (
+          <span role="alert" className={warning}>
+            {t("electricity.damaged")}{" "}
+            <bdi className="tabular-nums">
+              {health.damaged.slice(0, 3).join(", ")}
+              {health.damaged.length > 3 && ` (+${health.damaged.length - 3})`}
+            </bdi>
+          </span>
+        )}
         {health.unclean && (
           <span role="alert" className={warning}>
             {t("electricity.unclean")}

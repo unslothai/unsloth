@@ -68,6 +68,11 @@ def _span(book):
     return book.get("_span") or (book["start"], book["end"])
 
 
+def _deletion_limit(book):
+    # Evaluate once per batch. A clock correction or replay can reorder cutoffs.
+    return max((until for _, _, until in book.get("_deleted", ())), default = -math.inf)
+
+
 def _deleted(
     book,
     at,
@@ -78,6 +83,17 @@ def _deleted(
         if (at < until or (completion and at == until)) and first <= _day(at, tz) <= last:
             return True
     return False
+
+
+def _after_deletion(book, left, right, tz):
+    # Call only on a single date. A fractional cutoff must not discard
+    # a whole subsequent pause or an unsettled diagnostic interval.
+    if book.get("_deleted"):
+        day = _day(left, tz)
+        for first, last, until in book["_deleted"]:
+            if first <= day <= last:
+                left = max(left, until)
+    return min(left, right)
 
 
 def _remove_estimates(total, count):
@@ -98,7 +114,9 @@ def erase(
     """Remove an inclusive range, including any price group that overlaps it."""
     if not first or not last or first > last:
         raise ValueError("Invalid date range")
-    at = int(book["last"] if at is None else at)
+    # Keep the exact event barrier in memory. Persisted sensor cursors
+    # use integer milliseconds, so the first interval can straddle it.
+    at = book["last"] if at is None else at
     # A late callback or a CPU reading from before deletion must not reopen that day.
     removed = book.setdefault("_deleted", [])
     removed[:] = [
@@ -157,12 +175,12 @@ def erase(
             oldest = min([book["last"], *pending.values()])
             if _day(oldest, tz) < first:
                 return
-        book["last"] = at
+        book["last"] = int(at)
         book.pop("_tail", None)
     elif first <= _day(book["last"], tz) <= last:
         # Preserve early readings from the following day. Drop all earlier boundaries.
         midnight = datetime.fromisoformat(last).replace(tzinfo = tz) + timedelta(days = 1)
-        book["last"] = min(at, int(midnight.timestamp() * 1000))
+        book["last"] = min(int(at), int(midnight.timestamp() * 1000))
 
 
 def _watts(w):
@@ -292,8 +310,8 @@ def _package_curve(points, t, x, additions, estimates):
 
 
 def _resume_package(points, estimates, trace, start, end, watts, polled):
-    # A missing read cannot prove continuity through the break. Independent
-    # pairs published after the failed poll can still prove a later interval.
+    # A failed poll does not invalidate independently covered spans on
+    # either side. Each new run begins with an explicit discontinuity.
     if watts is not None and end > start and trace:
         knots = [(ts, w) for ts, w in trace if start <= ts < end]
         knots.append((end, watts))
@@ -335,7 +353,13 @@ def _package(book, a, z, tail, finalize):
                 0 < b[0] - a[0] <= _CPU_MAX_STEP for a, b in zip([(t, x), *recovered], recovered)
             ):
                 return _package_curve(points, t, x, recovered, estimates), int(u), False
-        return _resume_package(points, estimates, trace, a["t"], u, y, z["t"])
+        # No continuous chain. Start at the pending anchor so a complete
+        # prefix is retained even when a later pair crosses a genuine gap.
+        # A conflicting anchor could belong to a replacement sensor.
+        # In that case only trust publications after the failed poll.
+        if any(ts == t and w != x for ts, w in trace):
+            t = a["t"]
+        return _resume_package(points, estimates, trace, t, u, y, z["t"])
     if x is not None and not finalize and z.get("cpu") is None and z.get("cpuStamp") is None:
         # Hold only one poll. An absent CPU at startup never delays billing.
         return _Curve(points, estimates), int(t), (t, x)
@@ -360,7 +384,9 @@ def _nvml_holes(points, first, last, estimates):
     return {
         l: estimates.get(l, "cadence" if first <= l and r <= last else "fallback")
         for (l, _), (r, _) in zip(points, points[1:])
-        if r - l > 500 and (r >= first or l in estimates)
+        # Preserve unresolved pieces of a gap split by SMI until a new
+        # ring covers the prefix. Each piece may be shorter than 500 ms.
+        if (r - l > 500 and r >= first) or (l < first and l in estimates)
     }
 
 
@@ -438,6 +464,7 @@ def _device(book, a, z, tail):
             # Merge still-unsettled device observations before classifying
             # holes. Even a sub-500 ms omission can hide a short burst.
             edge = max(barrier, trace[left][0])
+            endpoints = []
             if len(points) > 1 and points[-1][0] > edge:
                 known = {at for at, _ in joined}
                 extra = []
@@ -446,14 +473,26 @@ def _device(book, a, z, tail):
                     if not edge < at < through or at in known:
                         continue
                     if isinstance(p, _GpuEndpoint):
-                        i = bisect_right(joined, (at, math.inf))
-                        if joined[i][0] - joined[i - 1][0] <= 500:
-                            continue
-                    extra.append(p)
+                        endpoints.append(p)
+                    else:
+                        extra.append(p)
                 if extra:
                     joined.extend(extra)
                     joined.sort(key = lambda p: p[0])
             holes = _nvml_holes(joined, trace[left][0], trace[-1][0], estimates)
+            # A poll endpoint can refine the energy inside a driver gap,
+            # but cannot turn two shorter pieces into measured coverage.
+            if endpoints and holes:
+                fallback = []
+                for p in endpoints:
+                    i = bisect_right(joined, (p.at, math.inf))
+                    before = joined[i - 1][0]
+                    if before in holes:
+                        holes[p.at] = holes[before]
+                        fallback.append(p)
+                if fallback:
+                    joined.extend(fallback)
+                    joined.sort(key = lambda p: p[0])
             return _Curve(joined, estimates = holes), through
     # Hold the unsettled tail while the system cache returns the same
     # publication. Only a later device sample can close the integral.
@@ -493,6 +532,10 @@ def _writable_day(book, date):
     shared = book.get("_sharedDays")
     if row is not None and shared is not None and shared.get(date) is row:
         row = book["days"][date] = deepcopy(row)
+    # Restore optional diagnostics before changing a lazily loaded day.
+    if row and "_details" in row:
+        row.update(row["_details"]())
+        del row["_details"]
     return row
 
 
@@ -731,7 +774,8 @@ def _missing(book, left, right, elapsed, tz, reason, mode, edits):
         if i < len(edits):
             end = min(end, edits[i]["at"])
             selected = edits[i]["before"]["mode"]
-        if not _deleted(book, pos, tz):
+        pos = _after_deletion(book, pos, end, tz)
+        if pos < end:
             date = local.date().isoformat()
             seconds = (end - pos) / (right - left) * elapsed / 1000
             targets = _dated_rows(book, date)
@@ -773,11 +817,13 @@ def _requests(book, events, tz, until, interrupted):
     # previous cursor without ever crediting the same completion twice.
     seen = book.setdefault("_seen", {})
     by_id = {}
+    limit = _deletion_limit(book)
     for i, q in enumerate(events):
         name = q.get("id") or i
         if (
             name in seen
             or q["done"]
+            and q.get("completed", q["end"]) <= limit
             and _deleted(book, q.get("completed", q["end"]), tz, completion = True)
         ):
             continue
@@ -887,8 +933,9 @@ def _supplement(book, field, curve, left, end, weights, tz):
             right = start_at
         if left < end_at < right:
             right = end_at
+        left = _after_deletion(book, left, right, tz)
         amount = curve.energy(left, right)
-        if amount is not None and not _deleted(book, left, tz):
+        if amount is not None:
             for s in _rows(book, left, tz):
                 s[field] += amount * scale
             if start_at <= left and right <= end_at:
@@ -909,7 +956,9 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
     cuts.update(at for at in boundaries if left < at < right)
     cuts.update(at for at in cpu.stops if left < at < right)
     cuts.update(at for at in gpu.stops if left < at < right)
-    cuts.update(at for _, _, at in book.get("_deleted", ()) if left < at < right)
+    limit = _deletion_limit(book)
+    if left < limit:
+        cuts.update(at for _, _, at in book.get("_deleted", ()) if left < at < right)
     # Request boundaries affect prices, but do not produce new sensor data.
     # Batch coverage across those cuts, except if input availability changes.
     coverage_edges = cuts.copy() if events else cuts
@@ -1002,7 +1051,7 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
                 _credit(_rows(book, l, tz), instant, True)
                 g["tokens"] += max(0, instant.get("tokens") or 0)
                 g["incomplete"] = True
-        deleted = _deleted(book, l, tz)
+        deleted = l < limit and _deleted(book, l, tz)
         if not deleted:
             if targets is None:
                 targets = _dated_rows(book, current_date)
@@ -1029,17 +1078,19 @@ def _settle(book, plan, left, right, cpu, gpu, events, edits, weights, tz, bound
             if missing:
                 reason = "both" if no_cpu and no_gpu else "cpu" if no_cpu else "gpu"
                 _gap(book["days"][current_date], l, r, seconds, reason)
+            # Both totals price this same measured slice. A later clock
+            # adjustment must not shift only the host across a tariff edge.
+            rate = tariff
+            if live_calendars and current["currency"] == plan["currency"]:
+                origin, wall, ratio = next(iter(live_calendars.values()))
+                rate = _tariff(current, wall + ((l + r) / 2 - origin) * ratio, tz)
             for s in targets:
                 _charge(
-                    s, cpu_part, gpu_part, seconds, current, tariff, signature, estimated, missing
+                    s, cpu_part, gpu_part, seconds, current, rate, signature, estimated, missing
                 )
                 if uncertain or lost:
                     s["partialTokens"] = True
             if active:
-                rate = tariff
-                if live_calendars and current["currency"] == plan["currency"]:
-                    origin, wall, ratio = next(iter(live_calendars.values()))
-                    rate = _tariff(current, wall + ((l + r) / 2 - origin) * ratio, tz)
                 charge = _charge(
                     g, cpu_part, gpu_part, seconds, current, rate, signature, estimated, missing
                 )

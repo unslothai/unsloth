@@ -9,6 +9,7 @@ export const sv = {
     hostHint: "Överlappande tid för samma användares förfrågningar räknas bara en gång.",
     activeTime: "Aktiv tid för förfrågningar",
     lastSaved: "Senast sparat",
+    damaged: "Summorna är ofullständiga. Det gick inte att läsa posterna för dessa datum.",
     unclean: "Föregående session avslutades oväntat. Vissa mätvärden kan saknas.",
     saveDelayed: "Fördröjd lagring",
     compare: "Jämför perioder",

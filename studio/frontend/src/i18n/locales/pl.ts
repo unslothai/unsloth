@@ -12,6 +12,7 @@ export const pl = {
     hostHint: "Wspólny czas jednoczesnych żądań tego samego użytkownika jest liczony tylko raz.",
     activeTime: "Czas aktywnych żądań",
     lastSaved: "Ostatni zapis",
+    damaged: "Sumy są niepełne. Nie udało się odczytać danych z tych dni.",
     unclean: "Poprzednia sesja zakończyła się niespodziewanie. Może brakować części pomiarów.",
     saveDelayed: "Zapis jest opóźniony",
     compare: "Porównanie okresów",

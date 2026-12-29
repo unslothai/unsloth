@@ -7,11 +7,14 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import sqlite3
+import threading
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse
 
 from auth.authentication import get_current_subject
+from storage.sqlite_gate import is_busy_error
 from utils.account_context import OWNER_ACCOUNT_ID, current_account
 from utils.energy_service import EnergyService, MeterCurrency, hardware_sample
 from utils.energy_store import Conflict, EnergyStore
@@ -30,20 +33,67 @@ def _directory():
         conn.close()
 
 
+class _RetryStartup:
+    """Keep inference available during temporary SQLite writer contention."""
+
+    def __init__(self, start):
+        self.service = None
+        self.closed = threading.Event()
+        self.thread = threading.Thread(
+            target = self._run, args = (start,), name = "studio-energy-start", daemon = True
+        )
+        self.thread.start()
+
+    def _run(self, start):
+        delay = 0.25
+        while not self.closed.wait(delay):
+            try:
+                self.service = start()
+                return
+            except sqlite3.OperationalError as exc:
+                if is_busy_error(exc):
+                    delay = min(delay * 2, 15)
+                    continue
+                _log.warning("Electricity database unavailable (%s)", type(exc).__name__)
+            except Exception as exc:
+                _log.warning("Electricity startup failed (%s)", type(exc).__name__)
+            return
+
+    def stop(self):
+        self.closed.set()
+        self.thread.join()
+        if self.service is not None:
+            self.service.stop()
+
+    def retire_account(self, account_id):
+        # Before startup, open_ledgers reads the current directory itself.
+        if self.service is not None:
+            self.service.retire_account(account_id)
+
+
 def start_service(monitor, read_gpus):
     from utils.paths import studio_root
-    try:
+
+    loop = asyncio.get_running_loop()
+
+    def start():
         service = EnergyService(
             EnergyStore(studio_root() / "energy" / "electricity.sqlite3"),
             monitor,
             lambda: hardware_sample(read_gpus),
-            loop = asyncio.get_running_loop(),
+            loop = loop,
             directory = _directory,
             final_sampler = lambda: hardware_sample(read_gpus, settle = True),
         )
         service.start()
         return service
+
+    try:
+        return start()
     except Exception as exc:
+        if isinstance(exc, sqlite3.OperationalError) and is_busy_error(exc):
+            _log.warning("Electricity database busy, retrying in background")
+            return _RetryStartup(start)
         # Never bring down inference or silently switch back to billing in each tab.
         _log.warning("Electricity service unavailable (%s)", type(exc).__name__)
         return None
@@ -54,6 +104,8 @@ def _access(request: Request, subject: str = Depends(get_current_subject)):
     if account.via_api_key or account.credential_gen is None or account.username != subject:
         raise HTTPException(403, "Sign in to manage electricity tracking")
     service = getattr(request.app.state, "energy", None)
+    if isinstance(service, _RetryStartup):
+        service = service.service
     if service is None:
         raise HTTPException(503, "Electricity service unavailable")
     return service, (account.account_id, subject), account.is_owner

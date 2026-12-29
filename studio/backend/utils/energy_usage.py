@@ -323,6 +323,43 @@ def _selected_days(days, period, first, last):
     return ((day, row) for day, row in days.items() if first <= day <= last)
 
 
+def _past_usage(days, period, first, last, today, cache):
+    # Reuse closed calendar months across overlapping reports even when
+    # their exact date ranges churn. Never include a partial month.
+    months = cache.setdefault("usageMonths", {})
+    selected = {}
+    past = {}
+    incomplete = False
+    for day, row in _selected_days(days, period, first, last):
+        if day == today:
+            continue
+        month = day[:7]
+        if first[:7] < month < last[:7] and month < today[:7]:
+            if month in months:
+                selected[month] = months[month]
+                continue
+            group = selected.setdefault(month, [{}, False])
+            amounts = group[0]
+            group[1] |= bool(row.get("usageIncomplete") or row.get("split"))
+        else:
+            amounts = past
+            incomplete |= bool(row.get("usageIncomplete") or row.get("split"))
+        # The sampler can finish an older request concurrently. The service
+        # validates the snapshot before publishing any result or cache entry.
+        for key, values in row.get("usage", {}).copy().items():
+            _add(amounts, key, *values)
+    for month, (amounts, partial) in selected.items():
+        incomplete |= partial
+        for key, values in amounts.items():
+            _add(past, key, *values)
+        if len(amounts) <= 1024:
+            months.pop(month, None)
+            if len(months) >= 48:
+                months.pop(next(iter(months)))
+            months[month] = amounts, partial
+    return past, incomplete
+
+
 def report(
     book,
     today,
@@ -348,15 +385,7 @@ def report(
         ranges.clear()
     cached = ranges.pop(selection, None)
     if cached is None:
-        past = {}
-        incomplete = False
-        for day, row in _selected_days(days, period, first, last):
-            if day == today:
-                continue
-            incomplete |= bool(row.get("usageIncomplete") or row.get("split"))
-            for key, values in row.get("usage", {}).items():
-                _add(past, key, *values)
-        cached = past, incomplete
+        cached = _past_usage(days, period, first, last, today, cache)
     if len(ranges) >= 4:
         ranges.pop(next(iter(ranges)))
     ranges[selection] = cached
@@ -371,6 +400,9 @@ def report(
 
 
 def _result(amounts, people, incomplete):
+    # A slow aggregation can outlive a rename or removal. Resolve names last.
+    if callable(people):
+        people = people()
     result = dict(rows = public_rows(amounts, people))
     if incomplete:
         result["incomplete"] = True

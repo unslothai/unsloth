@@ -278,7 +278,7 @@ def test_real_monitor_request_burst(rig, monkeypatch):
             mon.finish(entry)
             clock[0] += 0.001
 
-    run_as(AccountContext(*OWNER), complete)
+    run_as(AccountContext(*OWNER, credential_gen = "session"), complete)
     hw.step()
     srv.tick()
     hw.step()

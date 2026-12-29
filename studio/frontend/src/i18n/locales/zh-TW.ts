@@ -12,6 +12,7 @@ export const zhTW = {
     hostHint: "同一位使用者多個請求的重疊時間只計算一次。",
     activeTime: "請求活動時間",
     lastSaved: "上次儲存",
+    damaged: "統計總計不完整。無法讀取以下日期的紀錄。",
     unclean: "上次工作階段意外結束，部分測量資料可能遺失。",
     saveDelayed: "儲存延遲",
     compare: "時段比較",

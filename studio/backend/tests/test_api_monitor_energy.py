@@ -97,7 +97,7 @@ def test_rename_keeps_active_and_late_requests_without_exposing_reused_username(
     assert before["entries"][-1]["status"] == "running"
     assert not before["partial"]
     monitor.finish(late)
-    start(monitor, AccountContext("id-a", "carol", via_api_key = True), 13)
+    start(monitor, AccountContext("id-a", "carol", credential_gen = "key", via_api_key = True), 13)
     after = page(monitor, RENAMED, before["cursor"], server = True)
     assert tokens(after) == [11, 13]
     assert not after["partial"]

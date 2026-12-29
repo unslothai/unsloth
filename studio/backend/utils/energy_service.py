@@ -156,7 +156,7 @@ def hardware_sample(
         for dev in devices
     )
     stamp = cpu.get("sampled_at_ms")
-    wall_ms = time.time_ns() / 1_000_000 if settle else None
+    wall_ms = time.time_ns() / 1_000_000
     mono_ns = time.monotonic_ns()
     point = dict(
         t = _now(),
@@ -170,16 +170,21 @@ def hardware_sample(
         gpuSet = json.dumps([gpu.get("backend"), gpu.get("backend_cuda_visible_devices"), keys]),
     )
 
+    # Both a deletion and a final settlement need the exact instant before
+    # waiting for a later publication. The stored sensor curve stays in integer ms.
+    point["monoCutoff"] = mono_ns / 1_000_000
+    point["cutoff"] = wall_ms if int(wall_ms) == point["t"] else point["t"]
     if settle:
-        # Capture the exact boundary before waiting for a later driver publication.
-        # Integer milliseconds are still used by the power curves and persisted book.
-        point["monoCutoff"] = mono_ns / 1_000_000
-        point["cutoff"] = wall_ms if int(wall_ms) == point["t"] else point["t"]
         _finish_sample(point, read_cpu, lambda: read_trace(gpu))
     return point
 
 
-def _final_rows(rows, sample):
+def _final_rows(
+    rows,
+    sample,
+    *,
+    continuing = False,
+):
     """Apply one cutoff to both feeds, including completions deferred by the last poll."""
     for row in rows:
         timed = row.get("started_monotonic") is not None and (
@@ -190,9 +195,14 @@ def _final_rows(rows, sample):
         )
         limit = sample["mono" if timed else "t"]
         cutoff = sample.get("monoCutoff" if timed else "cutoff", limit)
+        end = row[right]
+        if continuing and (end is None or end * 1000 > cutoff):
+            # The next ledger still needs the actual start and completion.
+            # The normal future queue carries every post-cutoff completion.
+            yield row
+            continue
         if row[left] * 1000 > cutoff:
             continue
-        end = row[right]
         if end is not None and end * 1000 > cutoff:
             # Only the active prefix was observed. Never recover tokens after shutdown.
             row = dict(row, finished_at = None, finished_monotonic = None, completion_tokens = None)
@@ -278,6 +288,7 @@ class _Meter:
     future: list = field(default_factory = list)
     dirty: set = field(default_factory = set)
     error: bool = False
+    retry_write: bool = False
     busy: bool = False
     waiting: bool = False
     cache: dict = field(default_factory = dict)
@@ -293,7 +304,7 @@ class _Meter:
         self.disk["history"]["_commit"] = commit
         self.last_commit = monotonic
         self.dirty.clear()
-        self.error = False
+        self.error = self.retry_write = False
 
     def totals(self, today, session):
         # Exclude today from the cache. Most ticks only touch this one day.
@@ -465,20 +476,31 @@ class EnergyService:
                 # Bursts never take extra samples inside the normal interval.
                 if extend and not self.closed.is_set():
                     self.wakeup.wait(max(0, self.interval * 2 - (time.monotonic() - start)))
+            # A failed last observation must not discard a valid, uncommitted
+            # batch. Keep the pre-settlement snapshot only on a write failure.
+            prior = {}
+            with self.lock:
+                for scope, meter in self.meters.items():
+                    if scope in self.active and meter.retry_write:
+                        try:
+                            prior[scope] = self._checkpoint(scope, meter)
+                        except Exception as exc:
+                            _log.warning(
+                                "Pending electricity snapshot unavailable (%s)", type(exc).__name__
+                            )
             self.tick(finalize = True)
-            # Retry a database failure only after final settlement. If observation
-            # failed, keep the last committed recovery delta for that ledger intact.
             failed = [
                 (scope, meter.disk, meter.dirty, meter.retiring)
                 for scope, meter in self.meters.items()
                 if scope in self.active and meter.error and scope not in self.unsettled_at_stop
             ]
+            failed.extend(prior[key] for key in self.unsettled_at_stop if key in prior)
             try:
                 if failed:
                     self.store.defer(failed, int(self.now()), bool(self.unsettled_at_stop))
                 elif not self.unsettled_at_stop:
                     self.store.pending.unlink(missing_ok = True)
-            except (OSError, ValueError, TypeError, OverflowError) as exc:
+            except (OSError, ValueError, TypeError, OverflowError, sqlite3.Error, Conflict) as exc:
                 # The existing marker remains armed even when the disk is full.
                 _log.warning("Final electricity checkpoint unavailable (%s)", type(exc).__name__)
         finally:
@@ -489,7 +511,7 @@ class EnergyService:
 
     def _get(self, scope):
         if scope not in self.meters:
-            disk = self.store.load(scope, recover = True)
+            disk = self.store.load(scope, recover = True, lazy = True)
             if disk is None:
                 disk = dict(
                     plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book()
@@ -560,12 +582,15 @@ class EnergyService:
         events, future = [], []
         busy = False
         rows = [*meter.future, *snapshot["entries"]]
-        if finalize and not continuing:
-            rows = _final_rows(rows, sample)
+        if finalize or continuing:
+            rows = _final_rows(rows, sample, continuing = continuing)
             if host_snapshot is not None:
                 host_rows = [*meter.host.future, *host_snapshot["entries"]]
                 meter.host.future = []
-                host_snapshot = dict(host_snapshot, entries = list(_final_rows(host_rows, sample)))
+                host_snapshot = dict(
+                    host_snapshot,
+                    entries = list(_final_rows(host_rows, sample, continuing = continuing)),
+                )
         for row in rows:
             start, end = request_window(row, previous, sample)
             done = end is not None
@@ -612,7 +637,7 @@ class EnergyService:
         if previous:
             meter.dirty.update(book["_dirty"])
             if any(k != meter.cache.get("day") for k in book["_dirty"]):
-                meter.cache.clear()
+                meter.cache = {}
         meter.waiting = not finalize and _waiting_for_group(meter.disk["history"], events, future)
         quiet = (
             previous is not None
@@ -632,6 +657,26 @@ class EnergyService:
             future if not finalize or continuing else [],
         )
 
+    def _checkpoint(self, scope, meter):
+        # Keep a shallow day index and detach the small mutable sensor and
+        # cursor state before the final poll. Never clone the entire archive.
+        disk = self._pending_disk(meter, meter.disk)
+        days = disk["history"]["days"]
+        frozen = deepcopy(disk, {id(days): days.copy()})
+        # The next _dated_rows write detaches any shared day it touches.
+        meter.disk["history"]["_sharedDays"] = frozen["history"]["days"]
+        return scope, frozen, meter.dirty.copy(), meter.retiring
+
+    def _pending_disk(self, meter, disk):
+        if meter.future:
+            disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
+        if meter.host and meter.host.future:
+            usage = meter.host.checkpoint(
+                disk["history"], meter.point, get_timezone(disk["timezone"])
+            )
+            disk = {**disk, "history": {**disk["history"], "_host_pending": usage}}
+        return disk
+
     def _save(
         self,
         scope,
@@ -647,13 +692,7 @@ class EnergyService:
             book = disk["history"]
             days = {k: book["days"][k] for k in meter.dirty if k in book["days"]}
             disk = {**disk, "history": {**book, "days": days}}
-        if meter.future:
-            disk = {**disk, "history": {**disk["history"], "_future": meter.future}}
-        if meter.host and meter.host.future:
-            usage = meter.host.checkpoint(
-                disk["history"], meter.point, get_timezone(disk["timezone"])
-            )
-            disk = {**disk, "history": {**disk["history"], "_host_pending": usage}}
+        disk = self._pending_disk(meter, disk)
         saved_at = int(self.now())
         commit = uuid.uuid4().hex
         self.store.save(
@@ -796,7 +835,7 @@ class EnergyService:
                         blocked = isinstance(exc, sqlite3.OperationalError) and is_busy_error(exc)
                         _log.warning("Unable to commit electricity batch (%s)", type(exc).__name__)
                 for _, meter in batch:
-                    meter.error = True
+                    meter.error = meter.retry_write = True
 
     def _editable(
         self,
@@ -856,10 +895,10 @@ class EnergyService:
                         meter,
                         point,
                         finalize = boundary is not None,
-                        continuing = bool(plan and plan["enabled"]),
+                        continuing = dates is not None or bool(plan and plan["enabled"]),
                     )
             if dates:
-                at = meter.point["t"] if meter.point else self.now()
+                at = point.get("cutoff", point["t"]) if old["enabled"] else self.now()
                 tz = get_timezone(disk["timezone"])
                 erase(disk["history"], *dates, at = at, tz = tz)
                 if dates[0] <= _day(at, tz) <= dates[1]:
@@ -917,7 +956,7 @@ class EnergyService:
                 self.active.add(scope)
             else:
                 self.active.discard(scope)
-            return self.view(scope)
+        return self.view(scope)
 
     def configure(
         self,
@@ -947,15 +986,16 @@ class EnergyService:
                 and any(row["sum"]["cost"] > 0 for row in disk["history"]["days"].values())
             ):
                 raise MeterCurrency()
-            if not old["enabled"] or (
-                plan["enabled"]
-                and disk["timezone"] == timezone
-                and plan["currency"] == old["currency"]
-            ):
-                return self._edit(scope, expected, plan = plan, timezone = timezone, archive = archive)
-            # Do not let a regular tick charge past the cutoff or block other
-            # accounts while waiting for a delayed hardware publication.
-            self.settling.add(scope)
+            settle = old["enabled"] and (
+                not plan["enabled"]
+                or disk["timezone"] != timezone
+                or plan["currency"] != old["currency"]
+            )
+            if settle:
+                # A regular tick cannot charge past the cutoff during the final sensor wait.
+                self.settling.add(scope)
+        if not settle:
+            return self._edit(scope, expected, plan = plan, timezone = timezone, archive = archive)
         try:
             return self._edit(
                 scope,
@@ -991,7 +1031,7 @@ class EnergyService:
                 raise RuntimeError("Electricity service stopped")
             self.store.delete_archive(scope[0], archive_id, first, last, expected)
             self._get(scope).archives = None
-            return self.view(scope)
+        return self.view(scope)
 
     def gaps(self, scope, day, expected):
         """One day in the current owner ledger. Never send the whole history on a poll."""
@@ -1001,7 +1041,7 @@ class EnergyService:
             raise ValueError("Invalid date")
         with self.lock:
             disk = self._editable(self._identity(scope), expected).disk
-            row = disk["history"]["days"].get(day, {})
+            row = self.store.details(disk["history"]["days"].get(day, {}))
             summary = row.get("sum", {})
             report = dict(
                 day = day,
@@ -1032,6 +1072,48 @@ class EnergyService:
                 )
             return report
 
+    def _usage_input(self, meter, today):
+        # No labels in the cache. Read a private copy of the active day's usage
+        # and share the closed rows until a late correction invalidates the cache.
+        days = meter.disk["history"]["days"].copy()
+        current = days.get(today)
+        if current:
+            days[today] = dict(current, usage = deepcopy(current.get("usage", {})))
+        cache = {
+            k: meter.cache[k].copy()
+            for k in ("usage", "usageRanges", "usageMonths")
+            if k in meter.cache
+        }
+        return meter, meter.cache, today, dict(days = days), cache
+
+    def _usage_result(
+        self,
+        scope,
+        args,
+        period = "all",
+        first = None,
+        last = None,
+    ):
+        meter, original, today, book, cache = args
+
+        def people():
+            try:
+                return self.directory() if book["days"] else {}
+            except Exception as exc:
+                raise RuntimeError("Account directory unavailable") from exc
+
+        result = energy_usage.report(book, today, cache, people, period, first, last)
+        with self.lock:
+            if (
+                self.meters.get(scope) is not meter
+                or meter.cache is not original
+                or _day(self.now(), get_timezone(meter.disk["timezone"])) != today
+            ):
+                # A deletion, ledger change or correction raced this report.
+                raise Conflict("Electricity history changed")
+            meter.cache.update(cache)
+        return result
+
     def usage(self, scope, period, first, last, expected):
         if not self.directory or scope[0] != OWNER_ACCOUNT_ID:
             raise PermissionError("Only the owner can read host usage")
@@ -1041,15 +1123,12 @@ class EnergyService:
                 raise RuntimeError("Electricity service stopped")
             meter = self._get(scope) if expected is None else self._editable(scope, expected)
             disk = meter.disk
-            try:
-                people = self.directory() if disk["history"]["days"] else {}
-            except Exception as exc:
-                raise RuntimeError("Account directory unavailable") from exc
             today = _day(self.now(), get_timezone(disk["timezone"]))
-            result = energy_usage.report(
-                disk["history"], today, meter.cache, people, period, first, last
-            )
-            return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
+            if meter.cache.get("day") != today:
+                meter.totals(today, self.session)
+            args = self._usage_input(meter, today)
+        result = self._usage_result(scope, args, period, first, last)
+        return dict(result, today = today, revision = disk["revision"], timezone = disk["timezone"])
 
     def view(self, scope):
         scope = self._identity(scope)
@@ -1074,6 +1153,7 @@ class EnergyService:
                 }
             totals = meter.totals(today, self.session)
             host = {}
+            usage = None
             if scope[0] == OWNER_ACCOUNT_ID and self.directory:
                 # Age is relative to this process, so wall-clock corrections
                 # and time spent offline cannot trigger a false write outage.
@@ -1089,14 +1169,14 @@ class EnergyService:
                 )
                 if self.unclean:
                     host["health"]["unclean"] = True
-                # Polling stops when the meter is disabled. A rename or deletion
-                # must still take effect before displaying any historical labels.
-                try:
-                    people = self.directory() if book["days"] else {}
-                except Exception:
-                    host["host"] = dict(rows = [], incomplete = True)
-                else:
-                    host["host"] = energy_usage.report(book, today, meter.cache, people)
+                damaged = sorted(
+                    day
+                    for day in book.get("_damaged", ())
+                    if book["days"].get(day, {}).get("_damaged")
+                )
+                if damaged:
+                    host["health"]["damaged"] = damaged
+                usage = self._usage_input(meter, today)
             elif self._owner_only(scope):
                 host["ownerOnly"] = True
             sample = meter.point
@@ -1111,7 +1191,7 @@ class EnergyService:
                 sample = current
             else:
                 sample = None
-            return deepcopy(
+            view = deepcopy(
                 dict(
                     initialized = disk["revision"] > 0,
                     archives = meter.archives,
@@ -1130,3 +1210,9 @@ class EnergyService:
                     waiting = meter.waiting,
                 )
             )
+        if usage is not None:
+            try:
+                view["host"] = self._usage_result(scope, usage)
+            except RuntimeError:
+                view["host"] = dict(rows = [], incomplete = True)
+        return view

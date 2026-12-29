@@ -13,6 +13,7 @@ import re
 import tempfile
 import uuid
 from contextlib import closing, contextmanager, nullcontext
+from copy import deepcopy
 from datetime import date, timedelta, timezone, tzinfo
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -29,6 +30,7 @@ from utils.energy_math import (
     _lost_time,
     _settle,
     _unpriced,
+    empty_sum,
     new_book,
 )
 
@@ -230,6 +232,18 @@ def _pack(value: dict) -> str:
     return json.dumps(value, allow_nan = False, separators = (",", ":"))
 
 
+_DIAGNOSTICS = ("gaps", "gapsTruncated", "quality", "interpolations", "interpolationTruncated")
+
+
+def _details(row):
+    # Read-only views must not permanently expand every date the user browses.
+    if "_details" not in row:
+        return row
+    result = row.copy()
+    result.update(result.pop("_details")())
+    return result
+
+
 def _private_days(
     original,
     days,
@@ -238,13 +252,14 @@ def _private_days(
 ):
     # Only the internal sampler may supply diagnostics, never a browser import.
     # Preserve old allocations verbatim without interpreting them as request data.
-    fields = ("usage", "usageIncomplete", "split")
+    fields = ("usage", "usageIncomplete", "split", "_damaged")
     if live:
-        fields += ("gaps", "gapsTruncated", "quality", "interpolations", "interpolationTruncated")
+        fields += _DIAGNOSTICS
     for day, row in days.items():
+        source = _details(original[day]) if live else original[day]
         for field in fields:
-            if field in original[day]:
-                row[field] = original[day][field]
+            if field in source:
+                row[field] = source[field]
 
 
 def _restore_gaps(
@@ -540,6 +555,28 @@ def _recover(history, recovery):
             history[key] = recovery[key]
 
 
+def _diagnostics(day):
+    _restore_quality(day)
+    if not isinstance(day.get("gapsTruncated", False), bool):
+        day["gapsTruncated"] = True
+    if "gaps" in day:
+        _restore_gaps(day, day.pop("gaps"), day["sum"]["missing"])
+
+
+def _unreadable(raw):
+    # Keep the original in place until this date is actually rewritten. A new
+    # measurement or archive then carries the bytes inside the same private
+    # day row, so deleting the date also deletes its quarantined payload.
+    return dict(
+        session = "",
+        sum = dict(empty_sum(), incomplete = True, partialTokens = True),
+        run = empty_sum(),
+        usageIncomplete = True,
+        gapsTruncated = True,
+        _damaged = raw.hex(),
+    )
+
+
 class EnergyStore:
     """A settings revision, current state and per-day aggregates for each account and subject."""
 
@@ -606,7 +643,25 @@ class EnergyStore:
             book = disk["history"]
             rows = {k: book["days"][k] for k in dirty if k in book["days"]}
             history = _history(dict(book, days = rows))
+            _checkpoint(book, dict(disk, history = history), None)
+            recovery = history.pop("_recovery", None)
+            if recovery:
+                # A callback between the sensor and cursor reads may belong
+                # to a date absent from the dirty set. Start with its prior
+                # totals, then settle the same delta as normal SQLite recovery.
+                for day in recovery["days"]:
+                    if day in book["days"]:
+                        rows[day] = book["days"][day]
+                history = _history(dict(book, days = rows))
             _private_days(rows, history["days"], live = True)
+            if recovery:
+                history["days"] = deepcopy(history["days"])
+                _recover(history, recovery)
+                history.pop("_dirty", None)
+            for day in history["days"].values():
+                # Recovery can fetch the opaque original directly from SQLite.
+                if "_damaged" in day:
+                    day["_damaged"] = True
             entries.append(
                 dict(
                     scope = scope,
@@ -662,8 +717,16 @@ class EnergyStore:
                         plan = plan,
                         history = entry["history"],
                     )
-                    for day in disk["history"]["days"].values():
+                    for date_key, day in disk["history"]["days"].items():
+                        day.pop("_details", None)
                         _restore_usage(day)
+                        if "_damaged" in day:
+                            raw = self._raw_day(conn, scope, date_key)
+                            try:
+                                original = json.loads(raw).get("_damaged")
+                            except (ValueError, AttributeError, RecursionError):
+                                original = None
+                            day["_damaged"] = original or raw.hex()
                     self.save(
                         scope,
                         disk,
@@ -758,11 +821,37 @@ class EnergyStore:
                 "WHERE a.account=m.account AND a.legacy_subject=m.subject)"
             ).fetchall()
 
+    @staticmethod
+    def _raw_day(db, scope, key):
+        result = db.execute(
+            "SELECT CAST(totals AS BLOB) FROM energy_days "
+            "WHERE account=? AND subject=? AND day=?",
+            (*scope, key),
+        ).fetchone()
+        if result is None:
+            raise Conflict("Electricity day is no longer available")
+        return result[0]
+
+    def _read_details(self, scope, key, summary):
+        with self._transaction() as db:
+            day = _dict(json.loads(self._raw_day(db, scope, key)))
+        # Never combine diagnostics from a newer replacement with an older
+        # cached aggregate. I/O errors likewise propagate before any write.
+        if day.get("sum") != summary:
+            raise Conflict("Electricity day changed")
+        _diagnostics(day)
+        return {name: day[name] for name in _DIAGNOSTICS if name in day}
+
+    @staticmethod
+    def details(row):
+        return _details(row)
+
     def load(
         self,
         scope: tuple[str, str],
         *,
         recover: bool = False,
+        lazy: bool = False,
     ) -> dict | None:
         _scope(scope)
         with self._transaction() as db:
@@ -773,22 +862,48 @@ class EnergyStore:
             ).fetchone()
             if row is None:
                 return None
+            # Keep large event arrays in SQLite. Retain the same on-disk
+            # format for older readers and do not materialize a second list
+            # of all serialized days. JSON1 is also used by archive queries.
+            projection = (
+                "CASE WHEN json_valid(totals) THEN "
+                "json_remove(totals,'$.gaps','$.interpolations') ELSE totals END"
+                if lazy
+                else "totals"
+            )
             days = db.execute(
-                "SELECT day, totals FROM energy_days WHERE account = ? AND subject = ?",
+                f"SELECT day, CAST({projection} AS BLOB) FROM energy_days "
+                "WHERE account = ? AND subject = ?",
                 scope,
-            ).fetchall()
-        history = json.loads(row[3])
-        saved = history.get("_savedAt")
-        if type(saved) is not int or not 0 <= saved <= _LAST_MS:
-            history.pop("_savedAt", None)
-        history["days"] = {key: json.loads(value) for key, value in days}
-        for day in history["days"].values():
-            _restore_usage(day)
-            _restore_quality(day)
-            if not isinstance(day.get("gapsTruncated", False), bool):
-                day["gapsTruncated"] = True
-            if "gaps" in day:
-                _restore_gaps(day, day.pop("gaps"), day["sum"]["missing"])
+            )
+            history = json.loads(row[3])
+            saved = history.get("_savedAt")
+            if type(saved) is not int or not 0 <= saved <= _LAST_MS:
+                history.pop("_savedAt", None)
+            history["days"] = {}
+            history.pop("_damaged", None)
+            for key, raw in days:
+                try:
+                    day = _dict(json.loads(raw))
+                    # The loader is purely in-memory, never a persisted field.
+                    day.pop("_details", None)
+                    _text(day.get("session"), _SESSION)
+                    _summary(day.get("sum"))
+                    _summary(day.get("run"))
+                except (ValueError, TypeError, RecursionError, OverflowError):
+                    # An optional diagnostic failure must not mask a database
+                    # read failure. Quarantine only malformed daily records.
+                    day = _unreadable(self._raw_day(db, scope, key) if lazy else raw)
+                _restore_usage(day)
+                if "_damaged" in day:
+                    history.setdefault("_damaged", []).append(key)
+                if lazy and ("quality" in day or day["sum"]["missing"]):
+                    for name in _DIAGNOSTICS:
+                        day.pop(name, None)
+                    day["_details"] = lambda k = key, s = day["sum"]: self._read_details(scope, k, s)
+                else:
+                    _diagnostics(day)
+                history["days"][key] = day
         # A retry starts from the same unmodified base. The next successful
         # save atomically writes the recovered dates and replaces the marker.
         recovery = history.pop("_recovery", None)

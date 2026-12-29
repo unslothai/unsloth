@@ -105,6 +105,8 @@ def _energy_row(entry: ApiMonitorEntry, *, host: bool) -> dict[str, Any]:
     }
     if host:
         row["account_id"] = entry.account_id
+    elif not entry.authenticated_usage:
+        row["unattributed"] = True
     # Both active time and generation price use the process-local clock.
     row["started_monotonic"] = entry.started_monotonic
     row["finished_monotonic"] = entry.finished_monotonic
@@ -1127,7 +1129,12 @@ class ApiMonitor:
         after: Optional[str] = None,
     ) -> dict:
         """In-process account sampler. Consumed completions retain their price."""
-        return self._energy_snapshot(_energy_key(subject), after)
+        snapshot = self._energy_snapshot(_energy_key(subject), after)
+        # Background and keyless calls can share the owner's monitor key.
+        # Filter both active and completed requests *after* reading the shared
+        # cursor, so a buffer overrun is still reported and never hidden.
+        snapshot["entries"] = [row for row in snapshot["entries"] if "unattributed" not in row]
+        return snapshot
 
     def host_energy_snapshot(self, after: Optional[str] = None) -> dict:
         """In-process host sampler only. Never return this cross-account feed to a client."""

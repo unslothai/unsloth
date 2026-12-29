@@ -238,3 +238,15 @@ test("only a boolean can signal an unclean shutdown, older servers omit it", asy
   const response = Response.json({ ...health, unclean: "false" });
   assert.equal(validHealth(await response.json(), "2024-03-01", () => true), false);
 });
+
+test("diagnostics accept calendar dates for isolated rows and reject malformed fields", async () => {
+  const health = {
+    savedAt: null, delayed: false, yesterday: "2024-02-29", previousMonth: "2024-02",
+    dayBefore: null, monthBefore: null,
+  };
+  for (const damaged of [["2024-02-29"], ["2024-02-31"], ["raw"], [null], "2024-02-29", {}]) {
+    const value = await Response.json({ ...health, damaged }).json();
+    assert.equal(validHealth(value, "2024-03-01", () => true),
+      Array.isArray(damaged) && damaged[0] === "2024-02-29");
+  }
+});
