@@ -470,6 +470,38 @@ def _loaded_skip_modules(model_config):
     )
 
 
+def _bnb_config_for_saves(model_config):
+    """What a later save writes next to the packed weights: the settings they were loaded with, else Unsloth's own."""
+    loaded = getattr(model_config, "quantization_config", None)
+    loaded = loaded.to_dict() if hasattr(loaded, "to_dict") else loaded
+    if not isinstance(loaded, dict) or _loaded_quant_method(model_config) != "bitsandbytes":
+        # The storage has a value too: older unsloth_zoo versions read it when vLLM loads the saved model.
+        loaded = dict(
+            bnb_4bit_quant_type = "nf4",
+            bnb_4bit_use_double_quant = True,
+            bnb_4bit_quant_storage = "uint8",
+        )
+    elif loaded.get("load_in_8bit"):
+        return {**loaded, "quant_method": "bitsandbytes"}
+    return {
+        "bnb_4bit_compute_dtype": dtype_from_config(model_config),
+        # A field missing in the checkpoint means the default of BitsAndBytesConfig.
+        "bnb_4bit_quant_storage": str(loaded.get("bnb_4bit_quant_storage") or "uint8").split(".")[
+            -1
+        ],
+        "bnb_4bit_quant_type": loaded.get("bnb_4bit_quant_type", "fp4"),
+        "bnb_4bit_use_double_quant": loaded.get("bnb_4bit_use_double_quant", False),
+        "llm_int8_enable_fp32_cpu_offload": False,
+        "llm_int8_has_fp16_weight": False,
+        # None would describe a layout that never existed and make the saved adapter unreloadable.
+        "llm_int8_skip_modules": _loaded_skip_modules(model_config),
+        "llm_int8_threshold": 6.0,
+        "load_in_4bit": True,
+        "load_in_8bit": False,
+        "quant_method": "bitsandbytes",
+    }
+
+
 def _config_uses_remote_code(config):
     """The remote-code flag alone does not mean remote code; without a config, assume it is remote."""
     if config is None:
@@ -3140,20 +3172,7 @@ class FastLanguageModel(FastLlamaModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # None would describe a layout that never existed and make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
@@ -4664,20 +4683,7 @@ class FastModel(FastBaseModel):
                 except Exception:
                     _stamp_bnb = True
                 if _stamp_bnb:
-                    compute_dtype = dtype_from_config(model.config)
-                    quantization_config = {
-                        "bnb_4bit_compute_dtype": compute_dtype,
-                        "bnb_4bit_quant_type": "nf4",
-                        "bnb_4bit_use_double_quant": True,
-                        "llm_int8_enable_fp32_cpu_offload": False,
-                        "llm_int8_has_fp16_weight": False,
-                        # Must be what the load really used: None would make the saved adapter unreloadable.
-                        "llm_int8_skip_modules": _loaded_skip_modules(model.config),
-                        "llm_int8_threshold": 6.0,
-                        "load_in_4bit": True,
-                        "load_in_8bit": False,
-                        "quant_method": "bitsandbytes",
-                    }
+                    quantization_config = _bnb_config_for_saves(model.config)
                     model.config.update({"quantization_config": quantization_config})
             elif not getattr(model, "_unsloth_fp8_dequantized", False):
                 # Weights are 16bit after fp8 dequantize: restoring the config would save them as fp8.
