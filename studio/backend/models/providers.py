@@ -322,6 +322,10 @@ class ProviderCreate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
         False,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
     )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
+    )
 
 
 class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeoutMixin):
@@ -390,6 +394,10 @@ class ProviderUpdate(ExtraHeadersMixin, AutoCompactPercentMixin, FirstTokenTimeo
     remote_tools_only: Optional[bool] = Field(
         None,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: Optional[bool] = Field(
+        None,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
 
 
@@ -467,6 +475,10 @@ class ProviderResponse(BaseModel):
     remote_tools_only: bool = Field(
         False,
         description = "Remote Unsloth only: never run this connection's tools on this machine; refuse the chat instead",
+    )
+    hold_mcp_tools: bool = Field(
+        False,
+        description = "Keep this connection's MCP tool list fixed and add new matches after the message",
     )
     shared_by_owner: bool = Field(
         False,

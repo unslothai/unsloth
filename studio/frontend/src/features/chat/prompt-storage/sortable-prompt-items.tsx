@@ -71,6 +71,7 @@ export function AutoTextarea({
 
   return (
     <textarea
+      data-chat-prompt=""
       ref={ref}
       value={value}
       onChange={(e) => onChange(e.target.value)}

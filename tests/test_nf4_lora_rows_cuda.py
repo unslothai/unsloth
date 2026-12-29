@@ -992,6 +992,10 @@ def _answered_before(rows, launches):
     return layer, state
 
 
+# The fixture's current_device() is None, and with a card torch.compile takes it as a list index.
+@pytest.mark.skipif(
+    has_real_cuda(), reason = "torch.compile needs the real current_device() with a card"
+)
 def test_a_compiled_forward_never_meets_the_kept_launch(beside_bitsandbytes):
     launches, x = [], torch.randn(8, 1, 128)
     layer, state = _answered_before(8, launches)

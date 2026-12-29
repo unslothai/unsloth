@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { ensureAuthSessionMark, getAuthSessionMark } from "@/features/auth";
 import {
   type SegmentRecorder,
   createAudioRecorder,
@@ -217,6 +218,7 @@ export function useAudioSource({
       }
       const fileName =
         name ?? ("name" in file && file.name ? file.name : "Recording");
+      const session = ensureAuthSessionMark();
       // AUDIO_INPUT_MAX_BYTES is only a fallback for the server's configurable cap.
       const maxBytes = await loadUploadLimitSettings().then(
         (settings) =>
@@ -225,6 +227,7 @@ export function useAudioSource({
             : settings.audioInputMaxBytes,
         () => AUDIO_INPUT_MAX_BYTES,
       );
+      if (getAuthSessionMark() !== session) return;
       const problem = audioFileProblem(
         { size: file.size, type: file.type, name: fileName },
         maxBytes,
@@ -256,7 +259,7 @@ export function useAudioSource({
       );
       try {
         const record = await upload;
-        if (controller.signal.aborted) return;
+        if (controller.signal.aborted || getAuthSessionMark() !== session) return;
         dispatch({ type: "upload-done", key: `input:${record.id}` });
         onChangeRef.current({
           kind: "input",
@@ -274,6 +277,7 @@ export function useAudioSource({
           message: errorText(error, "The upload failed. Try another file."),
         });
       } finally {
+        if (box && awaited.get(box) === controller) awaited.delete(box);
         if (uploadAbort.current === controller) uploadAbort.current = null;
       }
     },

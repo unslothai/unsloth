@@ -410,7 +410,14 @@ def test_the_hosted_file_is_read_like_the_released_shards(
     assert all(torch.equal(got[n], t) for n, t in want.items())
 
 
-def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> tuple:
+def _run_load(
+    monkeypatch,
+    release: Path,
+    tmp_path: Path,
+    hosted_file: Path,
+    *,
+    backend = None,
+) -> tuple:
     """``_run_load`` through the real plan, fetch and modular load, with the Hub replaced by local files."""
     _hub(monkeypatch)
     fetched: list = []
@@ -431,7 +438,8 @@ def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> 
         (staged / "modular_model_index.json").write_text(index.replace(str(release), str(staged)))
         return str(staged)
 
-    backend = VideoBackend()
+    if backend is None:
+        backend = VideoBackend()
     monkeypatch.setattr(backend, "_predownload_base", predownload)
     monkeypatch.setattr(video_mod, "_h3_preload_host_shortfall", lambda *a, **k: None)
     backend._load_token = 7
@@ -445,6 +453,54 @@ def _run_load(monkeypatch, release: Path, tmp_path: Path, hosted_file: Path) -> 
         _load_token = 7,
     )
     return backend, fetched, staged
+
+
+@pytest.mark.parametrize("pinned, enabled", [(False, True), (True, True), (False, False)])
+def test_cancel_during_hosted_vae_read(monkeypatch, release, tmp_path, pinned, enabled):
+    from core.inference import video_minimax_h3_vae_hosted as hosted
+
+    path = _write_hosted(release, tmp_path / "hosted" / "v.safetensors")
+    _expect(monkeypatch, path)
+    backend = VideoBackend()
+    if enabled:
+        monkeypatch.delenv("UNSLOTH_DIFFUSION_LOAD_STOP", raising = False)
+    else:
+        monkeypatch.setenv("UNSLOTH_DIFFUSION_LOAD_STOP", "0")
+    monkeypatch.setattr(hosted, "_pin_while_reading", lambda: pinned)
+    if pinned:
+        import torch
+        monkeypatch.setattr(
+            hosted._PinnedRoom, "empty", lambda self, shape, dtype: torch.empty(shape, dtype = dtype)
+        )
+    join = hosted._join
+    copies, waiting, warnings = [], [], []
+    warn = video_mod.logger.warning
+
+    def record(message, *args, **kwargs):
+        if str(message).startswith("video.h3_hosted_vae:"):
+            warnings.append(message)
+        return warn(message, *args, **kwargs)
+
+    monkeypatch.setattr(video_mod.logger, "warning", record)
+
+    def copy(*args):
+        tensor = join(*args)
+        copies.append(tensor.numel())
+        if len(copies) == 1:
+            backend.unload()
+            waiting.append(backend.stopped_load_running())
+        return tensor
+
+    monkeypatch.setattr(hosted, "_join", copy)
+    _run_load(monkeypatch, release, tmp_path, path, backend = backend)
+    assert backend._state is None and backend._loading is None
+    assert not backend.stopped_load_running()
+    assert waiting == [True]
+    assert not warnings
+    if enabled:
+        assert len(copies) == 1
+    else:
+        assert len(copies) > 1
 
 
 def test_a_failure_inside_the_load_reads_the_released_vae_from_the_hub(

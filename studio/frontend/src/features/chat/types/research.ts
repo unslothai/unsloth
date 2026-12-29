@@ -122,6 +122,7 @@ export interface CreateResearchRunInput {
   question?: string;
   /** Stop the run once no tab follows it, instead of finishing in the background. Sent only when set. */
   stopWhenUnattended?: boolean;
+  pastedText?: boolean;
 }
 
 export interface ResearchRun {

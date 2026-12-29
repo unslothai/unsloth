@@ -2278,7 +2278,7 @@ fn extend_csp_with_hf_endpoints<R: tauri::Runtime>(context: &mut tauri::Context<
 fn main() {
     // AppRun's host-stack probe: answer and exit before anything else loads or logs.
     #[cfg(target_os = "linux")]
-    if let Some(code) = appimage_webkit::run_probe() {
+    if let Some(code) = appimage_webkit::run_probe().or_else(appimage_webkit::run_plugin_list) {
         std::process::exit(code);
     }
     #[cfg(target_os = "linux")]
@@ -2772,6 +2772,8 @@ fn main() {
             setup_custom_titlebar(app)?;
             #[cfg(target_os = "linux")]
             setup_linux_media_permissions(app)?;
+            #[cfg(target_os = "linux")]
+            appimage_webkit::list_plugins_in_background();
             #[cfg(target_os = "linux")]
             keep_resizable_across_first_configure(app)?;
             #[cfg(all(windows, not(debug_assertions)))]

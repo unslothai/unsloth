@@ -50,6 +50,7 @@ test("with no answer of its own the installation takes the family default", () =
 
 const field = (autoCompactEnabled: boolean, preserveThinking = true) =>
   localPreserveThinkingField({
+    ...useChatRuntimeStore.getState(),
     supportsPreserveThinking: true,
     preserveThinking,
     autoCompactEnabled,
