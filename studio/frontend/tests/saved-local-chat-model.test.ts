@@ -43,7 +43,8 @@ test("while the models on this computer are not listed yet, the chat leaves and 
   assert.deepEqual(step(LOCAL, false, true), { checkpoint: LOCAL, left: "" }, "a load clears `left`, so its model stays");
 });
 
-test("leaving keeps the chat's own choices and the model New chat opens on", () => {
+test("leaving keeps the chat's own choices through resident model adoption", async () => {
+  const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
   const store = () => useChatRuntimeStore.getState();
   store().setCheckpoint(CLOUD, null);
   useChatRuntimeStore.setState({ activeThreadId: "chat", chatOwnsModel: true });
@@ -54,6 +55,15 @@ test("leaving keeps the chat's own choices and the model New chat opens on", () 
   assert.deepEqual([own.reasoningEnabled, own.toolsEnabled, own.codeToolsEnabled], [false, true, false]);
   assert.equal(store().newChatModel.modelId, CLOUD);
   assert.equal(storage.get(REMEMBERED), CLOUD);
+  useChatRuntimeStore.setState({ reasoningEnabled: own.reasoningEnabled });
+  const resident = "unsloth/Qwen3-8B";
+  store().setCheckpoint(resident, null);
+  applyActiveModelStatusToStore(
+    { active_model: resident, supports_reasoning: true, loaded: [resident], loading: [] } as never,
+    { previousCheckpoint: "", adoptingExistingServerModel: true },
+  );
+  assert.equal(store().reasoningEnabled, false);
+  assert.equal(withChatOwnedSettings(store()).reasoningEnabled, false);
 });
 
 function slice(from: string, to: string): string {
