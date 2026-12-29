@@ -29,7 +29,6 @@ export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
 type SentMessage = { tool_calls?: { function?: { arguments?: unknown } }[] };
 type SentChat = { messages?: readonly unknown[] };
 
-/** Below this a second upload costs nothing, and the refusal may be about a setting that can change. */
 const LONG_ARGUMENTS = 1_000_000;
 
 function argumentChars(request: SentChat): number {
@@ -42,16 +41,13 @@ function argumentChars(request: SentChat): number {
   return chars;
 }
 
-/** Per long chat, how many characters of tool arguments the server last refused to store. */
 const refusedChars = new Map<string, number>();
 
-/** A long chat holds more tool arguments than the server searches, and still does once it has grown. */
 export function noteRequestNotStored(threadId: string, request: SentChat): void {
   const chars = argumentChars(request);
   if (chars >= LONG_ARGUMENTS) refusedChars.set(threadId, chars);
 }
 
-/** Asking anyway uploads the whole chat twice. */
 export function requestWasNotStored(threadId: string, request: SentChat): boolean {
   const refused = refusedChars.get(threadId);
   if (refused === undefined) return false;

@@ -148,13 +148,10 @@ test("a long chat the server would not store is not offered again until it is sh
   assert.equal(requestWasNotStored("t1", sent(10)), true);
   assert.equal(requestWasNotStored("t1", sent(12)), true);
   assert.equal(requestWasNotStored("t2", sent(12)), false);
-  // Another version of the chat can have more messages and fewer calls.
   noteRequestNotStored("t4", sent(10));
   assert.equal(requestWasNotStored("t4", sent(50, 100)), false);
-  // The refused message may be gone after an edit or a delete.
   assert.equal(requestWasNotStored("t1", sent(9)), false);
   assert.equal(requestWasNotStored("t1", sent(12)), false);
-  // A short chat was refused for a setting, which can change.
   noteRequestNotStored("t3", sent(10, 10));
   assert.equal(requestWasNotStored("t3", sent(10, 10)), false);
 });

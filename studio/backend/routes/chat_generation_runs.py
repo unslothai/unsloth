@@ -128,7 +128,7 @@ def _is_sensitive_key(key: object) -> bool:
     return normalized in _SENSITIVE_KEYS or normalized.endswith(_SENSITIVE_SUFFIXES)
 
 
-# Also matches strings that are no key: skipping them costs quadratic time on a cut-off script.
+# Matches non-key strings too: requiring the colon is quadratic on a cut-off script.
 _JSON_TEXT_STRING = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("\s*:)?')
 
 
@@ -479,7 +479,6 @@ async def create_chat_generation_run(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    # Validating a long chat or hashing large attachments on the event loop can stall other requests.
     sanitized = await asyncio.to_thread(_sanitize_request, payload, request)
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
     from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
