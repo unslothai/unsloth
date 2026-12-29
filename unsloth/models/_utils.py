@@ -416,6 +416,9 @@ def _patch_trainer_init_data_parallel(Trainer):
         model = kwargs.get("model", args[0] if len(args) > 0 else None)
         training_args = kwargs.get("args", args[1] if len(args) > 1 else None)
         _keep_unsloth_models_off_data_parallel(model, training_args)
+        from .rl import _wrap_unpatched_trl_scoring
+
+        _wrap_unpatched_trl_scoring(type(self))
         original_init(self, *args, **kwargs)
         # Args the Trainer built itself; refresh the batch size it cached.
         if _keep_unsloth_models_off_data_parallel(

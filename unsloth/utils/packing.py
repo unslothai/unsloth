@@ -182,22 +182,45 @@ def mark_allow_overlength(module):
         mark_allow_overlength(child)
 
 
+_OVERLENGTH_LOCK = threading.Lock()
+
+
+def _fast_backbones(models):
+    """The modules whose forward cuts at max_seq_length. Not modules(): a MoE model has tens of thousands."""
+    found, stack = {}, list(models)
+    while stack:
+        module = stack.pop()
+        if not isinstance(module, torch.nn.Module) or isinstance(module, torch.nn.ModuleList):
+            continue
+        if "embed_tokens" in module._modules and hasattr(module, "max_seq_length"):
+            found[id(module)] = module
+        else:
+            stack.extend(module._modules.values())
+    return list(found.values())
+
+
 @contextlib.contextmanager
-def allow_overlength(module):
-    """Like ``mark_allow_overlength``, but only inside this block: each flag goes back to what it was on exit."""
-    previous = []
-    for child in module.modules():
-        if hasattr(child, "max_seq_length"):
-            previous.append((child, vars(child).get("_unsloth_allow_packed_overlength", _MISSING)))
-            child._unsloth_allow_packed_overlength = True
+def allow_overlength(*models):
+    """Like ``mark_allow_overlength``, but only inside this block; blocks may nest or overlap across threads."""
+    with _OVERLENGTH_LOCK:
+        states = [
+            state
+            for state in map(vars, _fast_backbones(models))
+            if "_unsloth_overlength_scopes" in state
+            or not state.get("_unsloth_allow_packed_overlength", False)
+        ]
+        for state in states:
+            state["_unsloth_overlength_scopes"] = state.get("_unsloth_overlength_scopes", 0) + 1
+            state["_unsloth_allow_packed_overlength"] = True
     try:
         yield
     finally:
-        for child, value in previous:
-            if value is _MISSING:
-                del child._unsloth_allow_packed_overlength
-            else:
-                child._unsloth_allow_packed_overlength = value
+        with _OVERLENGTH_LOCK:
+            for state in states:
+                state["_unsloth_overlength_scopes"] -= 1
+                if not state["_unsloth_overlength_scopes"]:
+                    del state["_unsloth_overlength_scopes"]
+                    del state["_unsloth_allow_packed_overlength"]
 
 
 def configure_sample_packing(config):

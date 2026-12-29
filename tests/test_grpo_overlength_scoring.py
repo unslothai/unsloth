@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""GRPO / RLOO without vLLM score prompt + completion rows that can be longer than max_seq_length.
+"""Trainers that score prompt + completion must keep rows longer than max_seq_length.
 
-LlamaModel_fast_forward cut those rows to max_seq_length, while the losses keep the last
-logits_to_keep positions: completion tokens were scored at the wrong positions (a wrong gradient
-at beta = 0, an index assert at beta > 0, a mask-shape crash in RLOO). The scoring forwards must
-keep every token, and a forward outside them must still cut (SFT is unchanged).
+LlamaModel_fast_forward cut them, so completion tokens were scored at the wrong positions (a wrong gradient or a
+crash). Forwards outside the scoring methods must still cut: SFT is unchanged.
 """
 
+import importlib
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -74,16 +74,42 @@ def _scored_length(model):
     return store["hidden"].shape[1]
 
 
+def _trainer_class(name, module):
+    """Unsloth's class where it builds one, else TRL's own; skips a trainer this TRL does not have."""
+    for path in ("trl", f"trl.experimental.{module}", f"trl.trainer.{module}_trainer"):
+        try:
+            found = getattr(importlib.import_module(path), name, None)
+        except (ImportError, RuntimeError):
+            continue
+        if found is not None:
+            return found
+    pytest.skip(f"{name} is not in TRL {trl.__version__}")
+
+
 @pytest.mark.parametrize(
-    "trainer_name, method_name",
+    "trainer_name, module, method_name",
     [
-        ("GRPOTrainer", "compute_loss"),
-        ("GRPOTrainer", "_get_per_token_logps_and_entropies"),
-        ("RLOOTrainer", "_get_per_token_logps_and_entropies"),
-        ("OnlineDPOTrainer", "_forward"),
+        ("GRPOTrainer", "grpo", "compute_loss"),
+        ("GRPOTrainer", "grpo", "_get_per_token_logps_and_entropies"),
+        ("RLOOTrainer", "rloo", "_get_per_token_logps_and_entropies"),
+        ("OnlineDPOTrainer", "online_dpo", "_forward"),
+        ("XPOTrainer", "xpo", "_compute_logprobs"),
+        ("NashMDTrainer", "nash_md", "_compute_logprobs"),
+        ("PPOTrainer", "ppo", "train"),
+        ("GKDTrainer", "gkd", "compute_loss"),
+        ("GOLDTrainer", "gold", "compute_loss"),
+        ("DistillationTrainer", "distillation", "compute_loss"),
+        ("ServerDistillationTrainer", "server_distillation", "compute_loss"),
+        ("SDFTTrainer", "sdft", "compute_loss"),
+        ("SDPOTrainer", "sdpo", "compute_loss"),
+        ("IWOPDTrainer", "iw_opd", "compute_loss"),
+        ("AsyncGRPOTrainer", "async_grpo", "training_step"),
+        ("AsyncDistillationTrainer", "async_distillation", "training_step"),
     ],
 )
-def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, method_name):
+def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, module, method_name):
+    from unsloth.models.rl import _wrap_unpatched_trl_scoring
+
     model = _model()
     seen = []
 
@@ -92,10 +118,8 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, met
         seen.append(_scored_length(model))
         raise _Scored
 
-    if trainer_name == "OnlineDPOTrainer":
-        from trl.experimental.online_dpo import OnlineDPOTrainer as trainer_class
-    else:
-        trainer_class = getattr(trl, trainer_name)
+    trainer_class = _trainer_class(trainer_name, module)
+    _wrap_unpatched_trl_scoring(trainer_class)
 
     class _Probe(trainer_class):
         __getattr__ = score_and_stop
@@ -106,17 +130,44 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, met
     trainer = _Probe.__new__(_Probe)
     trainer.model = model
     trainer.ref_model = None
+    ids = torch.ones(2, 1, dtype = torch.long)
+    arguments = {
+        "_forward": (model, ids, ids, ids, ids),
+        "_get_per_token_logps_and_entropies": (model, None, None, 1),
+        "_compute_logprobs": (model, _Inputs(), _Inputs(), 1)[: 4 if module == "xpo" else 3],
+        "train": (),
+        "training_step": (model, _Inputs(), None),
+    }.get(method_name, (model, _Inputs()))
 
     with pytest.raises(_Scored):
-        if method_name == "compute_loss":
-            trainer.compute_loss(model, _Inputs())
-        elif method_name == "_forward":
-            ids = torch.ones(2, 1, dtype = torch.long)
-            trainer._forward(model, ids, ids, ids, ids)
-        else:
-            trainer._get_per_token_logps_and_entropies(model, None, None, 1)
+        getattr(trainer, method_name)(*arguments)
 
     assert seen == [ROW_LENGTH]
+    assert _scored_length(model) == MAX_SEQ_LENGTH
+
+
+def test_overlapping_scopes_do_not_leave_the_flag_on_or_drop_it_early():
+    from unsloth.utils.packing import allow_overlength
+
+    model = _model()
+    first_open, second_open = threading.Event(), threading.Event()
+
+    def first():
+        with allow_overlength(model):
+            first_open.set()
+            second_open.wait(30)
+
+    thread = threading.Thread(target = first)
+    thread.start()
+    first_open.wait(30)
+    with allow_overlength(model):
+        second_open.set()
+        thread.join()
+        assert _scored_length(model) == ROW_LENGTH
+    assert _scored_length(model) == MAX_SEQ_LENGTH
+
+    with pytest.raises(ZeroDivisionError), allow_overlength(model):
+        1 / 0
     assert _scored_length(model) == MAX_SEQ_LENGTH
 
 

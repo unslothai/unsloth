@@ -1707,6 +1707,17 @@ def LlamaModel_fast_forward(
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
     )
+    if (
+        allow_overlength
+        and seq_length > (getattr(self, "max_seq_length", None) or seq_length)
+        and getattr(self, "_unsloth_overlength_scopes", 0)
+        and not torch.compiler.is_compiling()
+    ):
+        logger.warning_once(
+            f"Unsloth: scoring rows of {seq_length} tokens, more than max_seq_length = {self.max_seq_length}. "
+            "They are scored whole, which takes more GPU memory than rows that fit. "
+            "If it runs out, lower the completion length or shorten the prompts."
+        )
     if hasattr(self, "max_seq_length") and not allow_overlength:
         if seq_length > self.max_seq_length:
             shape = input_ids.shape if input_ids is not None else inputs_embeds.shape
@@ -1862,7 +1873,7 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
-        # The static masks are [max_seq_length, max_seq_length]: a longer row (RL scoring, see allow_overlength) builds its own.
+        # The static masks are max_seq_length square: a longer row builds its own.
         static_mask_length = getattr(self, "max_seq_length", None)
         fits_static_mask = (
             static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length

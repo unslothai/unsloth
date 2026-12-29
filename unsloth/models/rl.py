@@ -1192,31 +1192,58 @@ _GRPO_SCORING_METHODS = (
 _RL_SCORING_METHODS = {
     "grpo_trainer": _GRPO_SCORING_METHODS,
     "rloo_trainer": _GRPO_SCORING_METHODS,
+    # Not compute_loss: AsyncGRPO's loss options recompile its source with its globals.
+    "async_grpo_trainer": ("training_step",),
     "online_dpo_trainer": ("_forward",),
+    "xpo_trainer": ("_compute_logprobs",),
+    "nash_md_trainer": ("_compute_logprobs",),
+    "ppo_trainer": ("train",),
+    "gkd_trainer": ("compute_loss",),
+    "gold_trainer": ("compute_loss",),
+    "distillation_trainer": ("compute_loss",),
+    "server_distillation_trainer": ("compute_loss",),
+    "async_distillation_trainer": ("training_step",),
+    "sdft_trainer": _GRPO_SCORING_METHODS,
+    "sdpo_trainer": _GRPO_SCORING_METHODS,
+    "iw_opd_trainer": ("compute_loss",),
 }
 
 
 def _wrap_rl_scoring_overlength(trainer_cls, trainer_file):
-    """GRPO / RLOO / Online DPO score prompt + completion rows that generation can make longer than max_seq_length.
-    The fast forward cut them, so the losses, which take the completion positions from the end or from the prompt
-    length, scored the wrong tokens. Only these forwards keep the whole row; a forward outside them (SFT on the same
-    model) still cuts."""
+    """These trainers score prompt + completion rows that can be longer than max_seq_length. The fast forward cut
+    them, so completion tokens were scored at the wrong positions. Forwards outside these methods still cut."""
     from ..utils.packing import allow_overlength
-    for name in _RL_SCORING_METHODS[trainer_file]:
+    for name in _RL_SCORING_METHODS.get(trainer_file, ()):
         original = method_to_wrap(trainer_cls, name)
         if original is None or getattr(original, "_unsloth_rl_scoring_overlength", False):
             continue
 
         def scoring(original):
             @functools.wraps(original)
-            def wrapped(self, model, *args, **kwargs):
-                with allow_overlength(model):
-                    return original(self, model, *args, **kwargs)
+            def wrapped(self, *args, **kwargs):
+                own = vars(self)
+                teachers = own.get("teacher_models")
+                models = (
+                    kwargs.get("model", args[0] if args else None),
+                    *(own.get(x) for x in ("model", "ref_model", "teacher_model", "reward_model")),
+                    *(teachers.values() if isinstance(teachers, dict) else ()),
+                )
+                with allow_overlength(*models):
+                    return original(self, *args, **kwargs)
 
             wrapped._unsloth_rl_scoring_overlength = True
             return wrapped
 
         setattr(trainer_cls, name, scoring(original))
+
+
+def _wrap_unpatched_trl_scoring(trainer_cls):
+    """SDPO and IW-OPD run TRL's own class, so they are wrapped when the first one is built."""
+    for cls in trainer_cls.__mro__:
+        file = cls.__module__.rpartition(".")[2]
+        if file in ("sdpo_trainer", "iw_opd_trainer") and cls.__module__.startswith("trl."):
+            _wrap_rl_scoring_overlength(cls, file)
+            return
 
 
 def _wrap_nonfinite_loss_log(trainer_cls):
@@ -5181,7 +5208,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
-    if trainer_file in _RL_SCORING_METHODS:
+    if trainer_file == "grpo_trainer":
         # Before context parallelism, which keeps the scoring methods it finds here.
         _wrap_rl_scoring_overlength(
             getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
@@ -5301,6 +5328,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    _wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file)
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES, so these trainers need the fallback.
@@ -8595,6 +8623,7 @@ def patch_trl_async_grpo():
         async_module.save_lora_adapter = _async_grpo_tensor_save(save_lora_adapter)
 
     trainer_class = async_module.AsyncGRPOTrainer
+    _wrap_rl_scoring_overlength(trainer_class, "async_grpo_trainer")
     original_sync = getattr(trainer_class, "_sync_weight_lora", None)
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
@@ -8930,6 +8959,7 @@ def patch_trl_async_distillation():
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    _wrap_rl_scoring_overlength(trainer_class, "async_distillation_trainer")
     try:
         _patch_async_distill_teacher_stats(trainer_class)
     except Exception as e:
