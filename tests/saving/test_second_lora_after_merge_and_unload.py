@@ -2,6 +2,7 @@
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda
 
 peft = pytest.importorskip("peft")
 transformers = pytest.importorskip("transformers")
@@ -15,6 +16,8 @@ IDS = torch.arange(3, 27).reshape(2, 12)
 
 @pytest.fixture(autouse = True)
 def _no_card(monkeypatch):
+    if has_real_cuda():
+        return
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: "NoGPU")
     monkeypatch.setattr(zoo_saving, "_active_merge_device", lambda: "cpu")
 
@@ -26,13 +29,18 @@ def _logits(model):
 
 
 def _load(folder, bits = 16):
+    dtype = (
+        torch.float16
+        if has_real_cuda() and not torch.cuda.is_bf16_supported(including_emulation = False)
+        else torch.bfloat16
+    )
     config = transformers.LlamaConfig(
         hidden_size = 64, intermediate_size = 128, num_hidden_layers = 2, num_attention_heads = 4,
         num_key_value_heads = 2, vocab_size = 96, max_position_embeddings = 64, tie_word_embeddings = False,
         attention_bias = True,
     )  # fmt: skip
     torch.manual_seed(0)
-    transformers.LlamaForCausalLM(config).to(torch.bfloat16).save_pretrained(folder)
+    transformers.LlamaForCausalLM(config).to(dtype).save_pretrained(folder)
     kwargs = {}
     if bits != 16:
         pytest.importorskip("bitsandbytes")
@@ -40,9 +48,9 @@ def _load(folder, bits = 16):
             load_in_4bit = bits == 4,
             load_in_8bit = bits == 8,
             bnb_4bit_quant_type = "nf4",
-            bnb_4bit_compute_dtype = torch.bfloat16,
+            bnb_4bit_compute_dtype = dtype,
         )
-    return transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = torch.bfloat16, **kwargs)
+    return transformers.AutoModelForCausalLM.from_pretrained(folder, dtype = dtype, **kwargs)
 
 
 def _lora(
@@ -84,16 +92,16 @@ def _error(got, want):
     ids = lambda kwargs: next(iter(kwargs), "lora"),
 )
 def test_the_first_lora_is_in_the_merged_model(bits, second, tmp_path):
-    if bits == 8 and "use_dora" in second:
-        pytest.skip("PEFT cannot run DoRA on 8-bit weights without a card")
+    if bits == 8 and "use_dora" in second and not has_real_cuda():
+        pytest.skip(reason = "PEFT needs CUDA for 8-bit DoRA")
     model = _lora(_load(tmp_path / "base", bits), 1).merge_and_unload()
     first = _logits(model)
     model = _lora(model, 2, **second)
     want = _logits(model)
     assert _error(first, want) > 0.05
-    assert not weights_read_from_the_checkpoint(model)
     modules = [type(m) for m in model.modules()]
     assert _error(_saved(model, str(tmp_path / "out")), want) < 0.03
+    assert not weights_read_from_the_checkpoint(model)
     assert [type(m) for m in model.modules()] == modules and torch.equal(_logits(model), want)
 
 
@@ -110,25 +118,44 @@ def test_a_merged_second_lora_is_added_once_and_the_live_model_stays(bits, secon
 
 
 @pytest.mark.parametrize(
-    "first",
+    "first, changed",
     [
-        {"modules_to_save": ["down_proj"]},
-        {"bias": "all"},
-        {"init_lora_weights": "pissa"},
-        {"merged": True},
-        {},
+        ({"modules_to_save": ["down_proj"]}, True),
+        ({"bias": "all"}, True),
+        ({"init_lora_weights": "pissa"}, True),
+        ({"merged": True}, True),
+        ({"init_lora_weights": "gaussian"}, False),
+        ({}, False),
     ],
-    ids = lambda kwargs: next(iter(kwargs), "lora"),
+    ids = ["modules_to_save", "bias", "pissa", "merged", "gaussian", "lora"],
 )
-def test_unload_counts_only_when_it_changed_the_base(first, tmp_path):
+def test_unload_counts_only_when_it_changed_the_base(first, changed, tmp_path):
     first = dict(first)
     merged = first.pop("merged", False)
     model = _lora(_load(tmp_path / "base"), 1, **first)
     if merged:
         model.merge_adapter()
     model = _lora(model.unload(), 2)
-    assert save.base_changed_since_load(model) == bool(first or merged)
     assert _error(_saved(model, str(tmp_path / "out")), _logits(model)) < 0.03
+    assert save.base_changed_since_load(model) == changed
+
+
+def test_failed_save_restores_wrappers_and_cleans_up(tmp_path, monkeypatch):
+    base = _lora(_load(tmp_path / "base"), 1).merge_and_unload()
+    model = _lora(base, 2, modules_to_save = ["lm_head"])
+    modules = list(model.modules())
+    want = _logits(model)
+    model_head = base.lm_head
+
+    def fail(*args, **kwargs):
+        assert base.lm_head is model_head.original_module
+        raise OSError("disk full")
+
+    monkeypatch.setattr(base, "save_pretrained", fail)
+    with pytest.raises(OSError, match = "disk full"):
+        _saved(model, str(tmp_path / "out"))
+    assert list(model.modules()) == modules and torch.equal(_logits(model), want)
+    assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
 
 
 def test_a_lora_after_full_finetuning_keeps_the_finetuning(tmp_path):

@@ -131,16 +131,18 @@ except:
 from pathlib import Path
 from peft import PeftModelForCausalLM, PeftModel
 from peft.tuners.tuners_utils import BaseTuner, BaseTunerLayer
+from peft.utils.other import AuxiliaryTrainingWrapper
 
 
 def _unload_changes_base(tuner):
-    """`unload()` keeps merged adapters, `modules_to_save`, trained biases and what a PiSSA-like init took out."""
-    return any(getattr(m, "merged_adapters", None) for m in tuner.modules()) or any(
-        getattr(config, "modules_to_save", None)
-        or getattr(config, "bias", "none") != "none"
-        or isinstance(getattr(config, "init_lora_weights", None), str)
-        for config in tuner.peft_config.values()
-    )
+    for config in tuner.peft_config.values():
+        if getattr(config, "modules_to_save", None) or getattr(config, "bias", "none") != "none":
+            return True
+        init = getattr(config, "init_lora_weights", None)
+        # Residual initializers such as PiSSA subtract from the base even without a merge.
+        if isinstance(init, str) and init.lower() not in ("gaussian", "eva", "orthogonal"):
+            return True
+    return any(isinstance(m, BaseTunerLayer) and m.merged for m in tuner.modules())
 
 
 def _mark_peft_unloads():
@@ -965,15 +967,18 @@ def _without_adapters(model):
     """The base model with its adapter wrappers taken off; they go back on exit."""
     base, swapped = model.get_base_model(), []
     try:
-        for parent in list(base.modules()):
-            for name, child in list(parent._modules.items()):
+        for parent in base.modules():
+            for name, child in parent._modules.items():
                 plain = child
-                while hasattr(plain, "original_module") or isinstance(plain, BaseTunerLayer):
-                    if getattr(plain, "merged_adapters", None):
+                while isinstance(plain, (AuxiliaryTrainingWrapper, BaseTunerLayer)):
+                    if isinstance(plain, AuxiliaryTrainingWrapper):
+                        plain = plain.original_module
+                        continue
+                    if plain.merged:
                         # A copy: merging again would round the live weights a second time.
                         plain = copy.deepcopy(plain)
                         plain.unmerge()
-                    plain = getattr(plain, "original_module", None) or plain.base_layer
+                    plain = plain.base_layer
                 if plain is not child:
                     parent._modules[name] = plain
                     swapped.append((parent, name, child))
@@ -9719,8 +9724,6 @@ def unsloth_generic_save(
             )
         from unsloth.models.gguf_packed import gguf_dense_base_for_merge
 
-        # A packed GGUF base has no 16-bit checkpoint to read, and one that changed in memory has an old one: merge
-        # onto a 16-bit copy.
         _merge_stack = ExitStack()
         if not in_place:
             from unsloth._no_network import cache_with_the_base_of
