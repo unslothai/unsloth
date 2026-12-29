@@ -435,6 +435,8 @@ def _decode_rows(A, B, quant_state, bias):
     )
     if result is not None:
         return result.reshape(*A.shape[:-1], N)
+    if rows > 16:
+        return None
     if rows == 1:
         compiling = torch.compiler.is_compiling()
         if (

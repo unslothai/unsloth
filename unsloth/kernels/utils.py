@@ -2383,9 +2383,11 @@ def _fusable_bias(X, bias, N):
 
 
 # Compute capabilities where nf4_lora_rows_cuda.py without a LoRA was timed against bitsandbytes.
-_SHIM_ONE_LAUNCH = (75, 86, 89, 120)
+_SHIM_ONE_LAUNCH = (75, 80, 86, 89, 120)
 _SHIM_MOST_ROWS = {}
-_SHIM_T4 = set()  # its dequantized weight wins earlier for large layers
+# Their dequantized weight wins at other sizes than on GeForce cards.
+_SHIM_T4 = set()
+_SHIM_A100 = set()
 
 
 def shim_most_rows(X):
@@ -2400,6 +2402,8 @@ def shim_most_rows(X):
             rows = 256 if 10 * major + minor in _SHIM_ONE_LAUNCH else 16
             if major == 7:
                 _SHIM_T4.add(index)
+            elif (major, minor) == (8, 0):
+                _SHIM_A100.add(index)
         except Exception:
             rows = 16
         _SHIM_MOST_ROWS[index] = rows
@@ -2413,10 +2417,12 @@ def _one_launch_rows(
 ):
     """Above this many rows a dequantized weight is faster; it is slow to write where it leaves the caches."""
     size = N * K
+    if index in _SHIM_T4 and size >= 3 << 20:
+        return 160 if size <= 1 << 22 else 96 if size < 20_000_000 else 128
     if size <= 1 << 22:
         return 256
-    if index in _SHIM_T4:
-        return 80
+    if index in _SHIM_A100:
+        return 200 if size < 10_000_000 else 128 if size < 25_000_000 else 96
     return 64 if size < 25_000_000 else 200
 
 
@@ -2435,11 +2441,12 @@ def _shim_one_launch(
         or not X.is_cuda
         or type(quant_state) is list
         or X.dtype not in (torch.float16, torch.bfloat16)
+        or shim_most_rows(X) < 256
+        # Before the slower questions: longer prompts end here.
+        or X.shape[0] > _one_launch_rows(*quant_state.shape, X.device.index)
         or _shim_autocast_mismatch(X)
         or _shim_rows_declined(X, W)
     ):
-        return None
-    if shim_most_rows(X) < 256 or X.shape[0] > _one_launch_rows(*quant_state.shape, X.device.index):
         return None
     from .nf4_lora_rows_cuda import nf4_lora_linear
 
