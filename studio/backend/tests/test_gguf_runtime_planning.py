@@ -922,6 +922,68 @@ def test_named_validate_proves_chat_format_without_stock_requirement(tmp_path,re
     assert len(captured)==1 and captured[0]["require_llama_server"] is False
 
 
+@pytest.mark.parametrize("eligible, revoked", [(False, False), (True, False), (True, True)])
+def test_validate_named_host_before_pricing(tmp_path, registry_db, signed_owner, monkeypatch, eligible, revoked):
+    import asyncio
+    from types import SimpleNamespace
+    from fastapi import HTTPException
+    from routes import inference as ri
+    from models.inference import ValidateModelRequest
+    from utils.prebuilt import runtime_qualification as q
+
+    pid, _ = _register(tmp_path)
+    monkeypatch.setattr(ri, "_deny_unintegrated_runtime", lambda _: None)
+    monkeypatch.setattr(ri.LlamaCppBackend, "_NAMED_RUNTIME_LAUNCH_READY", True)
+    monkeypatch.setattr(ri, "_resolve_model_identifier_for_request", lambda *a, **kw: ("org/model-GGUF", "model", False))
+    config = SimpleNamespace(is_gguf=True, audio_cpp=None)
+    monkeypatch.setattr(ri.ModelConfig, "from_identifier", lambda **kw: config)
+    monkeypatch.setattr(ri, "_require_resolved_base_access", lambda _: None)
+    monkeypatch.setattr(ri, "_refuse_missing_adapter_base", lambda _: None)
+    monkeypatch.setattr(ri, "_classify_diffusion_gguf", lambda _: False)
+    monkeypatch.setattr(ri, "_needs_absent_torch", lambda *a: False)
+    release = object()
+    calls = []
+    current_release = [release]
+    monkeypatch.setattr(q, "managed_release_for_runtime", lambda runtime: current_release[0])
+    def host(actual):
+        assert actual is release
+        calls.append("host")
+        if not eligible:
+            raise RuntimeError("Exact runtime device and driver qualification is unavailable")
+        if revoked:
+            current_release[0] = None
+    monkeypatch.setattr(q, "require_host", host)
+    def pricing(*a, **kw):
+        calls.append("pricing")
+        raise HTTPException(status_code=418, detail="pricing reached")
+    monkeypatch.setattr(ri, "_resolve_inherited_extra_args", pricing)
+    with pytest.raises(HTTPException) as exc:
+        asyncio.run(ri.validate_model(ValidateModelRequest(model_path="org/model-GGUF", llama_runtime_id=pid), current_subject="owner"))
+    assert exc.value.status_code == (418 if eligible and not revoked else 409)
+    assert calls == (["host", "pricing"] if eligible and not revoked else ["host"])
+
+
+@pytest.mark.parametrize("enabled, named", [(True, True), (False, True), (True, False)])
+def test_named_host_preflight_rejects_missing_release_only_when_enabled(monkeypatch, enabled, named):
+    import asyncio
+    from fastapi import HTTPException
+    from routes import inference as ri
+    from models.inference import ValidateModelRequest
+    from utils.prebuilt import runtime_qualification as q
+    req = ValidateModelRequest(model_path="model", llama_runtime_id="00000000-0000-4000-8000-000000000001" if named else "default")
+    monkeypatch.setattr(ri.LlamaCppBackend, "_NAMED_RUNTIME_LAUNCH_READY", enabled)
+    called = []
+    monkeypatch.setattr(q, "managed_release_for_runtime", lambda runtime: called.append(runtime) or None)
+    monkeypatch.setattr(q, "require_host", lambda _: pytest.fail("missing release cannot confer host authority"))
+    if enabled and named:
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(ri._validate_named_host(req))
+        assert exc.value.status_code == 409 and len(called) == 1
+    else:
+        asyncio.run(ri._validate_named_host(req))
+        assert not called
+
+
 def test_queued_named_request_rechecks_bundle_before_slot(tmp_path,registry_db,signed_owner,monkeypatch):
     import asyncio
     from models.inference import LoadRequest
@@ -958,7 +1020,7 @@ def test_invalid_named_chat_format_is_refused_before_selecting_any_slot(tmp_path
     assert exc.value.status_code==400 and "GGUF chat model" in str(exc.value.detail)
 
 
-@pytest.mark.parametrize("tamper_kind", ["source", "bundle"])
+@pytest.mark.parametrize("tamper_kind", ["source", "bundle", "host"])
 def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retries(tmp_path,registry_db,signed_owner,monkeypatch,tamper_kind):
     import asyncio
     from contextlib import ExitStack
@@ -994,6 +1056,18 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
     monkeypatch.setattr(ri,"_refuse_missing_adapter_base",lambda _:None)
     monkeypatch.setattr(ri,"_classify_diffusion_gguf",lambda _:False)
     request=LoadRequest(model_path="model",native_path_lease="fixture",llama_runtime_id=pid)
+    from utils.prebuilt import runtime_qualification as q
+    host_ok = [True]
+    host_checks = []
+    release = object()
+    monkeypatch.setattr(ri.LlamaCppBackend, "_NAMED_RUNTIME_LAUNCH_READY", True)
+    monkeypatch.setattr(q, "managed_release_for_runtime", lambda runtime: release)
+    def host(actual):
+        assert actual is release
+        host_checks.append("host")
+        if not host_ok[0]:
+            raise RuntimeError("qualification unavailable")
+    monkeypatch.setattr(q, "require_host", host)
     capture = ri._capture_request_runtime
     checks = []
     async def counted(request, *, verify_named_bytes = False):
@@ -1007,6 +1081,7 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
             assert checks == [True, True]
             await ri._prepare_named_load(request.model_copy(update={"gpu_layers":1}),None,prepared)
             assert checks == [True, True, True]
+            assert host_checks == ["host", "host"]
             assert prepared.config is config and prepared.identifier==str(weight)
             assert counts=={"metadata":1,"lease":1,"materialize":1,"release":0}
             from test_openai_auto_switch import _FakeBackend
@@ -1023,16 +1098,26 @@ def test_named_preparation_keeps_one_metadata_resolution_and_lease_across_retrie
             with pytest.raises(HTTPException) as placement_result:
                 await ri._load_model_impl(request,None,"owner",_named_preparation=prepared)
             assert placement_result.value.status_code==418
+            assert host_checks == ["host", "host"]
             assert counts=={"metadata":1,"lease":1,"materialize":1,"release":0}
             with pytest.raises(HTTPException) as changed:
                 await ri._prepare_named_load(request.model_copy(update={"model_path":"another"}),None,prepared)
             assert changed.value.status_code==409
-            if tamper_kind == "source":
-                weight.write_bytes(b"changed")
+            if tamper_kind == "host":
+                host_ok[0] = False
+                async def slot(_):
+                    pytest.fail("host failure must precede slot selection")
+                monkeypatch.setattr(ri, "_select_load_slot", slot)
+                with pytest.raises(HTTPException) as changed:
+                    await ri.load_model_gated(request,None,"owner",_named_preparation=prepared)
+                assert "device and driver qualification" in changed.value.detail
             else:
-                (binary.parent / "unexpected.dll").write_bytes(b"changed")
-            with pytest.raises(HTTPException) as changed:
-                await ri._check_named_load_preparation(request,prepared)
+                if tamper_kind == "source":
+                    weight.write_bytes(b"changed")
+                else:
+                    (binary.parent / "unexpected.dll").write_bytes(b"changed")
+                with pytest.raises(HTTPException) as changed:
+                    await ri._check_named_load_preparation(request,prepared)
             assert changed.value.status_code==409
         assert counts["release"]==1
     asyncio.run(check())

@@ -10175,6 +10175,29 @@ def _requires_stock_llama_server(request) -> bool:
     return not _requests_named_runtime(request) and not _engine_takes_gguf(request.engine)
 
 
+async def _validate_named_host(request) -> None:
+    """Reject a no-longer-qualified host before validation or placement can evict a resident."""
+    if not _requests_named_runtime(request) or not LlamaCppBackend._NAMED_RUNTIME_LAUNCH_READY:
+        return
+    from utils.prebuilt import runtime_qualification as qualification
+
+    runtime = getattr(request, "_resolved_llama_runtime", None)
+    def check():
+        release = qualification.managed_release_for_runtime(runtime)
+        if release is None:
+            raise RuntimeError("No qualified managed runtime")
+        qualification.require_host(release)
+        if qualification.managed_release_for_runtime(runtime) != release:
+            raise RuntimeError("Qualified runtime changed during host observation")
+    try:
+        await asyncio.to_thread(check)
+    except (OSError, RuntimeError, ValueError):
+        raise HTTPException(
+            status_code = 409,
+            detail = "The selected runtime's exact device and driver qualification is unavailable; refresh the runtime settings",
+        ) from None
+
+
 async def _validate_named_chat_config(config, request) -> None:
     if not _requests_named_runtime(request):
         return
@@ -22356,6 +22379,7 @@ async def _prepare_named_load(request, fastapi_request, prepared, *, background 
     """Prove actual named GGUF chat metadata before choosing/unloading any slot."""
     if prepared.config is not None:
         await _check_named_load_preparation(request, prepared)
+        await _validate_named_host(request)
         return
     from core.inference.llama_cpp import _hf_offline_if_unreachable_for
     from core.inference.npu_backend import is_npu_model_path
@@ -22423,6 +22447,7 @@ async def _prepare_named_load(request, fastapi_request, prepared, *, background 
     prepared.identifier, prepared.log_label, prepared.native_grant = identifier, label, native
     prepared.ollama_path, prepared.config, prepared.source_signature = ollama_path, config, source_signature
     await _check_named_load_preparation(request, prepared)
+    await _validate_named_host(request)
 
 
 async def load_model_gated(
@@ -25757,6 +25782,7 @@ async def validate_model(
             _raise_torch_required()
         await asyncio.to_thread(_refuse_missing_adapter_base, config)
         await _validate_named_chat_config(config, request)
+        await _validate_named_host(request)
         if config.is_gguf and request.engine == "auto" and not _requests_named_runtime(request):
             await _capture_request_runtime(request)
         if request.engine != "auto":
