@@ -364,7 +364,6 @@ class TestPreLaunch:
         [(None, True), (("system", 0), True), (("system", 12 * _MIB), False)],
     )
     def test_page_file_growth_counts_as_free_commit(self, windows, monkeypatch, pagefile, refused):
-        # 40 GB in RAM; 30 GB of commit is free now and Windows can add 12 GB.
         state = pagefile and llama_cpp_module._WindowsPagefile(*pagefile)
         monkeypatch.setattr(llama_cpp_module, "_windows_pagefile_state", lambda: state)
         monkeypatch.setattr(

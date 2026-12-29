@@ -35700,7 +35700,6 @@ class LlamaCppBackend:
                 avail_mib = self._available_system_memory_mib()
             if commit_headroom_mib is None:
                 commit_headroom_mib = _windows_host_commit_headroom_mib()
-                # Windows grows the page file during the load; not counted where mapping can replace it.
                 pagefile = _windows_pagefile_state() if count_pagefile_growth else None
                 if commit_headroom_mib is not None and pagefile is not None:
                     commit_headroom_mib += pagefile.growth_mib

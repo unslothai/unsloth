@@ -142,7 +142,6 @@ def test_auto_and_a_page_lock_are_mapped_as_before(tmp_path, monkeypatch, asked)
     assert KEPT not in (backend.last_load_warning or "")
 
 
-# Mapping beats writing the weights to a page file that can still grow.
 _PAGEFILES = pytest.mark.parametrize("growth_gb", [None, 0, 64])
 
 
