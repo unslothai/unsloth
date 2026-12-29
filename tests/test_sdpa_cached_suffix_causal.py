@@ -3,11 +3,14 @@
 
 from __future__ import annotations
 
+from types import SimpleNamespace
+
 import pytest
 import torch
 
 import unsloth  # noqa: F401
 import unsloth.models.llama as llama_module
+import unsloth.models.mistral as mistral_module
 import unsloth.models.qwen3 as qwen3_module
 import unsloth.utils.attention_dispatch as ad
 from unsloth.utils.attention_dispatch import (
@@ -69,6 +72,19 @@ def _attention_module(
             vocab_size = 32,
         )
         forward = llama_module.LlamaAttention_fast_forward
+    elif arch == "mistral":
+        from transformers import MistralConfig
+        from transformers.models.mistral.modeling_mistral import MistralAttention as Attn
+
+        cfg = MistralConfig(
+            hidden_size = 32,
+            num_attention_heads = 4,
+            num_key_value_heads = n_kv_heads,
+            intermediate_size = 64,
+            num_hidden_layers = 1,
+            vocab_size = 32,
+        )
+        forward = mistral_module.MistralAttention_fast_forward
     else:
         from transformers import Qwen3Config
         from transformers.models.qwen3.modeling_qwen3 import Qwen3Attention as Attn
@@ -90,12 +106,18 @@ def _attention_module(
         attn.num_key_value_groups = cfg.num_attention_heads // n_kv_heads
     if not hasattr(attn, "head_dim"):
         attn.head_dim = cfg.hidden_size // cfg.num_attention_heads
+    if arch == "mistral":
+        attn.rotary_emb = SimpleNamespace(
+            extend_rope_embedding = lambda *a, **k: None,
+            get_cached = lambda *a: _rope_tables(attn.head_dim),
+        )
     return attn, forward
 
 
 @pytest.fixture
 def cpu_kernels(monkeypatch):
     monkeypatch.setattr(llama_module, "fast_rope_embedding", _rope_ref)
+    monkeypatch.setattr(mistral_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rope_embedding", _rope_ref)
     monkeypatch.setattr(qwen3_module, "fast_rms_layernorm", _rms_ref)
     monkeypatch.setattr(qwen3_module._qk_norm_rope, "QK_NORM_ROPE_ENABLED", False)
@@ -106,7 +128,7 @@ def cpu_kernels(monkeypatch):
     ad._WINDOW_MASK_CACHE.clear()
 
 
-@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
 def test_attention_dropout_is_training_only(cpu_kernels, arch):
     attn, forward = _attention_module(arch, 2, dropout = 0.25)
     x = torch.randn(2, 8, 32, dtype = torch.float64)
@@ -128,7 +150,7 @@ def test_attention_dropout_is_training_only(cpu_kernels, arch):
 
 
 @pytest.mark.parametrize("dropout", [0.0, 0.25])
-@pytest.mark.parametrize("arch", ["llama", "qwen3"])
+@pytest.mark.parametrize("arch", ["llama", "mistral", "qwen3"])
 def test_checkpoint_replay_takes_the_first_pass_route(cpu_kernels, monkeypatch, arch, dropout):
     attn, forward = _attention_module(arch, 2, dropout = dropout)
     attn.train()
