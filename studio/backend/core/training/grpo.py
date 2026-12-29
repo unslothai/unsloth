@@ -770,7 +770,7 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
 _NAME = r"(?:\\[A-Za-z]+|[A-Za-z])(?:_(?:\w+|\{\w+\}))?"
 # The value must end there: "x = 2y" and "x = 2 + y" do not say that x is 2.
 _CONTINUED = (
-    r"\s*(?:[-+*/=^!%×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
+    r"\s*(?:[-+*/=^!%\d×·⋅÷√π²³¼½¾±<>≤≥≠]|\\(?!(?:text|end)\b)"
     r"|(?:sqrt|pi|i|or|\(?mod|thousand|million|billion)\b)"
 )
 # Group 1 is an operator or factor: "p + q = 9", "2 q = 9" and "\sin q = 1" give no value to q.

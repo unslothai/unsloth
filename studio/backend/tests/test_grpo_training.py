@@ -210,6 +210,8 @@ def test_numeric_match_compares_assignments_by_name(answer, reply, score):
         ("x = 2, y = 3", "Done! y = 3, x = 2", 1),
         ("x = 2, y = 3", "x = 0.\nFinally x = 2e0 and y = 3.", 1),
         ("x = 2, y = 3", "x = 0.\nFinally x = \\sqrt{4} and y = 3.", 1),
+        ("x = 1.5, y = 3", "x = 1 1/2, y = 3", 1),
+        ("x = 1.5, y = 3", "y = 3, x = 1", 0),
         ("x = 2, y = 3", "f(y, x) = (3, 2)", 0),
         ("x = 2, y = 3", r"f\left(y, x\right) = (3, 2)", 0),
         ("x = 2, y = 3", "So (y, x) = (3, 2)", 1),
