@@ -48,6 +48,20 @@ def token_halves():
         _TOKEN_HALVES.on = previous
 
 
+def short_token_half(x: Any) -> int:
+    """Tokens of a half run that is too short for the int8 GEMM while the whole run, on one card, is not:
+    the half would skip the activation quantisation and give another picture. Else 0."""
+    if (
+        getattr(_TOKEN_HALVES, "on", False)
+        and not _thread_compiling()
+        and x.dim() == 3
+        and x.shape[0] == 1
+        and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
+    ):
+        return int(x.shape[1])
+    return 0
+
+
 _INT_MM_CHUNK_ELEMS = 1 << 25
 # Keeps the compiled linear's peak memory (6 B per element) within eager's.
 _INT_MM_FUSED_CHUNK_ELEMS = _INT_MM_CHUNK_ELEMS
@@ -1254,18 +1268,7 @@ def native_linear_class():
             return out.reshape(*x.shape[:-1], self.out_features)
 
         def _short_half(self, x: Any) -> int:
-            """Tokens of a half run that is too short for the int8 GEMM while the whole run, on one card, is not:
-            the half would skip the activation quantisation and give another picture. Else 0."""
-            if (
-                self.act_int8
-                and getattr(_TOKEN_HALVES, "on", False)
-                and not _thread_compiling()
-                and x.dim() == 3
-                and x.shape[0] == 1
-                and x.shape[1] < _INT_MM_MIN_ROWS <= 2 * x.shape[1]
-            ):
-                return int(x.shape[1])
-            return 0
+            return short_token_half(x) if self.act_int8 else 0
 
         def forward(self, x: Any) -> Any:
             short = self._short_half(x)
