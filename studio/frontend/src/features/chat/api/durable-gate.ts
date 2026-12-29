@@ -29,7 +29,6 @@ export function turnRequiresLegacyStream(requestPayload: unknown): boolean {
 type SentMessage = { tool_calls?: { function?: { arguments?: unknown } }[] };
 type SentChat = { messages?: readonly unknown[] };
 
-/** Below this the refusal is about a setting, which can change. */
 const LONG_ARGUMENTS = 1_000_000;
 
 function argumentChars(request: SentChat): number {

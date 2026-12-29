@@ -88,7 +88,6 @@ _MEDIA_FIELDS = {
 }
 _SQLITE_MAX_INTEGER = 9_223_372_036_854_775_807
 _ENVELOPE_MAX_DEPTH = 64
-# Past either limit a chat counts as holding credentials; a long agent chat makes thousands of calls.
 _ENVELOPE_MAX_NODES = 100_000
 _ENVELOPE_MAX_JSON_CHARS = 8_000_000
 
