@@ -17,7 +17,7 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
-# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; trial: from 8 GB cards on.
+# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
 ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
 ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
