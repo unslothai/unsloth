@@ -119,8 +119,8 @@ def _precision(dtype):
     return "tf32" if allowed else "ieee"
 
 
-# Compute capabilities with a timed card: RTX 30 (A10), RTX 40 (L4), RTX 50 (RTX PRO Blackwell).
-_TIMED = {(8, 6), (8, 9), (12, 0)}
+# Compute capabilities with a timed card: A100, RTX 30 (A10), RTX 40 (L4), RTX 50 (RTX PRO Blackwell).
+_TIMED = {(8, 0), (8, 6), (8, 9), (12, 0)}
 
 
 @functools.lru_cache(maxsize = None)
