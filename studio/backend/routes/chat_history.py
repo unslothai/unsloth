@@ -2607,7 +2607,6 @@ def batch_thread_messages(
     return _json_response(parts)
 
 
-# stripBase64Runs; the lookbehind keeps it from retrying inside every word.
 _BASE64_RUN = re.compile(r"(?<![A-Za-z0-9+/])[A-Za-z0-9+/]{120,}={0,2}")
 _ACCENTS = re.compile("[\u0300-\u036f]")
 _PASTED_TEXT_CLOSING = "\n</pasted_text>"
@@ -2652,7 +2651,6 @@ def _tool_call_strings(part: dict) -> Iterator[Any]:
     server = provenance.get("mcp_server") if isinstance(provenance, dict) else None
     if server and isinstance(server, str):
         yield server
-        # formatMcpToolName: "server · tool".
         if isinstance(name, str) and name.startswith("mcp__") and name.find("__", 5) > 5:
             yield "\u00b7"
             yield provenance.get("mcp_tool")

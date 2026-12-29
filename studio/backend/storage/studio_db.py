@@ -7139,7 +7139,6 @@ def _read_messages_for_threads(
 
 
 def _may_hold_a_term(column: str) -> str:
-    # Folding can turn any non-ASCII character, escaped or raw, into a match.
     return (
         f"(EXISTS (SELECT 1 FROM json_each(?1) WHERE {column} LIKE value ESCAPE '!')"
         f" OR length({column}) <> length(CAST({column} AS BLOB)))"
