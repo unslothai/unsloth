@@ -3324,7 +3324,9 @@ except:
 def _checkpoint_needs_processor(config, auto_model, is_vlm):
     if getattr(config, "audio_config", None) is not None:
         return True
-    if getattr(auto_model, "__name__", "") == "AutoModelForSeq2SeqLM":
+    if getattr(auto_model, "__name__", "") == "AutoModelForSeq2SeqLM" or (
+        is_vlm and _is_text_seq2seq_config(config)
+    ):
         return False
     return is_vlm or _has_vision_config(config) or _config_maps_audio_auto_class(config)
 

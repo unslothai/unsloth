@@ -100,6 +100,15 @@ def test_speech_without_architectures_needs_a_processor(resolve):
     assert resolve(WHOLE, require_processor = needs) is None
 
 
+def test_text_classifier_keeps_the_tokenizer(resolve):
+    from transformers import AutoModelForSequenceClassification, BartConfig
+    from unsloth.models.loader import _checkpoint_needs_processor
+
+    config = BartConfig(architectures = ["BartForConditionalGeneration"])
+    needs = _checkpoint_needs_processor(config, AutoModelForSequenceClassification, True)
+    assert resolve(WHOLE, require_processor = needs) == "adapter"
+
+
 def test_seamless_text_and_speech_use_different_files(tmp_path):
     from transformers import AutoModelForSeq2SeqLM, AutoModelForSpeechSeq2Seq, SeamlessM4TConfig
     from unsloth.models.loader import _checkpoint_needs_processor
