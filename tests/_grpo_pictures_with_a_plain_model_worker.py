@@ -10,6 +10,7 @@ from pathlib import Path
 import pytest
 
 import torch
+import transformers
 from torch._dynamo.eval_frame import OptimizedModule
 
 sys.path.insert(0, str(Path(__file__).resolve().parent / "version_compat"))
@@ -67,6 +68,10 @@ def test_grpo_with_pictures_trains_and_evaluates(tmp_path, monkeypatch, how):
 
     _skip_if_unsloth_refuses_grpo()
     assert GRPOTrainer.__name__ == "UnslothGRPOTrainer"
+    if how == "compiled" and int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            reason = "Transformers 4 models have no mm_token_type_ids for the wrapper to hide"
+        )
     model, processor = _load(how)
     call = type(processor).__call__
 
