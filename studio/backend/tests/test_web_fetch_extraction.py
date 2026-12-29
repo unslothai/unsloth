@@ -2138,15 +2138,13 @@ def test_pinned_https_connection_walks_a_bracketed_ipv6_host(monkeypatch):
 def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
     import socket as _socket
     import urllib.request
+    from contextlib import ExitStack
 
     from core.inference import tools as tools_mod
 
     addresses = ("2606:4700::1", "2606:4700::2", "203.0.113.9")
     dialled = []
     real_create_connection = _socket.create_connection
-    server = _socket.socket(_socket.AF_INET, _socket.SOCK_STREAM)
-    server.bind(("127.0.0.1", 0))
-    server.listen(1)
 
     def create(
         address,
@@ -2157,8 +2155,8 @@ def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
         if address[0] != addresses[2]:
             raise OSError(101, "Network is unreachable")
         sock = real_create_connection(server.getsockname(), timeout)
-        conn, _addr = server.accept()
-        conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nthird one ok")
+        peer = sockets.enter_context(server.accept()[0])
+        peer.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 12\r\n\r\nthird one ok")
         return sock
 
     monkeypatch.setattr(_socket, "create_connection", create)
@@ -2166,9 +2164,10 @@ def test_pinned_http_handler_walks_through_a_real_opener(monkeypatch):
         tools_mod._PinnedHTTPHandler(addresses),
         urllib.request.ProxyHandler({}),
     )
-    with opener.open(f"http://[{addresses[0]}]/page", timeout = 5) as resp:
-        body = resp.read()
-    server.close()
+    with ExitStack() as sockets:
+        server = sockets.enter_context(_socket.create_server(("127.0.0.1", 0)))
+        with opener.open(f"http://[{addresses[0]}]/page", timeout = 5) as resp:
+            body = resp.read()
 
     assert body == b"third one ok"
     assert dialled == list(addresses)
