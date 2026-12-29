@@ -60,8 +60,11 @@ import { useScrollFades } from "@/hooks/use-scroll-fades";
 import { useSliderDraft } from "@/hooks/use-slider-draft";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import {
+  CHAT_SETTINGS_POPOVER_MIN,
   CHAT_SETTINGS_WIDTH_MIN,
+  clampChatSettingsPopoverWidth,
   clampChatSettingsWidth,
+  useChatSettingsPopoverWidth,
   useChatSettingsWidth,
 } from "@/hooks/use-chat-settings-width";
 import { useIsCompact } from "@/hooks/use-mobile";
@@ -162,30 +165,6 @@ const SamplingFooter = lazy(() => import("./components/sampling-footer"));
 const CHAT_SETTINGS_TOP =
   "var(--chat-settings-top, var(--studio-custom-titlebar-height, 0px))";
 const CHAT_SETTINGS_DOCKED_WIDTH_VAR = "--studio-chat-settings-docked-width";
-const CHAT_SETTINGS_POPOVER_WIDTH = 420;
-const CHAT_SETTINGS_POPOVER_MIN = 300;
-const CHAT_SETTINGS_POPOVER_MAX = 640;
-const CHAT_SETTINGS_POPOVER_KEY = "unsloth_run_settings_popover_width";
-
-function clampPopoverWidth(width: number): number {
-  return Math.round(Math.min(CHAT_SETTINGS_POPOVER_MAX, Math.max(CHAT_SETTINGS_POPOVER_MIN, width)));
-}
-
-function storedPopoverWidth(): number {
-  try {
-    const value = Number(window.localStorage.getItem(CHAT_SETTINGS_POPOVER_KEY));
-    return value > 0 ? clampPopoverWidth(value) : CHAT_SETTINGS_POPOVER_WIDTH;
-  } catch {
-    return CHAT_SETTINGS_POPOVER_WIDTH;
-  }
-}
-
-function rememberPopoverWidth(width: number): void {
-  try {
-    window.localStorage.setItem(CHAT_SETTINGS_POPOVER_KEY, String(width));
-  } catch {
-  }
-}
 
 export { defaultInferenceParams, type Preset } from "./presets/preset-policy";
 export type { InferenceParams } from "./types/runtime";
@@ -424,7 +403,7 @@ export function ChatSettingsPanel({
   const [placed, setPlaced] = useState(slot);
   const dockSlot = runSettingsPlace(open, placed, slot);
   if (placed !== dockSlot) setPlaced(dockSlot);
-  const [popoverWidth, setPopoverWidth] = useState(storedPopoverWidth);
+  const popover = useChatSettingsPopoverWidth();
   const uiSpaceScale = useUiSpaceScale();
   const activeGgufVariant = useChatRuntimeStore((s) => s.activeGgufVariant);
   const loadedIsGguf = useChatRuntimeStore((s) => s.loadedIsGguf);
@@ -1790,7 +1769,7 @@ export function ChatSettingsPanel({
         {
           "--chat-settings-width": `${settingsWidth * settingsScale}px`,
           ...(dockSlot
-            ? { "--chat-settings-width": `${popoverWidth * settingsScale}px` }
+            ? { "--chat-settings-width": `${popover.width * settingsScale}px` }
             : {}),
           height: dockSlot ? "100%" : `calc(100% - ${CHAT_SETTINGS_TOP})`,
           marginTop: dockSlot ? 0 : CHAT_SETTINGS_TOP,
@@ -1801,20 +1780,14 @@ export function ChatSettingsPanel({
         <PanelResizeHandle
           edge="left"
           open={open}
-          width={popoverWidth}
-          stored={popoverWidth}
+          width={popover.width}
+          stored={popover.stored}
           min={CHAT_SETTINGS_POPOVER_MIN}
-          max={CHAT_SETTINGS_POPOVER_MAX}
+          max={popover.max}
           scale={settingsScale}
-          clamp={clampPopoverWidth}
-          setWidth={(width) => {
-            setPopoverWidth(width);
-            rememberPopoverWidth(width);
-          }}
-          resetWidth={() => {
-            setPopoverWidth(CHAT_SETTINGS_POPOVER_WIDTH);
-            rememberPopoverWidth(CHAT_SETTINGS_POPOVER_WIDTH);
-          }}
+          clamp={clampChatSettingsPopoverWidth}
+          setWidth={popover.setWidth}
+          resetWidth={popover.resetWidth}
           onToggle={() => onOpenChange?.(false)}
           target={() => asideRef.current}
           cssVar="--chat-settings-width"

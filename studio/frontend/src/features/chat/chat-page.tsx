@@ -767,14 +767,7 @@ const IMMEDIATE_CONTEXT_PANEL =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
 
-const ARTIFACT_PANEL_DEFAULT_SIZE = "38%";
-const BROWSER_PANEL_DEFAULT_PX = 540;
-
-function browserPanelDefaultSize(split: HTMLElement | null | undefined): string {
-  const width = split?.getBoundingClientRect().width ?? 0;
-  if (width <= 0) return "50%";
-  return `${Math.min(50, Math.max(30, (BROWSER_PANEL_DEFAULT_PX / width) * 100))}%`;
-}
+const ARTIFACT_PANEL_DEFAULT_SIZE = "40%";
 const ARTIFACT_PANEL_TRANSITION_MS = 260;
 const ARTIFACT_LAYOUT_INSTANT_ATTRIBUTE = "data-artifact-layout-instant";
 
@@ -867,18 +860,13 @@ const SingleContent = memo(function SingleContent({
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
     const dockWidth = useBrowserPrefsStore.getState().dockWidth;
-    defaultPanelSizeRef.current = !showBrowserPanel
-      ? ARTIFACT_PANEL_DEFAULT_SIZE
-      : dockWidth === null
-        ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
-        : `${dockWidth}%`;
+    defaultPanelSizeRef.current =
+      showBrowserPanel && dockWidth !== null ? `${dockWidth}%` : ARTIFACT_PANEL_DEFAULT_SIZE;
   });
   const resetArtifactPanelWidth = () => {
     artifactPanelWidthRef.current = null;
     useBrowserPrefsStore.getState().setDockWidth(null);
-    artifactPanelRef.current?.resize(
-      browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split")),
-    );
+    artifactPanelRef.current?.resize(ARTIFACT_PANEL_DEFAULT_SIZE);
   };
   const showContextPanel = browserDocked;
   const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
