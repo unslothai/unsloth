@@ -181,3 +181,27 @@ def test_the_load_mode_is_one_more_try():
     ]
     assert both[0].own_settings
     assert not L._as_auto_tries(L.replace(intent, load_mode = "auto"))
+
+
+def test_a_discrete_intel_card_gets_the_mapped_file(tmp_path):
+    """#24771: Arc A770, Windows, Vulkan: --load-mode none answered with non-finite values, mmap was right."""
+    H.needs_fork()
+    arc = {"card": "Intel(R) Arc(TM) A770 Graphics"}
+    profiles = {
+        name: {**H.PROFILES["auto"], **more}
+        for name, more in {
+            "amd": {},
+            "arc": arc,
+            "arc_none": {**arc, "load_mode": "none"},
+            "arc_none_arg": {**arc, "extra_args": ["--load-mode", "none"]},
+            "arc_igpu": {**arc, "igpu": True},
+        }.items()
+    }
+    cards = ("vulkan-win|gemma4_e4b_q4kxl|v16|g4|r64|", "vulkan-linux|gemma4_e4b_q4kxl|v16|g4|r64|")
+    cells = [card + name for card in cards for name in profiles]
+    rows = H.plan_variants(tmp_path, [(cells, {}, RELEASE)], profiles)[0]
+    for card in cards:
+        mode = {name: H.flag(rows[card + name][2], "--load-mode") for name in profiles}
+        assert mode["amd"] == mode["arc_none"] == mode["arc_none_arg"] == "none", mode
+        assert mode["arc"] in (None, "auto"), mode
+        assert _launch(rows[card + "arc"]) == _launch(rows[card + "amd"])

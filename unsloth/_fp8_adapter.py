@@ -122,7 +122,8 @@ def record_fp8_source(model, loaded_from):
 
 
 def point_adapters_at_original(model, source):
-    if not source:
+    # A revision alone is PEFT's own pin, already in adapter_config.json.
+    if not source or "model_name" not in source:
         return
     _install()
     if source["revision"] is not None and getattr(model, _MODEL_ATTR, None) is None:

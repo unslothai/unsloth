@@ -961,6 +961,7 @@ def start_ingestion(
     if content_hash is not None and not _SHA256_HEX_RE.match(content_hash):
         raise ValueError("content_hash must be a lowercase hex sha256 digest")
     sha = content_hash or _sha256_file(stored_path)
+    reuse_identical = reuse_identical or (dedupe and "/" in filename)
     conn = rag_db.get_connection()
     try:
         # Resolve before BEGIN IMMEDIATE: it may run nvidia-smi or import torch, too slow to hold RESERVED.
@@ -968,9 +969,11 @@ def start_ingestion(
         effective_identity = embeddings.embedding_identity(effective_model)
         # Prefetch before BEGIN IMMEDIATE: a cold read scans the vec0 partition and would starve other writers.
         prefetched = None
-        if reuse_identical and not dedupe:
+        if reuse_identical:
             candidate = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if candidate is not None:
+            if candidate is not None and (
+                not dedupe or store.document_by_hash(conn, scope, sha, filename) is None
+            ):
                 prefetched = (candidate["id"], store.prefetch_donor_vectors(conn, candidate))
         # Lease and document commit in one transaction, so cleanup never sees an unowned document.
         conn.execute("BEGIN IMMEDIATE")
@@ -981,7 +984,7 @@ def start_ingestion(
             raise RuntimeError("Owning scope is being deleted")
         # Old doc deleted only after the replacement completes, so a failed re-index keeps it.
         replaces: tuple[str, str | None] | None = None
-        existing = store.document_by_hash(conn, scope, sha) if dedupe else None
+        existing = store.document_by_hash(conn, scope, sha, filename) if dedupe else None
         if existing is not None:
             doc = store.get_document(conn, existing)
             in_progress = doc.get("status") in {"pending", "running"}
@@ -1026,11 +1029,11 @@ def start_ingestion(
                 _emit(job_id, None)
                 return existing, job_id
         if dedupe:
-            for failed in store.failed_documents_by_hash(conn, scope, sha):
+            for failed in store.failed_documents_by_hash(conn, scope, sha, filename):
                 store.delete_document(conn, failed["id"], commit = False)
                 _remove_upload(failed.get("stored_path"), keep_path = stored_path)
 
-        if reuse_identical and not dedupe:
+        if reuse_identical and existing is None:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
             if donor is not None and not can_reread(donor, ocr, caption):
                 conn.execute("SAVEPOINT reuse_identical")
@@ -1062,7 +1065,7 @@ def start_ingestion(
                     conn.execute("ROLLBACK TO reuse_identical")
                     conn.execute("RELEASE reuse_identical")
                     logger.info(
-                        "linked-folder reuse donor %s in scope %s is missing vectors; "
+                        "folder reuse donor %s in scope %s is missing vectors; "
                         "falling back to a normal ingest",
                         donor["id"],
                         scope,

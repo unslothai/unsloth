@@ -221,6 +221,15 @@ def _reader(path: str) -> dict[str, str]:
     return {"backend": "pread"} if pread else {}
 
 
+def _drop_cached_file(path: str) -> None:
+    # Beside the pinned copy, the cached file makes Linux swap the server out.
+    try:
+        with open(path, "rb") as file:
+            os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+    except (AttributeError, OSError):
+        pass
+
+
 def load_h3_hosted_vae(
     path: str,
     config: dict,
@@ -260,7 +269,9 @@ def load_h3_hosted_vae(
             if logger is not None:
                 logger.warning("video.h3_hosted_vae: read into ordinary RAM: %s", exc)
             in_pinned = False
-    if not in_pinned:
+    if in_pinned:
+        _drop_cached_file(path)
+    else:
         state = read()
     raise_if_load_stopped()
     vae.load_state_dict(state, strict = True, assign = True)

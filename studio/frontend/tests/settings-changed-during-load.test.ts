@@ -28,7 +28,12 @@ const { recommendedSampling } = await import("../src/features/chat/lib/sampling-
 
 type Params = Record<string, unknown>;
 const live = useChatRuntimeStore.getState;
-const elapse = mockElapsedTime(awaitStartedThreadScopedSettingsWrites);
+// The save of a chat left during a load is not among the started writes. It goes through an import,
+// and imports arrive in order, so one more import waits for it.
+const elapse = mockElapsedTime(async () => {
+  await awaitStartedThreadScopedSettingsWrites();
+  await import("./helpers/store-stubs/chat-history-storage.ts");
+});
 const [A, B, C] = ["northwind/Harbor-4B-GGUF", "northwind/Lantern-7B-GGUF", "northwind/Meadow-2B-GGUF"];
 const RECOMMENDED: Record<string, object> = {
   [A]: { temperature: 0.7, top_p: 0.8, top_k: 20 },
@@ -820,6 +825,7 @@ test("a failed settings write retries the original defaults, not the next load's
     await elapse(600);
     threadRows.failNext = "retry";
   });
+  assert.equal(threadRows.failNext, false, "the first save was tried");
   assert.equal(row("retry").systemPrompt, undefined);
   await during(A, () => {});
   assert.equal(row("retry").systemPrompt, OF_B.systemPrompt);

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 import os
@@ -2023,6 +2024,36 @@ def _masked_cudnn_priority(torch, device: Any = None) -> Optional[list]:
     return want + [b for b in current if b not in want]
 
 
+def _cudnn_nan_lengths(torch, device: Any = None) -> bool:
+    """H100 / H200 with cuDNN < 9.26 return NaN query gradients (pytorch#196678); torch 2.15 refuses those calls itself."""
+    dev = torch.device(device) if device is not None else None
+    index = dev.index if dev is not None and dev.type == "cuda" else None
+    if tuple(torch.cuda.get_device_capability(index)) != (9, 0):
+        return False
+    try:
+        return int(torch.backends.cudnn.version() or 0) < 92600
+    except Exception:  # noqa: BLE001 -- an unreadable version counts as old
+        return True
+
+
+def _avoid_cudnn_nan_lengths(torch) -> Callable:
+    """Sends only the bad key lengths (64 mod 128) to the other kernels; returns the stock function."""
+    from torch.nn.attention import SDPBackend, sdpa_kernel
+
+    stock = torch.nn.functional.scaled_dot_product_attention
+    others = [SDPBackend.FLASH_ATTENTION, SDPBackend.EFFICIENT_ATTENTION, SDPBackend.MATH]
+
+    @functools.wraps(stock)
+    def scaled_dot_product_attention(query, key, value, *args, **kwargs):
+        if query.requires_grad and torch.is_grad_enabled() and key.shape[-2] % 128 == 64:
+            with sdpa_kernel(others):
+                return stock(query, key, value, *args, **kwargs)
+        return stock(query, key, value, *args, **kwargs)
+
+    torch.nn.functional.scaled_dot_product_attention = scaled_dot_product_attention
+    return stock
+
+
 _SDPA_CACHE_TAG = "|unsloth_train_sdpa=flash,cudnn,efficient"
 
 
@@ -2120,6 +2151,8 @@ def _apply_perf_flags(
                 prio = _masked_cudnn_priority(torch, device)
                 if prio is not None:
                     snap["sdp_priority"] = list(torch._C._get_sdp_priority_order())
+                    if _cudnn_nan_lengths(torch, device):
+                        snap["stock_sdpa"] = _avoid_cudnn_nan_lengths(torch)
                     torch._C._set_sdp_priority_order(prio)
                     _tag_compile_cache(torch, snap)
                 else:
@@ -2156,6 +2189,8 @@ def _restore_perf_flags(snap: Optional[dict]) -> None:
             torch.set_float32_matmul_precision(snap["matmul_precision"])
         if snap.get("sdp_priority"):
             torch._C._set_sdp_priority_order(snap["sdp_priority"])
+        if snap.get("stock_sdpa") is not None:
+            torch.nn.functional.scaled_dot_product_attention = snap["stock_sdpa"]
         if snap.get("cache_key_tag") is not None:
             torch.compiler.config.cache_key_tag = snap["cache_key_tag"]
         # None means the flag was unreadable at apply time and was left alone.
