@@ -5032,12 +5032,15 @@ class _MLXPromptCacheHistory:
             return []
 
 
-def _resume_save_max_bytes():
-    # Mirrors core.inference.llama_cpp._SLOT_SAVE_MAX_BYTES.
+def _resume_save_max_bytes(free = None):
+    # Mirrors core.inference.llama_cpp._slot_save_cap.
     try:
-        return int(os.environ.get("UNSLOTH_SLOT_SAVE_MAX_BYTES") or (10 << 30))
-    except ValueError:
+        return int(os.environ["UNSLOTH_SLOT_SAVE_MAX_BYTES"])
+    except (KeyError, ValueError):
+        pass
+    if free is None:
         return 10 << 30
+    return max(10 << 30, min(32 << 30, free // 2))
 
 
 _RESUME_CACHE_MODULES = ("mlx.", "mlx_lm.", "mlx_vlm.", "unsloth_zoo.mlx.")
@@ -7078,7 +7081,8 @@ class MLXInferenceBackend:
         try:
             # llama-slots' bounds: a cap, and 1 GiB of disk left after it.
             free = shutil.disk_usage(directory).free
-            fits = lambda total: total <= _resume_save_max_bytes() and free >= total + (1 << 30)
+            cap = _resume_save_max_bytes(free)
+            fits = lambda total: total <= cap and free >= total + (1 << 30)
             for held, replays in ((True, True), (True, False), (False, True), (False, False)):
                 kept = [
                     (name, [] if store is None else store.resume_entries(include_held = held))
