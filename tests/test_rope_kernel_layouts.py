@@ -143,6 +143,53 @@ def test_rope_float32_tables_with_half_inputs():
             _assert_rounding_close(got, ref, scale, BF16)
 
 
+def _strided_table(t, layout):
+    if layout == "transposed":
+        return t.t().contiguous().t()
+    if layout == "column_slice":
+        return torch.stack((t, torch.zeros_like(t)), -1).flatten(-2)[:, ::2]
+    # Column stride 0 repeats column 0, so the oracle reads the same view.
+    return t[:, :1].expand(t.shape)
+
+
+@pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
+@pytest.mark.parametrize(
+    "layout, compiled",
+    [("transposed", False), ("column_slice", False), ("expanded", False), ("transposed", True)],
+    ids = ["transposed", "column_slice", "expanded", "transposed-compiled"],
+)
+def test_rope_cos_sin_with_strided_last_dim(layout, compiled, with_ids, request):
+    from unsloth.kernels.rope_embedding import fast_rope_embedding
+
+    if compiled:
+        if not hasattr(torch.library, "triton_op"):
+            pytest.skip("needs torch.library.triton_op")
+        torch._dynamo.reset()
+        request.addfinalizer(torch._dynamo.reset)
+    shape = (2, 19, 8, 2, 64)
+    b, s, h, kv, d = shape
+    g = torch.Generator(device = "cuda").manual_seed(7)
+    cos, sin = _cos_sin(s + 11, d, torch.float32)
+    cos, sin = _strided_table(cos, layout), _strided_table(sin, layout)
+    assert cos.stride(-1) != 1 and sin.stride(-1) != 1
+    ids = _packed_ids(b, s) if with_ids else None
+    q_lin, k_lin, Q, K, to_bhsd = _inputs(shape, torch.float32, "projection", g)
+    q_in, k_in = Q.detach().clone(), K.detach().clone()
+
+    fn = torch.compile(fast_rope_embedding, fullgraph = True) if compiled else fast_rope_embedding
+    q, k = fn(Q, K, cos, sin, ids)
+    for got, x in ((q, q_in), (k, k_in)):
+        ref, scale = _oracle(x, cos, sin, ids)
+        _assert_rounding_close(got, ref, scale, torch.float32)
+
+    dq = torch.randn(q.shape, device = "cuda", generator = g)
+    dk = torch.randn(k.shape, device = "cuda", generator = g)
+    torch.autograd.backward((q, k), (dq, dk))
+    for grad, n, up in ((q_lin.grad, h, dq), (k_lin.grad, kv, dk)):
+        ref, scale = _oracle(up, cos, sin, ids, backward = True)
+        _assert_rounding_close(to_bhsd(grad, n), ref, scale, torch.float32)
+
+
 @pytest.mark.parametrize("with_ids", [False, True], ids = ["positions", "position_ids"])
 def test_rope_output_layout_and_aliasing(with_ids):
     from unsloth.kernels.rope_embedding import fast_rope_embedding

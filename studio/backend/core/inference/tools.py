@@ -10354,11 +10354,11 @@ def _sandbox_temp_dir(workdir: str) -> str:
 
 # Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing sockets.
 _PROJECT_TEMP_ROOT_MAX = 40
-_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_dirs: dict[tuple[str, str, str], str] = {}
 _project_temp_lock = threading.Lock()
 
 
-def _project_tool_temp_dir(workdir: str) -> str:
+def _project_tool_temp_dir(workdir: str, prefix: str = "project-tool-") -> str:
     """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
     real_workdir = os.path.realpath(workdir)
     if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
@@ -10368,11 +10368,11 @@ def _project_tool_temp_dir(workdir: str) -> str:
         short = os.path.realpath("/tmp")
         if not os_sandbox._is_within(short, real_workdir):
             root = short
-    key = (root, real_workdir)
+    key = (root, real_workdir, prefix)
     with _project_temp_lock:
         path = _project_temp_dirs.get(key)
         if path is None or not os.path.isdir(path) or os.path.islink(path):
-            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            path = tempfile.mkdtemp(prefix = prefix, dir = root)
             _project_temp_dirs[key] = path
         return path
 
@@ -10650,6 +10650,76 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
     env["PYTHONUNBUFFERED"] = "1"
     env.update(time_zone_env())
     return env
+
+
+def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
+    if "git" not in source or not is_owner_context():
+        return {}
+    if sys.platform == "win32":
+        git_dir, git_ext = _resolve_trusted_windows_git()
+        git = os.path.join(git_dir, "git" + git_ext) if git_dir else None
+    else:
+        # Runs outside the sandbox, so never a git the project brings, as in an activated .venv.
+        project = os.path.realpath(workdir)
+        dirs = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        trusted = [
+            d
+            for d in dirs
+            if os.path.isabs(d) and not os_sandbox._is_within(os.path.realpath(d), project)
+        ]
+        git = shutil.which("git", path = os.pathsep.join(trusted))
+    if not git:
+        return {}
+    # The commands do not get these either: they can point at a private file.
+    hidden = ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+    host_env = {name: value for name, value in os.environ.items() if name not in hidden}
+    fresh = None
+    try:
+        fields = subprocess.run(
+            [git, "config", "--list", "--show-scope", "--show-origin", "-z"],
+            cwd = workdir,
+            env = host_env,
+            stdin = subprocess.DEVNULL,
+            capture_output = True,
+            check = True,
+            timeout = 5,
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.decode("utf-8", "surrogateescape")
+        fields = fields.split("\0")
+        user, included, nested, after_include = {}, {}, set(), False
+        for scope, origin, entry in zip(fields[::3], fields[1::3], fields[2::3]):
+            key, _, value = entry.partition("\n")
+            if scope in ("system", "global") and key in ("user.name", "user.email") and value:
+                user[key[5:]] = value
+            if scope == "system" and origin.startswith("file:"):
+                # Only the top files: `path = ~/x` in one must keep meaning the repointed HOME.
+                if after_include and origin[5:] not in included:
+                    nested.add(origin[5:])
+                if origin[5:] not in nested:
+                    included[origin[5:]] = None
+            after_include = key.startswith(("include.", "includeif."))
+        if not user:
+            return {}
+
+        def quoted(value: str) -> str:
+            value = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            return f'"{value}"'
+
+        lines = [f"[include]\n\tpath = {quoted(path)}\n" for path in included]
+        lines += ["[user]\n", *(f"\t{key} = {quoted(value)}\n" for key, value in user.items())]
+        # Not the commands' own TMPDIR: the sandbox may read this folder (Windows grants all of it).
+        temp_dir = _project_tool_temp_dir(workdir, "project-git-")
+        fd, fresh = tempfile.mkstemp(prefix = "gitconfig-", dir = temp_dir)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write("".join(lines).encode("utf-8", "surrogateescape"))
+        # A replaced name, not a write through it: a command could have left a link there.
+        path = os.path.join(temp_dir, ".studio-gitconfig")
+        os.replace(fresh, path)
+    except (OSError, subprocess.SubprocessError):
+        if fresh:
+            _quiet_unlink(fresh)
+        return {}
+    return {"GIT_CONFIG_SYSTEM": path}
 
 
 def _host_gh_config_dir() -> str:
@@ -11560,6 +11630,15 @@ def _prepare_tool_launch(
             return _software_safeguards_launch(plan, "user_working_folder")
         # The owner asked for the sandbox here, so never fall back to the host.
         plan = dataclasses.replace(plan, requested_mode = "required")
+    git_config = plan.env.get("GIT_CONFIG_SYSTEM")
+    if git_config and plan.requested_mode not in ("full", "software"):
+        if os_sandbox.overlaps_studio_state(git_config):
+            # Never granted, and git stops at a system file it may not read.
+            env = {k: v for k, v in plan.env.items() if k != "GIT_CONFIG_SYSTEM"}
+            plan = dataclasses.replace(plan, env = env)
+        else:
+            reads = (*plan.approved_read_paths, git_config)
+            plan = dataclasses.replace(plan, approved_read_paths = reads)
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
         if folder_sandboxed:
@@ -27767,6 +27846,8 @@ def _python_exec(
             if disable_sandbox
             else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
         )
+        if disable_sandbox or chosen is not None:
+            safe_env.update(_git_identity_env(code, workdir))
         if disable_sandbox:
             safe_env = dict(safe_env)
             safe_env["PYTHONIOENCODING"] = "utf-8"
@@ -28112,6 +28193,8 @@ def _bash_exec(
                 private_temp_dir = private_temp_dir,
             )
         )
+        if disable_sandbox or chosen_folder:
+            safe_env.update(_git_identity_env(command, workdir))
         if gh_config_dir is not None:
             safe_env["GH_CONFIG_DIR"] = gh_config_dir
             if gh_shim_dir := _host_gh_shim_dir():

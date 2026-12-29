@@ -94,6 +94,8 @@ def call_refusal(model, kwargs):
         return "multimodal"
     if kwargs.get("streamer") is not None:
         return "streamer"
+    if kwargs.get("adapter_names") is not None:
+        return "adapter per row"
     generation_config = kwargs.get("generation_config") or getattr(model, "generation_config", None)
     for name, default in _REFUSED_GENERATION:
         value = _setting(kwargs, generation_config, name, default)
