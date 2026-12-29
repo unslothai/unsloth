@@ -306,7 +306,7 @@ test("ejecting from the menu moves focus to a model row", () => {
 
 test("embedding pins mirror to the account like the chat model pins", () => {
   const store = read("../src/features/settings/stores/embedding-pins-store.ts");
-  assert.match(store, /mirrorPins\("embedding", pinned\)/);
+  assert.match(store, /savePins\("embedding", current, next\)/);
   assert.match(store, /onPinsRestored\("embedding"/);
   assert.match(read("../src/lib/pins-mirror.ts"), /embedding: "unsloth_embedding_pins"/);
 });

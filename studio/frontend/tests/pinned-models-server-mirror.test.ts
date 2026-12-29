@@ -32,36 +32,50 @@ const CONNECTED = "unsloth_pinned_connected_models";
 const EMBEDDING = "unsloth_embedding_pins";
 
 type Lists = Record<"pinned" | "connected" | "embedding", string[] | null>;
-type Edits = Partial<Record<keyof Lists, { ids: string[]; changed: string[] }>>;
+type Edit = { id: string; kind: "add" | "remove" | "move"; pin: string };
+type Patch = { list: keyof Lists; order: string[]; edits: Edit[] };
 
 /** Stands in for the merge in routes/settings.py, which has its own tests. */
-function serve(lists: Partial<Lists>): { server: Lists; patches: Edits[] } {
+function serve(lists: Partial<Lists>): {
+  server: Lists;
+  patches: Patch[];
+  loseReplies: (lost: boolean) => void;
+} {
   const server: Lists = {
     pinned: null,
     connected: null,
     embedding: null,
     ...lists,
   };
-  const patches: Edits[] = [];
+  const patches: Patch[] = [];
+  const applied = new Set<string>();
+  let lost = false;
   setAuthFetchHandler((_url, init) => {
     if (init?.method === "PATCH") {
-      const edits = JSON.parse(String(init.body)) as Edits;
-      patches.push(edits);
-      for (const [list, edit] of Object.entries(edits) as [
-        keyof Lists,
-        { ids: string[]; changed: string[] },
-      ][]) {
-        const kept = (server[list] ?? []).filter(
-          (id) => !edit.changed.includes(id),
-        );
-        const added = edit.ids.filter((id) => edit.changed.includes(id));
-        server[list] = [...added, ...kept];
+      const patch = JSON.parse(String(init.body)) as Patch;
+      patches.push(patch);
+      let pins = server[patch.list] ?? [];
+      for (const { id, kind, pin } of patch.edits) {
+        if (applied.has(id)) continue;
+        applied.add(id);
+        const present = pins.includes(pin);
+        if (kind === "remove") pins = pins.filter((other) => other !== pin);
+        else if (present === (kind === "move"))
+          pins = [pin, ...pins.filter((other) => other !== pin)];
       }
+      server[patch.list] = pins;
     }
+    if (lost) throw new TypeError("Failed to fetch");
     return new Response(JSON.stringify(server), { status: 200 });
   });
-  return { server, patches };
+  return { server, patches, loseReplies: (next) => (lost = next) };
 }
+
+const sentEdits = (patches: Patch[]) =>
+  patches.map(({ list, edits }) => [
+    list,
+    ...edits.map(({ kind, pin }) => `${kind} ${pin}`),
+  ]);
 
 const pinned = () => usePinnedModelsStore.getState().pinned;
 const toggle = (id: string, quant?: string) =>
@@ -116,9 +130,8 @@ test("lists that differ are merged once, then the server's list wins", async () 
   reload();
   const { server, patches } = serve({ pinned: ["org/remote", "org/shared"] });
   await syncPins();
-  assert.deepEqual(patches, [
-    { pinned: { ids: ["org/shared", "org/local"], changed: ["org/local"] } },
-  ]);
+  assert.deepEqual(sentEdits(patches), [["pinned", "add org/local"]]);
+  assert.deepEqual(patches[0].order, ["org/shared", "org/local"]);
   assert.deepEqual(pinned(), ["org/local", "org/remote", "org/shared"]);
 
   server.pinned = ["org/remote"];
@@ -143,38 +156,110 @@ test("only the pins an edit touched are sent, in every list", async () => {
   reset();
   const { patches } = serve({
     pinned: ["a", "b", "c", "d"],
-    connected: [],
+    connected: ["x", "y"],
     embedding: ["unsloth/bge-m3"],
   });
   await syncPins();
-  const { movePinned, replacePinned } = usePinnedModelsStore.getState();
-  const edits: [() => void, keyof Lists, string[]][] = [
-    [() => movePinned("d", "a"), "pinned", ["d"]],
-    [() => movePinned("d", "c"), "pinned", ["d"]],
-    [() => replacePinned("b", "e"), "pinned", ["e", "b"]],
-    [() => toggle("a"), "pinned", ["a"]],
-    [
-      () =>
-        usePinnedConnectedModelsStore
-          .getState()
-          .togglePinnedConnected("external::c1::gpt"),
-      "connected",
-      ["external::c1::gpt"],
-    ],
+  const models = usePinnedModelsStore.getState();
+  const connected = usePinnedConnectedModelsStore.getState();
+  const edits: [() => void, ...string[]][] = [
+    [() => models.movePinned("d", "a"), "pinned", "move d"],
+    [() => models.replacePinned("b", "e"), "pinned", "remove b", "add e"],
+    [() => toggle("a"), "pinned", "remove a"],
+    [() => connected.movePinnedConnected("y", "x"), "connected", "move x"],
+    [() => connected.togglePinnedConnected("z"), "connected", "add z"],
     [
       () => useEmbeddingPinsStore.getState().togglePin("unsloth/gemma"),
       "embedding",
-      ["unsloth/gemma"],
+      "add unsloth/gemma",
     ],
   ];
-  for (const [edit, list, changed] of edits) {
+  for (const [edit, ...expected] of edits) {
     patches.length = 0;
     edit();
     await syncPins();
-    assert.equal(patches.length, 1);
-    assert.deepEqual(Object.keys(patches[0]), [list]);
-    assert.deepEqual(patches[0][list]?.changed, changed);
+    assert.deepEqual(sentEdits(patches), [expected]);
   }
+});
+
+test("moving a repo with several quants sends only its own pins", async () => {
+  reset();
+  const { server, patches } = serve({
+    pinned: ["a", "b", "c", "r::1", "r::2"],
+  });
+  await syncPins();
+  server.pinned = ["a", "c", "r::1", "r::2"];
+  usePinnedModelsStore.getState().moveRepoPinned("r", "a", "top");
+  assert.deepEqual(pinned(), ["r::1", "r::2", "a", "b", "c"]);
+  await syncPins();
+  assert.deepEqual(sentEdits(patches), [["pinned", "move r::1", "move r::2"]]);
+  assert.ok(!pinned().includes("b"), "a pin another browser removed came back");
+});
+
+test("an edit in a tab that missed another tab's edit keeps it", async () => {
+  for (const [key, state, edit] of [
+    [PINNED, usePinnedModelsStore, () => toggle("mine")],
+    [
+      CONNECTED,
+      usePinnedConnectedModelsStore,
+      () => usePinnedConnectedModelsStore.getState().togglePinnedConnected("mine"),
+    ],
+    [
+      EMBEDDING,
+      useEmbeddingPinsStore,
+      () => useEmbeddingPinsStore.getState().togglePin("mine"),
+    ],
+  ] as const) {
+    reset();
+    const { patches } = serve({
+      pinned: ["a"],
+      connected: ["a"],
+      embedding: ["a"],
+    });
+    await syncPins();
+    // The other tab's write, before its storage event reaches this one.
+    store.set(key, JSON.stringify(["other tab", "a"]));
+    edit();
+    assert.deepEqual(
+      new Set(state.getState().pinned),
+      new Set(["mine", "other tab", "a"]),
+    );
+    assert.deepEqual(JSON.parse(store.get(key) ?? ""), state.getState().pinned);
+    assert.deepEqual(sentEdits(patches.splice(0)), []);
+    await syncPins();
+    assert.deepEqual(sentEdits(patches)[0].slice(1), ["add mine"]);
+  }
+});
+
+test("an unpin resent after a lost reply does not undo a newer favorite", async () => {
+  reset();
+  const { server, loseReplies } = serve({ pinned: ["a", "b"] });
+  await syncPins();
+  loseReplies(true);
+  toggle("a");
+  await syncPins();
+  assert.deepEqual(server.pinned, ["b"]);
+  // Another browser favorites it again.
+  server.pinned = ["a", "b"];
+  loseReplies(false);
+  reload();
+  await syncPins();
+  assert.deepEqual(server.pinned, ["a", "b"]);
+  assert.deepEqual(pinned(), ["a", "b"]);
+});
+
+test("more edits than one request holds are sent in several", async () => {
+  reset();
+  const { server, patches } = serve({ pinned: [] });
+  await syncPins();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  for (let n = 0; n < 300; n++) toggle(`org/${n}`);
+  await syncPins();
+  const online = serve({ pinned: [] });
+  await syncPins();
+  assert.deepEqual([server.pinned, patches], [[], []]);
+  assert.deepEqual(online.patches.map((patch) => patch.edits.length), [256, 44]);
+  assert.equal(pinned().length, 300);
 });
 
 test("a failed first load and a failed save are both sent after a reload", async () => {
@@ -237,4 +322,26 @@ test("pins the server refuses do not block or repeat the sync", async () => {
     assert.equal(requests, 3);
     assert.deepEqual(pinned(), stored ?? ["org/bad"]);
   }
+});
+
+test("a refused list does not lose another list's edits", async () => {
+  reset();
+  const { server } = serve({ pinned: ["a"], embedding: [] });
+  await syncPins();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  toggle("bad");
+  useEmbeddingPinsStore.getState().togglePin("unsloth/gemma");
+  await syncPins();
+  setAuthFetchHandler((_url, init) => {
+    if (init?.method === "PATCH") {
+      const patch = JSON.parse(String(init.body)) as Patch;
+      if (patch.list === "pinned") return new Response("{}", { status: 422 });
+      server[patch.list] = patch.edits.map((edit) => edit.pin);
+    }
+    return new Response(JSON.stringify(server));
+  });
+  await syncPins();
+  assert.deepEqual(server.embedding, ["unsloth/gemma"]);
+  assert.deepEqual(useEmbeddingPinsStore.getState().pinned, ["unsloth/gemma"]);
+  assert.deepEqual(pinned(), ["a"]);
 });

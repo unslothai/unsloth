@@ -49,8 +49,16 @@ function storedRecord(): StoredRecord {
 let storageWritable = true;
 let unpersisted = new Set<string>();
 
-function writePinned(pinned: string[], added: string | null = null): void {
-  mirrorPins("connected", pinned);
+function writePinned(
+  before: readonly string[],
+  pinned: string[],
+  added: string | null = null,
+): void {
+  storePinned(pinned, added);
+  mirrorPins("connected", before, pinned);
+}
+
+function storePinned(pinned: string[], added: string | null): void {
   try {
     localStorage.setItem(KEY, JSON.stringify(pinned));
     storageWritable = true;
@@ -128,7 +136,7 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
         const unpinning = state.pinned.includes(modelId);
         const without = base.filter((id) => id !== modelId);
         const next = unpinning ? without : [modelId, ...without];
-        writePinned(next, unpinning ? null : modelId);
+        writePinned(base, next, unpinning ? null : modelId);
         return { pinned: next };
       }),
     movePinnedConnected: (fromId, toId) =>
@@ -136,9 +144,12 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
         const from = state.pinned.indexOf(fromId);
         const to = state.pinned.indexOf(toId);
         if (from < 0 || to < 0 || from === to) return state;
-        const next = [...state.pinned];
-        next.splice(to, 0, ...next.splice(from, 1));
-        if (dragSnapshot === null) writePinned(next);
+        const moved = [...state.pinned];
+        moved.splice(to, 0, ...moved.splice(from, 1));
+        if (dragSnapshot !== null) return { pinned: moved };
+        const base = persistedBase(state.pinned);
+        const next = rebaseOnStored(moved);
+        writePinned(base, next);
         return { pinned: next };
       }),
     beginPinnedConnectedDrag: () =>
@@ -156,7 +167,7 @@ export const usePinnedConnectedModelsStore = create<PinnedConnectedModelsState>(
           if (sameOrder(base, state.pinned)) return state;
           // Rebase, or a peer's mid-drag pin is erased.
           const next = rebaseOnStored(state.pinned);
-          writePinned(next);
+          writePinned(base, next);
           return sameOrder(next, state.pinned) ? state : { pinned: next };
         }
         if (sameOrder(base, state.pinned)) return state;

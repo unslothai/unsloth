@@ -4,7 +4,7 @@
 import { create } from "zustand";
 
 import { looksLikeLocalPath } from "../../../../lib/local-path.ts";
-import { mirrorPins, onPinsRestored } from "../../../../lib/pins-mirror.ts";
+import { onPinsRestored, savePins } from "../../../../lib/pins-mirror.ts";
 
 const KEY = "unsloth_pinned_models";
 
@@ -105,15 +105,6 @@ function readPinned(): string[] {
   }
 }
 
-function writePinned(pinned: string[]): void {
-  mirrorPins("pinned", pinned);
-  try {
-    localStorage.setItem(KEY, JSON.stringify(pinned));
-  } catch {
-    // Ignore unavailable storage: the server has them.
-  }
-}
-
 let dragSnapshot: string[] | null = null;
 
 let dragExternalOrder: string[] | null = null;
@@ -144,8 +135,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = state.pinned.includes(key)
         ? state.pinned.filter((id) => id !== key)
         : [key, ...state.pinned];
-      writePinned(next);
-      return { pinned: next };
+      return { pinned: savePins("pinned", state.pinned, next) };
     }),
   unpinRepo: (repoId) =>
     set((state) => {
@@ -154,16 +144,14 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
         (key) => key !== pinKey(repoId) && !key.startsWith(prefix),
       );
       if (next.length === state.pinned.length) return state;
-      writePinned(next);
-      return { pinned: next };
+      return { pinned: savePins("pinned", state.pinned, next) };
     }),
   toggleRepoPinned: (repoId) => {
     const { pinned } = get();
     if (!pinCoversId(pinned, repoId)) return get().togglePinned(repoId);
     if (looksLikeLocalPath(repoId)) return get().unpinRepo(repoId);
     const next = pinned.filter((key) => !pinCoversId([key], repoId));
-    writePinned(next);
-    set({ pinned: next });
+    set({ pinned: savePins("pinned", pinned, next) });
   },
   replacePinned: (fromKey, toKey) =>
     set((state) => {
@@ -171,8 +159,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = state.pinned.includes(toKey)
         ? state.pinned.filter((key) => key !== fromKey)
         : state.pinned.map((key) => (key === fromKey ? toKey : key));
-      writePinned(next);
-      return { pinned: next };
+      return { pinned: savePins("pinned", state.pinned, next) };
     }),
   movePinned: (fromKey, toKey) =>
     set((state) => {
@@ -181,8 +168,8 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       if (from < 0 || to < 0 || from === to) return state;
       const next = [...state.pinned];
       next.splice(to, 0, ...next.splice(from, 1));
-      if (dragSnapshot === null) writePinned(next);
-      return { pinned: next };
+      if (dragSnapshot !== null) return { pinned: next };
+      return { pinned: savePins("pinned", state.pinned, next) };
     }),
   moveRepoPinned: (fromId, targetId, edge) =>
     set((state) => {
@@ -201,8 +188,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
         .filter((key) => !isMoving(key)).length;
       next.splice(slot, 0, ...state.pinned.filter(isMoving));
       if (sameOrder(state.pinned, next)) return state;
-      writePinned(next);
-      return { pinned: next };
+      return { pinned: savePins("pinned", state.pinned, next) };
     }),
   beginPinnedDrag: () =>
     set((state) => {
@@ -220,8 +206,7 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const base = external ?? snapshot;
       if (commit) {
         if (sameOrder(base, state.pinned)) return state;
-        writePinned(state.pinned);
-        return state;
+        return { pinned: savePins("pinned", base, state.pinned) };
       }
       // A cancel writes nothing, so it must land on the stored order.
       if (sameOrder(base, state.pinned)) return state;

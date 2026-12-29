@@ -106,7 +106,7 @@ test("connected pins are a separate list from the On Device ones", () => {
   assert.match(pickers, /onToggle: \(\) => togglePinnedConnected\(model\.id\)/);
   assert.match(
     connectedPins,
-    /const next = rebaseOnStored\(state\.pinned\);\s*writePinned\(next\);/,
+    /const next = rebaseOnStored\(state\.pinned\);\s*writePinned\(base, next\);/,
   );
 });
 
