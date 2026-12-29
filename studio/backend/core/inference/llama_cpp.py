@@ -237,6 +237,7 @@ from core.inference.llama_server_args import (
     scrub_memory_env,
     parse_cache_override,
     parse_cache_override_per_axis,
+    only_thread_counts,
     parse_ctx_override,
     parse_gpu_layers_override,
     parse_reasoning_budget_message_override,
@@ -847,6 +848,7 @@ class _AsAutoState(threading.local):
     held = None  # log lines of a plan that may still be replaced
     silent = False  # a trial: nothing is started, written, fetched or said
     cards = None  # what the user's own plan read of the cards, for the trials
+    threads = None
 
 
 _AS_AUTO_PLAN = _AsAutoState()
@@ -7227,6 +7229,7 @@ def _plan_again_as_auto(load: Callable):
             _AS_AUTO_PLAN.compare = _winner
             _AS_AUTO_PLAN.cards = {}
             try:
+                _AS_AUTO_PLAN.threads = _former_auto_threads(intent.extra_args)
                 try:
                     return load(self, intent, load_cancel_event = load_cancel_event)
                 except _AsAutoPlan as winner:
@@ -7250,6 +7253,7 @@ def _plan_again_as_auto(load: Callable):
             finally:
                 _say_held_lines()
                 _AS_AUTO_PLAN.compare = _AS_AUTO_PLAN.plan = _AS_AUTO_PLAN.cards = None
+                _AS_AUTO_PLAN.threads = None
 
     return wrapped
 
@@ -8978,8 +8982,21 @@ def _cpu_restricted() -> bool:
         return False
 
 
+def _former_auto_threads(args: Optional[Iterable[str]]) -> Optional[int]:
+    """The count Auto used before #28051, if the user saved it."""
+    typed = _last_flag_value(args or (), _THREAD_OVERRIDE_FLAGS)
+    if typed is None or _cpu_restricted() or not _halved_p_cores():
+        return None
+    count = _linux_math_core_count()
+    return count if typed.strip() == str(count) else None
+
+
 def _halved_p_cores(count: Callable[..., Optional[int]] = _linux_math_core_count) -> Optional[int]:
-    if not _x86_64_linux() or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True):
+    if (
+        _AS_AUTO_PLAN.threads
+        or not _x86_64_linux()
+        or not _env_switch(os.environ, _HYBRID_CPU_THREADS_ENV, True)
+    ):
         return None
     cores = count(halved = False)
     return cores if cores and cores > (count() or cores) else None
@@ -9166,6 +9183,8 @@ def _hybrid_cpu_default_threads(
     args = [str(arg) for arg in extra_args] if extra_args else []
     if _extra_args_set_any_flag(args, _GENERATION_CPU_AFFINITY_FLAGS | _THREAD_OVERRIDE_FLAGS):
         return None
+    if _AS_AUTO_PLAN.threads:
+        return _AS_AUTO_PLAN.threads
     cores = _halved_p_cores()
     if cores and _lib_reads_env(lib_dir(), _LLAMA_COMMON_LIB_GLOBS, _CPU_HYBRID_TOPOLOGY_ENV):
         return None
@@ -18967,7 +18986,7 @@ def _threads_set_by_user(cmd: Sequence[str]) -> bool:
     if not _extra_args_set_any_flag(cmd, _THREAD_OVERRIDE_FLAGS):
         return False
     return _cpu_restricted() or _last_flag_value(cmd, _THREAD_OVERRIDE_FLAGS) != str(
-        _halved_p_cores()
+        _AS_AUTO_PLAN.threads or _halved_p_cores()
     )
 
 
@@ -64696,12 +64715,33 @@ class LlamaCppBackend:
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
                 )
+                _lend_old_counts = False
                 _long_ctx, _long_ctx_ubatch = None, False
                 if (
                     self._is_qwen4_model(model_path)
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and (explicit_ctx or not args_that_plan(extra_args))
+                    and (
+                        explicit_ctx
+                        or not (_lend_args := args_that_plan(extra_args))
+                        or (
+                            _lend_old_counts := (
+                                _env_switch(os.environ, "UNSLOTH_QWEN4_LEND_THREADS", True)
+                                and _own_values_as_auto(intent)
+                                and not _settings_as_auto(intent)
+                                and not _user_named_batch
+                                and n_parallel == 1
+                                and _spec_canon_requested == "auto"
+                                and _accumulated_spec_types(cmd) == {"draft-mtp"}
+                                and (self._host_ram_budget_mib() or 0)
+                                >= _QWEN4_LONG_CTX_MIN_RAM_MIB
+                                and _detected_gpus[0][1] >= _QWEN4_LONG_CTX_MIN_FREE_MIB
+                                and not _cpu_restricted()
+                                and bool(_halved_p_cores())
+                                and only_thread_counts(_lend_args, _linux_math_core_count())
+                            )
+                        )
+                    )
                     and _qwen4_lends(
                         binary,
                         total_by_idx.get(_detected_gpus[0][0]),
@@ -66350,7 +66390,7 @@ class LlamaCppBackend:
                             if not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not args_that_plan(extra_args)
+                            and (not args_that_plan(extra_args) or (_long_ctx and _lend_old_counts))
                             and not _user_named_batch
                             and _placed_by_fitter
                             and _detected_gpus
