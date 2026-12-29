@@ -95,9 +95,11 @@ def ep_env_mesh():
             )
         if cuda:
             torch.cuda.set_device(int(os.environ.get("LOCAL_RANK", "0")))
+        from ..nccl_env import init_default_process_group, share_default_group_timeout
+
         if not dist.is_initialized():
-            from ..nccl_env import init_default_process_group
             init_default_process_group("nccl" if cuda else "gloo")
+        share_default_group_timeout()
         ep, world = ep_env_size(), dist.get_world_size()
         tp, pp = _env_size("UNSLOTH_TP_SIZE"), _env_size("UNSLOTH_PP_SIZE")
         if world % (ep * tp * pp):

@@ -400,6 +400,25 @@ def test_progress_counts_every_picture_and_never_goes_back(monkeypatch, tmp_path
     assert b.generate_progress()["active"] is False
 
 
+def test_a_split_shows_the_previews_of_both_servers(monkeypatch, tmp_path):
+    backend, rig = _warm(monkeypatch, tmp_path)
+    call = _Batch(backend, batch_size = 4, live_preview = True)
+    rig.wait(lambda: len(rig.entered) == 2)
+    servers = (backend, *backend._replica_backends())
+    for server in servers:
+        _step(server, 1)
+    assert backend.generate_progress()["preview"] is None
+    seen = []
+    for server, name in zip((*servers, servers[0]), ("one", "two", "three")):
+        server._on_preview({"b64_json": name})
+        shown = backend.generate_progress()
+        seen.append((shown["preview"].partition(",")[2], shown["preview_seq"]))
+        assert backend.generate_progress()["preview_seq"] == shown["preview_seq"]
+    assert seen == [("one", 1), ("two", 2), ("three", 3)]
+    rig.gate.release(6)
+    call.done()
+
+
 def test_another_user_waits_for_one_picture_at_most(monkeypatch, tmp_path):
     b, rig = _warm(monkeypatch, tmp_path)
     call = _Batch(b, batch_size = 6)

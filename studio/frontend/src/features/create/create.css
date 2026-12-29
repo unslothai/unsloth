@@ -92,11 +92,30 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     var(--create-edge)
   );
   --wide: min(
-    820px * var(--ui-space-scale, 1),
+    960px * var(--ui-space-scale, 1),
     100% - var(--from) - var(--create-edge)
   );
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--create-edge) - var(--wide)) / 2);
+}
+.create-prompt {
+  --lines: 2;
+  max-height: min(
+    calc(var(--lines) * 1lh + 16px * var(--ui-space-scale, 1)),
+    34dvh
+  );
+  mask-image: linear-gradient(
+    to top,
+    transparent 3px,
+    #000 calc(11px * var(--ui-space-scale, 1))
+  );
+}
+[data-prompt-size="writing"] .create-prompt {
+  --lines: 4;
+}
+[data-prompt-size="tall"] .create-prompt {
+  height: min(30rem, 55dvh);
+  max-height: none;
 }
 .dark :is(.create-dock, .create-select-bar) {
   --composer-shadow: 0 0 0 1px
@@ -106,6 +125,9 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
 .create-rail-clear {
   --dock: calc(142px * var(--ui-space-scale, 1));
   bottom: var(--dock);
+}
+.create-strip {
+  bottom: max(var(--dock), var(--create-strip-bottom, 0px));
 }
 @media (pointer: coarse) and (min-height: 30.01rem) {
   .create-rail-clear {

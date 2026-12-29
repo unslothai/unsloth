@@ -68,6 +68,7 @@ from .lora_init import (
     guard_copied_adapter_init,
     record_fast_pissa,
 )
+from ..nccl_env import default_group_made_here
 from ..tokenizers_v1 import tokenizers_v1_on_return
 from .mapper import bf16_repo_loads_16bit
 from .bnb_auto_offload import offload_4bit_that_does_not_fit
@@ -2684,9 +2685,10 @@ class FastLanguageModel(FastLlamaModel):
                         fast_inference = False
                         _drop_vllm_engine_kwargs(kwargs)
                         break
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
         raise_if_fast_inference_under_fsdp2(fast_inference)
 
         # bitsandbytes unusable (absent, or unstable on some AMD stacks). A capability check, so not gated on use_exact_model_name, which only suppresses repo-name remapping.
@@ -3955,9 +3957,10 @@ class FastModel(FastBaseModel):
             fast_inference = False
             _drop_vllm_engine_kwargs(kwargs)
         # After the last per-card gate: under torchrun every rank takes the same vLLM-or-HF path.
-        fast_inference = _agree_fast_inference_across_ranks(
-            fast_inference_requested, fast_inference, kwargs
-        )
+        with default_group_made_here():
+            fast_inference = _agree_fast_inference_across_ranks(
+                fast_inference_requested, fast_inference, kwargs
+            )
 
         # Remote-code checkpoints can report their backbone's type, so the raw config is matched too.
         diffusion_config = model_config

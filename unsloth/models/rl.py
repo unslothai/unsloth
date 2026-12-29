@@ -3460,6 +3460,15 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    args.bf16 = True\n"
             "if not force_float32 and (float16 and use_bf16): raise TypeError('Unsloth: Model is in float16 precision but you want to use bfloat16 precision. Set fp16 to `True` and bf16 to `False`')\n"
             "if not force_float32 and (bfloat16 and use_fp16): raise TypeError('Unsloth: Model is in bfloat16 precision but you want to use float16 precision. Set fp16 to `False` and bf16 to `True`')\n"
+            "keep_float32 = os.environ.get('UNSLOTH_FLOAT32_TRAINING', '0') == '1' and float32 and user_float32 and mixed_precision_dtype == 'float32' and not force_float32\n"
+            "if keep_float32 and (use_bf16 or use_fp16):\n"
+            # A config used by an earlier trainer holds what that trainer picked, not what the user set.
+            "    _unsloth_picked = getattr(args, '_unsloth_picked_precision', None)\n"
+            "    if _unsloth_picked is not None and _unsloth_picked[0] == (args.fp16, args.bf16):\n"
+            "        args.fp16, args.bf16, args.fp16_full_eval, args.bf16_full_eval = _unsloth_picked[1]\n"
+            "        use_bf16 = use_fp16 = False\n"
+            "    else:\n"
+            "        print('Unsloth: UNSLOTH_FLOAT32_TRAINING has no effect, because the config has ' + ('bf16' if use_bf16 else 'fp16') + ' = True (TRL sets bf16 = True itself when its config is imported before Unsloth). To train in float32, set bf16 = False and fp16 = False.')\n"
             "if force_float32:\n"
             "    # Forced float32 training\n"
             "    args.fp16 = False\n"
@@ -3467,9 +3476,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'no'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'no'\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
-            "elif (not use_bf16 and not use_fp16) and mixed_precision_dtype == 'float32' and float32 and user_float32 and not _bf16_supported():\n"
+            "elif (not use_bf16 and not use_fp16) and mixed_precision_dtype == 'float32' and float32 and user_float32 and (keep_float32 or not _bf16_supported()):\n"
             # float16 autocast can overflow to inf then NaN; without user_float32, fp16 over fp32 weights is normal (#4082).
-            "    print('Unsloth: Model is in float32 and this device has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
+            "    if keep_float32: print('Unsloth: UNSLOTH_FLOAT32_TRAINING is 1, so training stays in float32.')\n"
+            "    else: print('Unsloth: Model is in float32 and this device has no bfloat16 support, so training stays in float32. Pass fp16 = True to force float16 mixed precision instead.')\n"
             "    args.fp16 = False\n"
             "    args.bf16 = False\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'no'\n"
@@ -3487,10 +3497,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    amp = 'bf16' if use_bf16_amp else 'fp16' if use_fp16_amp else 'no'\n"
             "    args.fp16 = use_fp16_amp\n"
             "    args.bf16 = use_bf16_amp\n"
+            "    args._unsloth_picked_precision = ((use_fp16_amp, use_bf16_amp), _unsloth_precision_requested)\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = amp\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = amp\n"
             "    # args.mixed_precision is a new argument which needs to be set now\n"
             "    print('Unsloth: Neither bf16 nor fp16 is set, so training uses ' + amp + ' mixed precision.')\n"
+            "    if use_bf16_amp and float32 and user_float32:\n"
+            "        print('Unsloth: You loaded the model in float32: its weights stay in float32, but most of the math runs in bf16. To train fully in float32 (slower, more memory), set os.environ[\\'UNSLOTH_FLOAT32_TRAINING\\'] = \\'1\\' before you create the trainer.')\n"
             "elif mixed_precision_dtype == 'bfloat16':\n"
             "    # Both False since bfloat16 full finetuning doesn't do any autocasting.\n"
             "    args.fp16 = False\n"
@@ -3504,6 +3517,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # bfloat16 model in a float16 autocast. See unslothai/unsloth#4891.\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16 else 'fp16'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16 else 'fp16'\n"
+            "if float32 and user_float32:\n"
+            # Accelerate keeps the last trainer's precision; only creating a config clears it.
+            "    from accelerate.state import AcceleratorState as _unsloth_state\n"
+            "    amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
+            "    _unsloth_shared = _unsloth_state._shared_state\n"
+            "    if _unsloth_shared.get('_mixed_precision', amp) != amp and _unsloth_shared.get('distributed_type') != 'DEEPSPEED':\n"
+            "        _unsloth_state._reset_state()\n"
             "\n"
         )
         extra_args += mixed_precision
@@ -5151,6 +5171,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    if trainer_file == "grpo_trainer":
+        # Before context parallelism, which wraps the scoring methods it finds on the class.
+        wrap_rl_scoring_overlength(
+            getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
+        )
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
@@ -5266,6 +5293,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file)
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES, so these trainers need the fallback.
@@ -8599,6 +8627,9 @@ def patch_trl_async_grpo():
         async_module.save_lora_adapter = _async_grpo_tensor_save(save_lora_adapter)
 
     trainer_class = async_module.AsyncGRPOTrainer
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_grpo_trainer")
     original_sync = getattr(trainer_class, "_sync_weight_lora", None)
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
@@ -8934,6 +8965,9 @@ def patch_trl_async_distillation():
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_distillation_trainer")
     try:
         _patch_async_distill_teacher_stats(trainer_class)
     except Exception as e:

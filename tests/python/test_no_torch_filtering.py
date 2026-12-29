@@ -257,10 +257,64 @@ class TestRealRequirementsFiltering:
         result = self._filter(EXTRAS_TXT, ips.NO_TORCH_SKIP_PACKAGES)
         filtered_text = Path(result).read_text(encoding = "utf-8").lower()
 
-        must_survive = ["loguru", "tiktoken", "einops", "tabulate"]
+        must_survive = ["loguru", "einops", "tabulate"]
         for pkg in must_survive:
             if pkg in EXTRAS_TXT.read_text(encoding = "utf-8").lower():
                 assert pkg in filtered_text, f"{pkg} should survive NO_TORCH filtering"
+
+    def test_nothing_only_torch_uses_is_left(self):
+        left = []
+        for source in (EXTRAS_TXT, EXTRAS_NO_DEPS_TXT):
+            filtered = self._filter(source, ips.NO_TORCH_SKIP_PACKAGES)
+            left += [l.lower() for l in self._non_blank_non_comment(Path(filtered))]
+        for pkg in (
+            "descript-audio",
+            "snac",
+            "julius",
+            "mecab",
+            "uroman",
+            "argbind",
+            "tensorboard",
+            "spandrel",
+            "soxr",
+            "msgpack",
+            "ftfy",
+            "openai",
+        ):
+            assert not any(l.startswith(pkg) for l in left), f"{pkg} runs only with PyTorch"
+        for pkg in ("av", "soundfile"):
+            assert any(l.startswith(pkg) for l in left), f"{pkg} is needed without PyTorch"
+
+    @pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+    def test_only_a_mac_keeps_what_mlx_imports(self, platform):
+        code = (
+            f"import importlib, sys; sys.path.insert(0, {str(STUDIO_DIR)!r}); "
+            f"import install_python_stack as ips; sys.platform = {platform!r}; "
+            "importlib.reload(ips); print(sorted(ips.NO_TORCH_SKIP_PACKAGES))"
+        )
+        out = subprocess.run([sys.executable, "-c", code], capture_output = True, text = True)
+        assert out.returncode == 0, out.stderr
+        for pkg in ("sentencepiece", "protobuf", "tiktoken"):
+            assert (repr(pkg) in out.stdout) == (platform != "darwin"), (platform, pkg)
+
+    @pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
+    def test_the_runtime_file_agrees(self, platform):
+        from packaging.requirements import Requirement
+
+        text = (REQ_ROOT / "no-torch-runtime.txt").read_text(encoding = "utf-8")
+        rows = [Requirement(l.split(" #")[0]) for l in text.splitlines() if l and l[0] != "#"]
+        machine = "arm64" if platform == "darwin" else "x86_64"
+        env = {"sys_platform": platform, "platform_machine": machine, "python_version": "3.13"}
+        names = {r.name for r in rows if r.marker is None or r.marker.evaluate(env)}
+        kept = {"sentencepiece", "protobuf"} if platform == "darwin" else set()
+        assert names & {"sentencepiece", "protobuf"} == kept
+        assert {"tokenizers", "regex", "transformers", "lxml"} <= names
+
+    def test_data_recipes_bring_tiktoken(self, monkeypatch):
+        monkeypatch.setattr(ips, "NO_TORCH", True)
+        source = REQ_ROOT / "single-env" / "data-designer-deps.txt"
+        effective, self._created = ips._effective_requirements(source)
+        assert any(l.startswith("tiktoken") for l in self._non_blank_non_comment(Path(effective)))
 
     def test_extras_no_deps_txt_trl_preserved(self):
         result = self._filter(EXTRAS_NO_DEPS_TXT, ips.NO_TORCH_SKIP_PACKAGES)

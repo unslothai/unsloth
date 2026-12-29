@@ -1120,6 +1120,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("reconcile_orphaned_ingestion_jobs failed at startup: %s", exc)
 
+    def _free_deleted_models() -> None:
+        from utils.deferred_delete import sweep_leftovers
+        for account in _reconcile_accounts:
+            try:
+                _run_as(account, sweep_leftovers)
+            except Exception as exc:
+                _lifespan_log.warning("could not free deleted models at startup: %s", exc)
+
+    threading.Thread(target = _free_deleted_models, name = "deleted-models", daemon = True).start()
+
     try:
         from hub.services.models.local_inventory import register_launch_scan_folders
         _run_as(_owner_account, register_launch_scan_folders)
