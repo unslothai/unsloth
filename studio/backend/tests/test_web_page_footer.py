@@ -179,6 +179,8 @@ def test_a_footer_line_is_never_cut():
         "Some Company 2010-2026",
         "2024 2025 2026",
         "Beans from $12.99 - $24.99",
+        "Delivery in 24 hours",
+        "Last updated 24/7/2026",
     ],
 )
 def test_a_footer_without_contact_details_stays_out(line):
@@ -202,6 +204,9 @@ def test_a_footer_without_contact_details_stays_out(line):
         "+972-3-123-4567",
         "555–123–4567",
         "hello@coffee.example",
+        "Open 24 hours",
+        "Open 24/7",
+        "24 hours a day",
     ],
 )
 def test_contact_details_are_known_in_other_spellings(line):
