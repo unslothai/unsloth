@@ -60,7 +60,9 @@ def gguf_training_platform_block() -> Optional[str]:
 def gguf_training_block_reason(gguf_path: str | os.PathLike) -> Optional[str]:
     from utils.models.gguf_metadata import read_gguf_general_metadata
 
-    meta = read_gguf_general_metadata(os.fspath(gguf_path))
+    meta = read_gguf_general_metadata(
+        os.fspath(gguf_path), keys = frozenset({"general.architecture", "general.type"})
+    )
     if meta is None:
         return "This GGUF file could not be read."
     kind = (meta.get("general.type") or "model").strip().lower()

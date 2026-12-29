@@ -9,7 +9,6 @@ from typing import Optional
 from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Request
-from pydantic import BaseModel
 
 from auth import policy, storage
 from auth.authentication import (
@@ -20,6 +19,7 @@ from auth.authentication import (
 from loggers import get_logger
 from utils import claude_desktop as desktop
 from utils import client_ip
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 _lock = threading.Lock()
