@@ -231,13 +231,13 @@ export function CopyField({ id, value, label }: { id: string; value: string; lab
 const SVG_LOGO_IDS = new Set([
   "slack", "notion", "hubspot", "zapier", "github", "atlassian", "airtable", "clickup", "intercom",
   "webflow", "stripe", "supabase", "discord", "dropbox", "canva", "monday", "linear", "posthog", "telegram",
-  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides", "context7",
+  "gmail", "google-drive", "google-calendar", "google-sheets", "google-docs", "google-slides", "context7", "atomicmail",
 ]);
 
 // Google publishes the gradient G only as a PNG.
 const PNG_LOGO_IDS = new Set(["google-workspace"]);
 
-const DARK_INVERT = new Set(["notion", "github", "intercom"]);
+const DARK_INVERT = new Set(["notion", "github", "intercom", "atomicmail"]);
 // Multi-colour marks with a black part: `<id>-dark.svg` swaps it for white.
 const DARK_VARIANT = new Set(["posthog"]);
 
