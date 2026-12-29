@@ -13,7 +13,7 @@ import { gpuMemoryDisplay } from "@/hooks/gpu-memory-display";
 import { gpuMemoryTotalsGb } from "@/hooks/gpu-vram";
 import { useSystemInfo } from "@/hooks/use-system";
 import { cn } from "@/lib/utils";
-import { GpuIcon, RamMemoryIcon } from "@hugeicons/core-free-icons";
+import { ChartAverageIcon, GpuIcon, RamMemoryIcon } from "@hugeicons/core-free-icons";
 import {
   type ReactElement,
   type ReactNode,
@@ -23,9 +23,12 @@ import {
   useState,
 } from "react";
 import { adoptLoadedModel, getChatModelStatus } from "./api/chat-base";
+import { EmptyPanel } from "./components/bench-parts";
+import { BENCH_GRID } from "./components/bench-ui";
 import { HistoryGrid } from "./components/history-grid";
 import { RunResults } from "./components/results-panel";
-import { RunPreviewCard } from "./components/run-preview";
+import { RunFooter } from "./components/run-preview";
+import { RunningPanel } from "./components/running-panel";
 import {
   SetupPanel,
   StatPill,
@@ -36,9 +39,7 @@ import { LlamaBenchTab } from "./llama-bench/llama-bench-tab";
 import { useLocale } from "@/i18n";
 import { ago } from "./lib/ago";
 import {
-  type BenchRun,
   type ModelShape,
-  SWEEP_TITLE,
   modelShort,
   residentContextTop,
 } from "./lib/bench-math";
@@ -150,7 +151,7 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
     .join("\n");
 
   return (
-    <div className="flex min-w-0 flex-wrap items-center justify-end gap-1.5 sm:flex-1">
+    <>
       {gpuLabel ? (
         <StatPill
           icon={GpuIcon}
@@ -172,58 +173,7 @@ function MachinePills({ polling }: { polling: boolean }): ReactElement {
           />
         )
       )}
-    </div>
-  );
-}
-
-function ShownRunNote({
-  run,
-  latest,
-  changed,
-  onLatest,
-}: {
-  run: BenchRun;
-  latest: boolean;
-  changed: string | null;
-  onLatest: (() => void) | null;
-}): ReactElement {
-  const locale = useLocale();
-  return (
-    <div className="flex min-h-7 flex-wrap items-center gap-x-2 gap-y-1 px-1 text-ui-12 text-muted-foreground duration-300 animate-in fade-in-0">
-      <span
-        className="size-1.5 shrink-0 rounded-full bg-muted-foreground/50"
-        aria-hidden={true}
-      />
-      <span>
-        {latest ? "Your last run" : "A saved run"},{" "}
-        <span title={new Date(run.createdAt).toLocaleString()}>
-          {ago(run.createdAt, locale)}
-        </span>{" "}
-        ·
-      </span>
-      <span className="min-w-0 truncate text-foreground/80" title={run.model}>
-        {[
-          `${modelShort(run.model)}${run.ggufVariant ? ` ${run.ggufVariant}` : ""}`,
-          run.meta.gpu,
-        ]
-          .filter(Boolean)
-          .join(" · ")}
-      </span>
-      {changed && (
-        <span className="min-w-0 truncate text-muted-foreground/80">
-          · Run to measure {changed}
-        </span>
-      )}
-      {onLatest && (
-        <button
-          type="button"
-          onClick={onLatest}
-          className="ml-auto rounded-full px-2.5 py-0.5 transition-colors hover:bg-muted/60 hover:text-foreground"
-        >
-          Back to the latest
-        </button>
-      )}
-    </div>
+    </>
   );
 }
 
@@ -261,7 +211,7 @@ function BenchSubNav({
   return (
     <TabsList
       unstyled={true}
-      className="flex min-w-0 flex-wrap items-center justify-start gap-3 pb-px text-ui-13 tracking-nav sm:gap-6"
+      className="flex min-w-0 flex-1 flex-wrap items-center justify-start gap-3 text-ui-13 tracking-nav sm:gap-6"
     >
       {items.map((item) => {
         const active = value === item.value;
@@ -273,7 +223,7 @@ function BenchSubNav({
             indicatorClassName="hidden"
             className={cn(
               "relative h-9 flex-none select-none rounded-none border-0 px-0 py-0 text-ui-13 transition-colors disabled:cursor-not-allowed disabled:opacity-40",
-              "after:pointer-events-none after:absolute after:inset-x-0 after:bottom-0 after:h-[2px] after:rounded-full after:bg-foreground after:transition-opacity",
+              "after:pointer-events-none after:absolute after:inset-x-0 group-data-[orientation=horizontal]/tabs:after:-bottom-px after:h-[2px] after:rounded-full after:bg-foreground after:transition-opacity",
               active
                 ? "font-semibold text-foreground after:opacity-100"
                 : "text-muted-foreground hover:text-foreground after:opacity-0",
@@ -375,6 +325,7 @@ export function BenchmarksPage(): ReactElement {
   const cancel = useBenchmarksStore((s) => s.cancel);
   const error = useBenchmarksStore((s) => s.error);
   const status = useLoadedModel(Boolean(live));
+  const locale = useLocale();
   const config = useBenchmarksStore((s) => s.config);
   const choosePreset = useBenchmarksStore((s) => s.choosePreset);
   const {
@@ -409,7 +360,7 @@ export function BenchmarksPage(): ReactElement {
   }, [contextSweep, maxContext]);
   const [tab, setTab] = useState<BenchTab>("benchmark");
   const resultsRef = useRef<HTMLDivElement | null>(null);
-  // Switching tabs keeps the scroll, and below 72rem the chart sits above the preview, so bring it up.
+  // Switching tabs keeps the scroll, and on a phone the results sit below the setup, so bring them up.
   const showResults = useCallback(() => {
     setTab("benchmark");
     window.requestAnimationFrame(() =>
@@ -429,13 +380,10 @@ export function BenchmarksPage(): ReactElement {
   const latestId = runs[0]?.id ?? null;
   const nextModel = modelShort(config.tuneModel ?? status?.active_model ?? "");
   const changed =
-    !shown || live
-      ? null
-      : config.sweep !== shown.config.sweep
-        ? `${SWEEP_TITLE[config.sweep]}${nextModel ? ` on ${nextModel}` : ""}`
-        : nextModel && nextModel !== modelShort(shown.model)
-          ? nextModel
-          : null;
+    shown !== null &&
+    !live &&
+    (config.sweep !== shown.config.sweep ||
+      (nextModel !== "" && nextModel !== modelShort(shown.model)));
 
   // Offload and context rows follow the picked model's header, so Run waits for it.
   const rowsPending = pickedPending && (offloadSweep || contextSweep);
@@ -452,14 +400,13 @@ export function BenchmarksPage(): ReactElement {
       : pickedContextMissing
         ? "Couldn't read this model's context window. Retry, or pick another model."
         : null;
-  const preview = (
-    <RunPreviewCard
+  const footer = (
+    <RunFooter
       status={status}
       metadataPending={rowsPending}
       metadataError={rowsError}
       onRetryMetadata={retryShape}
       onRun={() => void start()}
-      onViewRun={showResults}
     />
   );
 
@@ -472,7 +419,7 @@ export function BenchmarksPage(): ReactElement {
       >
         <div className="mx-auto flex w-full max-w-[calc(1180px*var(--ui-space-scale,1))] 3xl:max-w-[calc(1440px*var(--ui-space-scale,1))] 4xl:max-w-[calc(1760px*var(--ui-space-scale,1))] flex-col gap-7 page-top px-5 pb-20 max-sm:px-4 sm:px-9">
           <header className="font-heading flex flex-col gap-5">
-            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between">
+            <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
               <div className="flex flex-col gap-0.5">
                 <h1 className="page-title">
                   Benchmarks
@@ -482,13 +429,15 @@ export function BenchmarksPage(): ReactElement {
                   this machine
                 </p>
               </div>
-              <MachinePills polling={!live} />
+              <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+                <MachinePills polling={!live} />
+                {tab !== "history" && (
+                  <SweepsModelPicker status={status} locked={Boolean(live)} />
+                )}
+              </div>
             </div>
             <div className="flex min-w-0 flex-wrap items-center gap-3 border-b border-border/60">
               <BenchSubNav value={tab} runCount={runs.length} />
-              <div className="ml-auto min-w-0 max-w-full pb-1.5 sm:max-w-[60%]">
-                <SweepsModelPicker status={status} locked={Boolean(live)} />
-              </div>
             </div>
           </header>
 
@@ -502,67 +451,47 @@ export function BenchmarksPage(): ReactElement {
           )}
 
           <TabsContent value="benchmark" className="mt-0">
-            {/* Setup, chart and run preview stay side by side; the side columns give up width
-                before the preview would drop. Only a phone-width container stacks them. */}
             <div className="@container/bench">
-              <div className="grid grid-cols-1 items-start gap-6 @3xl/bench:grid-cols-[clamp(calc(200px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))_minmax(0,1fr)_clamp(calc(200px*var(--ui-space-scale,1)),20cqw,calc(264px*var(--ui-space-scale,1)))]">
-                <div className="flex min-w-0 flex-col gap-6 @3xl/bench:col-start-1 @3xl/bench:row-start-1 @3xl/bench:sticky @3xl/bench:top-6">
+              <div className={BENCH_GRID}>
+                {live ? (
+                  <RunningPanel
+                    run={live.run}
+                    progress={live.progress}
+                    onStop={cancel}
+                  />
+                ) : (
                   <SetupPanel
                     maxContext={maxContext}
                     shape={shape}
-                    locked={Boolean(live)}
+                    footer={footer}
                   />
-                  <div className="@3xl/bench:hidden">{preview}</div>
-                </div>
-                <div className="hidden @3xl/bench:sticky @3xl/bench:top-6 @3xl/bench:col-start-3 @3xl/bench:row-start-1 @3xl/bench:block">
-                  {preview}
-                </div>
-                <div
-                  ref={resultsRef}
-                  className="flex min-w-0 scroll-mt-6 flex-col gap-4 @3xl/bench:col-start-2 @3xl/bench:row-start-1"
-                >
+                )}
+                <div ref={resultsRef} className="min-w-0 scroll-mt-6">
                   {shown ? (
-                    <div
+                    <RunResults
                       key={shown.id}
-                      className="flex flex-col gap-4 duration-300 animate-in fade-in-0"
+                      run={shown}
+                      live={Boolean(live)}
+                      when={live ? undefined : ago(shown.createdAt, locale)}
+                      note={changed ? "setup changed since" : null}
+                      onLatest={
+                        !live && latestId && shown.id !== latestId
+                          ? () => void selectRun(latestId)
+                          : null
+                      }
                     >
-                      {!live && (
-                        <ShownRunNote
-                          run={shown}
-                          latest={shown.id === latestId}
-                          changed={changed}
-                          onLatest={
-                            latestId && shown.id !== latestId
-                              ? () => void selectRun(latestId)
-                              : null
-                          }
-                        />
-                      )}
                       {shown.config.sweep === "tune" && (
                         <TuneVerdictCard run={shown} />
                       )}
-                      <RunResults
-                        key={shown.id}
-                        run={shown}
-                        live={Boolean(live)}
-                        progress={live?.progress}
-                        onStop={cancel}
-                      />
-                    </div>
+                    </RunResults>
                   ) : shownId ? (
-                    <div className="corner-squircle flex items-center justify-center rounded-3xl bg-card px-6 py-16 text-ui-13 text-muted-foreground ring-1 ring-border/60">
-                      Loading the run…
-                    </div>
+                    <div className="h-80 animate-pulse rounded-2xl border bg-muted/30" />
                   ) : (
-                    <div className="corner-squircle flex flex-col items-center justify-center gap-1 rounded-3xl bg-card px-6 py-16 text-center ring-1 ring-border/60">
-                      <span className="text-ui-13p5 font-medium text-foreground">
-                        No runs yet
-                      </span>
-                      <span className="text-ui-12 text-muted-foreground">
-                        Pick a sweep and press Run. The chart fills in here as
-                        each setting finishes.
-                      </span>
-                    </div>
+                    <EmptyPanel
+                      icon={ChartAverageIcon}
+                      title="No runs yet"
+                      body="Pick a sweep and press Run. The chart fills in here as each setting finishes."
+                    />
                   )}
                 </div>
               </div>
