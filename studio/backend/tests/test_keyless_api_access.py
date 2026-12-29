@@ -118,7 +118,7 @@ INFERENCE_POST_PATHS = "/v1/chat/completions /v1/chat/count_tokens /v1/completio
 def test_exact_route_matrix_matches_registered_topology():
     from routes.inference import router
 
-    denied_posts = "/v1/load /v1/unload /v1/validate /v1/generate/stream /v1/audio/run /v1/audio/inputs /v1/audio/voices /v1/audio/translations /v1/images/generations /v1/external/openai/containers/create /v1x/chat".split()
+    denied_posts = "/v1/load /v1/unload /v1/validate /v1/generate/stream /v1/audio/run /v1/audio/inputs /v1/audio/voices /v1/audio/translations /v1/images/generations /v1/images/edits /v1/external/openai/containers/create /v1x/chat".split()
     allowed = {("POST", path) for path in INFERENCE_POST_PATHS} | {
         ("GET", "/v1/models"), ("GET", "/v1/models/unsloth/model")}
     denied = {("POST", path) for path in denied_posts} | {
@@ -154,7 +154,7 @@ POST /v1/audio/transcriptions|POST /v1/audio/translations|POST /v1/audio/generat
 POST /v1/audio/cancel|POST /v1/audio/inputs|GET /v1/audio/inputs/{input_id}/file|DELETE /v1/audio/inputs/{input_id}
 GET /v1/audio/voices|POST /v1/audio/voices|PATCH /v1/audio/voices/{voice_id}|DELETE /v1/audio/voices/{voice_id}
 GET /v1/audio/voices/{voice_id}/file|GET /v1/audio/gallery/{audio_id}/file|GET /v1/audio/gallery/{audio_id}/file-signed
-GET /v1/audio/gallery/{audio_id}/signed-url|POST /v1/images/generations
+GET /v1/audio/gallery/{audio_id}/signed-url|POST /v1/images/generations|POST /v1/images/edits
 GET /v1/videos|POST /v1/videos|GET /v1/videos/{video_id}|DELETE /v1/videos/{video_id}|GET /v1/videos/{video_id}/content
 POST /v1/files|GET /v1/files|GET /v1/files/{file_id}|GET /v1/fine_tuning/jobs|POST /v1/fine_tuning/jobs
 GET /v1/fine_tuning/jobs/{job_id}|POST /v1/fine_tuning/jobs/{job_id}/cancel|GET /v1/fine_tuning/jobs/{job_id}/checkpoints
