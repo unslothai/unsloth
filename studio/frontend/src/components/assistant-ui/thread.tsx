@@ -9541,7 +9541,7 @@ function useDeleteMessage() {
 
     const remoteId = aui.threadListItem().getState().remoteId;
     try {
-      await deleteThreadMessage({
+      const deleted = await deleteThreadMessage({
         thread: {
           export: () => thread.export(),
           import: (data) => thread.import(data),
@@ -9550,7 +9550,8 @@ function useDeleteMessage() {
         remoteId,
       });
       if (remoteId) {
-        useBookmarkedTurnsStore.getState().forgetTurns(remoteId, [messageId]);
+        livePages.discard(remoteId, deleted);
+        useBookmarkedTurnsStore.getState().forgetTurns(remoteId, deleted);
       }
     } catch (error) {
       console.error("Failed to delete message", error);

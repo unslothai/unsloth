@@ -25,6 +25,7 @@ const ANSWER_LIMIT_MS = 5000;
 
 type Chat = {
   rows: Map<string, LivePageRow>;
+  deleted: Set<string>;
   read: boolean;
   reading: Promise<boolean> | null;
   meanwhile: [LivePageId, LivePageChanges][];
@@ -34,7 +35,12 @@ type Waiting = {
   answer: Promise<LivePageSaveAnswer>;
   settle: (answer: LivePageSaveAnswer) => void;
 };
-type Saving = { id: LivePageId; done: Promise<LivePageSaveAnswer>; next: Waiting | null };
+type Saving = {
+  id: LivePageId;
+  done: Promise<LivePageSaveAnswer>;
+  pending: LivePageChanges | null;
+  next: Waiting | null;
+};
 
 const rowKey = ({ messageId, pageKey }: Pick<LivePageId, "messageId" | "pageKey">) => `${messageId} ${pageKey}`;
 
@@ -52,7 +58,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
   const chatOf = (chatId: string): Chat => {
     let chat = chats.get(chatId);
     if (!chat) {
-      chat = { rows: new Map(), read: false, reading: null, meanwhile: [] };
+      chat = { rows: new Map(), deleted: new Set(), read: false, reading: null, meanwhile: [] };
       chats.set(chatId, chat);
     }
     return chat;
@@ -133,7 +139,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
         const id = { chatId, messageId: row.messageId, pageKey: row.pageKey };
         return [id, unsavedOf(id)];
       });
-      chat.rows = new Map(rows.map((row) => [rowKey(row), row]));
+      chat.rows = new Map(rows.filter((row) => !chat.deleted.has(row.messageId)).map((row) => [rowKey(row), row]));
       for (const [id, changes] of kept) if (Object.keys(changes).length > 0) change(id, changes);
       for (const [id, changes] of chat.meanwhile) change(id, changes);
     }
@@ -149,6 +155,7 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     failed.delete(key);
     const saving: Saving = {
       id,
+      pending: closing ? null : sent,
       next: null,
       done: request.then((answer) => {
         if (saves.get(key) !== saving) return answer;
@@ -186,8 +193,25 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
       return chats.get(id.chatId)?.rows.get(rowKey(id));
     },
 
+    discard(chatId: string, messageIds: string[]): void {
+      const chat = chats.get(chatId);
+      if (!chat) return;
+      for (const id of messageIds) chat.deleted.add(id);
+      chat.meanwhile = chat.meanwhile.filter(([id]) => !chat.deleted.has(id.messageId));
+      for (const [row, { messageId, pageKey }] of chat.rows) {
+        if (!chat.deleted.has(messageId)) continue;
+        const key = saveKey({ chatId, messageId, pageKey });
+        saves.get(key)?.next?.settle("notSaved");
+        saves.delete(key);
+        unsaved.delete(key);
+        failed.delete(key);
+        chat.rows.delete(row);
+      }
+    },
+
     save(id: LivePageId, changes: LivePageChanges, closing = false): Promise<LivePageSaveAnswer> {
       const { chatId, messageId, pageKey } = id;
+      if (chats.get(chatId)?.deleted.has(messageId)) return Promise.resolve("notSaved");
       const row = change(id, changes);
       if (isLocal(chatId)) return Promise.resolve(row);
       const chat = chatOf(chatId);
@@ -219,7 +243,9 @@ export function createLivePagesStore({ prepare, read, save, isLocal, setTimeout,
     },
 
     flush(): void {
-      for (const { id, next } of [...saves.values()]) if (next) void store.save(id, {}, true);
+      for (const { id, pending, next } of [...saves.values()]) {
+        if (pending || next) void store.save(id, { ...pending, ...next?.changes }, true);
+      }
       for (const [chatId, { rows }] of chats) {
         for (const { messageId, pageKey } of [...rows.values()]) {
           const id = { chatId, messageId, pageKey };

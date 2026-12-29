@@ -255,6 +255,33 @@ test("a window that closes sends what waits, in one request that outlives it", a
   ]);
 });
 
+test("closing after leaving a chat protects its last in-flight save", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.delay = 500;
+  a.say({ event: "storage", data: { best: "6" } });
+  a.page.remove();
+  w.manager.close();
+  const last = w.server.saves.at(-1);
+  assert.equal(last?.keepalive, true);
+  assert.deepEqual(last?.changes.data, { best: "6" });
+});
+
+test("deleting a reply discards late writes without blocking a fork", async () => {
+  const w = world();
+  const a = w.open("a");
+  await w.pass(START_MS);
+  w.server.answers = false;
+  a.say({ event: "storage", data: { best: "9" } });
+  void w.store.save({ chatId: "chat", messageId: "reply", pageKey: "a" }, { height: 200 });
+  w.store.discard("chat", ["question", "reply"]);
+  a.page.remove();
+  await w.pass(10);
+  await w.store.settle("chat");
+  assert.equal(w.store.row({ chatId: "chat", messageId: "reply", pageKey: "a" }), undefined);
+});
+
 test("a copy of the chat waits for the progress that isn't saved yet", async () => {
   const w = world();
   const a = w.open("a");

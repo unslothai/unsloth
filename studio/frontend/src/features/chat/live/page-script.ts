@@ -283,7 +283,10 @@ function livePage({ data, close, network }: PageSetup) {
       if (texts.length >= 20 || texts.includes(String(text))) return;
       if (texts.push(String(text)) === 1) showText();
     },
-    confirm: () => true,
+    confirm: () => {
+      postError("confirm()", new Error("confirm()").stack);
+      return false;
+    },
     prompt: () => {
       postError("prompt()", new Error("prompt()").stack, { kind: "prompt" });
       return null;
