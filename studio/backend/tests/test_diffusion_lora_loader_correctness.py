@@ -387,8 +387,7 @@ def test_an_sdxl_file_diffusers_saves_in_two_spellings_keeps_its_strength(
         torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
 
 
-@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
-def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
+def _tiny_clip():
     transformers = pytest.importorskip("transformers")
     config = transformers.CLIPTextConfig(
         vocab_size = 32,
@@ -398,9 +397,13 @@ def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spell
         num_attention_heads = 2,
         max_position_embeddings = 8,
     )
+    return transformers.CLIPTextModel(config)
+
+
+@pytest.mark.parametrize("spelling", ["lora_linear_layer", "peft"])
+def test_a_respelled_sdxl_file_keeps_each_text_encoders_strength(tmp_path, spelling):
     pipe = _sdxl()
-    pipe.text_encoder = transformers.CLIPTextModel(config)
-    pipe.text_encoder_2 = transformers.CLIPTextModel(config)
+    pipe.text_encoder, pipe.text_encoder_2 = _tiny_clip(), _tiny_clip()
     names = {
         "unet.mid_block.attentions.0.proj_in": ("lora_A", "lora_B"),
         f"unet.{_SDXL_BLOCK}.attn1.to_q": ("lora.down", "lora.up"),
@@ -469,6 +472,239 @@ def test_a_mixed_dora_file_keeps_its_magnitudes_and_strength(tmp_path, family):
 )
 def test_only_files_diffusers_misreads_are_respelled(keys, misread):
     assert lf._diffusers_misreads(keys) is misread
+
+
+def flux2():
+    return _pipe(
+        "Flux2LoraLoaderMixin",
+        _model(
+            "Flux2Transformer2DModel",
+            patch_size = 1,
+            in_channels = 4,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            joint_attention_dim = 32,
+            timestep_guidance_channels = 16,
+            axes_dims_rope = (4, 4, 4, 4),
+        ),
+    )
+
+
+def ideogram4():
+    return _pipe(
+        "Ideogram4LoraLoaderMixin",
+        _model(
+            "Ideogram4Transformer2DModel",
+            in_channels = 16,
+            num_layers = 1,
+            attention_head_dim = 16,
+            num_attention_heads = 2,
+            intermediate_size = 32,
+            adaln_dim = 16,
+            llm_features_dim = 16,
+            mrope_section = (4, 2, 2),
+        ),
+    )
+
+
+def lumina2():
+    return _pipe(
+        "Lumina2LoraLoaderMixin",
+        _model(
+            "Lumina2Transformer2DModel",
+            sample_size = 8,
+            in_channels = 4,
+            hidden_size = 32,
+            num_layers = 1,
+            num_refiner_layers = 1,
+            num_attention_heads = 2,
+            num_kv_heads = 2,
+            multiple_of = 8,
+            axes_dim_rope = (4, 4, 8),
+            axes_lens = (16, 16, 16),
+            cap_feat_dim = 16,
+        ),
+    )
+
+
+def hidream():
+    return _pipe(
+        "HiDreamImageLoraLoaderMixin",
+        _model(
+            "HiDreamImageTransformer2DModel",
+            patch_size = 2,
+            in_channels = 4,
+            out_channels = 4,
+            num_layers = 1,
+            num_single_layers = 1,
+            attention_head_dim = 8,
+            num_attention_heads = 2,
+            caption_channels = [16, 16],
+            text_emb_dim = 16,
+            num_routed_experts = 2,
+            num_activated_experts = 2,
+            axes_dims_rope = (4, 2, 2),
+            max_resolution = (32, 32),
+            llama_layers = (0,),
+        ),
+    )
+
+
+_OWN_NAMES = {
+    "chroma": flux1,
+    "flux.1": flux1,
+    "flux.2-dev": flux2,
+    "flux.2-klein": flux2,
+    FLUX3: flux3,
+    "hidream-i1": hidream,
+    "ideogram-4": ideogram4,
+    "lumina-2": lumina2,
+    "qwen-image": qwen,
+    "qwen-image-2.1": qwen21,
+    "qwen-image-edit": qwen,
+    "qwen-image-layered": qwen,
+    "sdxl": _sdxl,
+    "z-image": zimage,
+}
+
+
+def _own_names_file(pipe, spelling, alpha, family):
+    """An adapter on every block layer in diffusers' own names, and the change each layer must get."""
+    root = "unet" if family == "sdxl" else "transformer"
+    down, up = spelling
+    state, want = {}, {}
+    for i, (module, layer) in enumerate(pipe.transformer.named_modules()):
+        if not isinstance(layer, torch.nn.Linear) or ".0." not in module:
+            continue
+        a, b = _pair(layer.in_features, layer.out_features, i)
+        stem = f"{root}.{module}"
+        state[f"{stem}.{down}.weight"], state[f"{stem}.{up}.weight"] = a, b
+        state[f"{stem}.alpha"] = torch.tensor(alpha)
+        want[module] = (alpha or RANK) / RANK * (b @ a)
+    return state, want
+
+
+def _assert_changes(pipe, want):
+    got = {name: s * (b @ a) for name, (a, b, s) in _adapters(pipe).items()}
+    assert sorted(got) == sorted(want)
+    for name in want:
+        torch.testing.assert_close(got[name], want[name], rtol = 1e-4, atol = 1e-5)
+
+
+@pytest.mark.parametrize("alpha", [0.0, 2.0, 8.0])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
+@pytest.mark.parametrize("family", sorted(_OWN_NAMES))
+def test_diffusers_names_with_alpha_reach_every_layer_at_their_strength(
+    tmp_path, family, spelling, alpha
+):
+    if alpha == 0.0 and family in ("flux.1", "chroma") and spelling[0] == "lora.down":
+        pytest.skip("diffusers reads alpha 0 as strength 0 here")
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, spelling, alpha, family)
+    assert len(want) > 3
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "qwen-image", "z-image"])
+def test_text_encoder_layers_with_alpha_do_not_stop_the_transformer(tmp_path, family):
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, ("lora_A", "lora_B"), 2.0, family)
+    stem = "text_encoder.layers.0.self_attn.q_proj"
+    state[f"{stem}.lora_A.weight"], state[f"{stem}.lora_B.weight"] = _pair(16, 16, 90)
+    state[f"{stem}.alpha"] = torch.tensor(2.0)
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
+def test_an_sdxl_file_with_alpha_scales_each_text_encoder(tmp_path):
+    pipe = _sdxl()
+    pipe.text_encoder, pipe.text_encoder_2 = _tiny_clip(), _tiny_clip()
+    state, want = _own_names_file(pipe, ("lora_A", "lora_B"), 2.0, "sdxl")
+    encoders = {}
+    for i, (root, alpha) in enumerate((("text_encoder", 1.0), ("text_encoder_2", 8.0))):
+        name = next(n for n, _ in getattr(pipe, root).named_modules() if n.endswith("q_proj"))
+        a, b = _pair(16, 16, 70 + i)
+        state[f"{root}.{name}.lora_A.weight"], state[f"{root}.{name}.lora_B.weight"] = a, b
+        state[f"{root}.{name}.alpha"] = torch.tensor(alpha)
+        encoders[root] = (name, alpha / RANK * (b @ a))
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", "sdxl")
+    _assert_changes(pipe, want)
+    for root, (name, delta) in encoders.items():
+        layer = getattr(pipe, root).get_submodule(name)
+        got = layer.scaling["x"] * (layer.lora_B["x"].weight @ layer.lora_A["x"].weight)
+        torch.testing.assert_close(got.detach(), delta, rtol = 1e-4, atol = 1e-5)
+
+
+def test_a_picture_with_diffusers_names_and_alpha_is_the_picture_of_the_reference_names(
+    tmp_path, monkeypatch
+):
+    if not hasattr(diffusers, "QwenImage21Pipeline"):
+        pytest.skip("this diffusers has no Qwen-Image-2.1")
+    from test_diffusion_cache_root_change_offline import _tiny_qwen21
+
+    from core.inference import diffusion, diffusion_lora
+
+    monkeypatch.setattr(diffusion_lora, "loras_dir", lambda: tmp_path)
+    monkeypatch.setattr(diffusion_lora, "_scan_folder_roots", lambda: [])
+    root = tmp_path / "Qwen-Image-2.1-Turbo"
+    pipe = _tiny_qwen21()
+    pipe.save_pretrained(str(root))
+    stem = "transformer_blocks.0.attn.to_q"
+    rows, cols = pipe.transformer.get_submodule(stem).weight.shape
+    a, b = _pair(cols, rows, 7)
+    for name, prefix in (("prefixed", "transformer"), ("reference", "diffusion_model")):
+        _save(
+            tmp_path,
+            {
+                f"{prefix}.{stem}.lora_A.weight": a,
+                f"{prefix}.{stem}.lora_B.weight": b,
+                f"{prefix}.{stem}.alpha": torch.tensor(2.0),
+            },
+            f"{name}.safetensors",
+        )
+
+    backend = diffusion.DiffusionBackend()
+    monkeypatch.setattr(backend, "_pick_device_and_dtype", lambda *a, **k: ("cpu", torch.float32))
+
+    def picture(loras):
+        return backend.generate(
+            prompt = "snow", width = 256, height = 256, steps = 2, guidance = 1.0, seeds = [70], loras = loras
+        )["images"][0].tobytes()
+
+    try:
+        backend.load_pipeline(str(root), model_kind = "pipeline", local_files_only = True)
+        plain = picture([])
+        reference = picture([("reference", 1.0)])
+        assert reference != plain
+        assert picture([("prefixed", 1.0)]) == reference
+        assert picture([]) == plain
+    finally:
+        backend.unload()
+
+
+_OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
+
+
+@pytest.mark.parametrize(
+    "family, keys, misread",
+    [
+        ("qwen-image", [*_OWN, "transformer.a.alpha"], True),
+        ("sdxl", ["unet.a.lora.down.weight", "unet.a.lora.up.weight", "unet.a.alpha"], True),
+        ("qwen-image", [*_OWN, "text_encoder.b.alpha"], True),
+        ("flux.1", [*_OWN, "transformer.a.alpha"], False),
+        ("chroma", [*_OWN, "transformer.a.alpha"], False),
+        ("qwen-image", _OWN, False),
+        # an alpha whose pair is missing must not vanish without a word
+        ("qwen-image", [*_OWN, "transformer.b.alpha"], False),
+        ("qwen-image", ["diffusion_model.a.lora_A.weight", "diffusion_model.a.alpha"], False),
+        ("qwen-image", ["lora_unet_a.lora_down.weight", "lora_unet_a.alpha"], False),
+    ],
+)
+def test_only_alphas_diffusers_misreads_are_folded_in(family, keys, misread):
+    assert lf._alpha_misread(keys, family) is misread
 
 
 _KOHYA_Q = {
