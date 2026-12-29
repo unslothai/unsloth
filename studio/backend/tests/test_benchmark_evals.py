@@ -194,6 +194,31 @@ def test_another_accounts_run_is_hidden(monkeypatch):
     assert not benchmark_routes._run_hidden_from(backend, bob)
 
 
+def test_each_account_keeps_its_own_eval_history(monkeypatch, tmp_path):
+    from storage import studio_db
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path))
+    alice = AccountContext("a" * 32, "alice")
+    bob = AccountContext("b" * 32, "bob")
+    metric = [{"name": "acc,none", "score": 0.5}]
+    run_as(alice, studio_db.insert_benchmark_run, "r", "copa", "m.gguf", metric, 1, "")
+    assert [r["id"] for r in run_as(alice, studio_db.list_benchmark_runs)] == ["r"]
+    assert run_as(bob, studio_db.list_benchmark_runs) == []
+    assert run_as(bob, studio_db.get_benchmark_run_detail, "r") is None
+    run_as(bob, studio_db.delete_benchmark_run, "r")
+    assert run_as(alice, studio_db.get_benchmark_run, "r") is not None
+
+
+def test_a_managed_account_cannot_eval_a_model_it_cannot_see(monkeypatch):
+    started = []
+    backend, call = _runnable(monkeypatch, lambda params: started.append(params) or {"results": {}})
+    alice = AccountContext("a" * 32, "alice")
+    with pytest.raises(benchmark_routes.HTTPException) as refused:
+        run_as(alice, call, "arc_easy", "/private/owner/secret.gguf")
+    assert refused.value.status_code == 404
+    assert started == [] and not backend.is_active()
+
+
 def test_run_records_the_starting_account(monkeypatch):
     backend = _orchestrator(monkeypatch, lambda params: {"results": {}})
     alice = AccountContext("alice-id", "alice")

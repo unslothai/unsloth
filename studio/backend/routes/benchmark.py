@@ -445,8 +445,12 @@ async def run_benchmark(
         if not await asyncio.to_thread(_is_registered_task, request.task):
             raise HTTPException(status_code = 400, detail = "Unknown benchmark task.")
         # With several models kept loaded, every check below reads the one serving this name.
-        from routes.inference import _route_to_extra_slot
+        from hub.services.models import account_access
+        from routes.inference import _require_named_model_access, _route_to_extra_slot
 
+        # Before anything says whether it is loaded: another account's private model answers 404.
+        if account_access.managed_account():
+            await _require_named_model_access(request.checkpoint_path, http_request)
         await _route_to_extra_slot(request.checkpoint_path)
         if not _gguf_model_loaded():
             raise HTTPException(
