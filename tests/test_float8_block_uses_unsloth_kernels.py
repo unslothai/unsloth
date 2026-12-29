@@ -164,6 +164,15 @@ def test_the_row_kernel_never_decodes_the_weight(monkeypatch, backend, shape, ca
     assert routes == ([backend] if runs else [])
 
 
+def test_an_amd_card_with_the_same_number_keeps_torchaos_launches(monkeypatch):
+    timed = F8._fp8_eager_rows_timed.__wrapped__
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a, **k: (12, 0))
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: False)
+    assert timed(torch.device("cuda", 0))
+    monkeypatch.setattr(F8, "_is_rocm_torch", lambda torch: True)
+    assert not timed(torch.device("cuda", 0))
+
+
 @pytest.fixture
 def row_kernel_calls(monkeypatch):
     calls = []
@@ -201,6 +210,31 @@ def test_every_row_layer_of_a_chain_takes_the_row_kernel(
         for step in run:
             X = torch.tanh(step(X))
     assert row_kernel_calls == [torch.Size(s) for s in SHAPES[:2] * 3]
+
+
+def test_compiled_layers_between_eager_ones_share_one_graph(monkeypatch, row_kernel_calls):
+    class Block(torch.nn.Module):
+        def __init__(self):
+            super().__init__()
+            self.up = _weight(monkeypatch, "row", 512, 256)
+            self.down = _weight(monkeypatch, "row", 256, 512)
+
+        def forward(self, X):
+            return self.down(torch.tanh(self.up(X)))
+
+    blocks = torch.nn.ModuleList(Block() for _ in range(6))
+    eager = torch.nn.ModuleList(_weight(monkeypatch, "row", 256, 256) for _ in range(6))
+    loader_utils._enable_float8_tensor_backward(torch.nn.ModuleList([blocks, eager]))
+    graphs = []
+    compiled = torch.compile(
+        Block.forward, dynamic = True, backend = lambda graph, _: graphs.append(graph) or graph
+    )
+    with torch.no_grad():
+        for tokens in (5, 7):
+            X = torch.randn(1, tokens, 256, dtype = torch.bfloat16)
+            for block, layer in zip(blocks, eager):
+                X = compiled(block, layer(X))
+    assert len(graphs) == 1 and len(row_kernel_calls) == 12
 
 
 @pytest.mark.parametrize("own", ["mslk on this card", "asked for", "e5m2 activations"])

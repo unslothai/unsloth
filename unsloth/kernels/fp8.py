@@ -2963,12 +2963,14 @@ def _in_dtype(value, dtype):
     return torch.tensor(value, dtype = dtype).item()
 
 
-# RTX 40 / L4 and RTX 50 / RTX PRO 6000. Not timed on H100 and B200, which keep torchao's launches.
+# RTX 40 / L4 and RTX 50 / RTX PRO 6000. Not timed on H100, B200 and AMD, which keep torchao's launches.
 _FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
 
 
 @functools.lru_cache(maxsize = None)
 def _fp8_eager_rows_timed(device):
+    if _is_rocm_torch(torch):  # gfx1200 is (12, 0) as well
+        return False
     return tuple(torch.cuda.get_device_capability(device)) in _FP8_EAGER_ROWS_TIMED_ON
 
 
