@@ -93,26 +93,6 @@ def _no_probes(monkeypatch):
     monkeypatch.setattr(mg, "_smi_util_pct", lambda o: 0.0)
 
 
-# What nvidia-smi adds to PyTorch's total on an RTX 3060 (12,288 and 11,909 MiB).
-SMI_GAP_MIB = 379
-
-
-def _torch_reads_less_than_smi(monkeypatch, cards):
-    from utils import hardware
-
-    def mem_get_info(ordinal, *, module = None):
-        card = cards[int(ordinal)]
-        return card.free_mib << 20, (card.total_mib - SMI_GAP_MIB) << 20
-
-    def properties(ordinal):
-        card = cards[int(ordinal)]
-        total = (card.total_mib - SMI_GAP_MIB) << 20
-        return types.SimpleNamespace(name = card.name, total_memory = total)
-
-    monkeypatch.setattr(hardware, "trusted_mem_get_info", mem_get_info)
-    monkeypatch.setattr(torch.cuda, "get_device_properties", properties)
-
-
 def _place(
     monkeypatch,
     cards,
@@ -128,7 +108,6 @@ def _place(
     set_up_for_cut = None,
 ):
     Host(cards).install(monkeypatch)
-    _torch_reads_less_than_smi(monkeypatch, cards)
     monkeypatch.setattr(dm, "_loaded_component_mib", lambda _: dict(sizes))
     dit = sizes["transformer"][0]
     monkeypatch.setattr(
@@ -141,7 +120,9 @@ def _place(
     pipe.components = {"transformer": pipe.transformer}
     if set_up_for_cut is not None:
         pipe.__dict__[mg.SET_UP_FOR_CUT_ATTR] = set_up_for_cut
-    memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", cards[0].free_mib, cards[0].total_mib)
+    memory = dm.DeviceMemory(
+        "cuda", "cuda", "discrete_vram", cards[0].torch_free_mib, cards[0].torch_total_mib
+    )
     encoders = sizes["text_encoder"][0]
     other = sizes["vae"][0]
     plan = dm.plan_diffusion_memory(
