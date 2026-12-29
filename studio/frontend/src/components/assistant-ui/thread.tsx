@@ -547,7 +547,7 @@ import { downloadFile, isDownloadCancelled } from "@/lib/native-files";
 import { toast } from "@/lib/toast";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
-import { SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
+import { SideChatClearContext, SideChatOriginContext, sendToMainChat, threadOfChat, useThreadOfChat } from "@/features/chat/side-chat-return";
 import { useBrowserStore } from "@/features/browser";
 import { BrowserAgentMenuItem, BrowserAgentPill } from "@/features/browser/agent/lazy-composer-toggle";
 import { CreateImageMenuItem, CreateImagePill } from "@/features/chat/create-image-toggle";
@@ -9493,6 +9493,7 @@ const MessageStopReading: FC = () => {
 };
 
 function useDeleteMessage() {
+  const clearSideChat = useContext(SideChatClearContext);
   const aui = useAui();
   const messageId = useAuiState(({ message }) => message.id);
   const isRunning = useAuiState(({ thread }) => thread.isRunning);
@@ -9528,7 +9529,13 @@ function useDeleteMessage() {
       await deleteThreadMessage({
         thread: {
           export: () => thread.export(),
-          import: (data) => thread.import(data),
+          import: (data) => {
+            if (clearSideChat && data.messages.length === 0) {
+              clearSideChat(() => thread.import(data));
+            } else {
+              thread.import(data);
+            }
+          },
         },
         messageId,
         remoteId,

@@ -7,6 +7,7 @@ import { threadOfChatKey } from "@/features/browser/editor-preview-tab";
 import { useBrowserStore } from "@/features/browser/store";
 import { useSelectionQuotes } from "./quotes/selection-quotes-store";
 
+export const SideChatClearContext = createContext<((clear: () => void) => void) | null>(null);
 export const SideChatOriginContext = createContext<() => string>(() => "");
 
 // Until its first message a new chat's key is not the id its files are stored under.

@@ -510,6 +510,21 @@ export function bindSideChatTab(tabId: string, sessionId: string | null): void {
   });
 }
 
+// Only an explicit deletion of the last turn ends the saved session. Blank
+// histories during startup still need their binding so they can be restored.
+export function clearSideChatMessages(tabId: string, clear: () => void): void {
+  const id = useSideChatHistory.getState().open[tabId];
+  if (!id) return clear();
+  bindSideChatTab(tabId, null);
+  try {
+    clear();
+  } catch (error) {
+    bindSideChatTab(tabId, id);
+    throw error;
+  }
+  deleteSideChat(id);
+}
+
 const lastShown = new Map<string, string>();
 
 export function releaseSideChatTab(tabId: string): void {
