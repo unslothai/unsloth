@@ -31,14 +31,17 @@ def _capped_mtp_cache(row):
 
 
 def _targets(rows, reserve):
-    def target(env):
+    def target(cid, env):
         if "LLAMA_KV_LEND=" not in env:
             return reserve
+        if cid.startswith("rocm-win|"):
+            lent = lc._QWEN4_ROCM_LEND_FIT_TARGET + lc._KV_LEND_PROMPT_ROOM_MIB
+            return str(lent + lc._WINDOWS_RADEON_UNSEEN_MIB)
         # Raised once more beside the higher floor for prompt groups (gfx1200, gfx1201).
         floor = "LLAMA_MOE_LAYER_MAJOR_POOL_MIB=544" in env
         return "1184" if floor else str(lc._QWEN4_ROCM_LEND_FIT_TARGET)
 
-    return {cid: target(r.get("env", "")) for cid, r in rows.items()}
+    return {cid: target(cid, r.get("env", "")) for cid, r in rows.items()}
 
 
 def test_switch_name():
