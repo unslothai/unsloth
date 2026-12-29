@@ -11,7 +11,6 @@ import {
   renderConversationBlocks,
 } from "./conversation-markdown";
 
-// A copy of a project's own file would keep answering after the file is replaced or removed.
 export function withoutProjectPassages(
   content: unknown,
   outsideProject: ReadonlySet<string>,

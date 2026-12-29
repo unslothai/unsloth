@@ -9921,12 +9921,11 @@ const AssistantActionBar: FC = () => {
                         toast.info(translate("messageActions.toast.notInProject"));
                         return;
                       }
-                      // Not getCopyText, which drops reasoning, tools and citations.
                       const text = stripSearchImageTokens(
                         replySourceMarkdown(
                           content,
                           toolResultModelText,
-                          await filesOutsideProject(thread.projectId),
+                          await filesOutsideProject(thread.projectId, [{ content }]),
                         ),
                       );
                       if (!text.trim()) {

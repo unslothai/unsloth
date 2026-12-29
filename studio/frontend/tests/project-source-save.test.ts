@@ -259,7 +259,21 @@ test("the panel's list refetches once per change, and does not resurrect a row i
   );
 });
 
+test("saving a chat without file searches never lists uploads", async () => {
+  let requests = 0;
+  setAuthFetchHandler(() => {
+    requests++;
+    return json({ documents: [] });
+  });
+  await filesOutsideProject("p6", [
+    { content: "plain text" },
+    { content: [{ type: "tool-call", toolName: "web_search" }] },
+  ]);
+  assert.equal(requests, 0);
+});
+
 test("files outside a project are those it holds no copy of", async () => {
+  const messages = [{ content: [{ type: "tool-call", toolName: "search_knowledge_base" }] }];
   const file = (id: string, projectId: string | null, filename = `${id}.md`, sha256?: string) => ({ id, projectId, filename, sizeBytes: 9, sha256 });
   setAuthFetchHandler((input) =>
     input.endsWith("/api/rag/documents")
@@ -276,8 +290,8 @@ test("files outside a project are those it holds no copy of", async () => {
         })
       : json({}, 404),
   );
-  assert.deepEqual([...(await filesOutsideProject("p6"))], ["edited-in-chat", "other-project", "chat-without-hash"]);
+  assert.deepEqual([...(await filesOutsideProject("p6", messages))], ["edited-in-chat", "other-project", "chat-without-hash"]);
 
   setAuthFetchHandler(() => json({ detail: "unavailable" }, 503));
-  assert.deepEqual([...(await filesOutsideProject("p6"))], []);
+  assert.deepEqual([...(await filesOutsideProject("p6", messages))], []);
 });

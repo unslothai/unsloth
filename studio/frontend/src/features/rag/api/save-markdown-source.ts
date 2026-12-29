@@ -106,8 +106,18 @@ export async function failedIngestions(
   return failed;
 }
 
-// A deleted file may have been the project's, so only files that still exist count.
-export async function filesOutsideProject(projectId: string): Promise<Set<string>> {
+export async function filesOutsideProject(
+  projectId: string,
+  messages: readonly { content: unknown }[],
+): Promise<Set<string>> {
+  const searched = messages.some(({ content }) =>
+    Array.isArray(content) && content.some(
+      (part) => part?.type === "tool-call" && part.toolName === "search_knowledge_base",
+    ),
+  );
+  if (!searched) return new Set();
+
+  // A missing file may have belonged to the project.
   const documents = await listAllDocuments().catch(() => []);
   const identity = (file: UploadedDocument) => file.sha256 ?? file.id;
   const held = new Set(

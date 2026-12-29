@@ -137,7 +137,6 @@ test("a file search that found nothing keeps its message", () => {
 });
 
 test("the reply action saves through this conversion", async () => {
-  // thread.tsx cannot be loaded by node, so read the source.
   const src = await readSrcAsync("components/assistant-ui/thread.tsx");
   const marker = src.indexOf('{t("messageActions.saveToProjectSources")}');
   assert.ok(marker > 0, "the reply action is gone or was renamed");
@@ -147,7 +146,7 @@ test("the reply action saves through this conversion", async () => {
   );
   assert.match(
     handler,
-    /const \{ content \} = aui\.message\(\)\.getState\(\);[\s\S]*replySourceMarkdown\(\n\s*content,\n\s*toolResultModelText,\n\s*await filesOutsideProject\(thread\.projectId\),/,
+    /replySourceMarkdown\(\s*content,\s*toolResultModelText,\s*await filesOutsideProject\(thread\.projectId, \[\{ content \}\]\)/,
     "the reply is uploaded without rendering its non-text parts",
   );
   assert.ok(

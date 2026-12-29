@@ -812,11 +812,10 @@ async function saveConversationAsProjectSource(
     includeInstructions: false,
   });
   if (!messages) return "skipped";
-  const outsideProject = await filesOutsideProject(projectId);
+  const outsideProject = await filesOutsideProject(projectId, messages);
   const markdown = buildConversationMarkdown(
     messages.map((msg) => ({
       role: String(msg.role ?? ""),
-      // Project sources are retrieved into context, so strip renderer tokens.
       content: stripSearchImageTokens(
         messageToMarkdown({
           ...msg,
