@@ -13,6 +13,8 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 type Source = ReturnType<typeof useAudioSource>;
 
 const uploads: { name: string; land: () => void }[] = [];
+const asked: string[] = [];
+let alive = true;
 let session = 0;
 const { useAudioSource: use } = loadWithStubs<{
   useAudioSource: (host: unknown) => Source;
@@ -46,19 +48,16 @@ const { useAudioSource: use } = loadWithStubs<{
               land: () => resolve({ id: name, name, url: name, duration_s: 1 }),
             }),
           ),
+        audioFileAlive: async (url: string) => {
+          asked.push(url);
+          return alive;
+        },
       },
-      "../audio-playback-links": { AudioPlaybackLinks: class {} },
-      "../components/waveform-decode": {
-        decodePeaks: async () => ({ peaks: [], durationS: 1 }),
-      },
-      "../source-audio": { openSourceAudio: () => new Promise(() => {}) },
     },
     true,
   ),
   { relativePassthrough: true },
 );
-URL.createObjectURL = () => "blob:x";
-URL.revokeObjectURL = () => undefined;
 
 function tool(box: string) {
   const kept: { value: AudioSourceSelection | null } = { value: null };
@@ -85,6 +84,7 @@ function tool(box: string) {
       close: view.close,
       settle: view.settle,
       phase: () => source.status.phase,
+      status: () => source.status,
     };
   };
   return { kept, draw };
@@ -142,6 +142,37 @@ test("it gives way to a clip that was sent to the tool meanwhile", async () => {
   await draw();
   await land("late.wav");
   assert.equal(kept.value?.id, "song");
+});
+
+test("a chosen recording is looked for once, and one that is gone says so", async () => {
+  const clip = { kind: "clip", id: "c/1", name: "Song", durationS: 9 } as const;
+  const { kept, draw } = tool("five");
+  kept.value = clip;
+  asked.length = 0;
+  const there = await draw();
+  assert.equal(there.phase(), "ready");
+  await there.settle();
+  assert.deepEqual(asked, ["/api/inference/audio/gallery/c%2F1/file"]);
+  await there.add("new.wav");
+  await land("new.wav");
+  await there.settle();
+  assert.deepEqual([kept.value.id, there.phase(), asked.length], ["new.wav", "ready", 1]);
+  there.close();
+
+  alive = false;
+  kept.value = clip;
+  assert.deepEqual((await draw()).status(), {
+    phase: "error",
+    message: "This clip was deleted. Pick another one.",
+  });
+  kept.value = { ...clip, kind: "voice" };
+  assert.deepEqual((await draw()).status(), {
+    phase: "error",
+    message: "This saved voice was deleted. Pick another one.",
+  });
+  kept.value = { ...clip, kind: "input" };
+  assert.equal((await draw()).phase(), "expired");
+  alive = true;
 });
 
 test("leaving Transcribe keeps the upload unless a newer source takes its place", async () => {

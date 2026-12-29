@@ -5,6 +5,9 @@ from __future__ import annotations
 
 import os
 
+import textwrap
+import types
+
 import torch
 
 os.environ.setdefault("UNSLOTH_COMPILE_DISABLE", "1")
@@ -55,10 +58,11 @@ def test_gkd_init_routes_teacher_through_placement():
     )
     init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
     source = ast.get_source_segment(text, init)
-    assert "self.accelerator.prepare_model(teacher_model, evaluation_mode=True)" in source
+    assert "self.accelerator.prepare_model(" in source
     edited = rl.gkd_trainer_prepare_teacher("__init__", source)
-    assert "_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model)" in edited
-    assert "prepare_model(teacher_model" not in edited
+    assert edited.count("_unsloth_prepare_frozen_teacher(self.accelerator, teacher_model") == 1
+    assert "accelerator.prepare_model(" not in edited
+    compile(textwrap.dedent(edited), "edited", "exec")
     assert rl.gkd_trainer_prepare_teacher("compute_loss", source) == source
     assert rl.gkd_trainer_prepare_teacher in rl.RL_FUNCTIONS["gkd_trainer"]
     pre = "\n".join(rl.RL_PRE_ITEMS["gkd_trainer"])
@@ -70,6 +74,21 @@ def test_one_card_and_trainable_teachers_keep_accelerate_call():
         accelerator = _Accelerator()
         assert rl._unsloth_prepare_frozen_teacher(accelerator, teacher) is teacher
         assert accelerator.calls == [(None, True)]
+
+
+def test_the_placement_trl_asks_for_reaches_accelerate():
+    # TRL 1.21: FSDP1 needs the teacher moved to the device.
+    accelerator, teacher = _Accelerator(), _frozen(torch.nn.Linear(4, 4))
+    call = rl.gkd_trainer_prepare_teacher(
+        "__init__",
+        "self.accelerator.prepare_model(\n    teacher_model, evaluation_mode=True, device_placement=True\n)",
+    )
+    names = {
+        "_unsloth_prepare_frozen_teacher": rl._unsloth_prepare_frozen_teacher,
+        "self": types.SimpleNamespace(accelerator = accelerator),
+        "teacher_model": teacher,
+    }
+    assert eval(call, names) is teacher and accelerator.calls == [(True, True)]
 
 
 def test_kill_switch_keeps_accelerate_call(monkeypatch):

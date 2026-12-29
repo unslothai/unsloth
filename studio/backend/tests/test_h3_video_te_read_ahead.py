@@ -632,3 +632,46 @@ def test_the_load_installs_it_last_and_the_unload_closes_it():
     assert source.index("close_h3_te_read_ahead(getattr(state") < source.index(
         "stop_background_pins(getattr(state"
     )
+
+
+def test_waiting_prompts_share_the_pass_that_reads_from_the_file(env, monkeypatch):
+    from core.inference import diffusion_minimax_h3_image as image
+    from core.inference import video_minimax_h3_shared_encode as shared
+
+    prompts = {"one": [1, 2, 3, 4, 3], "two": [20, 21, 63], "three": [5, 6, 5, 30]}
+    monkeypatch.setattr(shared, "_queued", lambda: ["two", "three"])
+    monkeypatch.setattr(
+        image,
+        "qwen3vl_hidden_state",
+        lambda encoder, _processor, ids, _vision, **_kw: _text_hidden(encoder, ids),
+    )
+    ref = env.build_reference()
+    encoder, reader = env.build_streamed()
+    assert reader is not None
+    mapped = set()
+    for layer in encoder.model.language_model.layers[:LAYERS]:
+        mapped |= _mapped_ptrs_for_layer(layer, env.path)
+    first = _text_hidden(encoder, [9])  # records the prefetch order
+    assert torch.equal(first, _text_hidden(ref, [9]))
+
+    env.reads.clear()
+    together = shared._QueuedPrompts(
+        lambda text, **_kw: {"input_ids": prompts[text]}, lambda _ids: False
+    )
+    kept = {}
+    with torch.inference_mode(), together.beside(encoder, None, LAYERS, torch.device("cpu")):
+        assert [peer.prompt for peer in together.peers] == ["two", "three"]
+        own = _text_hidden(encoder, prompts["one"])
+    peers = {tuple(peer.ids): peer.prompt for peer in together.peers}
+    together.keep(
+        torch.device("cpu"),
+        torch.bfloat16,
+        lambda ids, embeds: kept.setdefault(peers[tuple(ids)], embeds.clone()) is not None,
+    )
+    assert torch.equal(own, _text_hidden(ref, prompts["one"]))
+    for name in ("two", "three"):
+        assert torch.equal(kept[name], _text_hidden(ref, prompts[name]))
+    starts = [ptr for _m, ptr, _size, ok in env.reads if ok and ptr in mapped]
+    assert len(starts) > 100 and len(starts) == len(set(starts)), "one read per weight"
+    assert torch.equal(_text_hidden(encoder, prompts["two"]), kept["two"])
+    _close(encoder)

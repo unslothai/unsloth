@@ -83,13 +83,20 @@ def check_output_size(fam: Any, width: int, height: int) -> None:
         )
 
 
-def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -> tuple[int, int]:
+def match_source_size(
+    fam: Any,
+    source_size: tuple[int, int],
+    resolution: int,
+    *,
+    own_edit_size: bool = True,
+) -> tuple[int, int]:
     """MiniMax-H3-Image uses the reference edit workflow's size, not the target area."""
     multiple = int(getattr(fam, "dimension_multiple", 16) or 16)
     max_side = int(getattr(fam, "max_output_side", 2048) or 2048)
     max_pixels = int(getattr(fam, "max_output_pixels", 2048 * 2048) or 2048 * 2048)
     sw, sh = source_size
-    if getattr(fam, "name", None) == "minimax-h3-image" and sw > 0 and sh > 0:
+    h3 = getattr(fam, "name", None) == "minimax-h3-image"
+    if own_edit_size and h3 and sw > 0 and sh > 0:
         from .diffusion_minimax_h3_image import reference_edit_size
 
         w, h = reference_edit_size(int(sw), int(sh))
@@ -113,6 +120,15 @@ def match_source_size(fam: Any, source_size: tuple[int, int], resolution: int) -
             long_side -= multiple
         w, h = (long_side, short_min) if ratio >= 1.0 else (short_min, long_side)
     return w, h
+
+
+# About the pixels of the 1024x1024 square that a reference run without a size used to render.
+REFERENCE_OUTPUT_SIDE = 1024
+
+
+def reference_output_size(fam: Any, source_size: tuple[int, int]) -> tuple[int, int]:
+    """A reference run without a size: the photo's shape at about 1 MP, never the family's larger edit size."""
+    return match_source_size(fam, source_size, REFERENCE_OUTPUT_SIDE, own_edit_size = False)
 
 
 def fitted_photo_size(

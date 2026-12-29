@@ -10,6 +10,8 @@ import threading
 import weakref
 from typing import Any, Mapping, Optional, Sequence
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 LAYER_SPLIT_ENV = "UNSLOTH_DIFFUSION_LAYER_SPLIT"
 
 # Denoisers whose forward passes block outputs straight to the next block (checked against diffusers' loops).
@@ -602,6 +604,7 @@ def _move_rest(transformer: Any, block_ids: set, device: Any, logger: Any) -> No
         stack.extend(module.children())
     with fast_upload(owners, device, logger = logger):
         for module in owners:
+            raise_if_load_stopped()
             module._apply(lambda t: t.to(device), recurse = False)
 
 
