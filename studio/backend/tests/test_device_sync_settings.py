@@ -493,3 +493,21 @@ def test_the_plus_menu_width_keeps_its_40_percent_floor(client):
 def test_a_plus_menu_heading_name_is_capped(client):
     long_name = {"plusMenu": {"headingLabels": {"heading:add": "x" * 41}}}
     assert client.put("/api/settings/client-preferences", json = long_name).status_code == 422
+
+
+def test_stale_global_prompt_save_keeps_the_other_edit(client):
+    url = "/api/settings/client-preferences"
+    newer = {"systemPrompt": "Newer", "systemVariables": "{}"}
+    client.put(url, json = {"globalSystemPrompt": newer})
+    patch = {
+        "globalSystemPrompt": {"systemPrompt": "Mine"},
+        "baseGlobalSystemPrompt": {"systemPrompt": ""},
+    }
+    assert client.put(url, json = patch).status_code == 409
+    assert client.get(url).json()["globalSystemPrompt"] == newer
+    patch["baseGlobalSystemPrompt"] = {"systemPrompt": "Newer", "systemVariables": ""}
+    for _ in range(2):
+        response = client.put(url, json = patch)
+        assert response.status_code == 200
+        assert response.json()["globalSystemPrompt"] == {**newer, "systemPrompt": "Mine"}
+    assert "baseGlobalSystemPrompt" not in sync.get_client_preferences()

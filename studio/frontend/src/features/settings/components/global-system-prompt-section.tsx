@@ -11,18 +11,29 @@ import {
   useGlobalSystemPromptStore,
 } from "@/features/chat";
 import { useT } from "@/i18n";
-import { useId, useState } from "react";
+import { toast } from "@/lib/toast";
+import { useEffect, useId, useState } from "react";
+import { refreshGlobalPrompt, saveGlobalPrompt } from "../hooks/use-device-settings-sync";
 import { usePersonalizationDraftsStore } from "../stores/personalization-drafts-store";
 import { SettingsSection } from "./settings-section";
 
 const setDrafts = usePersonalizationDraftsStore.setState;
 const discardDrafts = () =>
-  setDrafts({ systemPrompt: null, systemPromptEditor: null });
+  setDrafts({
+    systemPrompt: null,
+    systemPromptEditor: null,
+    promptBase: null,
+    promptConflict: false,
+  });
 
 export function GlobalSystemPromptSection() {
   const t = useT();
   const editorId = useId();
   const [editorOpen, setEditorOpen] = useState(false);
+  const [saving, setSaving] = useState(false);
+  useEffect(() => {
+    void refreshGlobalPrompt().catch(() => undefined);
+  }, []);
   // null while unedited, so a save from the dialog or another window shows here.
   const draft = usePersonalizationDraftsStore((state) => state.systemPrompt);
   const editorDraft = usePersonalizationDraftsStore(
@@ -34,22 +45,44 @@ export function GlobalSystemPromptSection() {
   const savedVariables = useGlobalSystemPromptStore(
     (state) => state.systemVariables,
   );
-  const setGlobalSystemPrompt = useGlobalSystemPromptStore(
-    (state) => state.setGlobalSystemPrompt,
-  );
+  const base = usePersonalizationDraftsStore((state) => state.promptBase);
+  const refused = usePersonalizationDraftsStore((state) => state.promptConflict);
+  const original = base ?? { systemPrompt, systemVariables: savedVariables };
   const text = editorDraft?.systemPrompt ?? draft ?? systemPrompt;
   const systemVariables = editorDraft?.systemVariables ?? savedVariables;
   const variablesDirty = systemVariables !== savedVariables;
   const dirty = text !== systemPrompt || variablesDirty;
 
-  const save = (value: SystemPromptEditorValue) => {
+  const save = async (value: SystemPromptEditorValue) => {
     if (variablesDirty && getPromptVariablesError(value.systemVariables)) {
       setEditorOpen(true);
       return;
     }
-    setGlobalSystemPrompt(value);
-    discardDrafts();
-    void refreshContextUsage({ invalidate: true });
+    const submitted = usePersonalizationDraftsStore.getState();
+    setSaving(true);
+    try {
+      const conflict = await saveGlobalPrompt(value, original);
+      const current = usePersonalizationDraftsStore.getState();
+      if (
+        submitted.systemPrompt !== current.systemPrompt ||
+        submitted.systemPromptEditor !== current.systemPromptEditor
+      ) return;
+      if (conflict) {
+        setDrafts({ promptBase: conflict, promptConflict: true });
+        if (editorOpen) {
+          setEditorOpen(false);
+          throw new Error(t("settings.chat.memory.changedElsewhere"));
+        }
+        return;
+      }
+      discardDrafts();
+      void refreshContextUsage({ invalidate: true });
+    } catch (error) {
+      if (editorOpen) throw error;
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setSaving(false);
+    }
   };
 
   return (
@@ -68,9 +101,15 @@ export function GlobalSystemPromptSection() {
           className="max-h-[calc(320px*var(--ui-space-scale,1))] resize-y font-mono text-xs md:text-xs"
           placeholder={t("settings.chat.globalSystemPrompt.placeholder")}
           value={text}
+          disabled={saving}
           onChange={(event) => {
             const { value } = event.target;
+            if (value === systemPrompt && !variablesDirty) {
+              discardDrafts();
+              return;
+            }
             setDrafts({
+              promptBase: original,
               systemPrompt: value === systemPrompt ? null : value,
               systemPromptEditor: variablesDirty
                 ? { systemVariables }
@@ -84,22 +123,34 @@ export function GlobalSystemPromptSection() {
           </span>
           <div className="ml-auto flex items-center gap-3">
             {dirty && (
-              <Button variant="ghost" onClick={discardDrafts}>
+              <Button variant="ghost" disabled={saving} onClick={discardDrafts}>
                 {t("common.cancel")}
               </Button>
             )}
-            <Button variant="outline" onClick={() => setEditorOpen(true)}>
+            <Button variant="outline" disabled={saving} onClick={() => setEditorOpen(true)}>
               {t("settings.chat.globalSystemPrompt.edit")}
             </Button>
             <Button
               variant="outline"
-              disabled={!dirty}
+              disabled={!dirty || saving}
               onClick={() => save({ systemPrompt: text, systemVariables })}
             >
               {t("common.save")}
             </Button>
           </div>
         </div>
+        {refused && dirty && (
+          <>
+            <span role="alert" className="text-xs text-destructive">
+              {t("settings.chat.memory.changedElsewhere")}
+            </span>
+            <Textarea
+              readOnly
+              aria-label={t("settings.chat.memory.savedText")}
+              value={[systemPrompt, savedVariables].filter(Boolean).join("\n\n")}
+            />
+          </>
+        )}
       </div>
       <SystemPromptEditorDialog
         open={editorOpen}
@@ -118,11 +169,14 @@ export function GlobalSystemPromptSection() {
         draft={{ systemPrompt: text, systemVariables }}
         onDraftChange={(next) => {
           if (next === null) discardDrafts();
-          else if (next.systemPrompt === undefined && draft !== null)
-            setDrafts({ systemPromptEditor: { ...next, systemPrompt } });
-          else setDrafts({ systemPromptEditor: next });
+          else setDrafts({
+            promptBase: base ?? next.over ?? original,
+            systemPromptEditor: next.systemPrompt === undefined && draft !== null
+              ? { ...next, systemPrompt }
+              : next,
+          });
         }}
-        onDiscard={() => setDrafts({ systemPromptEditor: null })}
+        onDiscard={() => draft === null ? discardDrafts() : setDrafts({ systemPromptEditor: null })}
         onSave={save}
         title={t("settings.chat.globalSystemPrompt.dialogTitle")}
         description={t("settings.chat.globalSystemPrompt.dialogDescription")}

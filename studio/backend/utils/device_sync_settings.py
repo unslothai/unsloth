@@ -45,11 +45,22 @@ def get_client_preferences() -> dict:
     return _read(CLIENT_PREFERENCES_KEY)
 
 
-def update_client_preferences(changes: dict) -> dict:
+class PromptChanged(Exception):
+    pass
+
+
+def update_client_preferences(changes: dict, base_prompt: Optional[dict] = None) -> dict:
     from storage.studio_db import compare_and_set_app_setting, get_app_setting
     while True:
         previous = get_app_setting(CLIENT_PREFERENCES_KEY, None)
         stored = previous if isinstance(previous, dict) else {}
+        # Recheck on each CAS retry. An identical retry is safe, as is an
+        # edit to the other field (prompt text and variables sync separately).
+        if base_prompt is not None:
+            current = stored.get("globalSystemPrompt") or {}
+            for key, value in changes.get("globalSystemPrompt", {}).items():
+                if current.get(key, "") not in (base_prompt.get(key, ""), value):
+                    raise PromptChanged
         merged = {**stored, **{k: v for k, v in changes.items() if v is not None}}
         for key in FIELD_MERGED_SECTIONS:
             if isinstance(stored.get(key), dict) and isinstance(changes.get(key), dict):

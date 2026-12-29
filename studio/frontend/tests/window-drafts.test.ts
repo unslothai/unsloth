@@ -67,6 +67,10 @@ function makeWorld() {
     }),
     "../stores/chat-runtime-store": { useChatRuntimeStore: chat },
     "../utils/draft-project-pick": draftPick,
+    "../hooks/use-device-settings-sync": {
+      refreshGlobalPrompt: async () => {},
+      saveGlobalPrompt: async (value: Props) => { writes.push(value); Object.assign(global, value); return null; },
+    },
     "./learned-memory-section": {},
     "./schedule": schedule,
     "@/hooks/use-scroll-fades": { useScrollFades: () => ({ attach: nothing, onScroll: nothing }) },
@@ -159,10 +163,7 @@ function makeWorld() {
     getPromptVariablesError: (raw: string) => load("features/chat/utils/prompt-variables.ts").getPromptVariablesError(raw),
     refreshContextUsage: async () => {},
     useChatRuntimeStore: chat,
-    useGlobalSystemPromptStore: (select: any) => select({
-      ...global,
-      setGlobalSystemPrompt: (value: Props) => { writes.push(value); Object.assign(global, value); },
-    }),
+    useGlobalSystemPromptStore: (select: any) => select(global),
     listMcpServers: async () => [],
     useSkillsCatalog: () => ({ skills: [], initialized: true, error: null }),
     useChatProjects: () => ({ projects: [] }),

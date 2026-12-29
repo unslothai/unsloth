@@ -62,10 +62,6 @@ beforeEach(() => {
       select({
         systemPrompt: saved.prompt,
         systemVariables: "",
-        setGlobalSystemPrompt: (value: { systemPrompt: string }) => {
-          writes.push(value);
-          saved.prompt = value.systemPrompt;
-        },
       }),
     {},
   );
@@ -77,6 +73,15 @@ beforeEach(() => {
     useChatRuntimeStore: (select: any) => select({ activeThreadId: null, incognito: false, loadedContextLength: 4096 }),
   };
   const known: Props = {
+    "../hooks/use-device-settings-sync": {
+      refreshGlobalPrompt: async () => {},
+      saveGlobalPrompt: async (value: {systemPrompt: string}, base: {systemPrompt: string}) => {
+        writes.push(value);
+        if (base.systemPrompt !== saved.prompt) return { systemPrompt: saved.prompt, systemVariables: "" };
+        saved.prompt = value.systemPrompt;
+        return null;
+      },
+    },
     react,
     zustand: { create: zustandCreate },
     "react/jsx-runtime": jsxRuntime,
@@ -437,3 +442,17 @@ for (const [label, startEdit] of [["Delete memories", false], ["Delete", true]] 
     assert.equal(view.text(), "");
   });
 }
+
+test("a conflicting global prompt save keeps the draft and shows the other saved text", async () => {
+  let view = await reopen(sections.prompt);
+  await view.type("Mine");
+  view.close();
+  saved.prompt = "Newer";
+  view = await reopen(sections.prompt);
+  await view.click("save");
+  assert.equal(saved.prompt, "Newer");
+  assert.equal(view.text(), "Mine");
+  assert.equal(view.find("Textarea")[1].props.value, "Newer");
+  await view.click("save");
+  assert.equal(saved.prompt, "Mine");
+});

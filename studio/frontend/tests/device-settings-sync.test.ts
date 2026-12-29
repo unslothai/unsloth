@@ -667,3 +667,64 @@ test("the server accepts every window material, lens and scope this build can sa
   assert.deepEqual(literal(/lens: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...LENS_MODES].sort());
   assert.deepEqual(literal(/scope: Optional\[Literal\[([^\]]+)\]\]/).sort(), [...SCOPES].sort());
 });
+
+test("a restored backup resets missing synced preferences and drops stale pending edits", async () => {
+  for (const prompt of [null, { systemPrompt: "Before" }]) {
+    freshBrowser();
+    account = { ...empty, restoreId: "restored", globalSystemPrompt: prompt, chat: { showReplyTimes: true } };
+    useGlobalSystemPromptStore.getState().setGlobalSystemPrompt({
+      systemPrompt: "After",
+      systemVariables: "stale",
+    });
+    useChatPreferencesStore.setState({ filesPanelCollapsed: true, followUpBehavior: "steer" });
+    markPending(["globalSystemPrompt", "chat"], true);
+    const stop = startClientPreferencesSync();
+    await settle();
+    const chat = useChatPreferencesStore.getState();
+    assert.equal(chat.filesPanelCollapsed, true);
+    assert.equal(chat.followUpBehavior, "queue");
+    assert.equal(chat.showReplyTimes, true);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, prompt?.systemPrompt ?? "");
+    assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "");
+    assert.deepEqual(puts, []);
+    stop();
+    useChatPreferencesStore.setState({ showReplyTimes: false });
+    markPending(["chat"], ["showReplyTimes"]);
+    const again = startClientPreferencesSync();
+    await settle();
+    again();
+    assert.deepEqual(puts, [{ chat: { showReplyTimes: false } }]);
+  }
+});
+
+test("an edit made while restored preferences load survives the restore", async () => {
+  freshBrowser();
+  account = { ...empty, restoreId: "restored" };
+  const stop = startClientPreferencesSync();
+  useChatPreferencesStore.getState().setSendShortcut("mod-enter");
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ chat: { sendShortcut: "mod-enter" } }]);
+});
+
+test("focusing Studio refreshes just the prompt without writing it back", async () => {
+  freshBrowser();
+  account = { ...empty, globalSystemPrompt: { systemPrompt: "Before" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  account = {
+    ...empty,
+    globalSystemPrompt: { systemPrompt: "Elsewhere", systemVariables: "{}" },
+    chat: { showReplyTimes: true },
+  };
+  fireWindowEvent("focus", {});
+  await settle();
+  assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "Elsewhere");
+  assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "{}");
+  assert.equal(useChatPreferencesStore.getState().showReplyTimes, false);
+  assert.deepEqual(puts, []);
+  useChatPreferencesStore.getState().setShowReplyTimes(true);
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ chat: { showReplyTimes: true } }]);
+});
