@@ -3792,7 +3792,6 @@ class PipelineParallel:
         first,
         failed = None,
     ):
-        """Collective: every stage's adapters in the first stage's RAM, sent in small parts."""
         import torch.distributed as dist
 
         parts, size, most = [[]], 0, 0
