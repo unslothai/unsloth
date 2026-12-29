@@ -48155,6 +48155,7 @@ class LlamaCppBackend:
                 and not _paravirtual_cpu_forced
                 and not _caller_owns_budget
                 and not _extra_args_set_any_flag(extra_args, _GPU_OFFLOAD_OVERRIDE_FLAGS)
+                and not _extra_args_mtp_draft_path(extra_args, env = _child_spec_env(extra_args))
                 and _env_switch(os.environ, _MAC_PICKED_MTP_HEAD_ENV, True)
                 and self._shared_mtp_head_wanted(binary, n_parallel, picked = True)
             )

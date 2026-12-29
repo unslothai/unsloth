@@ -591,8 +591,10 @@ def test_on_a_mac_mtp_picked_by_hand_gets_autos_head_and_check(
     assert L._shared_mtp_head_env(LARGE).items() <= env.items()
 
 
-@pytest.mark.parametrize("room", [True, False])
-def test_a_picked_head_that_cannot_be_built_falls_back_to_the_older_one(world, monkeypatch, room):
+@pytest.mark.parametrize("room, own", [(True, None), (False, None), (False, "own.gguf")])
+def test_a_picked_head_that_cannot_be_built_falls_back_to_the_older_one(
+    world, monkeypatch, room, own
+):
     import test_llama_cpp_remote_non_chat_gguf_preflight as remote
 
     monkeypatch.delenv(L._QWEN35_MTP_HEAD_ENV, raising = False)
@@ -610,7 +612,7 @@ def test_a_picked_head_that_cannot_be_built_falls_back_to_the_older_one(world, m
     monkeypatch.setattr(L, "built_mtp_head", lambda path: asked.append(path))
 
     def offline(**kw):
-        assert kw["shared_head"] is True
+        assert kw["shared_head"] is (own is None), "an own draft model keeps the launch it had"
         kw["head_pays"]()
         monkeypatch.setattr(b, "_read_gguf_metadata", stop)
 
@@ -626,10 +628,11 @@ def test_a_picked_head_that_cannot_be_built_falls_back_to_the_older_one(world, m
                 model_identifier = REPO,
                 speculative_type = "mtp",
                 n_parallel = 1,
+                extra_args = ["--model-draft", own] if own else None,
             )
         )
     assert asked == ([str(world.plain)] if room else [])
-    assert b._mtp_head_no_room is not room
+    assert b._mtp_head_no_room is (own is None and not room)
 
 
 @pytest.mark.parametrize("width", [2560, 4096])
