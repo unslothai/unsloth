@@ -29,6 +29,8 @@ def _lift():
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_unsloth_dpo_is_vision_model",
             "dpo_trainer_vision_model_detection",
+            "dpo_trainer_fix_columns",
+            "dpo_trainer_fix_data_collator",
         ):
             exec(ast.get_source_segment(src, node), ns)
     return ns
@@ -132,3 +134,20 @@ def test_pictures_with_a_plain_tokenizer_are_refused_not_dropped(column, streame
     del rows[0][column]
     _Rows.column_names = None if streamed else list(rows[0])
     assert is_vision_model(model("gemma3"), _Tokenizer(), _Rows()) is False
+
+
+@pytest.mark.parametrize("hook", ["dpo_trainer_fix_columns", "dpo_trainer_fix_data_collator"])
+def test_dpo_init_allows_a_stream_without_declared_columns(hook):
+    class Stream:
+        column_names = None
+
+        def __iter__(self):
+            raise AssertionError("Column checks must not read the stream")
+
+    stream = Stream()
+    code = _lift()[hook]("model, train_dataset, data_collator, processing_class", "")
+    assert code
+    scope = {"train_dataset": stream, "data_collator": None}
+    exec(code, scope)
+    assert scope["train_dataset"] is stream
+    assert scope["data_collator"] is None
