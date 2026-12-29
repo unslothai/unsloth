@@ -486,6 +486,8 @@ def test_the_tiles_of_a_sample_survive_the_shuffle_and_the_slice():
     import torch
 
     trl_utils = pytest.importorskip("trl.trainer.utils")
+    if not hasattr(trl_utils, "unsplit_pixel_values_by_grid"):
+        pytest.skip("TRL 1.21 keeps the pictures of a row as a list and splits no tensors")
     from unsloth.models.rl_replacements import (
         _unsloth_grpo_split_vision_by_sample,
         _unsloth_grpo_unsplit_vision,

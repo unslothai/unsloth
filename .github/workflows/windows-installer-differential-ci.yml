@@ -38,6 +38,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
   UNSLOTH_STUDIO_DISABLE_PUBLIC_CHECK: '1'
   UNSLOTH_SKIP_AUTOSTART: '1'
   NO_COLOR: '1'

@@ -79,6 +79,8 @@ def _build_env(
     if base_source is None:
         base_source = ("unsloth/gemma-4-31b-it", False, None, False, None)
 
+    listed = []
+
     class _FS:
         def __init__(self, token = None):
             pass
@@ -87,7 +89,9 @@ def _build_env(
             self,
             repo,
             detail = True,
+            revision = None,
         ):
+            listed.append(revision)
             return [{"name": f"{repo}/{n}", "size": s} for n, s in shards]
 
     class _LocalMiss(Exception):
@@ -174,6 +178,7 @@ def _build_env(
         determine_base_model_source = determine_base_model_source,
         resolve_fp8_16bit_sibling = resolve_fp8_16bit_sibling,
         prints = prints,
+        listed = listed,
     )
     return namespace["_prewarm_base_model_hub_cache"], stubs
 
@@ -191,6 +196,20 @@ def test_downloads_base_into_hub_cache(monkeypatch, tmp_path):
     assert "local_dir" not in kwargs
     assert "model-00001-of-00002.safetensors" in kwargs["allow_patterns"]
     assert "model.safetensors.index.json" in kwargs["allow_patterns"]
+
+
+@pytest.mark.parametrize("loaded", ["unsloth/gemma-4-31b-it", "unsloth/gemma-4-31b-it-bnb-4bit"])
+@pytest.mark.parametrize("cached", [False, True])
+def test_caches_the_revision_the_model_was_loaded_from(monkeypatch, tmp_path, loaded, cached):
+    # A 4-bit repo and its 16-bit base do not share commits.
+    fn, stubs = _build_env(monkeypatch, tmp_path, cached = cached)
+    model = _FakePeftModel(loaded)
+    model.config._commit_hash = "f" * 40
+    fn(model, save_method = "merged_16bit")
+    expected = None if loaded.endswith("-bnb-4bit") else "f" * 40
+    calls = stubs.hf_hub_download.calls + stubs.snapshot_download.calls
+    assert stubs.listed == [expected] and calls
+    assert {kwargs["revision"] for _, kwargs in calls} == {expected}
 
 
 def test_skips_download_when_already_cached(monkeypatch, tmp_path):

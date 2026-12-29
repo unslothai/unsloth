@@ -1223,7 +1223,8 @@ def _decode_attention_span(self, Qn, static, bsz, sdpa_gqa_with_batch_mask):
 
 _decode_graphs.register_attention(LlamaAttention_fast_forward_inference)
 
-torch_nn_functional_silu = torch.nn.functional.silu
+# F.silu(inplace = True) without its Python wrapper.
+torch_silu_ = torch._C._nn.silu_
 
 
 def narrow_scratch(scratch, width):
@@ -1241,7 +1242,7 @@ def fast_swiglu_inference(
     gate_multiplier = None,
     down_multiplier = None,
 ):
-    bsz, _, hd = X.shape
+    hd = X.shape[-1]
 
     gate = fast_linear_forward(self.gate_proj, X, out = temp_gate)
 
@@ -1250,8 +1251,12 @@ def fast_swiglu_inference(
 
     up = fast_linear_forward(self.up_proj, X, out = temp_up)
 
-    gate = torch_nn_functional_silu(gate, inplace = True)
-    gate *= up
+    if _fast_lora.has_silu_activation(self) or getattr(self, "act_fn", None) is None:
+        gate = torch_silu_(gate)
+        gate *= up
+    else:
+        # Out of place: the backward of ReLU or Tanh reads the activation's output.
+        gate = (self.act_fn(gate) * up).to(up.dtype)
 
     # up holds the result only when intermediate_size >= hidden_size (width-pruned MLPs are narrower).
     down = fast_linear_forward(
@@ -6364,13 +6369,16 @@ class FastLlamaModel:
                     up_proj = mlp_module.up_proj
                     down_proj = mlp_module.down_proj
 
-                    if (
-                        apply_lora_mlp is apply_lora_mlp_swiglu
-                        and not _fast_lora.has_silu_activation(mlp_module)
+                    is_swiglu = apply_lora_mlp is apply_lora_mlp_swiglu
+                    if not (
+                        _fast_lora.has_silu_activation(mlp_module)
+                        if is_swiglu
+                        else _fast_lora.has_gelu_activation(mlp_module)
                     ):
                         logger.warning_once(
                             "Unsloth: Keeping the original LoRA MLP forward because the fused "
-                            "SwiGLU kernel requires a SiLU activation."
+                            f"{'SwiGLU' if is_swiglu else 'GEGLU'} kernel requires a "
+                            f"{'SiLU' if is_swiglu else 'GELU'} activation."
                         )
                     elif (
                         hasattr(gate_proj, "lora_A")

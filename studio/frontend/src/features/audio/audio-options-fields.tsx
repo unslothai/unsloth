@@ -12,8 +12,8 @@ import {
   audioOptionFloatStep,
   audioOptionLabel,
   audioOptionUsesSlider,
-  audioVoiceLabel,
   coerceAudioOptionValue,
+  optionVoiceLabel,
 } from "./audio-options";
 
 export function AudioOptionFields({
@@ -84,7 +84,7 @@ export function AudioOptionFields({
               options={(spec.values ?? []).map((choice) => [
                 choice,
                 spec.name === "voice"
-                  ? audioVoiceLabel(choice, family)
+                  ? optionVoiceLabel(spec, choice, family)
                   : choice,
               ])}
             />

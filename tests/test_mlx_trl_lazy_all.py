@@ -315,6 +315,11 @@ g_cfg = trl.GRPOConfig(max_steps=1, num_generations=2, per_device_train_batch_si
 g = trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok)
 assert g.reward_funcs == [reward] and g.args.dataset_order == "default"
 refused(lambda: trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok, beta=0.5), "GRPOConfig")
+# On-policy distillation: CUDA Unsloth's config names, and teacher_model reaches the zoo trainer.
+d_cfg = trl.GRPOConfig(num_generations=2, per_device_train_batch_size=2, unsloth_distillation_coef=1.0)
+assert (d_cfg.unsloth_distillation_coef, d_cfg.unsloth_distillation_teacher) == (1.0, "base")
+refused(lambda: trl.GRPOTrainer(model, [reward], g_cfg, [], None, tok, teacher_model=object()),
+        "unsloth_distillation_coef is 0", kind=ValueError)
 
 # Trainer-level overrides are normalized like config arguments.
 o_cfg = trl.DPOConfig(max_steps=100, warmup_ratio=0.1)
