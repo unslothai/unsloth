@@ -18,20 +18,18 @@ interface PinEdit {
   list: PinList;
   kind: "add" | "remove" | "move";
   pin: string;
-}
-
-interface SyncRecord {
-  /** This browser's own pins were added to the account's once. */
-  merged: boolean;
-  /** Edits the server has not confirmed, oldest first. */
-  edits: PinEdit[];
+  /** Orders edits from every tab. */
+  at: number;
 }
 
 const URL = "/api/settings/pinned-models";
-const SYNC_KEY = "unsloth_pins_sync";
+// One key per unconfirmed edit: tabs writing at once would overwrite a shared list.
+const EDIT_PREFIX = "unsloth_pin_edit:";
+// Set once this browser's own pins are queued for the account.
+const MERGED_KEY = "unsloth_pins_merged";
 const POLL_INTERVAL_MS = 30_000;
 // The server's limits for one request.
-const MAX_EDITS = 256;
+const MAX_EDITS = 1024;
 const MAX_ORDER = 1024;
 const STORAGE_KEYS: Record<PinList, string> = {
   pinned: "unsloth_pinned_models",
@@ -43,10 +41,9 @@ const LISTS = Object.keys(STORAGE_KEYS) as PinList[];
 const restorers: Partial<Record<PinList, () => void>> = {};
 let started = false;
 let running: Promise<void> | null = null;
+let lastEditAt = 0;
 // What storage refused to keep, held by this tab alone.
-let mergedHere = false;
 let unsavedEdits: PinEdit[] = [];
-let finished = new Set<string>();
 
 const isStrings = (value: unknown): value is string[] =>
   Array.isArray(value) && value.every((v) => typeof v === "string");
@@ -54,51 +51,46 @@ const isStrings = (value: unknown): value is string[] =>
 const sameIds = (a: readonly string[], b: readonly string[]): boolean =>
   a.length === b.length && a.every((id, index) => id === b[index]);
 
-function readSaved(): SyncRecord {
-  try {
-    const saved = JSON.parse(localStorage.getItem(SYNC_KEY) ?? "null");
-    return {
-      merged: saved?.merged === true,
-      edits: Array.isArray(saved?.edits) ? saved.edits : [],
-    };
-  } catch {
-    // Unreadable: merge again.
-    return { merged: false, edits: [] };
+function isEdit(value: unknown): value is PinEdit {
+  const edit = value as Partial<PinEdit> | null;
+  return (
+    typeof edit?.id === "string" &&
+    typeof edit.pin === "string" &&
+    typeof edit.at === "number" &&
+    LISTS.includes(edit.list as PinList) &&
+    ["add", "remove", "move"].includes(edit.kind as string)
+  );
+}
+
+/** Edits the server has not confirmed, from every tab, oldest first. */
+function readEdits(): PinEdit[] {
+  const edits: unknown[] = [...unsavedEdits];
+  for (let index = 0; index < localStorage.length; index++) {
+    const key = localStorage.key(index);
+    if (!key?.startsWith(EDIT_PREFIX)) continue;
+    try {
+      edits.push(JSON.parse(localStorage.getItem(key) ?? "null"));
+    } catch {
+      // Skip an unreadable entry.
+    }
   }
+  return edits.filter(isEdit).sort((a, b) => a.at - b.at);
 }
 
-function readRecord(): SyncRecord {
-  const saved = readSaved();
-  return {
-    merged: saved.merged || mergedHere,
-    edits: [...saved.edits, ...unsavedEdits].filter(
-      (edit) => !finished.has(edit.id),
-    ),
-  };
-}
-
-function save(record: SyncRecord): boolean {
-  try {
-    localStorage.setItem(SYNC_KEY, JSON.stringify(record));
-    return true;
-  } catch {
-    return false;
+function queueEdits(edits: readonly PinEdit[]): void {
+  for (const edit of edits) {
+    try {
+      localStorage.setItem(EDIT_PREFIX + edit.id, JSON.stringify(edit));
+    } catch {
+      unsavedEdits.push(edit);
+    }
   }
-}
-
-function queueEdits(edits: PinEdit[]): void {
-  const saved = readSaved();
-  if (!save({ ...saved, edits: [...saved.edits, ...edits] }))
-    unsavedEdits.push(...edits);
 }
 
 function finishEdits(edits: readonly PinEdit[]): void {
-  for (const edit of edits) finished.add(edit.id);
-  const saved = readSaved();
-  save({
-    ...saved,
-    edits: saved.edits.filter((edit) => !finished.has(edit.id)),
-  });
+  const ids = new Set(edits.map((edit) => edit.id));
+  unsavedEdits = unsavedEdits.filter((edit) => !ids.has(edit.id));
+  for (const id of ids) localStorage.removeItem(EDIT_PREFIX + id);
 }
 
 function readIds(list: PinList): string[] | null {
@@ -123,11 +115,11 @@ function writeIds(list: PinList, ids: readonly string[]): boolean {
   }
 }
 
-const newEdit = (
-  list: PinList,
-  kind: PinEdit["kind"],
-  pin: string,
-): PinEdit => ({ id: createNavigationNonce(), list, kind, pin });
+function newEdit(list: PinList, kind: PinEdit["kind"], pin: string): PinEdit {
+  // Keeps edits made within one millisecond in order.
+  lastEditAt = Math.max(Date.now(), lastEditAt + 0.001);
+  return { id: createNavigationNonce(), list, kind, pin, at: lastEditAt };
+}
 
 /** The fewest pins whose move turns one order of the same pins into another. */
 function movedPins(was: readonly string[], now: readonly string[]): string[] {
@@ -177,18 +169,31 @@ function applyEdits(
   order: readonly string[],
   edits: readonly PinEdit[],
 ): string[] {
-  let pins = [...stored];
+  const pins = new Set(stored);
+  const placed = new Set<string>();
   for (const { kind, pin } of edits) {
-    if (kind === "add" ? pins.includes(pin) : !pins.includes(pin)) continue;
-    pins = pins.filter((id) => id !== pin);
-    if (kind === "remove") continue;
-    const previous = order
-      .slice(0, Math.max(0, order.indexOf(pin)))
-      .reverse()
-      .find((id) => pins.includes(id));
-    pins.splice(previous === undefined ? 0 : pins.indexOf(previous) + 1, 0, pin);
+    if (kind === "remove") {
+      pins.delete(pin);
+      placed.delete(pin);
+    } else if (pins.has(pin) === (kind === "move")) {
+      pins.add(pin);
+      placed.add(pin);
+    }
   }
-  return pins;
+  const result = [...pins].filter((pin) => !placed.has(pin));
+  order.forEach((pin, index) => {
+    if (!placed.has(pin)) return;
+    const previous = order
+      .slice(0, index)
+      .reverse()
+      .find((id) => result.includes(id));
+    result.splice(
+      previous === undefined ? 0 : result.indexOf(previous) + 1,
+      0,
+      pin,
+    );
+  });
+  return result;
 }
 
 async function request(init?: RequestInit): Promise<Response> {
@@ -201,12 +206,33 @@ export function onPinsRestored(list: PinList, restore: () => void): void {
   restorers[list] = restore;
 }
 
+/**
+ * Queues this browser's own pins once, as edits so a resend is as harmless as any other's.
+ * The account keeps what it has: adding a pin that is there does nothing.
+ */
+function queueOwnPins(own: Partial<Record<PinList, readonly string[]>> = {}): void {
+  try {
+    if (localStorage.getItem(MERGED_KEY)) return;
+    localStorage.setItem(MERGED_KEY, "1");
+  } catch {
+    // Without the mark, every load would bring back pins removed elsewhere.
+    return;
+  }
+  for (const list of LISTS) queuePins(list, own[list] ?? readIds(list) ?? []);
+}
+
+function queuePins(list: PinList, pins: readonly string[]): void {
+  queueEdits(pins.map((pin) => newEdit(list, "add", pin)));
+}
+
 /** Queues an edit for the server. `before` is the list the user saw. */
 export function mirrorPins(
   list: PinList,
   before: readonly string[],
   after: readonly string[],
 ): void {
+  // First, so the edit is the newer one.
+  queueOwnPins({ [list]: before });
   const edits = editsBetween(list, before, after);
   if (edits.length === 0) return;
   queueEdits(edits);
@@ -236,20 +262,6 @@ function applyServerPins(server: ServerPins): void {
   }
 }
 
-/** Queues this browser's own pins where the account has not had them yet. */
-function queueLocalPins(merged: boolean, server: ServerPins): void {
-  const own = LISTS.flatMap((list) => {
-    const remote = server[list];
-    if (merged && remote != null) return [];
-    return (readIds(list) ?? [])
-      .filter((pin) => !remote?.includes(pin))
-      .map((pin) => newEdit(list, "add", pin));
-  });
-  mergedHere = true;
-  save({ ...readSaved(), merged: true });
-  if (own.length > 0) queueEdits(own);
-}
-
 /** One list per request, so a refusal cannot take another list's edits with it. */
 function nextEdits(edits: readonly PinEdit[]): PinEdit[] {
   return edits
@@ -260,8 +272,9 @@ function nextEdits(edits: readonly PinEdit[]): PinEdit[] {
 async function runSync(): Promise<void> {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   let refused = false;
+  queueOwnPins();
   for (;;) {
-    const sent = nextEdits(readRecord().edits);
+    const sent = nextEdits(readEdits());
     const shown = JSON.stringify(LISTS.map(readIds));
     let server: ServerPins | null = null;
     try {
@@ -290,14 +303,14 @@ async function runSync(): Promise<void> {
     }
     if (accountTransitionPending() || !sameBrowserAccount(account, localStorage))
       return;
-    if (sent.length > 0) finishEdits(sent);
-    const { merged, edits } = readRecord();
+    finishEdits(sent);
     // An edit made meanwhile, here or in another tab, makes this reply old.
-    if (!server || edits.length > 0) continue;
+    if (!server || readEdits().length > 0) continue;
     if (shown !== JSON.stringify(LISTS.map(readIds))) continue;
-    // Queueing refused pins again would loop.
-    if (!(refused && merged)) queueLocalPins(merged, server);
-    if (readRecord().edits.length > 0) continue;
+    // A server that lost its lists gets them back, unless it has just refused them.
+    for (const list of refused ? [] : LISTS)
+      if (server[list] == null) queuePins(list, readIds(list) ?? []);
+    if (readEdits().length > 0) continue;
     applyServerPins(server);
     return;
   }
@@ -333,7 +346,5 @@ export function startPinsSync(): () => void {
 export function resetPinsMirrorForTests(): void {
   started = false;
   running = null;
-  mergedHere = false;
   unsavedEdits = [];
-  finished = new Set();
 }

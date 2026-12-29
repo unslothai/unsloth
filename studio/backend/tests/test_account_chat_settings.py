@@ -3,6 +3,7 @@
 
 import asyncio
 import hashlib
+import itertools
 import json
 import threading
 from uuid import uuid4
@@ -632,11 +633,25 @@ def test_a_resent_pin_edit_does_not_undo_a_newer_one(client):
     assert _edit_pins(client, ["c", "b"], ("remove", "a", "first"), ("add", "c")) == ["c", "a", "b"]
 
 
+def test_queued_pin_edits_end_in_the_browsers_order():
+    pins = list("abcd")
+    moves = [(a, b) for a in range(4) for b in range(4) if a != b]
+    for queue in itertools.product(moves, repeat = 3):
+        order = [*pins]
+        edits = []
+        for source, target in queue:
+            pin = order.pop(source)
+            order.insert(target, pin)
+            edits.append(settings.PinnedModelEdit(id = "x", kind = "move", pin = pin))
+        assert settings._apply_pin_edits(pins, order, edits) == order, queue
+
+
 def test_applied_pin_edits_are_bounded(client):
-    for batch in range(5):
-        _edit_pins(client, [], *(("remove", "x", f"{batch}-{n}") for n in range(256)))
+    size = settings.MAX_APPLIED_PIN_EDITS // 2
+    for batch in range(3):
+        _edit_pins(client, [], *(("remove", "x", f"{batch}-{n}") for n in range(size)))
     applied = run_as(ALICE, studio_db.get_app_setting, settings.APPLIED_PIN_EDITS_SETTING_KEY)
-    assert len(applied) == settings.MAX_APPLIED_PIN_EDITS and applied[-1] == "4-255"
+    assert len(applied) == settings.MAX_APPLIED_PIN_EDITS and applied[-1] == f"2-{size - 1}"
 
 
 def test_pinned_models_edit_seeds_lists_and_accounts_separately(client):

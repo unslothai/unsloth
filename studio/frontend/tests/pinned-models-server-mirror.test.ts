@@ -130,7 +130,9 @@ test("lists that differ are merged once, then the server's list wins", async () 
   reload();
   const { server, patches } = serve({ pinned: ["org/remote", "org/shared"] });
   await syncPins();
-  assert.deepEqual(sentEdits(patches), [["pinned", "add org/local"]]);
+  assert.deepEqual(sentEdits(patches), [
+    ["pinned", "add org/shared", "add org/local"],
+  ]);
   assert.deepEqual(patches[0].order, ["org/shared", "org/local"]);
   assert.deepEqual(pinned(), ["org/local", "org/remote", "org/shared"]);
 
@@ -248,18 +250,75 @@ test("an unpin resent after a lost reply does not undo a newer favorite", async 
   assert.deepEqual(pinned(), ["a", "b"]);
 });
 
+test("the first merge resent after a lost reply does not undo a newer removal", async () => {
+  reset();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  await syncPins();
+  toggle("x");
+  await syncPins();
+  const { server, loseReplies } = serve({ pinned: ["a"] });
+  loseReplies(true);
+  await syncPins();
+  assert.deepEqual(server.pinned, ["x", "a"]);
+  // Another browser removes it.
+  server.pinned = ["a"];
+  loseReplies(false);
+  reload();
+  await syncPins();
+  assert.deepEqual(server.pinned, ["a"]);
+  assert.deepEqual(pinned(), ["a"]);
+});
+
+test("removing a favorite before the first merge removes it from the account", async () => {
+  reset();
+  store.set(PINNED, JSON.stringify(["a", "b"]));
+  reload();
+  toggle("a");
+  const { server } = serve({ pinned: ["a", "b", "c"] });
+  await syncPins();
+  assert.deepEqual(server.pinned, ["b", "c"]);
+  assert.deepEqual(pinned(), ["b", "c"]);
+});
+
+test("each queued edit has its own storage key", async () => {
+  reset();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  toggle("a");
+  toggle("b");
+  const keys = () =>
+    [...store.keys()].filter((key) => key.startsWith("unsloth_pin_edit:"));
+  assert.equal(keys().length, 2);
+  // An unreadable entry does not stop the rest.
+  store.set("unsloth_pin_edit:broken", "{");
+  reload();
+  const { server } = serve({ pinned: [] });
+  await syncPins();
+  assert.deepEqual(new Set(server.pinned), new Set(["a", "b"]));
+  assert.deepEqual(keys(), ["unsloth_pin_edit:broken"]);
+});
+
+test("a server that lost its lists gets them back from this browser", async () => {
+  reset();
+  const { server } = serve({ pinned: ["a", "b"] });
+  await syncPins();
+  server.pinned = null;
+  await syncPins();
+  assert.deepEqual(new Set(server.pinned), new Set(["a", "b"]));
+});
+
 test("more edits than one request holds are sent in several", async () => {
   reset();
-  const { server, patches } = serve({ pinned: [] });
-  await syncPins();
   setAuthFetchHandler(() => new Response("{}", { status: 503 }));
-  for (let n = 0; n < 300; n++) toggle(`org/${n}`);
+  const first = Array.from({ length: 1100 }, (_, n) => `org/${n}`);
+  store.set(PINNED, JSON.stringify(first));
+  reload();
+  const { patches } = serve({ pinned: [] });
   await syncPins();
-  const online = serve({ pinned: [] });
-  await syncPins();
-  assert.deepEqual([server.pinned, patches], [[], []]);
-  assert.deepEqual(online.patches.map((patch) => patch.edits.length), [256, 44]);
-  assert.equal(pinned().length, 300);
+  assert.deepEqual(
+    patches.map((patch) => patch.edits.length),
+    [1024, 76],
+  );
+  assert.equal(pinned().length, 1100);
 });
 
 test("a failed first load and a failed save are both sent after a reload", async () => {
@@ -319,7 +378,7 @@ test("pins the server refuses do not block or repeat the sync", async () => {
         : new Response(JSON.stringify({ pinned: stored }));
     });
     await syncPins();
-    assert.equal(requests, 3);
+    assert.equal(requests, 2);
     assert.deepEqual(pinned(), stored ?? ["org/bad"]);
   }
 });

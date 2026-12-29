@@ -2621,7 +2621,7 @@ PINNED_CONNECTED_MODELS_SETTING_KEY = "model_picker_pinned_connected"
 PINNED_EMBEDDING_MODELS_SETTING_KEY = "rag_embedding_pinned"
 # Ids of recent pin edits, so one resent after a lost reply cannot undo a newer edit.
 APPLIED_PIN_EDITS_SETTING_KEY = "model_pin_edits_applied"
-MAX_APPLIED_PIN_EDITS = 1024
+MAX_APPLIED_PIN_EDITS = 2048
 MAX_PINNED_MODELS = 512
 _MAX_PIN_KEY_LEN = MAX_MODEL_OVERRIDE_KEY_LEN + 512
 _PinKey = Annotated[str, StringConstraints(min_length = 1, max_length = _MAX_PIN_KEY_LEN)]
@@ -2652,7 +2652,7 @@ class PinnedModelsPatch(BaseModel):
 
     target: Literal["pinned", "connected", "embedding"] = Field(alias = "list")
     order: list[_PinKey] = Field(max_length = 2 * MAX_PINNED_MODELS)
-    edits: list[PinnedModelEdit] = Field(max_length = 256)
+    edits: list[PinnedModelEdit] = Field(max_length = 2 * MAX_PINNED_MODELS)
 
 
 class PinnedModelsResponse(BaseModel):
@@ -2669,22 +2669,27 @@ def _pin_ids(value: Any) -> Optional[list[str]]:
 def _apply_pin_edits(
     stored: list[str], order: list[str], edits: list[PinnedModelEdit]
 ) -> list[str]:
-    """Moves only pins that are still there; an added or moved pin follows the pin before it in order."""
-    pins = list(stored)
+    """Moves only pins that are still there. Added and moved pins then go after the pin before them in order, all together: order is the list after the last edit, not after each."""
+    pins = dict.fromkeys(stored)
+    placed: set[str] = set()
     for edit in edits:
-        present = edit.pin in pins
-        if edit.kind == "add":
-            if present or len(pins) >= MAX_PINNED_MODELS:
-                continue
-        elif not present:
-            continue
-        else:
-            pins.remove(edit.pin)
-        if edit.kind != "remove":
-            ahead = order[: order.index(edit.pin)] if edit.pin in order else []
-            previous = next((pin for pin in reversed(ahead) if pin in pins), None)
-            pins.insert(0 if previous is None else pins.index(previous) + 1, edit.pin)
-    return pins
+        if edit.kind == "remove":
+            pins.pop(edit.pin, None)
+            placed.discard(edit.pin)
+        elif edit.kind == "move":
+            if edit.pin in pins:
+                placed.add(edit.pin)
+        elif edit.pin not in pins and len(pins) < MAX_PINNED_MODELS:
+            pins[edit.pin] = None
+            placed.add(edit.pin)
+    order = list(dict.fromkeys(order))
+    unplaced = placed.difference(order)
+    result = [pin for pin in pins if pin in unplaced] + [pin for pin in pins if pin not in placed]
+    for index, pin in enumerate(order):
+        if pin in placed:
+            previous = next((p for p in reversed(order[:index]) if p in result), None)
+            result.insert(0 if previous is None else result.index(previous) + 1, pin)
+    return result
 
 
 def _pinned_models_response() -> PinnedModelsResponse:
