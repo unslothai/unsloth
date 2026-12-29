@@ -59,21 +59,22 @@ def mapped_host_mib(modules: Any) -> int:
         except Exception:  # noqa: BLE001 - a path, a config, None
             continue
         for tensor in tensors:
-            for storage in _host_storages(tensor):
+            for part in _host_parts(tensor):
                 try:
-                    ptr = storage.data_ptr()
+                    # Its own bytes: a file mapped whole is one storage behind every weight in it.
+                    ptr = part.data_ptr()
                     if not ptr or ptr in seen:
                         continue
                     seen.add(ptr)
                     i = bisect.bisect_right(starts, ptr) - 1
                     if i >= 0 and ptr < ranges[i][1]:
-                        total += int(storage.nbytes())
+                        total += int(part.numel()) * int(part.element_size())
                 except Exception:  # noqa: BLE001
                     continue
     return total // _MIB
 
 
-def _host_storages(tensor: Any, depth: int = 0) -> list:
+def _host_parts(tensor: Any, depth: int = 0) -> list:
     """A torchao int8 / fp8 tensor has no storage of its own; its inner tensors do."""
     flatten = getattr(type(tensor), "__tensor_flatten__", None)
     if flatten is not None and depth < 4:
@@ -81,13 +82,11 @@ def _host_storages(tensor: Any, depth: int = 0) -> list:
             names, _ctx = tensor.__tensor_flatten__()
             inner = [getattr(tensor, name, None) for name in names]
             if inner:
-                return [s for t in inner if t is not None for s in _host_storages(t, depth + 1)]
+                return [s for t in inner if t is not None for s in _host_parts(t, depth + 1)]
         except Exception:  # noqa: BLE001
             pass
     try:
-        if tensor.device.type != "cpu":
-            return []
-        return [tensor.untyped_storage()]
+        return [tensor] if tensor.device.type == "cpu" else []
     except Exception:  # noqa: BLE001
         return []
 
