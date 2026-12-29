@@ -1646,6 +1646,112 @@ STREAMED_REPLICA_REFUSED = {
 }
 
 
+# "0": a denoiser under whole-module offload keeps both guidance branches on one card.
+PAGED_REPLICA_ENV = "UNSLOTH_DIFFUSION_CFG_REPLICA_PAGED"
+
+
+def pages_whole_denoiser(plan: Any) -> bool:
+    """A whole-module plan chosen because every component fits the card alone (video's 16 GB tier): the denoiser is
+    moved in once per render and stays for all its steps, so a copy on a second card can run the other branch."""
+    if (os.environ.get(PAGED_REPLICA_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
+        return False
+    return (
+        getattr(plan, "offload_policy", None) == "model"
+        and (getattr(plan, "estimates", None) or {}).get("whole_module_fits_mib") is not None
+    )
+
+
+def paged_replica_ram_refusal(pipe: Any, denoiser_mib: int) -> Optional[str]:
+    """Whole-module offload keeps the denoiser in host RAM, which a layer split gives back. None: that much is free
+    beside every part's pinned copy and Studio's usual reserve."""
+    from . import diffusion_memory as dm
+    from .diffusion_small_host import (
+        host_commit_mib,
+        host_ram_check_disabled,
+        host_ram_mib,
+        host_reserve_mib,
+    )
+    from .video_load_host_ram import mapped_host_mib
+
+    if host_ram_check_disabled():
+        return None
+    total, free = host_ram_mib()
+    if free is None:
+        return "free host RAM is unreadable"
+    torch = _torch()
+    parts = [
+        m
+        for m in (getattr(pipe, "components", None) or {}).values()
+        if isinstance(m, torch.nn.Module)
+    ]
+    # still in the checkpoint's file pages, which count as free until the first render pins a copy
+    mapped = mapped_host_mib(parts) or dm._mapped_commit_mib(parts)
+    keep = host_reserve_mib(total)
+    need = int(denoiser_mib) + mapped + keep
+    if need > int(free):
+        return (
+            f"whole-module offload keeps the denoiser in host RAM: {need} MiB with {keep} MiB kept free, "
+            f"{int(free)} MiB available"
+        )
+    commit = host_commit_mib()
+    # Windows charges the copy on the second card to the commit limit too
+    need = 2 * int(denoiser_mib) + keep
+    if commit is not None and need > int(commit):
+        return (
+            f"whole-module offload keeps the denoiser in host RAM: {need} MiB of Windows commit with {keep} MiB kept "
+            f"free, {int(commit)} MiB available"
+        )
+    return None
+
+
+def paged_replica_planned(pipe: Any) -> bool:
+    """The placement gave ``pipe`` a CFG replica and its denoiser sits under a whole-module offload hook."""
+    denoiser = getattr(pipe, "transformer", None)
+    decision = placement_decision(pipe)
+    return (
+        decision is not None
+        and decision.chosen == "cfg_replica"
+        and _whole_module_hook(denoiser) is not None
+    )
+
+
+def _whole_module_hook(module: Any) -> Any:
+    """accelerate's whole-module ``CpuOffload`` hook on ``module`` itself, else None."""
+    hook = getattr(module, "_hf_hook", None)
+    if hook is None or "_old_forward" not in getattr(module, "__dict__", {}):
+        return None
+    try:
+        from accelerate.hooks import CpuOffload
+    except Exception:  # noqa: BLE001 - no accelerate, no such hook
+        return None
+    return hook if isinstance(hook, CpuOffload) else None
+
+
+class _PagedCall:
+    """A router below accelerate's hook, in ``_old_forward``: the hook moves the denoiser in first, and diffusers'
+    re-hooking after every render keeps it (removal hands ``_old_forward`` to ``forward``, the new hook takes it back).
+    Slots: accelerate copies a wrapped callable's ``__dict__`` into its wrapper, which would hold a dropped replica."""
+
+    __slots__ = ("router", "__signature__")
+
+    def __init__(self, router: Any):
+        self.router = router
+        signature = getattr(router, "__signature__", None)
+        if signature is not None:
+            self.__signature__ = signature
+
+    def __call__(self, *args: Any, **kwargs: Any) -> Any:
+        return self.router(*args, **kwargs)
+
+
+def _paged_call(module: Any) -> Optional[_PagedCall]:
+    slots = getattr(module, "__dict__", {})
+    for key in ("_old_forward", "forward"):  # ``forward`` between hook removal and the next hook
+        if isinstance(slots.get(key), _PagedCall):
+            return slots[key]
+    return None
+
+
 def _plan_streams_denoiser(plan: Any, sizes: Mapping[str, tuple[int, str]]) -> bool:
     if getattr(plan, "offload_policy", None) != "group" or not bool(
         getattr(plan, "stream_transformer", True)
@@ -2040,10 +2146,15 @@ def replica_layout(
     if refusal is not None:
         return None, refusal
     policy = getattr(plan, "offload_policy", None)
-    if policy not in ("none", "group"):
+    if policy not in ("none", "group") and not pages_whole_denoiser(plan):
         return None, f"the one-card plan pages the denoiser per call ('{policy}')"
     if type(denoiser).__name__ in STREAMED_REPLICA_REFUSED and _plan_streams_denoiser(plan, sizes):
         return None, STREAMED_REPLICA_REFUSED[type(denoiser).__name__]
+    if policy == "model":
+        in_ram = int(sizes.get("transformer", (0, "dit"))[0] or _module_mib(denoiser))
+        refusal = paged_replica_ram_refusal(pipe, in_ram)
+        if refusal is not None:
+            return None, refusal
     from .diffusion_bg_compile import load_time_enabled as bg_compile_enabled
 
     if bg_compile_enabled():
@@ -3241,6 +3352,12 @@ def _execution_device(module: Any) -> Any:
     device = _module_device(module)
     if device is not None and getattr(device, "type", None) == "cuda":
         return device
+    hook = _whole_module_hook(module)
+    if hook is not None:
+        onload = _torch().device(hook.execution_device)
+        if onload.type == "cuda" and onload.index is None:
+            onload = _torch().device("cuda", _torch().cuda.current_device())
+        return onload
     try:
         from .diffusion_memory import _offload_groups
         for group in _offload_groups(module):
@@ -3875,8 +3992,10 @@ def _nothing_to_report(state: dict) -> bool:
     return True
 
 
-def _hooks_present(module: Any) -> Optional[str]:
-    """Name of the first submodule carrying state a replica cannot inherit faithfully, else None."""
+def _hooks_present(module: Any, *, paged: bool = False) -> Optional[str]:
+    """Name of the first submodule carrying state a replica cannot inherit faithfully, else None. ``paged`` (or a
+    router already below it): the root's whole-module offload hook is offload machinery too."""
+    paged = paged or _paged_call(module) is not None
     plain: dict = {}
     for name, sub in _named_modules(module):
         cls = type(sub)
@@ -3888,7 +4007,9 @@ def _hooks_present(module: Any) -> Optional[str]:
         kind = _registry_kind(sub)
         if kind == "other":
             return f"{name or '<root>'}._diffusers_hook ({', '.join(sorted(sub._diffusers_hook.hooks))})"
-        if getattr(sub, "_hf_hook", None) is not None:
+        if getattr(sub, "_hf_hook", None) is not None and not (
+            paged and not name and _whole_module_hook(sub) is not None
+        ):
             return f"{name or '<root>'}._hf_hook"
         for attr in ("_forward_hooks", "_forward_pre_hooks"):
             for hook in (getattr(sub, attr, None) or {}).values():
@@ -4037,7 +4158,7 @@ def _copy_module(module: Any, device: Any) -> Any:
         offload_keys = set(_offload_attr_keys(sub))
         for key, value in sub.__dict__.items():
             if (
-                isinstance(value, CfgParallelRouter)
+                isinstance(value, (CfgParallelRouter, _PagedCall))
                 or key in offload_keys
                 or key in _SOURCE_ONLY_ATTRS
                 or is_replica_record(key, value)
@@ -4072,7 +4193,8 @@ def _copy_module(module: Any, device: Any) -> Any:
                         keep.append(value)
     memo[id(memo)] = keep
     replica = copy.deepcopy(module, memo)
-    router = module.__dict__.get("forward")
+    paged = _paged_call(module)
+    router = module.__dict__.get("forward") if paged is None else paged.router
     for sub in replica.modules():
         for key in [k for k, v in sub.__dict__.items() if v is _DROP]:
             del sub.__dict__[key]
@@ -4145,6 +4267,8 @@ _SOURCE_ONLY_ATTRS = frozenset(
         "_unsloth_adaln",
         "_unsloth_below_hook_ref",
         "_unsloth_cond_cache",
+        # the host copies of whole-module offload (diffusion_memory._KEEP_ATTR): a deepcopy would double them
+        "_unsloth_offload_keep_cpu",
         "_unsloth_rocm_flash_replicas",
     }
 )
@@ -4241,12 +4365,40 @@ def _adapter_parts(name: str, sub: Any, parts: list) -> None:
             parts.append((name, attr, repr(value)))
 
 
+def _kept_buffers(module: Any) -> dict:
+    """``{buffer name: id of its kept host tensor}`` for buffers on the card that are unedited uploads of it
+    (diffusion_memory._wrap_cpu_offload_hook). An inference tensor has no version: :func:`weights_probe` reads it."""
+    state = module.__dict__.get("_unsloth_offload_keep_cpu")
+    if not state or _paged_call(module) is None:
+        return {}
+    host, seen = state.get("buffer_host") or {}, state.get("buffer_version") or {}
+    out = {}
+    for name, buffer in module.named_buffers():
+        if name not in host or buffer.device.type == "cpu":
+            continue
+        if buffer.is_inference():
+            out[name] = -1
+            continue
+        entry = seen.get(name)
+        if entry is not None and entry[0] is buffer and entry[1] == buffer._version:
+            out[name] = id(host[name])
+    return out
+
+
 def weights_fingerprint(module: Any) -> int:
     """A ``.data`` swap to different values is not seen; diffusers' LoRA paths do not do that."""
     # Identity + version, not data pointer: offload round trips must not force a rebuild.
     if _stock_traversal(module):
-        return hash(tuple(_stock_fingerprint_parts(_named_modules(module))))
-    parts: list = []
+        parts = _stock_fingerprint_parts(_named_modules(module))
+        kept = _kept_buffers(module)
+        if kept:
+            # whole-module offload hands the module new buffer objects at every onload
+            parts = [
+                (part[0], "kept", kept[part[0]]) if kept.get(part[0]) is not None else part
+                for part in parts
+            ]
+        return hash(tuple(parts))
+    parts = []
     for name, param in (*module.named_parameters(), *module.named_buffers()):
         try:
             version = param._version
@@ -5843,6 +5995,10 @@ class CfgParallelRouter:
                     "diffusion.multigpu: denoiser weights changed; rebuilding the CFG-parallel replica"
                 )
             self.stats["replica_rebuilds"] += 1
+            if _paged_call(module) is not None and self.stats["replica_rebuilds"] > 2:
+                # every rebuild copies and compiles the denoiser again: one card is faster than one per render
+                self.disable("whole-module offload changes the denoiser's weights between renders")
+                return
             self.drop_replica()
             # other weights, another LoRA: other step times
             self.step_trial = card_trial.StepTrial()
@@ -6681,9 +6837,10 @@ def cfg_parallel_decline(
     if getattr(denoiser, "_unsloth_tp2", None) is not None:
         return "denoiser is tensor parallel across cards"
     # A group or streaming plan is fine only when it left the denoiser itself resident, without offload hooks.
-    if offload_policy in ("model", "sequential"):
+    paged = offload_policy == "model" and paged_replica_planned(pipe)
+    if offload_policy in ("model", "sequential") and not paged:
         return f"denoiser is offloaded ({offload_policy})"
-    hooked = _hooks_present(denoiser)
+    hooked = _hooks_present(denoiser, paged = paged)
     if hooked is not None:
         return f"denoiser is offloaded or hooked ({offload_policy}: {hooked})"
     if getattr(pipe, "transformer_2", None) is not None:
@@ -6874,6 +7031,9 @@ def install_cfg_parallel(
                 )
                 router.inner = graph
                 router.modality = modality
+                paged = graph is None and paged_replica_planned(pipe)
+                if paged:
+                    router.orig_forward = denoiser.__dict__["_old_forward"]
                 router.automatic_idle_only = automatic
                 router.load_cards = 1 + len(selection.secondaries)
                 # this load's own encoders must not count as another process's use at the build's idle check
@@ -6887,7 +7047,10 @@ def install_cfg_parallel(
                     if graph is not None:
                         denoiser.__dict__["forward"] = graph
                     return "pipeline cannot be tracked (not weak-referenceable)"
-                denoiser.forward = router
+                if paged:
+                    denoiser.__dict__["_old_forward"] = _PagedCall(router)
+                else:
+                    denoiser.forward = router
                 denoiser._unsloth_cfg_router = router
                 if logger is not None:
                     logger.info(
@@ -7199,7 +7362,8 @@ def mirror_cfg_replica_adapter_scales(pipe: Any, logger: Any = None) -> bool:
 def _router_slot(module: Any, router: Any) -> Any:
     """The object whose forward or inner is the router: the module, a static step skip, or None."""
     slot = module.__dict__.get("forward")
-    if slot is router:
+    paged = _paged_call(module)
+    if slot is router or (paged is not None and paged.router is router):
         return module
     if (
         getattr(slot, "_unsloth_outer_forward", False) is True
@@ -7307,7 +7471,12 @@ def uninstall_cfg_parallel(pipe: Any) -> None:
     module = router.module_ref()
     if module is not None:
         holder = _router_slot(module, router)
-        if holder is module:
+        paged = _paged_call(module)
+        if paged is not None and paged.router is router:
+            for key in ("_old_forward", "forward"):
+                if module.__dict__.get(key) is paged:
+                    module.__dict__[key] = router.orig_forward
+        elif holder is module:
             if router.inner is not None:
                 module.__dict__["forward"] = router.inner
                 router.inner = None
