@@ -3545,6 +3545,7 @@ def _queued_h3_prompts() -> list[str]:
                 "last_frame",
                 "reference_images",
                 "reference_videos",
+                "reference_audios",
                 "continuation_video",
             )
         )
