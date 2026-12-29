@@ -337,6 +337,18 @@ PROFILES = {
             "Shared Usage": 300,
         },
     },
+    "xtx_filled": {
+        "total_mib": 24560,
+        "free_mib": 24410,
+        "ram_mib": 65143,
+        "avail_mib": 20153,
+        "wddm": {
+            "own": 24560,
+            "Dedicated Usage": 24253,
+            "Shared Usage": 0,
+            "Total Committed": 24253,
+        },
+    },
     # CUDA reports carve-out + shared RAM, nvidia-smi the carve-out only; GPU bytes use Windows commit.
     "spark_win": {
         "integrated": True,
@@ -1086,6 +1098,7 @@ def cells(full = None):
         add("vulkan-win", model, 32, 4, 64, "vk_nvidia")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 32, 4, 64, "vk_nvidia_64k")
     add("vulkan-win", "qwen4_35b_a3b_q4kxl", 112, 4, 32, "strix_win")
+    add("rocm-win", "qwen4_35b_a3b_q4kxl", 24, 4, 64, "xtx_filled")
     for model in (
         "nemochonk_95b_a7b_q4kxl",
         "qwen4_35b_a3b_q4kxl",

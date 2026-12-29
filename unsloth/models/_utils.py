@@ -73,6 +73,8 @@ __all__ = [
     "check_mixed_gpu_placement",
     "resolve_encoder_attention_implementation",
     "_set_attn_impl",
+    "explain_router_option_error",
+    "move_router_options_onto_config",
     "set_task_config_attr",
     "patch_fast_lora",
     "validate_loftq_config",
@@ -311,6 +313,28 @@ def _set_generate_param(
     config = kwargs["generation_config"] = copy.copy(config)
     if overwrite or getattr(config, name, None) is None:
         setattr(config, name, value)
+
+
+def _own_pad_token_id(model, eos_token_id):
+    """Mask-less pad id: the tokenizer's first, as generation_config may name an ordinary token."""
+    config = model.config
+    if getattr(config, "is_encoder_decoder", False):
+        return eos_token_id
+    generation = getattr(model, "generation_config", None)
+    tokenizer = getattr(model, "_saved_temp_tokenizer", None)
+    tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    pad = getattr(tokenizer, "pad_token_id", None)
+    if pad is None:
+        pad = getattr(generation, "pad_token_id", None)
+    if type(pad) is not int or pad < 0:
+        return eos_token_id
+    for source in (generation, tokenizer):
+        for name in ("bos_token_id", "eos_token_id"):
+            ids = getattr(source, name, None)
+            if pad in (ids if isinstance(ids, (list, tuple)) else (ids,)):
+                return eos_token_id
+    rows = getattr(getattr(config, "text_config", None) or config, "vocab_size", None)
+    return eos_token_id if isinstance(rows, int) and pad >= rows else pad
 
 
 def _iter_wrapped_models(model):
@@ -2465,6 +2489,40 @@ def set_task_config_attr(config, field_name, value):
         and (isinstance(text_config, dict) or hasattr(text_config, "__dict__"))
     ):
         _config_set(text_config, field_name, value)
+
+
+_ROUTER_OPTIONS = ("output_router_logits", "router_aux_loss_coef")
+
+
+def move_router_options_onto_config(config, kwargs):
+    """With `config` given, transformers would pass these to the model's __init__, which refuses them."""
+    try:
+        text_config = config.get_text_config()
+    except Exception:
+        text_config = getattr(config, "text_config", None)
+    for name in _ROUTER_OPTIONS:
+        if kwargs.get(name) is None:
+            kwargs.pop(name, None)
+            continue
+        owners = [c for c in (config, text_config) if hasattr(c, name)]
+        if owners:
+            value = kwargs.pop(name)
+            if name == "router_aux_loss_coef":
+                value = float(value)  # transformers 5 configs refuse an int 0.
+            for owner in owners:
+                setattr(owner, name, value)
+
+
+def explain_router_option_error(error, config):
+    name = next(
+        (n for n in _ROUTER_OPTIONS if f"unexpected keyword argument '{n}'" in str(error)), None
+    )
+    if name is None:
+        return None
+    return TypeError(
+        f"Unsloth: `{name}` cannot be set for {getattr(config, 'model_type', None) or 'this'} models: "
+        f"their config has no such setting in this transformers version. Load without `{name}`."
+    )
 
 
 def _iter_attention_configs(config, seen = None):
@@ -9519,6 +9577,25 @@ def _call_forwards_count(node, call):
     )
 
 
+def _head_forward(head):
+    """Innermost forward, following unsloth's wrapper marks, which accelerate does not peel."""
+    forward = getattr(head, "forward", None)
+    for _ in range(16):
+        if forward is None:
+            return None
+        forward = inspect.unwrap(forward)
+        inner = getattr(forward, "_unsloth_wrapped_forward", None)
+        if (
+            inner is None
+            and getattr(forward, "__name__", None) == "_bf16_autocast_instance_forward"
+        ):
+            inner = getattr(head, "__dict__", {}).get("_unsloth_autocast_orig_forward")
+        if inner is None:
+            return forward
+        forward = inner
+    raise ValueError("wrapper loop")
+
+
 def _forward_function_node(forward, depth = 0):
     try:
         forward = inspect.unwrap(forward)
@@ -9751,7 +9828,10 @@ def _forward_consumes_num_items_in_batch(head):
     """True: every loss call gets the count. False: micro-batch mean. None: mixed or cannot tell."""
     if head is None:
         return None
-    forward = getattr(head, "forward", None)
+    try:
+        forward = _head_forward(head)
+    except ValueError:
+        return None
     resolved = _forward_function_node(forward) if forward is not None else None
     if resolved is None:
         return None
@@ -10379,9 +10459,8 @@ def _forward_ignores_num_items_in_batch(model):
     if m is None:
         return None
     # Trainer inspects and calls the instance forward, which accelerate hooks and loaders replace.
-    forward = getattr(m, "forward", None)
     try:
-        forward = inspect.unwrap(forward) if forward is not None else None
+        forward = _head_forward(m)
     except ValueError:
         return None
     try:
@@ -17765,6 +17844,48 @@ def _host_first_picks(
         if need[device] <= 0:
             del need[device]
     return sorted(picks)
+
+
+_TRAINING_SIDE = "_unsloth_training_padding_side"
+
+
+def set_processor_padding_side(tokenizer, side):
+    """A processor pads by its text tokenizer. `side` = None puts back the training side that for_inference replaced."""
+    inner = getattr(tokenizer, "tokenizer", None)
+    if not hasattr(inner, "padding_side") or getattr(inner, "_unsloth_keep_padding_side", False):
+        return
+    if side is None:
+        inner.padding_side = vars(inner).pop(_TRAINING_SIDE, inner.padding_side)
+    elif inner.padding_side != side:
+        setattr(inner, _TRAINING_SIDE, inner.padding_side)
+        inner.padding_side = side
+
+
+def keep_processor_padding_side(generate):
+    """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
+
+    @functools.wraps(generate)
+    def keeping(self, *args, **kwargs):
+        found, m = {}, self
+        while m is not None and id(m) not in found:
+            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
+            found[id(m)] = inner if hasattr(inner, "padding_side") else None
+            m = getattr(m, "model", None)
+        before = [
+            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+            for t in found.values()
+            if t is not None
+        ]
+        try:
+            return generate(self, *args, **kwargs)
+        finally:
+            for t, side, training_side in before:
+                t.padding_side = side
+                vars(t).pop(_TRAINING_SIDE, None)
+                if training_side is not None:
+                    setattr(t, _TRAINING_SIDE, training_side)
+
+    return keeping
 
 
 def eval_generate_state(model):
