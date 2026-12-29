@@ -12,7 +12,7 @@ import core.inference.model_slots as model_slots
 import core.inference.orchestrator as orchestrator
 import routes.inference as inf
 from core.inference import audio_cpp_models as acm
-from core.inference import audio_cpp_server
+from core.inference import audio_cpp_server, local_model_resolver
 from studio.backend.tests.test_audio_cpp_models import _gguf_bytes, _put, _snapshot, hub  # noqa: F401
 from studio.backend.tests.test_multi_model_serving import FakeLlama, FakeOrchestrator
 from utils import openai_auto_switch_settings
@@ -136,6 +136,43 @@ def test_speech_leaves_the_chat_file_of_the_same_repo(loads, hub, monkeypatch): 
     monkeypatch.setattr(inf, "_llama_cpp_backend", FakeLlama(REPO, "Q4_K_M"))
     assert inf._loaded_file_does_other_work(REPO, "speak")
     assert not inf._loaded_file_does_other_work(REPO, None)
+
+
+def _with_chat_file(hub):  # noqa: F811
+    _put(_snapshot(hub, REPO), "Chat/chat-Q4_K_M.gguf", _gguf_bytes(arch = "llama"))
+    acm.forget()
+
+
+def test_a_chat_after_speech_is_not_answered_by_the_speech_file(loads, hub, monkeypatch):  # noqa: F811
+    _with_chat_file(hub)
+    _ask(REPO, "speak")
+    assert inf._loaded_file_does_other_work(REPO, inf._CHAT_WORK)
+    assert not inf._loaded_file_does_other_work(f"{REPO}:Kokoro/kokoro-q8_0", inf._CHAT_WORK)
+    looked_up = []
+    monkeypatch.setattr(
+        local_model_resolver,
+        "resolve_trusted_cached_local_gguf",
+        lambda name, **_kw: looked_up.append(name),
+    )
+    _ask(REPO, None)
+    assert looked_up == [REPO]
+
+
+def test_a_chat_goes_to_the_kept_chat_file(loads, hub, monkeypatch):  # noqa: F811
+    _with_chat_file(hub)
+    acm.resolve(REPO, network = False)
+    speech = FakeOrchestrator(REPO)
+    speech.models[REPO] = {"gguf_variant": "Kokoro/kokoro-q8_0", "audio_workflows": ["speak"]}
+    chat_slot = model_slots.ExtraSlot(FakeLlama(REPO, "Q4_K_M"), FakeOrchestrator(), "owner")
+    speech_slot = model_slots.ExtraSlot(FakeLlama(), speech, "owner")
+    model_slots.slots[:] = [chat_slot, speech_slot]
+    speech_slot.last_used, chat_slot.last_used = 2.0, 1.0
+
+    def route(workflow):
+        return run_as(OWNER, asyncio.run, inf._route_to_extra_slot(REPO, workflow = workflow))
+
+    assert route(inf._CHAT_WORK) is chat_slot
+    assert route("speak") is speech_slot
 
 
 def test_a_kept_file_of_other_work_does_not_answer(loads):

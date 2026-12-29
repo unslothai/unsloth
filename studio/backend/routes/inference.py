@@ -13770,6 +13770,10 @@ def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
     return ref.id if ref is not None else None
 
 
+# Named without a file, a repo of chat and audio files is a chat model.
+_CHAT_WORK = "chat"
+
+
 def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> bool:
     """Files of one repo can be different models: another one here may do what is asked now."""
     from core.inference import audio_cpp_files
@@ -13792,11 +13796,17 @@ def _loaded_file_does_other_work(requested: str, workflow: Optional[str]) -> boo
         runs = (getattr(backend, "models", {}).get(active) or {}).get("audio_workflows")
         if not runs or workflow in runs or str(active).lower() != ref.id.lower():
             return False
+    elif workflow == _CHAT_WORK:
+        return False
     try:
         model = resolve(requested, network = False)
     except Exception:  # noqa: BLE001 - not readable from the cache: keep what is loaded
         return False
-    return model is not None and workflow in audio_cpp_files.file_for(model, workflow).workflows
+    if model is None:
+        return False
+    if workflow == _CHAT_WORK:
+        return bool(model.others)
+    return workflow in audio_cpp_files.file_for(model, workflow).workflows
 
 
 def _audio_cpp_other_variant(requested: str, backend) -> bool:
@@ -14111,7 +14121,7 @@ async def _maybe_auto_switch_model(
         # The public preview serves its pinned checkpoint only, never a model kept alongside.
         routed = await _route_to_extra_slot(
             None if _auto_switch_opted_out(fastapi_request) else named_model,
-            workflow = asked_workflow,
+            workflow = asked_workflow or _CHAT_WORK,
         )
     # An unnamed audio request may have a healthy kept worker while the primary recovers.
     if (
@@ -14265,7 +14275,7 @@ async def _maybe_auto_switch_model(
         auto_switch_on
         and await asyncio.to_thread(_loaded_identity_satisfies, requested_model)
         and not await asyncio.to_thread(
-            _loaded_file_does_other_work, requested_model, asked_workflow
+            _loaded_file_does_other_work, requested_model, asked_workflow or _CHAT_WORK
         )
         and not _alias_reload_due(fastapi_request)
         and not (
