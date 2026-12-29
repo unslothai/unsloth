@@ -444,9 +444,11 @@ import {
   type ReferenceRaise,
   resolveEditSize,
   restoreInputsNote,
+  processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
@@ -5579,7 +5581,7 @@ export function ImagesPage({
       );
       setMatchResolution(
         seedMatchResolution(
-          tier,
+          smallEditStart(status) ?? tier,
           status.conditioning?.edit_output_resolution,
           sizeLimitsFrom(status.conditioning ?? null).maxSide,
         ),
@@ -5665,6 +5667,17 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  // Told once per load, when an edit tool is open and its size is known.
+  const processorEditTold = useRef<string | null>(null);
+  const processorNote =
+    !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
+      ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
+      : null;
+  useEffect(() => {
+    if (!active || !processorNote || !buildKey || processorEditTold.current === buildKey) return;
+    processorEditTold.current = buildKey;
+    toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
+  }, [active, buildKey, processorNote]);
   const officialPresets = useMemo(
     () => familyPresetsWithin(loadedFamily, sizeLimits),
     [loadedFamily, sizeLimits],

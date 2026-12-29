@@ -2877,6 +2877,7 @@ def _native_condition_images(
     pad_to_output: bool,
     source_sized: bool = False,
     reference: bool = False,
+    device: Optional[str] = None,
 ) -> tuple[int, int, list[bytes]]:
     """Older builds need references flattened over white, else transparency becomes noise."""
     import io
@@ -2887,6 +2888,7 @@ def _native_condition_images(
     from core.inference.diffusion_conditioning import (
         check_output_size,
         decode_condition_images,
+        edit_start_side,
         fit_photo_to_output,
         match_source_size,
         reference_output_size,
@@ -2902,9 +2904,9 @@ def _native_condition_images(
             images[0] = images[0].resize((width, height), Image.LANCZOS)
     elif width is None or height is None:
         width, height = (
-            reference_output_size(fam, images[0].size)
+            reference_output_size(fam, images[0].size, device)
             if reference
-            else match_source_size(fam, images[0].size, 1024)
+            else match_source_size(fam, images[0].size, edit_start_side(fam.name, device))
         )
     check_output_size(fam, int(width), int(height))
     if is_flux3_family(fam) and (len(images) == 1 or width * height <= 1024 * 1024):
@@ -6326,6 +6328,7 @@ class SdCppDiffusionBackend:
                         height,
                         full_fidelity = self._native_reference_fidelity(state),
                         pad_to_output = state.mode == "server" and state.server is not None,
+                        device = state.device,
                         source_sized = edit_only
                         and not getattr(state.family, "edit_output_size", False),
                         reference = workflow == "reference",

@@ -1528,7 +1528,7 @@ def test_a_pre_switch_refusal_evicts_nothing(flux, enabled, backend, loads):
             ("unsloth/MiniMax-H3-GGUF", "ref2va/minimax_h3_ref2va-Q4_K_M.gguf"),
             {"first_frame": "data:image/png;base64,AAAA"},
             400,
-            "Ref2VA partition",
+            "loaded for references",
         ),
     ],
 )

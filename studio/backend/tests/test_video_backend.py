@@ -9679,11 +9679,11 @@ def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
 
 def test_h3_partitions_refuse_each_others_conditioning(monkeypatch):
     keyframe_backend = _h3_native_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_ref2va checkpoint"):
+    with pytest.raises(ValueError, match = "takes no references"):
         keyframe_backend.generate(prompt = "p", reference_images = [_data_url(64, 64)])
 
     reference_backend = _h3_ref_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_fl2va checkpoint"):
+    with pytest.raises(ValueError, match = "is loaded for references"):
         reference_backend.generate(prompt = "p", first_frame = _data_url(64, 64))
 
 

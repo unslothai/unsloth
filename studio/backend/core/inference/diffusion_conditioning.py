@@ -126,9 +126,14 @@ def match_source_size(
 REFERENCE_OUTPUT_SIDE = 1024
 
 
-def reference_output_size(fam: Any, source_size: tuple[int, int]) -> tuple[int, int]:
+def reference_output_size(
+    fam: Any,
+    source_size: tuple[int, int],
+    device: Optional[str] = None,
+) -> tuple[int, int]:
     """A reference run without a size: the photo's shape at about 1 MP, never the family's larger edit size."""
-    return match_source_size(fam, source_size, REFERENCE_OUTPUT_SIDE, own_edit_size = False)
+    side = edit_start_side(getattr(fam, "name", None), device)
+    return match_source_size(fam, source_size, side, own_edit_size = False)
 
 
 def fitted_photo_size(
@@ -178,6 +183,18 @@ def cpu_start_size(family_name: Optional[str], device: Optional[str]) -> Optiona
     if (os.environ.get(CPU_START_SIZE_ENV) or "").strip().lower() in ("0", "off", "false", "no"):
         return None
     return {"width": _CPU_START_SIDE, "height": _CPU_START_SIDE}
+
+
+# Families whose 512 px edits were looked at and follow the instruction.
+_CPU_SMALL_EDIT_FAMILIES = frozenset({"flux.3-klein"})
+
+
+def edit_start_side(family_name: Optional[str], device: Optional[str]) -> int:
+    """The square an edit without a size takes its area from."""
+    small = cpu_start_size(family_name, device)
+    if small is None or family_name not in _CPU_SMALL_EDIT_FAMILIES:
+        return REFERENCE_OUTPUT_SIDE
+    return small["width"]
 
 
 def default_txt2img_size(status: dict) -> Optional[tuple[int, int]]:

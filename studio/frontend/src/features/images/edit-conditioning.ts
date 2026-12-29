@@ -6,6 +6,7 @@ import type { CSSProperties } from "react";
 import type {
   DiffusionConditioning,
   DiffusionGenerateRequest,
+  DiffusionStatus,
   LocalizedEditMode,
 } from "./api";
 import {
@@ -71,6 +72,37 @@ export function seedMatchResolution(
 ): number {
   if (editOutputResolution == null || editOutputResolution <= 0) return tier;
   return Math.max(tier, Math.min(editOutputResolution, maxSide));
+}
+
+type EditingStatus = Pick<DiffusionStatus, "loaded" | "device" | "family" | "default_size" | "conditioning">;
+
+/** On the processor an edit starts at the small size of a new picture, unless the model needs its own edit size. */
+export function smallEditStart(status: EditingStatus | null | undefined): number | null {
+  if (!status?.default_size || status.conditioning?.edit_output_resolution || !matchSizeChoosable(status.family)) return null;
+  return status.default_size.width;
+}
+
+/** Said once when an edit tool opens with a model that runs on the processor. */
+export function processorEditNote(
+  status: EditingStatus | null | undefined,
+  size: { width: number; height: number },
+): { title: string; description: string } | null {
+  if (!status?.loaded || status.device !== "cpu") return null;
+  const small = smallEditStart(status);
+  if (small !== null && size.width * size.height <= 1.2 * small * small) {
+    return {
+      title: `Edits start small, at about ${small} px`,
+      description:
+        "This model runs on the processor here, and an edit at 1024 px takes about five times as long. You can choose a larger size at any time.",
+    };
+  }
+  const needsLarge = Boolean(status.conditioning?.edit_output_resolution) || !matchSizeChoosable(status.family);
+  return {
+    title: "An edit takes very long here",
+    description: `This model runs on the processor here, and the edit is ${size.width}x${size.height}. ${
+      needsLarge ? "This model edits at a large size, so one edit can take hours." : "A smaller picture is much quicker."
+    }`,
+  };
 }
 
 export function raiseToEditResolution(
