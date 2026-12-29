@@ -69,6 +69,7 @@ if scenario in ("slow", "hang"):
 elif scenario == "arguments":
     layout.mesh()
     vote = dist.new_group([0, 1], timeout = timedelta(minutes = 5))
+    short = dist.new_group([0, 1], timeout = timedelta(minutes = 10))
     rewards = dist.new_group([0, 1], timeout = timedelta(days = 7))
     plain = dist.new_group([0, 1])
     arguments(1800)
@@ -77,7 +78,7 @@ elif scenario == "arguments":
     out["longer"] = [seconds(), seconds(plain), seconds(dist.new_group([0, 1]))]
     arguments(6000)
     out["longer_again"] = [seconds(), seconds(plain)]
-    out["chosen"] = [seconds(vote), seconds(rewards)]
+    out["chosen"] = [seconds(vote), seconds(short), seconds(rewards)]
     arguments(60)
     out["never_shorter"] = seconds()
     from unsloth.nccl_env import gloo_group_timeout
@@ -178,7 +179,7 @@ def test_a_longer_ddp_timeout_reaches_the_groups_that_exist(tmp_path):
         assert result == {
             "default_arguments": 1800,
             "longer": [5400, 5400, 5400],
-            "chosen": [300, 7 * 86400],
+            "chosen": [300, 600, 7 * 86400],
             "longer_again": [6000, 6000],
             "never_shorter": 6000,
             "beside_nccl": [3000, 3000, 150],

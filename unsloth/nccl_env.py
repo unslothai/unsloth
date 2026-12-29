@@ -110,6 +110,7 @@ def _bind_device_id(torch):
 _DDP_TIMEOUT = 1800  # TrainingArguments' default
 # Half of an NCCL limit can equal a default (600 or 1800 s); the name keeps apply_ddp_timeout away from it.
 GLOO_BESIDE_NCCL = "unsloth_gloo_beside_nccl"
+_TORCH_DEFAULTS = ("default_pg_nccl_timeout", "default_pg_timeout")
 # Only a default group whose limit Unsloth chose follows ddp_timeout; the user's own keeps his, as in Transformers.
 _MADE = {"group": None, "timeouts": set()}
 
@@ -146,6 +147,7 @@ def remember_default_group():
         _MADE.update(group = weakref.ref(_initialized_c10d()._get_default_group()), timeouts = set())
     except Exception:
         _MADE["group"] = None
+    share_default_group_timeout()
 
 
 @contextlib.contextmanager
@@ -166,7 +168,7 @@ def share_default_group_timeout():
     timeout = None if c10d is None else _group_timeout(c10d)
     if timeout is None:
         return
-    for name in ("default_pg_nccl_timeout", "default_pg_timeout"):
+    for name in _TORCH_DEFAULTS:
         current = getattr(c10d, name, None)
         if isinstance(current, timedelta) and current < timeout:
             setattr(c10d, name, timeout)
@@ -191,8 +193,8 @@ def apply_ddp_timeout(seconds):
     if ours and seconds and seconds > _DDP_TIMEOUT:
         asked = timedelta(seconds = seconds)
         # Any other timeout was chosen for its group: a vote that must end early, a wait for rewards.
-        defaults = {timedelta(minutes = 10), timedelta(seconds = _DDP_TIMEOUT), process_group_timeout()}
-        defaults |= _MADE["timeouts"]
+        defaults = {getattr(c10d, name, None) for name in _TORCH_DEFAULTS}
+        defaults |= {process_group_timeout()} | _MADE["timeouts"]
         # Public from torch 2.14.
         set_timeout = getattr(sys.modules["torch.distributed"], "set_timeout", None)
         set_timeout = set_timeout or getattr(c10d, "_set_pg_timeout", None)
@@ -208,7 +210,7 @@ def apply_ddp_timeout(seconds):
             except Exception:
                 pass
             kept = kept or _group_timeout(c10d, group) != asked
-        _MADE["timeouts"].add(asked)
+        _MADE["timeouts"] |= defaults | {asked}
         if kept and c10d.get_rank() == 0:
             print(
                 f"Unsloth: ddp_timeout = {seconds} does not reach a process group that already exists. Set "
