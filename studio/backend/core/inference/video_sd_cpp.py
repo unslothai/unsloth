@@ -170,9 +170,9 @@ def host_renders_video() -> bool:
 
 
 def _local_or_hub(repo_id: str, item: NativeFile) -> NativeFile:
-    from .diffusion_families import local_companion_repo
-    local = local_companion_repo(repo_id, item.filename)
-    return item if local is None else item._replace(repo = local)
+    from .video_release_files import companion_folder
+    folder = companion_folder(repo_id, item.filename)
+    return item if folder is None else item._replace(repo = str(folder))
 
 
 def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[NativeFile, ...]:
@@ -180,7 +180,8 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
     picked = local.name if local.is_file() else str(gguf_filename or "")
     checkpoint = [NativeFile("diffusion_model", repo_id, picked)]
     if getattr(fam, "is_moe", False):
-        from .video_moe_pair import moe_expert_pair, moe_partner_filename
+        from .video_moe_pair import moe_expert_pair
+        from .video_release_files import local_partner
 
         pair = moe_expert_pair(picked)
         if pair is None:
@@ -189,14 +190,12 @@ def native_files(fam: Any, repo_id: str, gguf_filename: Optional[str]) -> tuple[
             )
         high, low = pair
 
+        partner = local_partner(repo_id, gguf_filename)
+
         def expert(role: str, name: str) -> NativeFile:
-            if not local.is_file():
+            if name == picked or not (partner or local.is_file()):
                 return NativeFile(role, repo_id, name)
-            beside = local.with_name(name)
-            if not beside.is_file():
-                swapped = Path(moe_partner_filename(str(local)) or beside)
-                beside = swapped if swapped.is_file() else beside
-            return NativeFile(role, str(beside), name)
+            return NativeFile(role, str(partner or local.with_name(name)), name)
 
         checkpoint = [
             expert("diffusion_model", low),

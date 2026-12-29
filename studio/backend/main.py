@@ -3681,6 +3681,12 @@ def get_system_info(
 
     ml_packages = _ml_package_versions(pkg_version, PackageNotFoundError)
 
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The probes below it wait for torch and torchao, which never load here.
+        _refresh_image_gguf_vulkan()
+
     return {
         "memory_refreshed": refresh_memory,
         "platform": platform.platform(),

@@ -3522,19 +3522,6 @@ def assert_flux3_checkpoint_matches_family(fam, checkpoint_path) -> None:
         raise ValueError(reason)
 
 
-def local_companion_repo(repo_id: str, filename: str) -> Optional[str]:
-    """The local folder holding filename: repo_id itself, or the folder of a picked file."""
-    root = Path(repo_id).expanduser()
-    folder = str(root.parent) if root.is_file() else repo_id
-    if not Path(folder).expanduser().is_dir():
-        return None
-    try:
-        resolve_local_gguf_child(Path(folder).expanduser(), filename)
-    except Exception:  # noqa: BLE001 -- not there, so the Hub copy it is
-        return None
-    return folder
-
-
 def resolve_local_gguf_child(repo_root: Path, gguf_filename: str) -> Path:
     if (
         Path(gguf_filename).is_absolute()

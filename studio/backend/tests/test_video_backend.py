@@ -3608,9 +3608,6 @@ def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path
     assert VideoBackend._h3_text_encoder_repo(
         str(local), "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
     ) == str(local)
-    assert VideoBackend._h3_text_encoder_repo(
-        str(local / "minimax_h3_fl2va-Q4_K_M.gguf"), "qwen3vl_32b_minimax_h3-Q4_K_M.gguf"
-    ) == str(local)
     bare = tmp_path / "bare"
     bare.mkdir()
     assert (

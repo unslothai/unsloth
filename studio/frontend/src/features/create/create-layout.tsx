@@ -657,7 +657,7 @@ export function CreateHeader({
           </div>
           {!back && search && <WallSearch kind={kind} name={searchName} onUse={onHome} />}
         </div>
-        <div className="ml-auto flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 items-center gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
+        <div className="flex h-[calc(34px*var(--ui-space-scale,1))] min-w-0 shrink-0 grow items-center justify-end gap-2 @max-[44rem]/header:gap-1 [&>*]:pointer-events-auto">
           {subject}
           {children}
         </div>

@@ -1063,6 +1063,7 @@ def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
     from core.inference.video_families import resolve_video_base_repo
     from core.inference.video_minimax_h3 import is_h3_native
     from core.inference.video_moe_pair import moe_partner_filename
+    from core.inference.video_release_files import local_partner
 
     repo, name = request.model_path, request.gguf_filename
     kind = resolve_video_model_kind(name, request.model_kind)
@@ -1086,8 +1087,11 @@ def _video_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple[int,
             return None
         weights = int(sum(components) * gb)
     else:
-        names = [name] + ([moe_partner_filename(name)] if getattr(fam, "is_moe", False) else [])
-        paths = [_cached_pick(repo, n) if n else None for n in names]
+        paths = [_cached_pick(repo, name) if name else None]
+        if getattr(fam, "is_moe", False):
+            other = moe_partner_filename(name)
+            beside = local_partner(repo, name)
+            paths.append(str(beside) if beside else _cached_pick(repo, other) if other else None)
         components = video_components_gb(
             fam, resolve_video_base_repo(fam, request.base_repo, repo), allow_hub = False
         )
