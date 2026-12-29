@@ -97,6 +97,83 @@ test("a verdict that PyTorch has not confirmed is read again until it has", asyn
   assert.equal(urls.length, 3);
 });
 
+const REFUSED = { ...GPU, chat_only: true, chat_only_reason: "detection_failed" };
+const flush = async () => {
+  for (let i = 0; i < 40; i++) await Promise.resolve();
+};
+
+test("a read answered after a newer one does not bring its older verdict back", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answered = globalThis.fetch;
+  t.after(() => (globalThis.fetch = answered));
+  let answerOld: (body: Record<string, unknown>) => void = () => undefined;
+  globalThis.fetch = (async () => {
+    globalThis.fetch = answered;
+    const body = await new Promise<Record<string, unknown>>((resolve) => (answerOld = resolve));
+    const response = { ok: true, json: async () => body, clone: () => response };
+    return response;
+  }) as unknown as typeof fetch;
+  const old = fetchDeviceType({ force: true });
+  await flush();
+  replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+  await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+  answerOld({ ...GPU, torch_unconfirmed: true });
+  await old;
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+});
+
+test("a confirming read overtaken by another read still asks PyTorch again", async (t) => {
+  reset();
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const answered = globalThis.fetch;
+  t.after(() => (globalThis.fetch = answered));
+  let answerFirst: (body: Record<string, unknown>) => void = () => undefined;
+  globalThis.fetch = (async () => {
+    globalThis.fetch = answered;
+    const body = await new Promise<Record<string, unknown>>((resolve) => (answerFirst = resolve));
+    const response = { ok: true, json: async () => body, clone: () => response };
+    return response;
+  }) as unknown as typeof fetch;
+  const first = fetchDeviceType({ detectHardware: true, confirmTorch: true });
+  await flush();
+  replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+  await fetchDeviceType({ force: true });
+  answerFirst({ ...GPU, torch_unconfirmed: true });
+  await first;
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(usePlatformStore.getState().isTrainUnavailable(), true);
+});
+
+for (const [name, fail] of [
+  ["throws", async () => { throw new TypeError("Failed to fetch"); }],
+  ["is not ok", async () => ({ ok: false, status: 503 })],
+] as const) {
+  test(`a confirming read that ${name} is sent again`, async (t) => {
+    reset();
+    t.mock.timers.enable({ apis: ["setTimeout"] });
+    const answered = globalThis.fetch;
+    t.after(() => (globalThis.fetch = answered));
+    replies = [{ ...GPU, torch_unconfirmed: true }, REFUSED];
+    await fetchDeviceType({ detectHardware: true, confirmTorch: true });
+    globalThis.fetch = fail as unknown as typeof fetch;
+    t.mock.timers.tick(1000);
+    await flush();
+    globalThis.fetch = answered;
+    t.mock.timers.tick(1000);
+    await flush();
+    const state = usePlatformStore.getState();
+    assert.deepEqual([state.capabilitiesUnknown(), state.isTrainUnavailable()], [false, true]);
+    t.mock.timers.tick(5000);
+    await flush();
+    assert.equal(urls.length, 2);
+  });
+}
+
 test("explicit detection bypasses a cached platform and honours an unsupported result", async () => {
   reset();
   usePlatformStore.setState({ fetched: true, detectionDeferred: true, chatOnly: false });

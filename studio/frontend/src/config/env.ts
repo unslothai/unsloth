@@ -106,11 +106,16 @@ function shouldKeepAuthoritativePlatform(force?: boolean): boolean {
 const HARDWARE_DETECT_WAIT_MS = 5000;
 const HARDWARE_DETECT_POLL_MS = 200;
 const TORCH_CONFIRM_POLL_MS = 1000;
-let torchConfirmTimer: ReturnType<typeof setTimeout> | null = null;
+// Set by a confirming read, cleared by the one that has PyTorch's own answer.
+let torchUnconfirmed = false;
+let torchConfirmPending = false;
+let lastReadSent = 0;
+let lastVerdictWritten = 0;
 let hardwareWaitSpent = false;
 
 export function forgetMeasuredVerdict(): void {
   hardwareWaitSpent = false;
+  torchUnconfirmed = false;
   backendGeneration += 1;
   // A stale deferred flag would mask a failed read's staleness.
   usePlatformStore.setState({ verdictStale: true, detectionDeferred: false });
@@ -221,8 +226,37 @@ export async function refreshToolCallsPaused(): Promise<void> {
   }
 }
 
+// The import still running can turn the verdict around, e.g. when Windows blocks PyTorch.
+function confirmTorchLater(): void {
+  if (!torchUnconfirmed || torchConfirmPending) return;
+  torchConfirmPending = true;
+  setTimeout(() => {
+    const read = torchUnconfirmed
+      ? fetchDeviceType({ detectHardware: true, confirmTorch: true })
+      : Promise.resolve();
+    const next = () => {
+      torchConfirmPending = false;
+      confirmTorchLater();
+    };
+    void read.then(next, next);
+  }, TORCH_CONFIRM_POLL_MS);
+}
+
+type HealthReadOptions = { force?: boolean; detectHardware?: boolean; confirmTorch?: boolean };
+
 async function readHealth(
-  options: { force?: boolean; detectHardware?: boolean; confirmTorch?: boolean } | undefined,
+  options: HealthReadOptions | undefined,
+  knownToken?: string | null,
+): Promise<DeviceType> {
+  try {
+    return await readHealthOnce(options, knownToken);
+  } finally {
+    confirmTorchLater();
+  }
+}
+
+async function readHealthOnce(
+  options: HealthReadOptions | undefined,
   knownToken?: string | null,
 ): Promise<DeviceType> {
   const generation = backendGeneration;
@@ -240,6 +274,7 @@ async function readHealth(
         ? `/api/health?detect_hardware=true${options.confirmTorch ? "&confirm_torch=true" : ""}`
         : "/api/health",
     );
+    let sent = ++lastReadSent;
     let res = await fetch(healthUrl, { headers });
     while (res.ok && Date.now() < deadline) {
       const peek = (await res.clone().json()) as {
@@ -255,6 +290,7 @@ async function readHealth(
         break;
       }
       await new Promise((resolve) => setTimeout(resolve, HARDWARE_DETECT_POLL_MS));
+      sent = ++lastReadSent;
       res = await fetch(healthUrl, { headers });
     }
     if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
@@ -284,6 +320,20 @@ async function readHealth(
         modelscope_pages?: unknown;
       };
       if (generation !== backendGeneration) return usePlatformStore.getState().deviceType;
+      const confirming = options?.detectHardware === true && options.confirmTorch === true;
+      // Answered after a newer read: its verdict may predate PyTorch's own.
+      if (sent < lastVerdictWritten) {
+        if (confirming) torchUnconfirmed = true;
+        return usePlatformStore.getState().deviceType;
+      }
+      const settled =
+        data.version !== undefined && !isProvisionalVerdict(data) && !isDetectionDeferred(data);
+      if (settled) lastVerdictWritten = sent;
+      if (confirming) {
+        if (data.torch_unconfirmed) torchUnconfirmed = true;
+        // Without `version` the token was refused: nothing to ask until the next visit.
+        else if (settled || data.version === undefined) torchUnconfirmed = false;
+      }
       if (
         data.version !== undefined &&
         !isDetectionDeferred(data) &&
@@ -368,13 +418,6 @@ async function readHealth(
         detectionDeferred: isDetectionDeferred(data),
         deviceTypeReported: data.device_type !== undefined || keepPlatform,
       });
-      // The import still running can turn this verdict around, e.g. when Windows blocks PyTorch.
-      if (options?.confirmTorch && data.torch_unconfirmed && torchConfirmTimer === null) {
-        torchConfirmTimer = setTimeout(() => {
-          torchConfirmTimer = null;
-          void fetchDeviceType({ detectHardware: true, confirmTorch: true }).catch(() => undefined);
-        }, TORCH_CONFIRM_POLL_MS);
-      }
       return deviceType;
     }
   } catch {
