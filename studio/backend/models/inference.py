@@ -5599,7 +5599,6 @@ class DiffusionLoadRequest(BaseModel):
         if not value:
             return None
         from core.inference.sd_cpp_args import validate_user_sd_cpp_args
-
         return list(validate_user_sd_cpp_args(value))
 
     @field_validator("lora_fuse", mode = "before")

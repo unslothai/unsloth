@@ -1558,7 +1558,9 @@ def validate_user_sd_cpp_args(args: Optional[Iterable[Any]]) -> tuple[str, ...]:
         if len(out) >= MAX_USER_ARG_TOKENS:
             raise ValueError(f"too many sd.cpp arguments (limit {MAX_USER_ARG_TOKENS})")
         if size > MAX_USER_ARGS_BYTES:
-            raise ValueError(f"the sd.cpp arguments are too long (limit {MAX_USER_ARGS_BYTES} bytes)")
+            raise ValueError(
+                f"the sd.cpp arguments are too long (limit {MAX_USER_ARGS_BYTES} bytes)"
+            )
         name, eq, value = raw.partition("=")
         if eq and _user_arg_flag(name):
             raise ValueError(
@@ -1566,9 +1568,13 @@ def validate_user_sd_cpp_args(args: Optional[Iterable[Any]]) -> tuple[str, ...]:
             )
         flag = _user_arg_flag(raw)
         if flag in _USER_ARG_STUDIO_FLAGS:
-            raise ValueError(f"'{flag}' is set by Unsloth Studio and cannot be passed to sd.cpp here")
+            raise ValueError(
+                f"'{flag}' is set by Unsloth Studio and cannot be passed to sd.cpp here"
+            )
         if flag in _USER_ARG_PICTURE_FLAGS:
-            raise ValueError(f"'{flag}' is set for each picture: change it on the Images page instead")
+            raise ValueError(
+                f"'{flag}' is set for each picture: change it on the Images page instead"
+            )
         if flag in _USER_ARG_EXIT_FLAGS:
             raise ValueError(f"'{flag}' makes sd.cpp print and exit, so the model would never load")
         if not out and flag is None:

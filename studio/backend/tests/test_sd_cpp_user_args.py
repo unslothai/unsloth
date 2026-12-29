@@ -112,7 +112,9 @@ def test_a_user_flag_replaces_studios_copy_with_its_value():
         "cuda0=3",
     ]
     # A boolean flag the user repeats goes too, and the value after it stays.
-    assert with_user_sd_cpp_args(["sd", "--offload-to-cpu", "--threads", "4"], ["--offload-to-cpu"]) == [
+    assert with_user_sd_cpp_args(
+        ["sd", "--offload-to-cpu", "--threads", "4"], ["--offload-to-cpu"]
+    ) == [
         "sd",
         "--threads",
         "4",
@@ -175,7 +177,9 @@ def test_the_sd_cli_command_takes_them_last_too():
 def test_the_load_request_validates_them():
     from models.inference import DiffusionLoadRequest
 
-    request = DiffusionLoadRequest(model_path = "unsloth/FLUX.2-klein-4B-GGUF", sd_cpp_args = list(IRIS_XE))
+    request = DiffusionLoadRequest(
+        model_path = "unsloth/FLUX.2-klein-4B-GGUF", sd_cpp_args = list(IRIS_XE)
+    )
     assert request.sd_cpp_args == list(IRIS_XE)
     assert DiffusionLoadRequest(model_path = "x/y", sd_cpp_args = []).sd_cpp_args is None
     with pytest.raises(ValidationError, match = "set by Unsloth Studio"):
@@ -235,4 +239,4 @@ def test_the_other_engines_accept_and_ignore_them():
     import routes.inference as route_module
 
     source = inspect.getsource(route_module.load_diffusion_model_gated)
-    assert 'if request.sd_cpp_args and activated == ENGINE_SD_CPP' in source
+    assert "if request.sd_cpp_args and activated == ENGINE_SD_CPP" in source
