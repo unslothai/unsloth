@@ -2343,7 +2343,11 @@ export function AudioPage({
     setVoiceToUse({ source: "builtin", voiceId: null, builtin: voice.option });
     focusText("speak");
   };
-  const spokenIn = useMemo(() => languageOf(prompt), [prompt]);
+  // A story covers the box, which would write the whole text into its hidden field at every letter.
+  const [covered, setCovered] = useState<string | null>(null);
+  if ((storyOpen === null) !== (covered === null)) setCovered(storyOpen === null ? null : prompt);
+  const boxText = storyOpen !== null && covered !== null ? covered : prompt;
+  const spokenIn = useMemo(() => languageOf(boxText), [boxText]);
   const speakVoice = toolValues["speak-voice"] as SpeakVoiceValue | undefined;
   const nowVoice = readyVoices.find(({ option }) => option === speakVoice?.builtin);
   const speaks = (voice: VoiceCard, language: string) =>
@@ -2359,7 +2363,7 @@ export function AudioPage({
     modelFits && spokenIn && speakVoice?.source !== "saved" && !(nowVoice ? speaks(nowVoice, spokenIn) : spokenIn === "English")
       ? (readyVoices.find((voice) => speaks(voice, spokenIn)) ?? null)
       : null;
-  const dialogue = useMemo(() => ttsWorkflow === "speak" && looksLikeStory(prompt), [ttsWorkflow, prompt]);
+  const dialogue = useMemo(() => ttsWorkflow === "speak" && looksLikeStory(boxText), [ttsWorkflow, boxText]);
   const greetStory = useCallback(
     (id: string) => {
       void refreshGallery();
@@ -2667,7 +2671,7 @@ export function AudioPage({
         }
       : null;
   const simpleFields = {
-    speak: <SpeechBox text={prompt} onText={setPrompt} box={speechField} marks={marks} />,
+    speak: <SpeechBox text={boxText} onText={setPrompt} box={speechField} marks={marks} />,
     clone: (
       <CloneBox
         clone={clone}
@@ -2945,7 +2949,7 @@ export function AudioPage({
               ? "Ends by itself"
               : `Will be ${formatSeconds(musicDurationFor(music.rule, music[music.rule.id as "song"].durationS) ?? 0)}`
             : null
-          : [connection && `goes to ${connection.providerName}`, prompt.trim() && spokenTime(prompt)]
+          : [connection && `goes to ${connection.providerName}`, boxText.trim() && spokenTime(boxText)]
               .filter(Boolean)
               .join(", ")
               .replace(/^./, (first) => first.toUpperCase())
