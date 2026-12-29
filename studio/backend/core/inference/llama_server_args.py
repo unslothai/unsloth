@@ -563,6 +563,18 @@ def _same_value(a: str, b: str) -> bool:
         return a == b
 
 
+def only_thread_counts(args: list[str], threads: Optional[int]) -> bool:
+    """True when ``args`` only set thread counts, each to ``threads``."""
+    flags = frozenset().union(*_THREAD_COUNTS, *_DRAFT_THREAD_COUNTS)
+    return (
+        bool(threads and args)
+        and len(args) % 2 == 0
+        and all(
+            flag in flags and value == str(threads) for flag, value in zip(args[::2], args[1::2])
+        )
+    )
+
+
 def args_are_server_defaults(
     args: Optional[Iterable[str]],
     threads: Optional[int] = None,

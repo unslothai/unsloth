@@ -237,6 +237,7 @@ from core.inference.llama_server_args import (
     scrub_memory_env,
     parse_cache_override,
     parse_cache_override_per_axis,
+    only_thread_counts,
     parse_ctx_override,
     parse_gpu_layers_override,
     parse_reasoning_budget_message_override,
@@ -16440,6 +16441,11 @@ def _qwen4_lend_step_ctx(
         if base + size * (2 + 1 / 32) <= free_mib and 1.5 * size <= ram_left:
             return ctx
     return None
+
+
+@functools.lru_cache(maxsize = 1)
+def _lend_with_thread_counts() -> bool:
+    return _env_switch(os.environ, "UNSLOTH_QWEN4_LEND_THREADS", True)
 
 
 def _qwen4_long_context(
@@ -64668,12 +64674,35 @@ class LlamaCppBackend:
                         _llama_lib_dir(binary), _GGML_GPU_LIB_GLOBS["cuda"], "GGML_CUDA_KV_RESIDENT"
                     )
                 )
+                _lend_old_counts = False
                 _long_ctx, _long_ctx_ubatch = None, False
                 if (
                     self._is_qwen4_model(model_path)
                     and len(_detected_gpus or ()) == 1
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
-                    and (explicit_ctx or not args_that_plan(extra_args))
+                    and (
+                        explicit_ctx
+                        or not (_lend_args := args_that_plan(extra_args))
+                        # Before #28051 this thread count was Auto's own. It stays in the command,
+                        # but does not take the longer context away.
+                        or (
+                            _lend_old_counts := (
+                                _lend_with_thread_counts()
+                                and _own_values_as_auto(intent)
+                                and not _settings_as_auto(intent)
+                                and not _user_named_batch
+                                and n_parallel == 1
+                                and _spec_canon_requested == "auto"
+                                and _accumulated_spec_types(cmd) == {"draft-mtp"}
+                                and (self._host_ram_budget_mib() or 0)
+                                >= _QWEN4_LONG_CTX_MIN_RAM_MIB
+                                and _detected_gpus[0][1] >= _QWEN4_LONG_CTX_MIN_FREE_MIB
+                                and not _cpu_restricted()
+                                and bool(_halved_p_cores())
+                                and only_thread_counts(_lend_args, _linux_math_core_count())
+                            )
+                        )
+                    )
                     and _qwen4_lends(
                         binary,
                         total_by_idx.get(_detected_gpus[0][0]),
@@ -66322,7 +66351,7 @@ class LlamaCppBackend:
                             if not label
                             and not _spawn_attempt
                             and not _spawn_cpu_only
-                            and not args_that_plan(extra_args)
+                            and (not args_that_plan(extra_args) or (_long_ctx and _lend_old_counts))
                             and not _user_named_batch
                             and _placed_by_fitter
                             and _detected_gpus
