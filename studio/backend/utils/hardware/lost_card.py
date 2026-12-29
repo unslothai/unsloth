@@ -27,7 +27,7 @@ def _fails(torch: Any, index: int) -> bool:
             torch.cuda.is_current_stream_capturing()
     except Exception as exc:  # noqa: BLE001
         # Another thread's graph recording may refuse the question on a healthy card.
-        return "cudaerrorstreamcapture" not in str(exc).lower()
+        return "errorstreamcapture" not in str(exc).lower()  # cudaError..., hipError...
     return False
 
 

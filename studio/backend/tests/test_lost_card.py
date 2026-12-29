@@ -75,6 +75,7 @@ def _cuda(
         ([None], {}, False),
         ([STICKY, None], {}, False),  # one earlier error that does not stay
         ([CAPTURE], {}, False),  # another thread records a graph
+        ([CAPTURE.replace("cudaError", "hipError")], {}, False),  # the same on a Radeon card
         ([STICKY], {"reserved": (0,)}, False),
         ([STICKY], {"initialized": False}, False),
     ],
