@@ -269,29 +269,32 @@ def test_completed_probe_rechecks_reader_terminal_flags(tmp_path, monkeypatch, f
         assert probe._bounded_command(["fake"], {}, tmp_path, timeout = 1, limit = 5).stdout == "valid"
 
 
-def test_supervisor_explicitly_forwards_bounded_std_streams(monkeypatch):
+@pytest.mark.parametrize("job_ok", [True, False])
+def test_supervisor_explicitly_forwards_bounded_std_streams(monkeypatch, job_ok):
+    import io
+    from pathlib import Path
     from types import SimpleNamespace
     import subprocess
     from utils import llama_runtime_probe_worker as worker
 
     output = object()
-    error = object()
+    error = io.StringIO()
     observed = []
+    selected = [r"C:\selected-runtime\llama-server.exe", "--help"]
     monkeypatch.setattr(
         worker,
         "sys",
-        SimpleNamespace(
-            platform = "win32", argv = ["worker", "synthetic"], stdout = output, stderr = error
-        ),
+        SimpleNamespace(platform = "win32", argv = ["worker", *selected], stdout = output, stderr = error),
     )
-    monkeypatch.setattr(
-        worker.runpy,
-        "run_path",
-        lambda _: {
+
+    def run_path(path):
+        observed.append(("helper", path))
+        return {
             "_install_windows_job": lambda: observed.append("job"),
-            "windows_job_status": lambda: (True, None),
-        },
-    )
+            "windows_job_status": lambda: (job_ok, None),
+        }
+
+    monkeypatch.setattr(worker.runpy, "run_path", run_path)
     monkeypatch.setattr(
         worker,
         "subprocess",
@@ -300,11 +303,65 @@ def test_supervisor_explicitly_forwards_bounded_std_streams(monkeypatch):
             call = lambda argv, **kwargs: observed.append((argv, kwargs)) or 0,
         ),
     )
-    assert worker.main() == 0
-    assert observed == [
-        "job",
-        (["synthetic"], dict(shell = False, stdin = subprocess.DEVNULL, stdout = output, stderr = error)),
+    # The selected runtime controls probe argv, but never which Python helper
+    # runs. The exact shipped sibling is loaded before the private job closes.
+    expected = [("helper", str(Path(worker.__file__).with_name("process_lifetime.py"))), "job"]
+    if job_ok:
+        assert worker.main() == 0
+        assert observed == expected + [
+            (selected, dict(shell = False, stdin = subprocess.DEVNULL, stdout = output, stderr = error)),
+        ]
+        assert error.getvalue() == ""
+    else:
+        assert worker.main() == 1
+        assert observed == expected  # No selected native process launched.
+        assert "could not establish an isolated process job" in error.getvalue()
+
+
+def test_windows_bounded_supervisor_uses_isolated_shipped_script(tmp_path, monkeypatch):
+    from pathlib import Path
+    from utils import llama_runtime_probe as probe
+
+    observed = []
+    selected = [str(tmp_path / "llama-server.exe"), "--version"]
+    env = {"PATH": str(tmp_path)}
+
+    class Stream:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def fileno(self):
+            return 1
+
+    proc = SimpleNamespace(pid = 123, stdout = Stream(), poll = lambda: 0, wait = lambda **kw: 0)
+    chunks = iter([b"ok\n", b""])
+    monkeypatch.setattr(probe, "os", SimpleNamespace(name = "nt", read = lambda *a: next(chunks)))
+    monkeypatch.setattr(probe.process_lifetime, "spawn_on_lifetime_thread", lambda spawn: spawn())
+    monkeypatch.setattr(probe.process_lifetime, "child_popen_kwargs", lambda: {})
+    monkeypatch.setattr(probe.process_lifetime, "adopt_pid", lambda _: None)
+    monkeypatch.setattr(probe.process_lifetime, "terminate_pid", lambda *a, **k: None)
+
+    def launch(argv, **kwargs):
+        observed.append((argv, kwargs))
+        return proc
+
+    monkeypatch.setattr(probe.subprocess, "Popen", launch)
+    result = probe._bounded_command(selected, env, tmp_path, timeout = 1, limit = 10)
+    assert result.stdout == "ok\n" and result.returncode == 0
+    [(argv, options)] = observed
+    worker = Path(probe.__file__).with_name("llama_runtime_probe_worker.py").resolve(strict = True)
+    assert argv == [
+        getattr(probe.sys, "_base_executable", None) or probe.sys.executable,
+        "-I",
+        "-S",
+        str(worker),
+        *selected,
     ]
+    assert options["cwd"] == str(tmp_path) and options["env"] == env and options["shell"] is False
+    assert options["stdin"] == probe.subprocess.DEVNULL
 
 
 def test_bounded_supervisor_captures_both_streams(tmp_path):
