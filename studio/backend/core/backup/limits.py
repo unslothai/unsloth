@@ -26,7 +26,6 @@ def _strictest(*order: Any, default: Any) -> Callable[[Any, Any], Any]:
 
 
 def _lowest(default: Callable[[], int]) -> Callable[[Any, Any], Any]:
-    # Anything but a number means the default.
     return lambda *limits: min(limits, key = lambda v: v if isinstance(v, int) else default())
 
 
@@ -78,22 +77,18 @@ def _all_records(here: Any, saved: Any) -> dict:
 
 _level = _strictest("ask", "auto", "off", default = "auto")
 _off = _strictest(False, True, default = False)
-# Of these the stricter value stays, this computer's or the backup's.
 SETTINGS = {
     "app_settings": {
         "network_firewall": _website_access,
         "web_search_blocked_sites": _all_sites,
         "sandbox_memory_limit_gb": _lowest(default_memory_limit_gb),
         "sandbox_file_size_limit_mb": _lowest(lambda: DEFAULT_FILE_SIZE_LIMIT_MB),
-        # Off also means that API clients can't download.
         "openai_api_auto_switch_model": _off,
         "openai_api_auto_download_model": _off,
         "chat_memory_enabled": _strictest(False, True, default = True),
         "learned_memory_enabled": _off,
-        # Downloads made with a private token, which must not read as public.
         "hub_repos_fetched_with_a_request_token": _all_records,
         "hub_hf_credential_identities_seen": _all_records,
-        # One for each chat: "memory_disabled:<chat>".
         "memory_disabled": _strictest(True, False, default = False),
     },
     "chat_settings": {
@@ -122,7 +117,6 @@ def _rows(conn: sqlite3.Connection, query: str) -> dict[str, list]:
     try:
         return {key: values for key, *values in conn.execute(query)}
     except sqlite3.DatabaseError as exc:
-        # Damaged data here, or a table from an older version, must not stop the restore.
         logger.warning("restore.limits_unreadable", error = str(exc))
         return {}
 
@@ -173,7 +167,6 @@ def _limit_chats(restored: sqlite3.Connection, live: sqlite3.Connection) -> None
         if chat not in chats_here:
             continue
         here, saved = _object(_parse(chats_here[chat][0])), _object(_parse(text))
-        # A chat without a level of its own follows the default.
         level = saved.get("permissionMode") or default
         limited = _level(here.get("permissionMode") or default_here, level)
         changes = {} if limited == level else {"permissionMode": limited}
@@ -187,7 +180,7 @@ def _limit_chats(restored: sqlite3.Connection, live: sqlite3.Connection) -> None
 
 
 def keep_stricter(restored: sqlite3.Connection, current: Path, tables: dict[str, str]) -> None:
-    # Not the attached one: after reading damaged data SQLite refuses to write on that connection.
+    # A corrupt read on the attached database can abort the restore transaction.
     with closing(sqlite3.connect(f"{current.resolve().as_uri()}?mode=ro", uri = True)) as live:
         for table in SETTINGS.keys() & tables.keys():
             restored.execute(tables[table].replace("TABLE", "TABLE IF NOT EXISTS", 1))
