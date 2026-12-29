@@ -1632,8 +1632,7 @@ def run_group(group, group_cells, models_dir, workdir, jobs):
 
 
 def _pretend_system(group):
-    """The PC of the plan. On a Mac Studio would else ask for the Mac's chip: that opens Metal, and macOS ends a forked
-    process that does so."""
+    """Fake the group's PC on a Mac: a chip query there opens Metal, and macOS ends any fork that does."""
     if sys.platform == "darwin":
         import platform
 
