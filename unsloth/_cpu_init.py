@@ -746,9 +746,14 @@ def _cpu_declare_own_mean_loss(model):
         name = getattr(call.func, "attr", getattr(call.func, "id", ""))
         if "loss" not in name.lower() and name != "cross_entropy":
             continue
+        # Positional or legacy reduction arguments: undecided, as the GPU check leaves any non-mean.
+        if len(call.args) > {"CrossEntropyLoss": 1, "cross_entropy": 3}.get(name, len(call.args)):
+            return
         for keyword in call.keywords:
             reduction = getattr(keyword.value, "value", None)
-            if keyword.arg is None or (keyword.arg == "reduction" and reduction != "mean"):
+            if keyword.arg in (None, "size_average", "reduce") or (
+                keyword.arg == "reduction" and reduction != "mean"
+            ):
                 return
         own_mean = own_mean or name in ("CrossEntropyLoss", "cross_entropy", "loss_function")
     if own_mean:

@@ -193,6 +193,26 @@ class _Sum:
         return cross_entropy(logits, labels, reduction = "sum")  # noqa: F821
 
 
+class _PositionalSum:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return cross_entropy(logits, labels, None, None, -100, None, "sum")  # noqa: F821
+
+
+class _LegacySum:
+    def forward(
+        self,
+        logits,
+        labels = None,
+        **kwargs,
+    ):
+        return CrossEntropyLoss(size_average = False)(logits, labels)  # noqa: F821
+
+
 class _Declared(_PlainMean):
     accepts_loss_kwargs = True
 
@@ -217,7 +237,15 @@ def test_only_a_plain_mean_is_marked():
         "class NoSource:\n    def forward(self, x, **kwargs):\n        return cross_entropy(x)",
         no_source,
     )
-    others = (_PassesKwargs, _DividesItself, _PassesCountByPosition, _Sum, _Declared)
+    others = (
+        _PassesKwargs,
+        _DividesItself,
+        _PassesCountByPosition,
+        _Sum,
+        _PositionalSum,
+        _LegacySum,
+        _Declared,
+    )
     for cls in (*others, no_source["NoSource"]):
         model = cls()
         declare(model)
