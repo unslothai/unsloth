@@ -196,7 +196,6 @@ const FOLDED: SingleEntries = { pending: [], stacks: [], examples: [] };
 const STRIP_BUTTON =
   "flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
 
-/** Remembered: the page redraws on every key typed in its prompt box. */
 const Strip = memo(function Strip({
   entries,
   subject,

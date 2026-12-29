@@ -190,7 +190,7 @@ interface PictureStripProps {
   onReorder?: () => void;
 }
 
-/** Hands over functions that stay the same: the page redraws on every key typed in its prompt box, and the strip must not. */
+/** The page redraws on every key typed: functions that stay the same let the strip rest. */
 export function PictureStrip(props: PictureStripProps) {
   const latest = useRef(props);
   useLayoutEffect(() => {

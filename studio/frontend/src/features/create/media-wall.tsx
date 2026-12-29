@@ -773,7 +773,6 @@ type PressTile = (
   onDot?: boolean,
 ) => boolean;
 
-/** Remembered like WallTile: the wall redraws several times on each visit to its page. */
 const WallExampleTile = memo(function WallExampleTile({
   example,
   picking,
