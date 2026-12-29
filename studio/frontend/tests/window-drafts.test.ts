@@ -567,6 +567,32 @@ test("typing again after a Chat edit keeps only the fields edited last in the Hu
     ["first, continued", 0.4, 256]);
 });
 
+for (const when of ["before", "during"] as const) {
+  test(`a Chat edit ${when} saving a restored Hub draft wins for that field`, async () => {
+    const first = await defaultsPage();
+    await first.type("old prompt");
+    slider(first, "temperature").onChange(0.3);
+    slider(first, "topK").onChange(6);
+    await first.settle();
+    first.close();
+    const view = await defaultsPage();
+    assert.equal(view.text(), "old prompt");
+    const update = () => pickInChat("a", { systemPrompt: "new prompt", temperature: 1.1 });
+    if (when === "before") update();
+    slider(view, "maxTokens").onChange(512);
+    await view.settle();
+    let finish = () => {};
+    world.server.writing = new Promise((done) => { finish = done; });
+    await view.save();
+    if (when === "during") update();
+    finish();
+    await view.settle();
+    assert.deepEqual(writes, [{ id: "a", topK: 6, maxTokens: 512 }]);
+    assert.equal(view.text(), "new prompt");
+    if (when === "before") assert.deepEqual(world.sampling.a, { topK: 6 });
+  });
+}
+
 test("saving a Hub prompt does not overwrite newer Chat sliders that were not saved to the API", async () => {
   world.sampling.a = SAVED_SAMPLING;
   let view = await defaultsPage();

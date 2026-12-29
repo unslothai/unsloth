@@ -99,14 +99,22 @@ export function useWindowForm<T extends object>(
     setForm({ ...form, changes });
   }
 
-  const values: T = { ...form.saved };
-  for (const name of Object.keys(form.changes) as (keyof T)[]) {
-    values[name] = onto(form.saved[name], (form.changes as Partial<T>)[name] as T[keyof T]);
+  function getValues(): T {
+    const changes = baseline === "last-edit" && current && Object.keys(form.changes).length
+      ? stillOver(form.changes, current())
+      : form.changes;
+    const values = { ...form.saved };
+    for (const name of Object.keys(changes) as (keyof T)[]) {
+      values[name] = onto(form.saved[name], (changes as Partial<T>)[name] as T[keyof T]);
+    }
+    return values;
   }
+  const values = getValues();
   return {
     field: <K extends keyof T>(name: K) =>
       [values[name], (next: SetStateAction<T[K]>) => set(name, next)] as const,
     values,
+    getValues,
     forget: () => {
       if (key !== null) setWindowDraft(key, null);
     },

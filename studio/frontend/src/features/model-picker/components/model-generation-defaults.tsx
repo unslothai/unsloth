@@ -240,13 +240,16 @@ export function ModelGenerationDefaults({
     if (!loaded || typedSeed === "invalid" || !dirty) return;
     setBusy(true);
     try {
-      const nextSampling: SavedSampling = { ...saved, ...sampling };
-      if (minPMode === "server-default") nextSampling.minP = undefined;
-      if (Object.keys(sampling).length > 0 || minPMode !== null) {
+      const { minPMode: mode, ...edits } = samplingEdits.getValues();
+      if (Object.keys(edits).length > 0 || mode !== undefined) {
+        const nextSampling: SavedSampling = { ...saved, ...edits };
+        if (mode === "server-default") nextSampling.minP = undefined;
         await writeSavedSampling(modelId, nextSampling);
         for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
+      const { minPMode, ...sampling } = samplingEdits.getValues();
+      const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.getValues();
       const patch: PersistedInferenceParams = { ...sampling };
       if (minPMode === "server-default") {
         delete patch.minP;
