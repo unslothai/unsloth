@@ -163,10 +163,8 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
   export FONTCONFIG_FILE
   unset unsloth_fonts_appdir unsloth_fonts_template unsloth_fonts_state
 
-  # GStreamer reloads every plugin when its path changes, and each launch has a new mount path.
-  # The app and WebKit's helpers run in $APPDIR/usr (see below).
+  # A per-mount path makes GStreamer reload every plugin on each launch, so use /proc/self/cwd (usr).
   unsloth_gst_state="${XDG_CACHE_HOME:-${HOME:-}/.cache}/unsloth-studio"
-  # A plugin that did not load stays off the list until the system's libraries change.
   unsloth_gst_stamp="$(stat -L -c %Y-%s "$APPDIR/usr/lib/libgstreamer-1.0.so.0" /etc/ld.so.cache 2>/dev/null |
     tr '\n' _)"
   if [ -d "$APPDIR/usr/lib/gstreamer-1.0" ] && [ -n "$unsloth_gst_stamp" ] &&

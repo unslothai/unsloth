@@ -7,10 +7,8 @@ use std::path::{Path, PathBuf};
 
 /// AppRun runs the unbundled binary copy with this to probe the host's WebKitGTK.
 pub const PROBE_FLAG: &str = "--unsloth-webkit-probe";
-/// The app runs itself with this to have GStreamer list its plugins ahead of their first use.
 #[cfg(target_os = "linux")]
 const PLUGIN_LIST_FLAG: &str = "--unsloth-gst-plugin-list";
-/// Set by AppRun.
 #[cfg(target_os = "linux")]
 const PLUGIN_LIST_ENV: &str = "GST_REGISTRY_1_0";
 /// Set by AppRun to `host` or `bundled`.
@@ -138,7 +136,6 @@ pub fn run_probe() -> Option<i32> {
     Some(0)
 }
 
-/// Otherwise the first page that asks for media blocks the window while every plugin loads.
 #[cfg(target_os = "linux")]
 pub fn run_plugin_list() -> Option<i32> {
     let mut args = std::env::args_os().skip(1);
@@ -147,7 +144,6 @@ pub fn run_plugin_list() -> Option<i32> {
     }
     // SAFETY: NUL-terminated names; gst_init accepts null arguments, and nothing else runs yet.
     unsafe {
-        // The bundle is unmounted once the app is gone.
         libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL);
         libc::setpriority(libc::PRIO_PROCESS, 0, 19);
         let library = libc::dlopen(
@@ -182,7 +178,6 @@ pub fn list_plugins_in_background() {
     let _ = std::thread::Builder::new()
         .name("gst-plugin-list".to_string())
         .spawn(|| {
-            // Reading the plugins would slow the start itself.
             std::thread::sleep(std::time::Duration::from_secs(5));
             let made = std::env::current_exe().and_then(|exe| {
                 std::process::Command::new(exe)
