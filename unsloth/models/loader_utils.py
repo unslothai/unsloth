@@ -4076,7 +4076,6 @@ def _is_fp8_weight_quant_config(quant):
 
 
 def _remember_torchao_kernel_package():
-    """torchao searches sys.path for its optional kernel package twice in every eager FP8 layer call."""
     import torchao.utils
     for name in ("_is_mslk_available", "_is_fbgemm_gpu_genai_available"):
         search = getattr(torchao.utils, name, None)
@@ -4094,9 +4093,7 @@ def _remember_torchao_kernel_package():
 
 
 def _float8_tensor_linear(X, weight, bias):
-    """One torchao FP8 layer: Unsloth's kernels where they fit, else torchao's."""
     from ..kernels.utils import Float8Tensor, float8_block_linear
-
     out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
     return torch.nn.functional.linear(X, weight, bias) if out is None else out
 

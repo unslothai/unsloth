@@ -404,7 +404,6 @@ def float8_row_linear(
     W,
     bias = None,
 ):
-    """Eager X @ W.t() for one scale per row, else None; torchao takes 9 launches per layer, this 2."""
     if _is_compiling() or type(X) is not torch_Tensor:
         return None
     operands = _fp8_add_operands(W, None)

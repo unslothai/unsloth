@@ -2755,8 +2755,8 @@ def _fp8_act_quant_per_row_kernel(
     BLOCK_K: tl.constexpr,  # block size along K (in features)
     ONE_BLOCK: tl.constexpr,  # row fits one BLOCK_K
     RN_CAST: tl.constexpr = False,  # fp32 -> e4m3 via one cvt.rn (sm_89 only; fixed per device)
-    LIKE_TORCHAO: tl.constexpr = False,  # scale rounded to the dtype of x, IEEE division
-    smallest = 0.0,  # with LIKE_TORCHAO: the lower bound of the largest value of a row
+    LIKE_TORCHAO: tl.constexpr = False,
+    smallest = 0.0,
 ):
     # Same fp32 math Inductor emits for _quantize_fp8_per_row; [1, BLOCK_K] tile is faster than 1D on sm120.
     row = tl.program_id(0).to(tl.int64)
@@ -2964,7 +2964,7 @@ def _in_dtype(value, dtype):
     return torch.tensor(value, dtype = dtype).item()
 
 
-# RTX 40 / L4 and RTX 50 / RTX PRO 6000. Not timed on H100, B200 and AMD, which keep torchao's launches.
+# Timed on RTX 40 / L4 and RTX 50 only; H100, B200 and AMD keep torchao's launches.
 _FP8_EAGER_ROWS_TIMED_ON = ((8, 9), (12, 0))
 
 
@@ -2983,7 +2983,6 @@ def fp8_rowwise_eager_linear(
     use_fast_accum = False,
     smallest = None,
 ):
-    """torchao's X @ W.t() with quantized rows, bit for bit with scaled_mm, in two launches; None where it does not fit."""
     if torch.compiler.is_compiling() or not _fp8_eager_rows_timed(X.device):
         return None
     if _fp8_rowwise_direct_route(X, weight, weight_scale, max_rows = None) is None:

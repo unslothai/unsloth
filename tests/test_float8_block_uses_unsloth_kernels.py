@@ -121,7 +121,7 @@ def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
 
     monkeypatch.setattr(F8, "fp8_rowwise_eager_linear", kernel)
     X = torch.randn(2, 5, 512, dtype = torch.bfloat16)
-    layer.weight.requires_grad_(True)  # as after a load, without a LoRA
+    layer.weight.requires_grad_(True)
     with torch.no_grad():
         out = loader_utils._float8_tensor_linear_forward(layer, X)
     ((codes, scale),) = seen
@@ -129,7 +129,6 @@ def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
     assert scale.shape == (256, 1)
     want = X.float() @ layer.weight.dequantize().float().t()
     torch.testing.assert_close(out, want, rtol = 0.02, atol = 0.02)
-    # Backward hands over the transposed weight, which has one scale per column.
     assert U.float8_row_linear(X[..., :256], layer.weight.t()) is None and len(seen) == 1
     monkeypatch.setattr(U, "_is_compiling", lambda: True)
     assert U.float8_row_linear(X, layer.weight) is None and len(seen) == 1
@@ -144,7 +143,6 @@ def test_an_eager_row_layer_runs_in_unsloths_kernel(monkeypatch):
         ("scaled_mm", (250, 512), (8, 9), False),
         ("fbgemm", (256, 512), (8, 9), False),
         ("dequant", (256, 512), (8, 9), False),
-        # Not timed there.
         ("scaled_mm", (256, 512), (9, 0), False),
         ("scaled_mm", (256, 512), (10, 0), False),
     ],
@@ -236,7 +234,7 @@ def test_compiled_layers_between_eager_ones_share_one_graph(monkeypatch, row_ker
     def multiply(x, w, scale_a, scale_b, out_dtype, **_):
         return ((x.float() * scale_a) @ (w.float() * scale_b)).to(out_dtype)
 
-    monkeypatch.setattr(torch, "_scaled_mm", multiply)  # not every torch build has it on the CPU
+    monkeypatch.setattr(torch, "_scaled_mm", multiply)
     compiled = torch.compile(
         Block.forward, dynamic = True, backend = lambda graph, _: graphs.append(graph) or graph
     )
@@ -271,7 +269,6 @@ def test_mslk_counts_only_where_torchao_runs_it(monkeypatch, capability, uses):
 
     probe = U._mslk_multiplies_rows.__wrapped__
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda device = None: capability)
-    # An mslk without kernels, as a plain install of xformers brings, does not count.
     monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(), raising = False)
     assert not probe(torch.device("cuda", 0))
     monkeypatch.setattr(torch.ops, "mslk", SimpleNamespace(f8f8bf16_rowwise = 1))
@@ -331,7 +328,6 @@ def test_the_row_kernel_answers_like_torchao(monkeypatch, dtype, tokens, bias):
     X = torch.randn(1, tokens, 512, dtype = dtype, device = "cuda")
     X *= torch.logspace(-4, 1, tokens, device = "cuda")[:, None].to(dtype)
     if dtype == torch.float16:
-        # Dividing by 448 rounds this largest value to another scale than torch's reciprocal.
         X[0, 0] = X[0, 0].clamp(-1, 1) * 1e-4
         X[0, 0, 0] = 0.0001735687255859375
     added = torch.randn(256, dtype = dtype, device = "cuda") if bias else None
