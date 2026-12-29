@@ -5,6 +5,7 @@
 
 import contextlib
 import functools
+import os
 
 import torch
 
@@ -15,6 +16,7 @@ __all__ = [
     "keep_loaded_adapters_on_execution_device",
     "onloaded_call",
     "onload_offloaded",
+    "refuse_training_offloaded_weights",
     "release_offloaded",
 ]
 
@@ -53,6 +55,28 @@ def _offloaded_modules(root, skip = ()):
 
 def _has_offloaded(model):
     return any(_is_offloading(h) for m in model.modules() for h in _hooks_of(m))
+
+
+def refuse_training_offloaded_weights(model):
+    """Each forward runs on a temporary copy of an offloaded weight, so its gradient is lost and it never changes."""
+    if os.environ.get("UNSLOTH_REFUSE_OFFLOADED_TRAINING", "1") == "0":
+        return
+    names = [
+        f"{name}.{key}" if name else key
+        for name, module in model.named_modules()
+        if any(_is_offloading(hook) for hook in _hooks_of(module))
+        for key, weight in module.named_parameters(recurse = False)
+        if weight.requires_grad and weight.is_meta
+    ]
+    if not names:
+        return
+    more = f" and {len(names) - 3} more" if len(names) > 3 else ""
+    raise ValueError(
+        "Unsloth: these weights are set to train, but the device_map keeps them in system RAM or on disk, "
+        f"where training cannot change them: {', '.join(names[:3])}{more}. Keep them on the GPU (device_map, "
+        "max_memory, or a smaller model), train with LoRA, which also works for offloaded layers, or freeze "
+        "them with requires_grad_(False) to train only the rest."
+    )
 
 
 @contextlib.contextmanager
