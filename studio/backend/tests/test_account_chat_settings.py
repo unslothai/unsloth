@@ -625,6 +625,12 @@ def test_pinned_models_edit_keeps_other_browsers_pins(client, order, edits, expe
     assert _edit_pins(client, order, *edits) == expected
 
 
+def test_a_move_from_an_out_of_date_browser_keeps_another_browsers_reorder(client):
+    # Another browser moved c to the front; this one still has a, b, c, d and moves d there.
+    client.put("/settings/pinned-models", json = {"pinned": ["c", "a", "b", "d"]})
+    assert _edit_pins(client, ["d", "a", "b", "c"], ("move", "d")) == ["d", "c", "a", "b"]
+
+
 def test_a_resent_pin_edit_does_not_undo_a_newer_one(client):
     client.put("/settings/pinned-models", json = {"pinned": ["a", "b"]})
     # The reply to this one is lost.

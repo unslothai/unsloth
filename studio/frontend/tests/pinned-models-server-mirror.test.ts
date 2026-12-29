@@ -404,3 +404,44 @@ test("a refused list does not lose another list's edits", async () => {
   assert.deepEqual(useEmbeddingPinsStore.getState().pinned, ["unsloth/gemma"]);
   assert.deepEqual(pinned(), ["a"]);
 });
+
+test("a few long drags in a long list stay a few edits", async () => {
+  reset();
+  const ids = Array.from({ length: 342 }, (_, n) => `org/${n}`);
+  const { server } = serve({ pinned: ids });
+  await syncPins();
+  setAuthFetchHandler(() => new Response("{}", { status: 503 }));
+  for (const [from, to] of [
+    ["org/341", "org/0"],
+    ["org/0", "org/340"],
+    ["org/340", "org/341"],
+  ])
+    usePinnedModelsStore.getState().movePinned(from, to);
+  toggle("org/new");
+  await syncPins();
+  const online = serve(server);
+  await syncPins();
+  assert.deepEqual(sentEdits(online.patches), [
+    ["pinned", "move org/341", "move org/0", "move org/340", "add org/new"],
+  ]);
+  assert.ok(online.server.pinned?.includes("org/new"));
+});
+
+test("a late reply from before the account had a list does not bring a pin back", async () => {
+  reset();
+  const { server } = serve({ pinned: null });
+  await syncPins();
+  let reply: (response: Response) => void = () => undefined;
+  setAuthFetchHandler(() => new Promise((resolve) => (reply = resolve)));
+  const loading = syncPins();
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  // Another tab adds a pin and the server confirms it, then another browser removes it.
+  store.set(PINNED, JSON.stringify(["x"]));
+  const later = serve({ ...server, pinned: [] });
+  reply(new Response(JSON.stringify({ pinned: null })));
+  await loading;
+  await syncPins();
+  assert.deepEqual(later.patches, []);
+  assert.deepEqual(later.server.pinned, []);
+  assert.deepEqual(JSON.parse(store.get(PINNED) ?? ""), []);
+});
