@@ -940,6 +940,7 @@ def test_worker_drops_its_job_and_the_exit_hook_joins_it():
     thread = engine._thread
     engine._finalizer()  # what runs at exit
     assert not thread.is_alive()
+    events.clear()
 
 
 @cuda
