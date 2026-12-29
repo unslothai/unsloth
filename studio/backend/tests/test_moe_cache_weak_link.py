@@ -210,6 +210,37 @@ def test_cuda_ordinals_keep_the_default_share(monkeypatch, pci_indices):
     assert LlamaCppBackend._spill_cache_share_cuda([0]) == lc._QWEN4_SPILL_CTX_CACHE_SHARE_CUDA
 
 
+def test_one_load_asks_for_the_host_links_once(monkeypatch):
+    from core.inference import llama_cpp
+    from utils.hardware import gpu_query
+
+    whole, half = "0, 4, 16, 16\n1, 3, 16, 8\n", "0, 4, 16, 16\n1, [N/A], 16, 8\n"
+    answers, asked = [], []
+
+    def run(argv, **_kwargs):
+        asked.append(argv)
+        out = answers.pop(0)
+        return subprocess.CompletedProcess(argv, 0 if out else 9, stdout = out, stderr = "")
+
+    monkeypatch.setattr(gpu_query, "run_nvidia_smi", run)
+    links = LlamaCppBackend._nvidia_host_links
+    both = pytest.approx({0: 31.504, 1: 7.88})
+    # An empty answer and one that misses a card are asked for again.
+    answers += ["", half, whole]
+    with llama_cpp._load_probe_memo_scope():
+        assert links() == {}
+        assert links() == pytest.approx({0: 31.504})
+        links().clear()
+        assert links() == links() == both
+        assert len(asked) == 3
+    # The next load asks anew, and outside a load nothing is kept.
+    answers += ["0, 3, 16, 8\n", whole, whole]
+    with llama_cpp._load_probe_memo_scope():
+        assert links() == links() == pytest.approx({0: 7.88})
+    assert links() == links() == both
+    assert len(asked) == 6
+
+
 def test_the_host_links_are_read_per_gpu(monkeypatch):
     from utils.hardware import gpu_query
 

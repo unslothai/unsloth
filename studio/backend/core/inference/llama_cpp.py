@@ -23557,6 +23557,7 @@ def _load_probe_memo_scope():
         getattr(_LOAD_PROBE_STATE, "hip_igpu_survivors", None),
     )
     _LOAD_PROBE_STATE.vram_settled = None
+    _LOAD_PROBE_STATE.host_links = {}
     _LOAD_PROBE_STATE.metal_transient = {}
     _LOAD_PROBE_STATE.logged = set()
     _LOAD_PROBE_STATE.companion_listings = {}
@@ -23569,6 +23570,7 @@ def _load_probe_memo_scope():
     finally:
         _LOAD_PROBE_STATE.armed = False
         _LOAD_PROBE_STATE.rows = _LOAD_PROBE_STATE.vram_settled = None
+        _LOAD_PROBE_STATE.host_links = None
         (
             _LOAD_PROBE_STATE.metal_transient,
             _LOAD_PROBE_STATE.logged,
@@ -30149,8 +30151,13 @@ class LlamaCppBackend:
         """GB/s by nvidia-smi index: max gen (current drops at idle), current width (width.max reads x16 on x8)."""
         from utils.hardware import nvidia
 
+        # A slot does not change while a model loads, and one load asks up to 24 times.
+        kept = getattr(_LOAD_PROBE_STATE, "host_links", None)
+        if kept:
+            return dict(kept)
         fields = "index,pcie.link.gen.max,pcie.link.width.max,pcie.link.width.current"
         links: dict[int, float] = {}
+        complete = True
         for parts in nvidia.query_rows(fields, timeout = 10) or ():
             try:
                 lanes = int(parts[2])
@@ -30158,7 +30165,9 @@ class LlamaCppBackend:
                     lanes = int(parts[3])
                 links[int(parts[0])] = _PCIE_LANE_GBPS[int(parts[1])] * lanes
             except (IndexError, KeyError, ValueError):
-                continue
+                complete = False
+        if complete and kept is not None:
+            kept.update(links)
         return links
 
     @staticmethod
