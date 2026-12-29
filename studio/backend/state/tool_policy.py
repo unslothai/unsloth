@@ -185,10 +185,10 @@ def needs_tool_confirmation(
         )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
-            is_high_risk, name, arguments, sandbox_level, python_analyses
+            is_high_risk, name, arguments, sandbox_level, python_analyses, session_id
         )
     if permission_mode == "auto":
-        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses, session_id)
     return True
 
 
@@ -198,10 +198,11 @@ def _classify(
     arguments,
     sandbox_level: Optional[str],
     python_analyses = None,
+    session_id: Optional[str] = None,
 ) -> bool:
     """The risk check, told the level: under Low the Terminal's shell is the host's."""
     from core.inference.tools import classifying_under, using_python_call_analyses
-    with classifying_under(sandbox_level), using_python_call_analyses(python_analyses):
+    with classifying_under(sandbox_level, session_id), using_python_call_analyses(python_analyses):
         try:
             return bool(is_high_risk(name, arguments))
         except RecursionError:

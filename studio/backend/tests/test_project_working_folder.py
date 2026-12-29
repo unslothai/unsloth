@@ -9,6 +9,7 @@ import hashlib
 import hmac
 import json
 import platform
+import shlex
 import shutil
 import sqlite3
 import stat
@@ -833,6 +834,45 @@ def _keep_sandbox(env, on = True):
     from routes import chat_history
     patch = chat_history.ChatProjectPatch(sandboxWorkingFolder = on)
     return chat_history.patch_project("p1", patch, current_subject = "u")
+
+
+def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(env, monkeypatch):
+    from auth import policy
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+    (env.repo / ".ssh").mkdir()
+    (env.repo.parent / "notes.txt").write_text("private")
+    inside, outside = str(env.repo / "main.py"), str(env.repo.parent / "notes.txt")
+
+    def asks(
+        kind,
+        text,
+        session = "project-p1",
+    ):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = kind,
+            arguments = {"code" if kind == "python" else "command": text},
+            session_id = session,
+        )
+
+    reads = [("terminal", "cat {}"), ("python", "print(open({!r}).read())")]
+    writes = [("terminal", "echo a > {}"), ("python", "open({!r}, 'w').write('a')")]
+    for kind, call in reads + writes:
+        assert not asks(kind, call.format(inside)), call
+        assert asks(kind, call.format(outside)), call
+        assert asks(kind, call.format(str(env.repo / ".ssh" / "id_rsa"))), call
+        assert asks(kind, call.format(inside), "project-other"), call
+    assert not asks("terminal", f"cd {shlex.quote(str(env.repo))} && cat main.py")
+    assert asks("terminal", f"rm {inside}") and asks("terminal", "rm main.py")
+    if sys.platform != "win32":
+        (env.repo / "link").symlink_to(outside)
+        assert asks("terminal", f"cat {env.repo / 'link'}")
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
+    assert asks("terminal", f"cat {inside}")
 
 
 @pytest.mark.parametrize("kind", ["terminal", "python"])
