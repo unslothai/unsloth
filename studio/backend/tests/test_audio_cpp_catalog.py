@@ -74,7 +74,7 @@ def env(tmp_path, monkeypatch):
 
     def listing(repo_id, folder, token):
         calls["hub"] += 1
-        assert token is None and folder == ""
+        assert token is False and folder == ""
         return list(umbrella if repo_id == AUDIO_CPP_REPO else DRAMA)
 
     def header(

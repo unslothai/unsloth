@@ -1656,6 +1656,12 @@ def read_local_header(path: str | Path) -> Optional[AudioCppHeader]:
     return _cached_header(key, compute)
 
 
+def _token_id(token) -> str:
+    if token is False:
+        return "anon"
+    return hashlib.sha256(token.encode()).hexdigest()[:16] if token else ""
+
+
 def read_remote_header(
     repo_id: str,
     filename: str,
@@ -1684,7 +1690,7 @@ def read_remote_header(
         return header
 
     # Keyed per credential: a gated file an anonymous probe could not read is not missing.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
+    token_id = _token_id(hf_token)
 
     def saved():
         header = _saved_header(sha256, token_id)
@@ -1829,7 +1835,7 @@ def _cached_listing(repo_id: str, folder: str) -> list[RepoFile]:
 def _hub_listing(repo_id: str, folder: str, hf_token: Optional[str]) -> list[RepoFile]:
     from huggingface_hub import HfApi
 
-    api = HfApi(token = hf_token or None)
+    api = HfApi(token = hf_token)
     entries = api.list_repo_tree(
         repo_id, path_in_repo = folder or None, recursive = True, repo_type = "model"
     )
@@ -1857,9 +1863,9 @@ def list_files(
 ) -> tuple[list[RepoFile], bool]:
     from hub.utils.hf_tokens import normalize_token
 
-    token = normalize_token(hf_token) if hf_token is not False else None
+    token = normalize_token(hf_token)
     use_hub = network and not hf_env_offline()
-    key = (repo_id.lower(), folder.lower(), hashlib.sha1(str(token).encode()).hexdigest()[:8])
+    key = (repo_id.lower(), folder.lower(), _token_id(token))
     if use_hub:
         with _listing_lock:
             hit = _listing_cache.get(key)
@@ -3262,13 +3268,11 @@ def resolve(
     if ref is None:
         return None
     wanted = variant or ref_variant or ref.variant_hint
-    # Per credential: a gated repo one caller cannot list must not read as missing for another.
-    token_id = hashlib.sha256(hf_token.encode()).hexdigest()[:16] if hf_token else ""
     key = (
         ref.id.lower(),
         (wanted or "").lower(),
         bool(network),
-        token_id,
+        _token_id(hf_token),
         tuple(tags),
         gguf_hint or "",
     )
