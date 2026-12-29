@@ -1202,11 +1202,18 @@ def _pool_without_torch() -> Optional[dict[int, dict]]:
 
     if metal_without_torch():
         return _metal_pool()[0]
-    cards = LlamaCppBackend._get_gpu_memory()
-    if len(cards) != 1 or cards[0][2] <= 0:
-        return None
-    gpu, free, total = cards[0]
-    return {int(gpu): {"free_mib": int(free), "total_mib": int(total)}}
+    cards = [card for card in LlamaCppBackend._get_gpu_memory() if card[2] > 0]
+    if len(cards) != 1:
+        from core.inference.diffusion_device import torchless_cuda_cards
+
+        # In the order of a picked card's number; other makers' cards have no shared numbering.
+        by_id = {int(card[0]): card for card in cards}
+        cards = [by_id.get(card["index"]) for card in torchless_cuda_cards() or ()]
+        if len(cards) < 2 or None in cards:
+            return None
+    return {
+        int(gpu): {"free_mib": int(free), "total_mib": int(total)} for gpu, free, total in cards
+    }
 
 
 def _gpus_without_torch() -> list[int]:

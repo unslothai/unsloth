@@ -58539,6 +58539,7 @@ async def _selected_gpu_ordinal(
         resolve_selected_cuda_ordinal,
     )
     from core.inference.diffusion_memory import snapshot_upcoming_load_budget
+    from core.inference.torch_free import torch_absent
 
     snapshot_upcoming_load_budget()
     if not gpu_ids:
@@ -58563,7 +58564,7 @@ async def _selected_gpu_ordinal(
                 diffusion_device._PLANNED_ORDINAL.set(ordinal)
             return ordinal
         device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
-        if device != "cuda":
+        if device != "cuda" and not torch_absent():
             return None
         # The auto-picked ordinal is pinned for this request, so begin_load's fallback reuses it, even None (#8235).
         rule = {}

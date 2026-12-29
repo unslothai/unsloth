@@ -123,7 +123,8 @@ def test_the_picture_goes_to_the_card_that_has_the_room(pc, cards):
 def test_a_load_that_keeps_its_weights_on_the_card_leaves_the_choice_to_the_engine(pc):
     flags = pc(CHAT_12, EMPTY_12, memory_mode = "fast")
     assert "--offload-to-cpu" not in flags and _pin(flags) is None
-    assert _pin(pc(CHAT_12, EMPTY_12, memory_mode = "fast", gpu_ordinal = 1)) is not None
+    picked = {"gpu_ordinal": 1, "gpu_explicit": True}
+    assert _pin(pc(CHAT_12, EMPTY_12, memory_mode = "fast", **picked)) is not None
 
 
 def test_with_too_little_ram_the_engine_places_the_weights_itself(pc, monkeypatch):
@@ -137,6 +138,20 @@ def test_with_too_little_ram_the_engine_places_the_weights_itself(pc, monkeypatc
     assert "--offload-to-cpu" not in flags and _pin(flags) is None
 
 
+@pytest.mark.parametrize("planned", [0, 1])
+def test_the_card_planned_for_the_load_draws_unless_it_filled_up(pc, planned):
+    pin = lambda *cards, **mode: _pin(pc(*cards, gpu_ordinal = planned, **mode))
+    assert (
+        pin(DESKTOP_12, (24576, 15))
+        == f"diffusion=CUDA{planned},te=CUDA{planned},vae=CUDA{planned}"
+    )
+    cards = [EMPTY_12, EMPTY_12]
+    cards[planned] = CHAT_12
+    other = 1 - planned
+    assert pin(*cards) == f"diffusion=CUDA{other},te=CUDA{other},vae=CUDA{other}"
+    assert pin(DESKTOP_12, (24576, 15), memory_mode = "fast") is None
+
+
 def test_two_full_cards_decode_on_the_processor(pc):
     flags = pc((12288, 12000), (12288, 12100))
     assert _on_processor(flags) and _pin(flags) is None
@@ -147,9 +162,9 @@ def test_a_card_that_was_picked_is_the_one_that_is_read(pc, picked):
     full = (12288, 12000)
     cards = [full, full]
     cards[1 - picked] = EMPTY_12
-    assert _on_processor(pc(*cards, gpu_ordinal = picked))
+    assert _on_processor(pc(*cards, gpu_ordinal = picked, gpu_explicit = True))
     cards.reverse()
-    flags = pc(*cards, gpu_ordinal = picked)
+    flags = pc(*cards, gpu_ordinal = picked, gpu_explicit = True)
     assert not _on_processor(flags)
     assert _pin(flags) == f"diffusion=CUDA{picked},te=CUDA{picked},vae=CUDA{picked}"
 

@@ -3720,32 +3720,38 @@ def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optio
 _CARD_TIE_MIB = 256
 
 
-def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
+def _roomier_nvidia_card(
+    files: Any,
+    binary: Optional[str],
+    planned: Optional[int] = None,
+) -> Optional[int]:
     """With its weights in RAM the engine takes the first card, not the emptiest (that is its auto-fit, off then).
-    Another one only if the first lacks the room and this has more."""
+    Another one than that, or than the planned one, only if it lacks the room and this has more."""
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
 
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
-        return None
+        return planned
     try:
         free = [row[0] for row in _nvidia_card_rows()]
     except Exception as exc:  # noqa: BLE001 -- an unreadable card keeps the engine's own choice
         logger.debug("sd_cpp.placement: NVIDIA cards unreadable: %s", exc)
-        return None
-    if len(free) < 2:
-        return None
+        return planned
+    first = planned or 0
+    if len(free) < 2 or first >= len(free):
+        return planned
     steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
     need = CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
     best = max(range(len(free)), key = lambda card: (free[card], -card))
-    if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
-        return None
+    if free[first] >= need or free[best] - free[first] <= _CARD_TIE_MIB:
+        return planned
     if sd_cpp_device_name_for_ordinal(binary, best) is None:
-        return None
+        return planned
     logger.info(
-        "sd_cpp.placement: graphics card %s (%s MiB free) instead of the first one (%s of %s MiB free)",
+        "sd_cpp.placement: graphics card %s (%s MiB free) instead of card %s (%s of %s MiB free)",
         best,
         free[best],
-        free[0],
+        first,
+        free[first],
         need,
     )
     return best
@@ -5192,8 +5198,9 @@ class SdCppDiffusionBackend:
                 )
                 if automatic and _igpu_reserved_holds_model(files, binary, read):
                     return placed, _IGPU_RESIDENT_FLAGS
-                if unmeasured and klass == "cuda" and gpu_ordinal is None:
-                    selected_ordinal = _roomier_nvidia_card(files, binary)
+                engine_may_choose = unmeasured and klass == "cuda" and not gpu_explicit
+                if engine_may_choose:
+                    selected_ordinal = _roomier_nvidia_card(files, binary, gpu_ordinal)
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
@@ -5203,7 +5210,8 @@ class SdCppDiffusionBackend:
                     unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
                 if policy == OFFLOAD_NONE:
-                    selected_ordinal = gpu_ordinal  # auto-fit chooses, and may use every card
+                    # Auto-fit chooses, and may use every card.
+                    selected_ordinal = None if engine_may_choose else gpu_ordinal
                 flags = tuple(
                     _offload_vae_flags(
                         policy,
