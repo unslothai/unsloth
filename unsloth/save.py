@@ -8790,7 +8790,8 @@ def _subfolder_merge_base(
 ):
     """The local folder to merge into, for a model loaded from a subfolder, a variant or a file its config names.
 
-    Only a merge passes `cleanup`, an ExitStack: checks before it need no folder with just the loaded weights."""
+    Only a merge passes `cleanup`, an ExitStack: checks before it need no folder with just the loaded weights.
+    `save_directory` is None for a push."""
     from unsloth._loaded_weights import loaded_weights, names_other_weights
 
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
@@ -8889,15 +8890,21 @@ def _subfolder_merge_base(
     mixed = picks(folder) is not None
     if picked and not mixed and path == "":
         return None
-    loaded_from = folder
     if mixed and cleanup is not None:
+        if (
+            save_directory is not None
+            and os.path.isdir(save_directory)
+            and os.path.samefile(save_directory, folder)
+        ):
+            raise RuntimeError(
+                f"Unsloth: `{save_directory}` holds more than one save of the model, and a merge into the same "
+                "folder would mix them. Nothing was written. Save to another folder."
+            )
         folder = _links_to_the_loaded_weights(model, folder, save_directory, cleanup)
 
     def resolver(*args, **kwargs):
         return folder
 
-    if mixed:
-        resolver.one_of_the_saves_in = loaded_from
     resolver.code_root = root if source == name else None
     return resolver
 
@@ -10036,17 +10043,7 @@ def unsloth_generic_save(
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
                 _converted_base = _subfolder_merge_base(
-                    model, token, in_place, save_directory, _merge_stack
-                )
-            if (
-                not push_to_hub
-                and hasattr(_converted_base, "one_of_the_saves_in")
-                and os.path.isdir(save_directory)
-                and os.path.samefile(save_directory, _converted_base.one_of_the_saves_in)
-            ):
-                raise RuntimeError(
-                    f"Unsloth: `{save_directory}` holds more than one save of the model, and a merge into the same "
-                    "folder would mix them. Nothing was written. Save to another folder."
+                    model, token, in_place, None if push_to_hub else save_directory, _merge_stack
                 )
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(

@@ -66,22 +66,20 @@ def loaded_weights(model, folder):
     ]
     if isinstance(named, str):
         choices = [(named, None if named.endswith(".json") else "model.safetensors")]
+    listed = {n: _shards(folder, n) for n in indexes}
     for source, plain in choices:
         if source not in names:
             continue
         index = None if plain else source
+        if plain and not asked:
+            # An index that names the loaded file is of the same save: its other files (an MTP head) stay.
+            index = next((n for n in sorted(indexes) if source in listed[n]), None)
         files = (
-            {source: plain}
-            if plain
-            else {n: n.replace(tag, "", 1) for n in _shards(folder, source)}
+            {n: n.replace(tag, "", 1) for n in _shards(folder, index)} if index else {source: plain}
         )
         if not files or not files.keys() <= names:
             return None  # shards in subfolders or missing: not a choice between two saves
-        listed = {n: _shards(folder, n) for n in indexes}
-        # An index that names the loaded file is of the same save: its other files (an MTP head) stay.
-        same = set() if asked else {n for n in indexes if source in listed[n]}
-        kept = files.keys() | set().union(*(listed[n] for n in same))
-        others = ((saves.union(*listed.values()) & names) - kept) | (indexes - same - {index})
+        others = ((saves.union(*listed.values()) & names) - files.keys()) | (indexes - {index})
         if not others and all(k == v for k, v in files.items()):
             return None
         return files, index, others

@@ -565,7 +565,10 @@ def save_inkling2_merged_16bit(
     if getattr(model, "_unsloth_hub_subfolder", None) or names_other_weights(model):
         from ..save import _subfolder_merge_base
         subfolder = _subfolder_merge_base(
-            model, token, save_directory = save_directory, cleanup = cleanup
+            model,
+            token,
+            save_directory = None if push_to_hub else save_directory,
+            cleanup = cleanup,
         )
         if subfolder:
             source, revision = subfolder(), None

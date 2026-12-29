@@ -304,6 +304,10 @@ def test_the_other_files_of_an_index_that_names_the_loaded_file_stay(tmp_path):
     (tmp_path / "base" / "model.safetensors.index.json").write_text(json.dumps(index))
     (tmp_path / "base" / "mtp.safetensors").touch()
     assert loaded_weights(LOADED, str(tmp_path / "base")) is None
+    OTHER.save_pretrained(tmp_path / "base", variant = "fp16")
+    files, index, others = loaded_weights(LOADED, str(tmp_path / "base"))
+    assert files.keys() == {"model.safetensors", "mtp.safetensors"}
+    assert index == "model.safetensors.index.json" and others == {"model.fp16.safetensors"}
 
 
 def test_an_inkling2_merge_reads_the_loaded_weights(tmp_path):
@@ -320,6 +324,10 @@ def test_an_inkling2_merge_reads_the_loaded_weights(tmp_path):
     want = load_file(folder / "model.fp16.safetensors")
     loaded.config._name_or_path, loaded._unsloth_hub_variant = str(folder), "fp16"
     model = get_peft_model(loaded, LoraConfig(r = 2, target_modules = ["q_proj.linear"]))
+    before = _files(folder)
+    with pytest.raises(RuntimeError, match = "Save to another folder"):
+        save_inkling2_merged_16bit(model, None, str(folder))
+    assert _files(folder) == before
     save_inkling2_merged_16bit(model, None, str(tmp_path / "out"))
     got = {}
     for path in (tmp_path / "out").glob("*.safetensors"):
