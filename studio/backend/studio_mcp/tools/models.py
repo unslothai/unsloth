@@ -418,7 +418,7 @@ def _h3_gguf_on_card(repo: str) -> bool:
 
 
 def _h3_gguf_unloads_chat(owner: str, model: str) -> Optional[bool]:
-    """A MiniMax-H3 GGUF has no size to compare, so no setting keeps a chat model on its card. None: not certain."""
+    """Whether this MiniMax-H3 GGUF load unloads the chat model; None: the general check decides."""
     from core.inference import gpu_arbiter
     from core.inference.video_families import detect_video_family
     from core.inference.video_minimax_h3 import is_h3_native
@@ -444,7 +444,6 @@ async def _refuse_certain_chat_unload(
     *,
     download: bool = False,
 ) -> None:
-    """Before a download, refuse a load the route is certain to refuse beside this chat's model."""
     if kind not in loading.MEDIA_ROUTES:
         return
     from core.inference.ensure_model import (

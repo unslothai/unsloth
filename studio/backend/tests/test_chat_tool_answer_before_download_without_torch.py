@@ -24,8 +24,8 @@ from utils.account_context import OWNER
 
 from . import test_studio_tools_chat as chat_tools
 from .test_one_model_at_a_time_without_torch import MACHINES, ON_A_GPU, PICKS
-from .test_one_model_at_a_time_without_torch import studio as pc  # noqa: F401  (fixture)
-from .test_studio_tools_chat import (  # noqa: F401  (fixtures)
+from .test_one_model_at_a_time_without_torch import studio as pc  # noqa: F401
+from .test_studio_tools_chat import (  # noqa: F401
     isolated_auth,
     server_loop,
     studio_home,
@@ -39,7 +39,6 @@ pytestmark = pytest.mark.usefixtures("isolated_auth", "studio_home", "server_loo
 
 @pytest.fixture
 def ask(monkeypatch):
-    """Asks through both chat tools; answers (what the chat reads, which downloads began)."""
     began = []
 
     async def download(*_a, model, kind, **_k):
