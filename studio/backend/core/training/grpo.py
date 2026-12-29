@@ -267,6 +267,18 @@ _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
 _MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-(?:\\?\$|[\u20ac\u00a3\u00a5])\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
+_UNICODE_GROUP_SPACE = r"[\u2009\u202f\u00a0]"
+_GROUP_SPACE = rf"(?:\\,|{_UNICODE_GROUP_SPACE})"
+_GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
+_TEX_ARGUMENT_SPACE = _re.compile(
+    r"((?:[_^]|\\sqrt(?:\s*\[[^\[\]]+\])?|\\[dt]?frac\s*(?:\{(?:[^{}]|\{[^{}]*\})*\}|[^\s{}]))"
+    rf"\s*[+-]?\d+){_GROUP_SPACE}(?=\d)"
+)
+# Match the entire run so a malformed group cannot leave a valid-looking suffix.
+_SPACED_INTEGER = _re.compile(
+    rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
+    rf"\d{{1,3}}(?:{_GROUP_SPACE}(\d{{3}}))+(?!\d|{_GROUP_SPACE}\d)"
+)
 _BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
 _BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
 _BASE_ATOM = (
@@ -465,9 +477,32 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
         return start, None
 
 
+def _join_digit_groups(text: str) -> str:
+    text = _LATEX_GROUP_COMMA.sub(",", text)
+    if not _GROUP_SEPARATOR.search(text):
+        return text
+    if "^" in text or "_" in text or r"\sqrt" in text or "frac" in text:
+        text = _TEX_ARGUMENT_SPACE.sub(r"\1 ", text)
+    mixed = set()
+    if "/" in text:
+        for fraction in _FRACTION.finditer(text):
+            if not fraction["whole"] or not fraction[2]:
+                continue
+            if fraction[3][0] in "+-" or _SPACED_INTEGER.match(text, fraction.start(3)):
+                continue
+            try:
+                if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
+                    mixed.add(fraction.start(2))
+            except ValueError:
+                mixed.add(fraction.start(2))
+    return _SPACED_INTEGER.sub(
+        lambda m: m[0] if m.start(1) in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
+    )
+
+
 def _plain_math(text: str) -> str:
     text = _without_unit_exponents(text.replace("\N{MINUS SIGN}", "-"))
-    text = _LATEX_GROUP_COMMA.sub(",", text)
+    text = _join_digit_groups(text)
     if "_" in text:
         text = _BASE_SUBSCRIPT.sub(r"\1", text)
     return _FRAC_SHORTHAND.sub(
@@ -582,8 +617,10 @@ def _root_or_pi_number(text: str):
 
 def _numeric_answer(value: Any, mode: str) -> str:
     text = _completion_text(value)
-    if "_" in text and r"\boxed{" in text:
-        text = _BOXED_BASE.sub(r"\1\2}", text)
+    if "_" in text:
+        text = _join_digit_groups(text.replace("\N{MINUS SIGN}", "-"))
+        if r"\boxed{" in text:
+            text = _BOXED_BASE.sub(r"\1\2}", text)
     return extract_answer(text, mode)
 
 
