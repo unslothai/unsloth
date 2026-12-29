@@ -17,6 +17,10 @@ from grouped_gemm.kernels.tuning import (
     prune_kernel_configs_fwd,
 )
 
+# tests/_shared is not importable here: the current accelerator, else "cuda" as before.
+_ACCELERATOR = torch.accelerator.current_accelerator() if torch.accelerator.is_available() else None
+DEVICE = _ACCELERATOR.type if _ACCELERATOR is not None else "cuda"
+
 
 def print_delimiter(char = "-", length = 80):
     print(char * length)
@@ -38,11 +42,11 @@ def make_inputs(
     dtype,
     requires_grad = False,
 ):
-    X1 = torch.randn((M, K), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    X2 = torch.randn((M * topk, N), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    W1 = torch.randn((E, 2 * N, K), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    W2 = torch.randn((E, K, N), device = "cuda", dtype = dtype, requires_grad = requires_grad) / 10
-    score = torch.randn((M, E), device = "cuda", dtype = dtype, requires_grad = requires_grad)
+    X1 = torch.randn((M, K), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    X2 = torch.randn((M * topk, N), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    W1 = torch.randn((E, 2 * N, K), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    W2 = torch.randn((E, K, N), device = DEVICE, dtype = dtype, requires_grad = requires_grad) / 10
+    score = torch.randn((M, E), device = DEVICE, dtype = dtype, requires_grad = requires_grad)
     if requires_grad:
         X1.retain_grad()
         X2.retain_grad()
@@ -56,7 +60,7 @@ def make_inputs(
 class DataConfig:
     seq_len: int
     dtype: torch.dtype
-    device: str = "cuda"
+    device: str = DEVICE
     bs: int = 1
 
 

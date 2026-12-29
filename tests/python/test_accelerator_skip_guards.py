@@ -96,7 +96,15 @@ def _skipif_calls(tree: ast.AST):
                 yield decorator
 
 
-_REAL_PROBES = ("has_real_accelerator", "has_real_cuda")
+# has_real_accelerator() for any device, has_real_cuda() / has_real_nvidia() / has_real_rocm()
+# when cuda is named, has_real_unsloth_accelerator() for Unsloth's GPU paths; see _satisfying_gates.
+_REAL_PROBES = (
+    "has_real_accelerator",
+    "has_real_cuda",
+    "has_real_nvidia",
+    "has_real_rocm",
+    "has_real_unsloth_accelerator",
+)
 
 
 def _is_real_accelerator_call(node: ast.AST) -> bool:
@@ -123,9 +131,9 @@ def _gate_named(node: ast.AST, negated: bool) -> str:
 
 
 def _satisfying_gates(call: ast.Call) -> frozenset[str]:
-    """has_real_accelerator() is also true on XPU or NPU-only hosts, so it cannot gate torch.cuda."""
+    """torch.cuda needs a CUDA-family gate; has_real_accelerator() is true on XPU / NPU too."""
     if _dotted(call.func)[:2] == ("torch", "cuda"):
-        return frozenset({"has_real_cuda"})
+        return frozenset({"has_real_cuda", "has_real_nvidia", "has_real_rocm"})
     return frozenset(_REAL_PROBES)
 
 

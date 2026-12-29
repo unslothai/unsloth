@@ -3,13 +3,21 @@
 import os
 
 import pytest
-from real_accelerator import has_real_cuda
+from real_accelerator import (
+    accel,
+    has_native_bf16,
+    has_real_cuda,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)
 
 torch = pytest.importorskip("torch")
 
+DEVICE = unsloth_device_type()
+
 pytestmark = [
     pytest.mark.gpu,
-    pytest.mark.skipif(not has_real_cuda(), reason = "needs CUDA"),
+    pytest.mark.skipif(not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"),
     pytest.mark.skipif(torch.version.hip is not None, reason = "the fused path is CUDA only"),
 ]
 
@@ -35,7 +43,7 @@ def fused(monkeypatch):
 
 
 def _dtypes():
-    if torch.cuda.is_available() and torch.cuda.get_device_capability() >= (8, 0):
+    if has_native_bf16():
         return [torch.bfloat16, torch.float16]
     return [torch.float16]
 
@@ -49,7 +57,7 @@ def _random_nvfp4(
     g = torch.Generator(device = "cpu").manual_seed(seed)
     packed = torch.randint(0, 256, (rows, cols // 2), dtype = torch.uint8, generator = g)
     scale = (torch.rand(rows, -(-cols // 16), generator = g) * 3 + 0.01).to(torch.float8_e4m3fn)
-    return packed.cuda(), scale.cuda(), torch.tensor([global_scale], device = "cuda")
+    return packed.to(DEVICE), scale.to(DEVICE), torch.tensor([global_scale], device = DEVICE)
 
 
 def _calls(N):
@@ -88,17 +96,17 @@ def _same(a, b):
 @pytest.mark.parametrize("dtype", _dtypes())
 def test_every_e2m1_code_decodes_exactly(N, fused, dtype):
     # Identity activations read the decoded weight back exactly through both kernels.
-    packed = torch.arange(256, dtype = torch.uint8, device = "cuda").reshape(16, 16)
-    scale = torch.ones(16, 2, device = "cuda").to(torch.float8_e4m3fn)
-    gs = torch.ones(1, device = "cuda")
+    packed = torch.arange(256, dtype = torch.uint8, device = DEVICE).reshape(16, 16)
+    scale = torch.ones(16, 2, device = DEVICE).to(torch.float8_e4m3fn)
+    gs = torch.ones(1, device = DEVICE)
     W = N.nvfp4_dequantize(packed, scale, gs, dtype)
     lut = [0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0]
     expect = torch.tensor(
         [[(-1 if c & 8 else 1) * lut[c & 7] for c in (b & 15, b >> 4)] for b in range(256)]
     ).reshape(16, 32)
     assert torch.equal(W.float().cpu(), expect)
-    _same(_fwd(N, torch.eye(32, device = "cuda", dtype = dtype), packed, scale, gs), W.t().contiguous())
-    _same(_dx(N, torch.eye(16, device = "cuda", dtype = dtype), packed, scale, gs), W)
+    _same(_fwd(N, torch.eye(32, device = DEVICE, dtype = dtype), packed, scale, gs), W.t().contiguous())
+    _same(_dx(N, torch.eye(16, device = DEVICE, dtype = dtype), packed, scale, gs), W)
 
 
 @pytest.mark.parametrize("dtype", _dtypes())
@@ -110,21 +118,21 @@ def test_scale_extremes_match_the_dense_weight(N, fused, monkeypatch, dtype, glo
     scale = (
         codes[torch.arange(rows * 16) % len(codes)]
         .reshape(rows, 16)
-        .cuda()
+        .to(DEVICE)
         .view(torch.float8_e4m3fn)
     )
-    packed = torch.full((rows, 128), 0x7F, dtype = torch.uint8, device = "cuda")  # -6.0, 6.0
+    packed = torch.full((rows, 128), 0x7F, dtype = torch.uint8, device = DEVICE)  # -6.0, 6.0
     packed[:, 1::2] = 0x1A  # -1.0, 0.5
-    gs = torch.tensor([global_scale], device = "cuda")
+    gs = torch.tensor([global_scale], device = DEVICE)
     W = N.nvfp4_dequantize(packed, scale, gs, dtype)
     finite = bool(W.isfinite().all())
     for col in (0, 1, 2, 3, 17, 255):
-        X = torch.zeros(1, 256, device = "cuda", dtype = dtype)
+        X = torch.zeros(1, 256, device = DEVICE, dtype = dtype)
         X[0, col] = 1
         Y = _fwd(N, X, packed, scale, gs)
         _same(Y, W[:, col][None] if finite else _dense(N, X, packed, scale, gs, monkeypatch))
     for row in (0, 5, 31):
-        G = torch.zeros(1, rows, device = "cuda", dtype = dtype)
+        G = torch.zeros(1, rows, device = DEVICE, dtype = dtype)
         G[0, row] = 1
         dX = _dx(N, G, packed, scale, gs)
         _same(dX, W[row][None] if finite else G @ W)
@@ -137,7 +145,7 @@ def test_nan_block_scale_propagates_like_dense(N, fused, monkeypatch):
     raw[3, 2] = 0x7F
     raw[9, 0] = 0xFF
     scale = raw.view(torch.float8_e4m3fn)
-    X = torch.randn(8, 128, device = "cuda", dtype = dtype)
+    X = torch.randn(8, 128, device = DEVICE, dtype = dtype)
     Y = _fwd(N, X, packed, scale, gs)
     ref = _dense(N, X, packed, scale, gs, monkeypatch)
     assert torch.equal(Y.isnan(), ref.isnan()) and Y.isnan().any()
@@ -169,8 +177,8 @@ def _oracle_errors(Y, ref, exact):
 def test_forward_and_dx_match_dense_and_oracle(N, fused, monkeypatch, dtype, M, N_out, K):
     packed, scale, gs = _random_nvfp4(N_out, K, global_scale = 0.37, seed = M)
     W = N.nvfp4_dequantize(packed, scale, gs, dtype)
-    X = torch.randn(M, K, device = "cuda", dtype = dtype)
-    G = torch.randn(M, N_out, device = "cuda", dtype = dtype)
+    X = torch.randn(M, K, device = DEVICE, dtype = dtype)
+    G = torch.randn(M, N_out, device = DEVICE, dtype = dtype)
 
     Y = _fwd(N, X, packed, scale, gs)
     ref = _dense(N, X, packed, scale, gs, monkeypatch)
@@ -190,8 +198,8 @@ def test_forward_and_dx_match_dense_and_oracle(N, fused, monkeypatch, dtype, M, 
 @pytest.mark.parametrize("M, N_out, K", [(4, 128, 4096), (70, 96, 3000), (3, 4096, 200)])
 def test_split_reduction_matches_unsplit(N, fused, monkeypatch, dtype, M, N_out, K):
     packed, scale, gs = _random_nvfp4(N_out, K, seed = 7)
-    X = torch.randn(M, K, device = "cuda", dtype = dtype)
-    G = torch.randn(M, N_out, device = "cuda", dtype = dtype)
+    X = torch.randn(M, K, device = DEVICE, dtype = dtype)
+    G = torch.randn(M, N_out, device = DEVICE, dtype = dtype)
     splits = (
         N._fused_config(M, N_out, K, X.device, False)[-1],
         N._fused_config(M, K, N_out, X.device, True)[-1],
@@ -215,10 +223,10 @@ def test_split_reduction_matches_unsplit(N, fused, monkeypatch, dtype, M, N_out,
 @pytest.mark.parametrize("M", [1, 32])
 def test_sm89_unsplit_dx_matches_split(N, fused, monkeypatch, dtype, M):
     # The sm89 dX rule (split 1 once the output fills every SM) against the split it replaced.
-    if torch.cuda.get_device_capability() < (8, 0):
+    if not has_real_cuda() or torch.cuda.get_device_capability() < (8, 0):
         pytest.skip("fp16 / bf16 Ampere tiles")
     packed, scale, gs = _random_nvfp4(512, 14336, seed = 11)
-    G = torch.randn(M, 512, device = "cuda", dtype = dtype)
+    G = torch.randn(M, 512, device = DEVICE, dtype = dtype)
     monkeypatch.setattr(N, "_device_capability", lambda index: (8, 9))
     monkeypatch.setattr(N, "_sm_count", lambda index: 58)
     assert N._fused_config(M, 14336, 512, G.device, True)[-1] == 1
@@ -239,16 +247,16 @@ def test_strided_operands(N, fused, monkeypatch, dtype):
     big_packed, big_scale, gs = _random_nvfp4(72, 512, seed = 3)
     packed, scale = big_packed[:, :96], big_scale[:, :12]
     assert not packed.is_contiguous()
-    X = torch.randn(192, 33, device = "cuda", dtype = dtype).t()
+    X = torch.randn(192, 33, device = DEVICE, dtype = dtype).t()
     assert X.stride(-1) != 1
     W = N.nvfp4_dequantize(packed, scale, gs, dtype).double()
     Y = _fwd(N, X, packed, scale, gs)
     _check(Y, _dense(N, X, packed, scale, gs, monkeypatch), X.double() @ W.t())
-    X3 = torch.randn(3, 7, 192, device = "cuda", dtype = dtype)
+    X3 = torch.randn(3, 7, 192, device = DEVICE, dtype = dtype)
     Y3 = _fwd(N, X3, packed, scale, gs)
     assert Y3.shape == (3, 7, 72)
     _check(Y3, _dense(N, X3, packed, scale, gs, monkeypatch), X3.double() @ W.t())
-    G3 = torch.randn(3, 7, 72, device = "cuda", dtype = dtype)
+    G3 = torch.randn(3, 7, 72, device = DEVICE, dtype = dtype)
     dX3 = _dx(N, G3, packed, scale, gs)
     assert dX3.shape == (3, 7, 192)
     _check(dX3, G3 @ W.to(dtype), G3.double() @ W)
@@ -258,7 +266,7 @@ def test_float32_block_scales(N, fused, monkeypatch):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(48, 160, seed = 4)
     scale = scale.float()
-    X = torch.randn(9, 160, device = "cuda", dtype = dtype)
+    X = torch.randn(9, 160, device = DEVICE, dtype = dtype)
     W = N.nvfp4_dequantize(packed, scale, gs, dtype).double()
     _check(
         _fwd(N, X, packed, scale, gs),
@@ -270,7 +278,7 @@ def test_float32_block_scales(N, fused, monkeypatch):
 def test_kill_switch_and_fallbacks(N, monkeypatch):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(64, 128)
-    X = torch.randn(4, 128, device = "cuda", dtype = dtype)
+    X = torch.randn(4, 128, device = DEVICE, dtype = dtype)
     for env in ("0", "false"):
         monkeypatch.setenv("UNSLOTH_NVFP4_FUSED", env)
         before = _calls(N)
@@ -294,7 +302,7 @@ def test_kill_switch_and_fallbacks(N, monkeypatch):
 def test_degenerate_operands_stay_dense(N, fused):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(64, 128)
-    X = torch.randn(4, 128, device = "cuda", dtype = dtype)
+    X = torch.randn(4, 128, device = DEVICE, dtype = dtype)
     assert N._fused_ok(X, packed, scale, gs, 128)
     assert not N._fused_ok(X, packed, scale, gs[:0], 128)  # empty global scale
     assert not N._fused_ok(X, packed[:0], scale[:0], gs, 128)  # zero output features
@@ -304,12 +312,12 @@ def test_extra_scale_columns_are_ignored(N, fused, monkeypatch):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(64, 96)  # K = 96 leaves a partial last K tile
     wide = torch.cat([scale, torch.full_like(scale[:, :2], float("nan"))], dim = 1)
-    X = torch.randn(4, 96, device = "cuda", dtype = dtype)
+    X = torch.randn(4, 96, device = DEVICE, dtype = dtype)
     before = _calls(N)
     Y = N._nvfp4_matmul_fwd(X, packed, wide, gs)
     assert _calls(N)["fwd"] == before["fwd"] + 1
     assert torch.equal(Y, N._nvfp4_matmul_fwd(X, packed, scale, gs))
-    G = torch.randn(4, 64, device = "cuda", dtype = dtype)
+    G = torch.randn(4, 64, device = DEVICE, dtype = dtype)
     assert torch.equal(
         N._nvfp4_matmul_bwd(G, packed, wide, gs), N._nvfp4_matmul_bwd(G, packed, scale, gs)
     )
@@ -321,7 +329,7 @@ def test_inf_scale_in_the_last_group_matches_dense(N, fused, monkeypatch):
     scale = scale.float()
     scale[:, -1] = float("inf")
     packed[:, 48:] = 0x22  # E2M1 1.0 in the last group: its weights are +inf, never 0 * inf
-    X = torch.randn(4, 104, device = "cuda", dtype = dtype).abs() + 0.1
+    X = torch.randn(4, 104, device = DEVICE, dtype = dtype).abs() + 0.1
     Y = _fwd(N, X, packed, scale, gs)
     ref = _dense(N, X, packed, scale, gs, monkeypatch)
     assert torch.isinf(ref).all() and not torch.isnan(ref).any()
@@ -332,7 +340,7 @@ def test_zero_global_scale_with_a_partial_row_tile_matches_dense(N, fused, monke
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(72, 128, global_scale = 0.0)  # 72 rows: a partial N tile in dX
     packed[:] = 0x22
-    G = torch.rand(4, 72, device = "cuda", dtype = dtype) + 0.1
+    G = torch.rand(4, 72, device = DEVICE, dtype = dtype) + 0.1
     before = _calls(N)
     dX = N._nvfp4_matmul_bwd(G, packed, scale, gs)
     assert _calls(N)["bwd"] == before["bwd"] + 1
@@ -348,14 +356,14 @@ def test_column_strided_e4m3_scales(N, fused, monkeypatch):
     assert strided.stride(-1) == 2 and torch.equal(
         strided.view(torch.uint8), scale.view(torch.uint8)
     )
-    X = torch.randn(4, 128, device = "cuda", dtype = dtype)
+    X = torch.randn(4, 128, device = DEVICE, dtype = dtype)
     assert torch.equal(_fwd(N, X, packed, strided, gs), _fwd(N, X, packed, scale, gs))
 
 
 def test_double_backward_takes_the_dense_dx(N, fused):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(64, 128)
-    X = torch.randn(4, 128, device = "cuda", dtype = dtype, requires_grad = True)
+    X = torch.randn(4, 128, device = DEVICE, dtype = dtype, requires_grad = True)
     out = N.nvfp4_linear(X, packed, scale, gs)
     (gX,) = torch.autograd.grad(out.float().square().sum(), X, create_graph = True)
     assert gX.requires_grad
@@ -369,7 +377,7 @@ def test_row_gate_keeps_unaligned_shapes_dense(N, monkeypatch):
     dtype = _dtypes()[0]
     for (n, k), want in (((64, 128), True), ((72, 128), False), ((64, 80), False)):
         packed, scale, gs = _random_nvfp4(n, k)
-        X = torch.randn(4, k, device = "cuda", dtype = dtype)
+        X = torch.randn(4, k, device = DEVICE, dtype = dtype)
         assert N._fused_ok(X, packed, scale, gs, k) == want, (n, k)
         monkeypatch.setenv("UNSLOTH_NVFP4_FUSED", "1")
         assert N._fused_ok(X, packed, scale, gs, k)
@@ -392,24 +400,26 @@ def test_offset_width_follows_the_strided_span(N):
     assert N._needs_int64(small.as_strided((2, 4), (2**31, 1)))
 
 
-@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.skipif(
+    not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two GPUs"
+)
 def test_operands_on_another_device_stay_dense(N, monkeypatch):
     monkeypatch.setenv("UNSLOTH_NVFP4_FUSED_MAX_ROWS", "64")
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(64, 128)
-    X = torch.randn(4, 128, device = "cuda:1", dtype = dtype)
-    assert N._fused_ok(X.to("cuda:0"), packed, scale, gs, 128)
+    X = torch.randn(4, 128, device = f"{DEVICE}:1", dtype = dtype)
+    assert N._fused_ok(X.to(f"{DEVICE}:0"), packed, scale, gs, 128)
     assert not N._fused_ok(X, packed, scale, gs, 128)
-    assert not N._fused_ok(X.to("cuda:0"), packed, scale, gs.to("cuda:1"), 128)
+    assert not N._fused_ok(X.to(f"{DEVICE}:0"), packed, scale, gs.to(f"{DEVICE}:1"), 128)
 
 
 @pytest.mark.parametrize("with_bias", [False, True])
 def test_autograd_uses_both_fused_kernels(N, fused, monkeypatch, with_bias):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(192, 128)
-    X = torch.randn(2, 5, 128, device = "cuda", dtype = dtype, requires_grad = True)
-    dY = torch.randn(2, 5, 192, device = "cuda", dtype = dtype)
-    bias = torch.randn(192, device = "cuda", dtype = dtype) if with_bias else None
+    X = torch.randn(2, 5, 128, device = DEVICE, dtype = dtype, requires_grad = True)
+    dY = torch.randn(2, 5, 192, device = DEVICE, dtype = dtype)
+    bias = torch.randn(192, device = DEVICE, dtype = dtype) if with_bias else None
     before = _calls(N)
     out = N.nvfp4_linear(X, packed, scale, gs, bias)
     out.backward(dY)
@@ -428,16 +438,16 @@ def test_no_full_weight_temporary(N, fused, monkeypatch):
     rows, cols = 4096, 4096
     packed, scale, gs = _random_nvfp4(rows, cols, seed = 5)
     dense_bytes = rows * cols * 2
-    X = torch.randn(16, cols, device = "cuda", dtype = dtype)
-    G = torch.randn(16, rows, device = "cuda", dtype = dtype)
+    X = torch.randn(16, cols, device = DEVICE, dtype = dtype)
+    G = torch.randn(16, rows, device = DEVICE, dtype = dtype)
 
     def peak(fn):
-        torch.cuda.synchronize()
-        torch.cuda.reset_peak_memory_stats()
-        base = torch.cuda.memory_allocated()
+        accel.synchronize()
+        accel.reset_peak_memory_stats()
+        base = accel.memory_allocated()
         fn()
-        torch.cuda.synchronize()
-        return torch.cuda.max_memory_allocated() - base
+        accel.synchronize()
+        return accel.max_memory_allocated() - base
 
     fwd = peak(lambda: N._nvfp4_matmul_fwd(X, packed, scale, gs))
     bwd = peak(lambda: N._nvfp4_matmul_bwd(G, packed, scale, gs))
@@ -450,13 +460,13 @@ def test_no_full_weight_temporary(N, fused, monkeypatch):
 def test_lora_training_steps_match_dense(N, monkeypatch):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(256, 192, global_scale = 37.5, seed = 6)
-    data = [torch.randn(4, 24, 192, device = "cuda", dtype = dtype) for _ in range(4)]
+    data = [torch.randn(4, 24, 192, device = DEVICE, dtype = dtype) for _ in range(4)]
 
     def train(mode):
         monkeypatch.setenv("UNSLOTH_NVFP4_FUSED", mode)
         torch.manual_seed(0)
-        A = torch.nn.Parameter(torch.randn(8, 192, device = "cuda") * 0.02)
-        B = torch.nn.Parameter(torch.randn(256, 8, device = "cuda") * 0.02)
+        A = torch.nn.Parameter(torch.randn(8, 192, device = DEVICE) * 0.02)
+        B = torch.nn.Parameter(torch.randn(256, 8, device = DEVICE) * 0.02)
         opt = torch.optim.AdamW([A, B], lr = 1e-3)
         before = _calls(N)
         losses = []
@@ -486,7 +496,7 @@ def test_fullgraph_compile_runs_the_fused_kernels(N, fused):
     dtype = _dtypes()[0]
     packed, scale, gs = _random_nvfp4(384, 256)
     step = lambda X: N.nvfp4_linear(X, packed, scale, gs).float().square().mean()
-    X = torch.randn(64, 256, device = "cuda", dtype = dtype, requires_grad = True)
+    X = torch.randn(64, 256, device = DEVICE, dtype = dtype, requires_grad = True)
     step(X).backward()
     eager = X.grad.clone()
     X.grad = None
@@ -496,23 +506,21 @@ def test_fullgraph_compile_runs_the_fused_kernels(N, fused):
     compiled = torch.compile(step, fullgraph = True)
     before = _calls(N)
     for rows in (16, 48):
-        compiled(torch.randn(rows, 256, device = "cuda", dtype = dtype, requires_grad = True)).backward()
+        compiled(torch.randn(rows, 256, device = DEVICE, dtype = dtype, requires_grad = True)).backward()
     compiled(X).backward()
     assert _calls(N)["fwd"] >= before["fwd"] + 3 and _calls(N)["bwd"] >= before["bwd"] + 3
     torch.testing.assert_close(X.grad, eager)
 
 
 _AMP_CASES = [(torch.float16, torch.bfloat16), (torch.bfloat16, torch.float16)]
-_needs_bf16 = pytest.mark.skipif(
-    not has_real_cuda() or torch.cuda.get_device_capability() < (8, 0), reason = "needs bf16"
-)
+_needs_bf16 = pytest.mark.skipif(not has_native_bf16(), reason = "needs bf16")
 
 
 def _amp_step(N, X, packed, scale, gs, amp, monkeypatch, mode):
     monkeypatch.setenv("UNSLOTH_NVFP4_FUSED", mode)
     X = X.detach().clone().requires_grad_(True)
     before = _calls(N)
-    with torch.autocast("cuda", dtype = amp):
+    with torch.autocast(DEVICE, dtype = amp):
         Y = N.nvfp4_linear(X, packed, scale, gs)
         loss = Y.float().square().mean()
     loss.backward()
@@ -524,10 +532,10 @@ def _amp_step(N, X, packed, scale, gs, amp, monkeypatch, mode):
 @pytest.mark.parametrize("dtype, amp", _AMP_CASES)
 def test_autocast_dtype_matches_dense(N, monkeypatch, dtype, amp):
     # fp16 1000s against all ones weights: 128000 is finite in bf16, inf in fp16.
-    packed = torch.full((128, 64), 0x22, device = "cuda", dtype = torch.uint8)
-    scale = torch.ones(128, 8, device = "cuda")
-    gs = torch.ones(1, device = "cuda")
-    X = torch.full((4, 128), 1000.0, device = "cuda", dtype = dtype)
+    packed = torch.full((128, 64), 0x22, device = DEVICE, dtype = torch.uint8)
+    scale = torch.ones(128, 8, device = DEVICE)
+    gs = torch.ones(1, device = DEVICE)
+    X = torch.full((4, 128), 1000.0, device = DEVICE, dtype = dtype)
     Yf, gf, ef = _amp_step(N, X, packed, scale, gs, amp, monkeypatch, "1")
     Yd, gd, ed = _amp_step(N, X, packed, scale, gs, amp, monkeypatch, "0")
     assert ef == (1, 1) and ed == (0, 0)
@@ -541,7 +549,7 @@ def test_autocast_dtype_matches_dense(N, monkeypatch, dtype, amp):
 @pytest.mark.parametrize("dtype, amp", _AMP_CASES + [(torch.float32, torch.bfloat16)])
 def test_autocast_random_weights_match_dense_and_oracle(N, monkeypatch, dtype, amp):
     packed, scale, gs = _random_nvfp4(256, 512, seed = 7)
-    X = torch.randn(16, 512, device = "cuda", dtype = dtype)
+    X = torch.randn(16, 512, device = DEVICE, dtype = dtype)
     Yf, gf, ef = _amp_step(N, X, packed, scale, gs, amp, monkeypatch, "1")
     Yd, gd, _ = _amp_step(N, X, packed, scale, gs, amp, monkeypatch, "0")
     assert ef == (1, 1) and Yf.dtype == Yd.dtype == amp and gf.dtype == gd.dtype == dtype
@@ -559,11 +567,11 @@ def test_autocast_fullgraph_compile_has_no_graph_break(N, fused):
     packed, scale, gs = _random_nvfp4(384, 256)
 
     def step(X):
-        with torch.autocast("cuda", dtype = torch.bfloat16):
+        with torch.autocast(DEVICE, dtype = torch.bfloat16):
             Y = N.nvfp4_linear(X, packed, scale, gs)
         return Y, Y.float().square().mean()
 
-    X = torch.randn(32, 256, device = "cuda", dtype = torch.float16, requires_grad = True)
+    X = torch.randn(32, 256, device = DEVICE, dtype = torch.float16, requires_grad = True)
     eager, loss = step(X)
     loss.backward()
     eager_grad = X.grad.clone()

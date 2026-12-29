@@ -12,6 +12,8 @@ from pathlib import Path
 
 import pytest
 
+from real_accelerator import has_real_cuda, has_real_unsloth_accelerator
+
 _ROOT = Path(__file__).resolve().parents[1]
 
 _PROBE = r"""
@@ -123,6 +125,9 @@ def _zoo_has_cpu_tiling():
     not _zoo_has_cpu_tiling(), reason = "unsloth_zoo without the CPU backend or sequence tiling"
 )
 def test_cpu_backend_loader_tiles_like_the_gpu_loaders(tmp_path):
+    # CUDA_VISIBLE_DEVICES="" hides only CUDA, so the probe would still select another accelerator.
+    if has_real_unsloth_accelerator() and not has_real_cuda():
+        pytest.skip("CUDA_VISIBLE_DEVICES does not hide a non-CUDA accelerator")
     model_dir = _tiny_checkpoint(str(tmp_path / "ckpt"))
     off = _run("off", model_dir)
     if off["device_type"] != "cpu":

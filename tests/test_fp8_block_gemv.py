@@ -3,16 +3,22 @@
 
 import pytest
 import torch
+from real_accelerator import has_real_cuda, unsloth_device_type
 
-if not torch.cuda.is_available():
-    pytest.skip("needs CUDA", allow_module_level = True)
+# _fp8_device_lacks_kernel, called at import below, reads the CUDA compute capability.
+if not has_real_cuda():
+    pytest.skip(
+        "the fp8 kernel check uses the torch.cuda API (CUDA / ROCm)", allow_module_level = True
+    )
 pytest.importorskip("triton")
 
 import triton  # noqa: E402
 import unsloth  # noqa: E402,F401
 from unsloth.kernels import fp8 as F8  # noqa: E402
 
-if F8._fp8_device_lacks_kernel(torch.device("cuda")):
+DEVICE = unsloth_device_type()
+
+if F8._fp8_device_lacks_kernel(torch.device(DEVICE)):
     pytest.skip("e4m3 Triton kernels need sm89+", allow_module_level = True)
 
 # can_use_fp8_block_gemv refuses ROCm, but the kernel is still checked against the oracle there.
@@ -32,10 +38,10 @@ def _quantize(
     K,
     seed = 0,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
-    W = torch.randn(N, K, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
+    W = torch.randn(N, K, device = DEVICE, generator = g)
     nb, kb = triton.cdiv(N, 128), triton.cdiv(K, 128)
-    Wp = torch.zeros(nb * 128, kb * 128, device = "cuda")
+    Wp = torch.zeros(nb * 128, kb * 128, device = DEVICE)
     Wp[:N, :K] = W
     blocks = Wp.view(nb, 128, kb, 128)
     s = blocks.abs().amax(dim = (1, 3)).clamp_min(1e-12) / 448.0
@@ -64,7 +70,7 @@ def _rel_err(y, ref):
 def test_block_gemv_matches_oracle_and_beats_act_quant(dtype, M, NK):
     N, K = NK
     q, s = _quantize(N, K, seed = M)
-    X = torch.randn(M, 1, K, device = "cuda", dtype = torch.float32).to(dtype)
+    X = torch.randn(M, 1, K, device = DEVICE, dtype = torch.float32).to(dtype)
     assert M > 2 or F8.can_use_fp8_block_gemv(X, q, s) == GEMV_ROUTES
     with torch.no_grad():
         y = F8.fp8_block_gemv(X, q, s)
@@ -78,7 +84,7 @@ def test_block_gemv_matches_oracle_and_beats_act_quant(dtype, M, NK):
 
 def test_split_k_matches_single_pass():
     q, s = _quantize(256, 8192)
-    X = torch.randn(4, 1, 8192, device = "cuda").to(torch.bfloat16)
+    X = torch.randn(4, 1, 8192, device = DEVICE).to(torch.bfloat16)
     with torch.no_grad():
         split = F8.fp8_block_gemv(X, q, s)
         sm = F8._sm_count
@@ -101,17 +107,17 @@ def test_routing_decode_only(monkeypatch):
     monkeypatch.setattr(F8, "fp8_block_gemv", lambda *a: calls.append(1) or real(*a))
     with torch.no_grad():
         F8.fp8_block_quant_linear(
-            torch.randn(8, 1, 1024, device = "cuda", dtype = torch.bfloat16), q, s
+            torch.randn(8, 1, 1024, device = DEVICE, dtype = torch.bfloat16), q, s
         )
         assert len(calls) == 1
         F8.fp8_block_quant_linear(
-            torch.randn(2, 4, 1024, device = "cuda", dtype = torch.bfloat16), q, s
+            torch.randn(2, 4, 1024, device = DEVICE, dtype = torch.bfloat16), q, s
         )
         F8.fp8_block_quant_linear(
-            torch.randn(17, 1, 1024, device = "cuda", dtype = torch.bfloat16), q, s
+            torch.randn(17, 1, 1024, device = DEVICE, dtype = torch.bfloat16), q, s
         )
-    X = torch.randn(2, 1, 1024, device = "cuda", dtype = torch.bfloat16, requires_grad = True)
-    F8.fp8_block_quant_linear(X, q, s).sum().backward()
+    X = torch.randn(2, 1, 1024, device = DEVICE, dtype = torch.bfloat16, requires_grad = True)
+    F8.fp8_block_quant_linear(X, q, s).sum().backward()  # training keeps the autograd path
     assert len(calls) == 1 and X.grad is not None
     assert not F8.can_use_fp8_block_gemv(X.detach(), q, s.t().contiguous())
     assert not F8.can_use_fp8_block_gemv(X.detach().float(), q, s)
@@ -120,7 +126,7 @@ def test_routing_decode_only(monkeypatch):
 
 def test_kill_switch_and_device_gates(monkeypatch):
     q, s = _quantize(256, 512)
-    X = torch.randn(1, 1, 512, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(1, 1, 512, device = DEVICE, dtype = torch.bfloat16)
     if not GEMV_ROUTES:
         assert not F8.can_use_fp8_block_gemv(X, q, s)
         return
@@ -141,7 +147,7 @@ def test_kill_switch_and_device_gates(monkeypatch):
 @cuda_routing
 def test_weight_decision_cached_per_scale():
     q, s = _quantize(256, 512)
-    X = torch.randn(1, 1, 512, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(1, 1, 512, device = DEVICE, dtype = torch.bfloat16)
     assert F8.can_use_fp8_block_gemv(X, q, s)
     assert q._unsloth_fp8_block_gemv[0] is s and q._unsloth_fp8_block_gemv[1]
     assert not F8.can_use_fp8_block_gemv(X, q, s.t().contiguous())
@@ -150,7 +156,7 @@ def test_weight_decision_cached_per_scale():
 
 def test_compiled_call_is_one_opaque_op():
     q, s = _quantize(512, 1024)
-    X = torch.randn(4, 1, 1024, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(4, 1, 1024, device = DEVICE, dtype = torch.bfloat16)
 
     def f(x):
         return F8.fp8_block_quant_linear(x, q, s) * 2
@@ -166,13 +172,13 @@ def test_compiled_call_is_one_opaque_op():
 def test_non_128_blocks(block):
     bn, bk = block
     N, K = 384, 1024
-    g = torch.Generator(device = "cuda").manual_seed(1)
-    W = torch.randn(N, K, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(1)
+    W = torch.randn(N, K, device = DEVICE, generator = g)
     blocks = W.view(N // bn, bn, K // bk, bk)
     s = (blocks.abs().amax(dim = (1, 3)) / 448.0).float().contiguous()
     q = (blocks / s[:, None, :, None]).view(N, K).to(torch.float8_e4m3fn).contiguous()
     q.block_size = [bn, bk]
-    X = torch.randn(4, 1, K, device = "cuda", generator = g).to(torch.bfloat16)
+    X = torch.randn(4, 1, K, device = DEVICE, generator = g).to(torch.bfloat16)
     assert F8.can_use_fp8_block_gemv(X, q, s) == GEMV_ROUTES
     with torch.no_grad():
         y = F8.fp8_block_gemv(X, q, s)
@@ -183,12 +189,13 @@ def test_non_128_blocks(block):
 
 @cuda_routing
 def test_routes_only_where_never_slower(monkeypatch):
-    X = torch.randn(2, 1, 4096, device = "cuda", dtype = torch.bfloat16)
+    # Wide outputs (q, gate / up) keep the block GEMM everywhere; on < 100-SM parts big weights do too.
+    X = torch.randn(2, 1, 4096, device = DEVICE, dtype = torch.bfloat16)
     q, s = _quantize(4096, 4096)
     assert not F8.can_use_fp8_block_gemv(X, q, s)
     q, s = _quantize(2048, 4096)
     assert F8.can_use_fp8_block_gemv(X, q, s)
-    Xd = torch.randn(2, 1, 12288, device = "cuda", dtype = torch.bfloat16)
+    Xd = torch.randn(2, 1, 12288, device = DEVICE, dtype = torch.bfloat16)
     qd, sd = _quantize(4096, 12288)
     monkeypatch.setattr(F8, "_sm_count", lambda device: 188)
     assert F8.can_use_fp8_block_gemv(Xd, _uncached(qd), sd)
@@ -210,7 +217,7 @@ def test_router_order(monkeypatch, route, expect):
         else F8._with_fp8_block_gemv(F8.fp8_torch_block_quant_forward)
     )
     q, s = _quantize(1024, 4096)
-    X = torch.randn(4, 1, 4096, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(4, 1, 4096, device = DEVICE, dtype = torch.bfloat16)
     calls = []
     real_gemv, real_small = F8.fp8_block_gemv, F8.fp8_block_small_m_linear
     monkeypatch.setattr(F8, "fp8_block_gemv", lambda *a: calls.append("gemv") or real_gemv(*a))
@@ -235,7 +242,7 @@ def test_router_small_m_first_falls_back(monkeypatch):
     # The fused kernel is eager only.
     monkeypatch.setattr(F8, "_FP8_BLOCK_SMALL_M", True)
     q, s = _quantize(1024, 4096)
-    X = torch.randn(2, 1, 4096, device = "cuda", dtype = torch.bfloat16)
+    X = torch.randn(2, 1, 4096, device = DEVICE, dtype = torch.bfloat16)
     torch._dynamo.reset()
     with torch.no_grad():
         compiled = torch.compile(lambda x: F8._fp8_block_small_m_first(x, q, s), fullgraph = True)(X)
@@ -265,7 +272,7 @@ def test_small_gpu_row_cap(monkeypatch):
     def rows_ok(sms, N, K, rows):
         monkeypatch.setattr(F8, "_sm_count", lambda device: sms)
         q, s = _quantize(N, K)
-        X = torch.randn(rows, 1, K, device = "cuda", dtype = torch.bfloat16)
+        X = torch.randn(rows, 1, K, device = DEVICE, dtype = torch.bfloat16)
         return F8.can_use_fp8_block_gemv(X, _uncached(q), s)
 
     assert rows_ok(58, 1024, 4096, 8) and not rows_ok(58, 1024, 4096, 9)

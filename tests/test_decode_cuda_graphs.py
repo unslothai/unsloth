@@ -8,11 +8,21 @@ import pytest
 import unsloth  # noqa: F401  (must precede transformers)
 from unsloth import FastLanguageModel
 import torch
+from real_accelerator import (
+    accel,
+    device_module,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)  # tests/_shared, on sys.path via tests/conftest.py
 
 import unsloth.models._decode_graphs as G
 from unsloth.kernels import utils as kernel_utils
 
-cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason = "CUDA only")
+cuda = pytest.mark.skipif(
+    not has_real_unsloth_accelerator(), reason = "needs a supported accelerator"
+)
+DEVICE = unsloth_device_type()
+
 MODELS = (
     "trl-internal-testing/tiny-LlamaForCausalLM-3.2",
     "trl-internal-testing/tiny-Qwen3ForCausalLM",
@@ -107,7 +117,7 @@ def _manual_loop(
         past, nxt, logits = out.past_key_values, out.logits[:, -1:].argmax(-1), []
         for i in range(steps):
             p = (ids.shape[1] if start is None else start) + i
-            pos = torch.full((ids.shape[0], 1), p, device = "cuda", dtype = torch.long)
+            pos = torch.full((ids.shape[0], 1), p, device = DEVICE, dtype = torch.long)
             out = model(
                 nxt, past_key_values = past, position_ids = pos, use_cache = True, return_dict = True
             )
@@ -123,7 +133,7 @@ def _manual_loop(
 @pytest.mark.parametrize("batch", ["1 row", "4 rows", "4 rows, padding, own kernel off"])
 def test_graph_decode_is_bitwise_eager(name, load_in_4bit, batch, monkeypatch):
     model, tok = _load(name, load_in_4bit)
-    enc = tok(PROMPTS[: int(batch[0])], return_tensors = "pt", padding = True).to("cuda")
+    enc = tok(PROMPTS[: int(batch[0])], return_tensors = "pt", padding = True).to(DEVICE)
     if "padding" in batch:
         assert bool((enc.attention_mask == 0).any())
         monkeypatch.setattr(G, "PADDED_GRAPH", False)
@@ -154,7 +164,7 @@ def test_qwen2_sliding_window_graph_decode_is_bitwise_eager(bsz, monkeypatch):
         config = getattr(module, "config", None)
         if config is not None and hasattr(config, "sliding_window"):
             config.sliding_window = 16
-    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to("cuda")
+    enc = tok(PROMPTS[:bsz], return_tensors = "pt", padding = True).to(DEVICE)
     eager = _generate(model, tok, enc, False, monkeypatch)
     before = G.stats(_causal(model)).get("replays", 0)
     graph = _generate(model, tok, enc, True, monkeypatch)
@@ -169,7 +179,7 @@ def test_qwen2_sliding_window_graph_decode_is_bitwise_eager(bsz, monkeypatch):
 def test_returned_cache_is_not_overwritten(monkeypatch):
     model, tok = _load(MODELS[0], False)
     monkeypatch.setattr(G, "ENABLED", True)
-    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to(DEVICE)
     out = model.generate(
         **enc,
         max_new_tokens = 20,
@@ -179,7 +189,7 @@ def test_returned_cache_is_not_overwritten(monkeypatch):
     )
     K, V = out.past_key_values[0]
     kept = K.clone(), V.clone()
-    other = tok(PROMPTS[1:2], return_tensors = "pt").to("cuda")
+    other = tok(PROMPTS[1:2], return_tensors = "pt").to(DEVICE)
     _plain(model, tok, other)
     assert torch.equal(K, kept[0]) and torch.equal(V, kept[1])
 
@@ -187,7 +197,7 @@ def test_returned_cache_is_not_overwritten(monkeypatch):
 @cuda
 def test_shift_labels_decode_loss(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to(DEVICE)
 
     def losses(enabled):
         monkeypatch.setattr(G, "ENABLED", enabled)
@@ -195,14 +205,14 @@ def test_shift_labels_decode_loss(monkeypatch):
             out = model(ids, use_cache = True, return_dict = True)
             past, nxt, res = out.past_key_values, out.logits[:, -1:].argmax(-1), []
             for i in range(6):
-                pos = torch.full((1, 1), ids.shape[1] + i, device = "cuda", dtype = torch.long)
+                pos = torch.full((1, 1), ids.shape[1] + i, device = DEVICE, dtype = torch.long)
                 out = model(
                     nxt,
                     past_key_values = past,
                     position_ids = pos,
                     use_cache = True,
                     return_dict = True,
-                    shift_labels = torch.full((1, 1), 7, device = "cuda", dtype = torch.long),
+                    shift_labels = torch.full((1, 1), 7, device = DEVICE, dtype = torch.long),
                 )
                 past, nxt = out.past_key_values, out.logits[:, -1:].argmax(-1)
                 res.append(out.loss)
@@ -281,7 +291,7 @@ def test_moved_quant_state_recaptures(field, monkeypatch):
 def test_lora_change_between_generations_recaptures(name, stale_control, monkeypatch):
     """stale_control pins the fingerprint, so old graphs need the in-place cast refresh."""
     model, tok = _load(name, False, lora = True)
-    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to(DEVICE)
     ids = enc.input_ids
     _plain(model, tok, enc)
     _manual_loop(model, ids, True, monkeypatch)
@@ -355,11 +365,11 @@ def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, 
     from unsloth.models import _decode_vmm as V
 
     monkeypatch.setenv("UNSLOTH_DECODE_GRAPHS_KEEP_FOR_TRAINING", keep)
-    if keep == "auto" and not V.available(torch.device("cuda", torch.cuda.current_device())):
+    if keep == "auto" and not V.available(torch.device(DEVICE, accel.current_device_index())):
         pytest.skip("CUDA virtual memory management")
     sleeps = V.SLEEPS
     model, tok = _load(MODELS[1], False, lora = True)
-    ids = tok(PROMPTS[:2], return_tensors = "pt", padding = True).input_ids.to("cuda")
+    ids = tok(PROMPTS[:2], return_tensors = "pt", padding = True).input_ids.to(DEVICE)
     causal = _causal(model)
     params = [p for n, p in model.named_parameters() if p.requires_grad]
     opt = torch.optim.AdamW(params, lr = 1e-2, fused = True)
@@ -394,7 +404,7 @@ def test_kept_graphs_replay_updated_adapters_after_optimizer_steps(stale, keep, 
 @cuda
 def test_manual_decode_loop_grows_cache(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to(DEVICE)
 
     def loop(enabled, steps = 800):
         monkeypatch.setattr(G, "ENABLED", enabled)
@@ -402,7 +412,7 @@ def test_manual_decode_loop_grows_cache(monkeypatch):
             out = model(ids, use_cache = True, return_dict = True)
             past, nxt, logits = out.past_key_values, out.logits[:, -1:].argmax(-1), []
             for i in range(steps):
-                pos = torch.full((1, 1), ids.shape[1] + i, device = "cuda", dtype = torch.long)
+                pos = torch.full((1, 1), ids.shape[1] + i, device = DEVICE, dtype = torch.long)
                 out = model(
                     nxt, past_key_values = past, position_ids = pos, use_cache = True, return_dict = True
                 )
@@ -422,7 +432,7 @@ def test_manual_decode_loop_grows_cache(monkeypatch):
 @cuda
 def test_manual_loop_adapter_toggle_and_merge(monkeypatch):
     model, tok = _load(MODELS[0], False, lora = True)
-    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to(DEVICE)
     assert torch.equal(
         _manual_loop(model, ids, False, monkeypatch), _manual_loop(model, ids, True, monkeypatch)
     )
@@ -447,7 +457,7 @@ def test_manual_loop_adapter_toggle_and_merge(monkeypatch):
 @cuda
 def test_explicit_positions_past_rope_table(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to("cuda")
+    ids = tok(PROMPTS[:1], return_tensors = "pt").input_ids.to(DEVICE)
     _manual_loop(model, ids, True, monkeypatch)
     far = 40000
     eager = _manual_loop(model, ids, False, monkeypatch, start = far)
@@ -461,12 +471,12 @@ def test_explicit_positions_past_rope_table(monkeypatch):
 @cuda
 def test_release_drops_graphs_and_buffers(monkeypatch):
     model, tok = _load(MODELS[0], False, lora = True)
-    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to(DEVICE)
     _generate(model, tok, enc, True, monkeypatch)
     G.release(model)
     assert G.stats(_causal(model))["graphs"] == 0
     assert not any("_unsloth_graph_buffers" in m.__dict__ for m in model.modules())
-    torch.cuda.empty_cache()
+    accel.empty_cache()
     assert torch.equal(
         _generate(model, tok, enc, False, monkeypatch)[1],
         _generate(model, tok, enc, True, monkeypatch)[1],
@@ -476,7 +486,7 @@ def test_release_drops_graphs_and_buffers(monkeypatch):
 @cuda
 def test_ineligible_generation_frees_graphs_and_recovers(monkeypatch):
     model, tok = _load(MODELS[0], False, lora = True)
-    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to(DEVICE)
     causal = _causal(model)
     eager = _generate(model, tok, enc, False, monkeypatch)
     # _plain returns no cache, so generate() keeps the captured steps.
@@ -499,9 +509,9 @@ def test_ineligible_generation_frees_graphs_and_recovers(monkeypatch):
 @cuda
 def test_failed_capture_joins_the_side_stream(monkeypatch):
     model, tok = _load(MODELS[0], False)
-    enc = tok(PROMPTS[:1], return_tensors = "pt").to("cuda")
+    enc = tok(PROMPTS[:1], return_tensors = "pt").to(DEVICE)
     joins = []
-    wait = torch.cuda.Stream.wait_stream
+    wait = device_module().Stream.wait_stream
 
     def spy(self, other):
         joins.append((self, other))
@@ -510,7 +520,7 @@ def test_failed_capture_joins_the_side_stream(monkeypatch):
     def fail(*args, **kwargs):
         raise RuntimeError("injected warmup failure")
 
-    monkeypatch.setattr(torch.cuda.Stream, "wait_stream", spy)
+    monkeypatch.setattr(device_module().Stream, "wait_stream", spy)
     monkeypatch.setattr(G, "_run_step", fail)
     eager = _generate(model, tok, enc, False, monkeypatch)
     graph = _generate(model, tok, enc, True, monkeypatch)

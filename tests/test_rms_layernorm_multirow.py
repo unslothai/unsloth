@@ -4,11 +4,18 @@
 import pytest
 import torch
 
-from real_accelerator import has_real_cuda
+from real_accelerator import (
+    accel,
+    has_native_bf16,
+    has_real_unsloth_accelerator,
+    unsloth_device_type,
+)
 
-# The CUDA spoof patches torch.cuda probes process-wide; ask the pre-spoof answer.
-if not has_real_cuda():
-    pytest.skip("needs a CUDA device", allow_module_level = True)
+# The CUDA spoof patches torch.cuda probes to True process-wide; ask the pre-spoof answer.
+DEVICE = unsloth_device_type()
+
+if not has_real_unsloth_accelerator():
+    pytest.skip("needs a supported accelerator", allow_module_level = True)
 
 pytest.importorskip("triton")
 
@@ -17,7 +24,7 @@ import torch._dynamo.utils as dynamo_utils
 from unsloth.kernels import rms_layernorm
 from unsloth.kernels.rms_layernorm import fast_rms_layernorm
 
-BF16_OK = torch.cuda.get_device_capability()[0] >= 8
+BF16_OK = has_native_bf16()
 DTYPES = [torch.float16, torch.float32] + ([torch.bfloat16] if BF16_OK else [])
 NARROW = [33, 64, 96, 100, 127, 128]
 _eager = rms_layernorm._eager_kernel
@@ -27,7 +34,7 @@ def _replay_matches_device():
     # RDNA1/2 and CDNA1 tl.sum fails the DPP replay; production stays one-row, most tests force it.
     if not torch.version.hip:
         return True
-    device = torch.device("cuda", torch.cuda.current_device())
+    device = torch.device(DEVICE, accel.current_device_index())
     saved, rms_layernorm._MULTIROW = rms_layernorm._MULTIROW, True
     try:
         settings = rms_layernorm._multirow_settings(128, device)
@@ -64,12 +71,12 @@ def _inputs(
     kind,
     seed = 0,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(seed)
-    X = torch.randn(n_rows, n_cols, device = "cuda", generator = g)
-    dY = torch.randn(n_rows, n_cols, device = "cuda", generator = g)
+    g = torch.Generator(device = DEVICE).manual_seed(seed)
+    X = torch.randn(n_rows, n_cols, device = DEVICE, generator = g)
+    dY = torch.randn(n_rows, n_cols, device = DEVICE, generator = g)
     if kind == "wide":
-        # Magnitudes spread over 2^+-12 make any change in add order visible.
-        span = lambda: torch.randint(-12, 13, (n_rows, n_cols), device = "cuda", generator = g)
+        # Magnitudes spread over 2^+-12 make every change in the order of adds visible.
+        span = lambda: torch.randint(-12, 13, (n_rows, n_cols), device = DEVICE, generator = g)
         X = X * torch.exp2(span().float())
         dY = dY * torch.exp2(span().float())
     elif kind == "offset":
@@ -79,7 +86,7 @@ def _inputs(
         # All-zero rows, zero grads: dX must keep the one-row kernel's signed zeros.
         X[::3] = 0
         dY[::3, ::2] = 0
-    W = torch.randn(n_cols, device = "cuda", generator = g).to(dtype)
+    W = torch.randn(n_cols, device = DEVICE, generator = g).to(dtype)
     return X, W, dY
 
 
@@ -146,8 +153,8 @@ def test_multirow_selection(multirow):
 class _Norm(torch.nn.Module):
     def __init__(self, dim, dtype):
         super().__init__()
-        g = torch.Generator(device = "cuda").manual_seed(1)
-        self.weight = torch.nn.Parameter((torch.randn(dim, device = "cuda", generator = g)).to(dtype))
+        g = torch.Generator(device = DEVICE).manual_seed(1)
+        self.weight = torch.nn.Parameter((torch.randn(dim, device = DEVICE, generator = g)).to(dtype))
         self.variance_epsilon = 1e-6
 
 
@@ -157,10 +164,10 @@ def _qk_norm_case(
     gemma,
     dim = 128,
 ):
-    g = torch.Generator(device = "cuda").manual_seed(0)
+    g = torch.Generator(device = DEVICE).manual_seed(0)
     norm = _Norm(dim, dtype)
-    X = torch.randn(2, 37, 16, dim, device = "cuda", generator = g).to(dtype).requires_grad_(True)
-    dY = torch.randn(2, 37, 16, dim, device = "cuda", generator = g).to(dtype)
+    X = torch.randn(2, 37, 16, dim, device = DEVICE, generator = g).to(dtype).requires_grad_(True)
+    dY = torch.randn(2, 37, 16, dim, device = DEVICE, generator = g).to(dtype)
     Y = fn(norm, X, gemma)
     Y.backward(dY)
     return Y.detach(), X.grad
@@ -320,22 +327,24 @@ def test_multirow_self_check_runs_once(multirow):
     assert len(launches) == 1 + 3
 
 
-@pytest.mark.skipif(not has_real_cuda() or torch.cuda.device_count() < 2, reason = "needs two GPUs")
+@pytest.mark.skipif(
+    not has_real_unsloth_accelerator() or accel.device_count() < 2, reason = "needs two GPUs"
+)
 @pytest.mark.parametrize("path", ["eager", "compiled", "op"])
 def test_multirow_launches_on_the_tensors_device(multirow, path):
     if path != "eager" and not getattr(torch.library, "triton_op", None):
         pytest.skip("needs torch.library.triton_op")
     dtype = torch.bfloat16 if BF16_OK else torch.float16
-    g = torch.Generator(device = "cuda:1").manual_seed(0)
-    X = torch.randn(1184, 128, device = "cuda:1", generator = g).to(dtype)
-    W = torch.randn(128, device = "cuda:1", generator = g).to(dtype)
+    g = torch.Generator(device = f"{DEVICE}:1").manual_seed(0)
+    X = torch.randn(1184, 128, device = f"{DEVICE}:1", generator = g).to(dtype)
+    W = torch.randn(128, device = f"{DEVICE}:1", generator = g).to(dtype)
     multirow.setattr(rms_layernorm, "_MULTIROW", False)
-    with torch.cuda.device(1):
+    with accel.device_index(1):
         ref, _ = rms_layernorm._rms_forward(X, W, 1e-6, False, _eager)
     multirow.setattr(rms_layernorm, "_MULTIROW", True)
     norm = torch.nn.Module()
     norm.weight, norm.variance_epsilon = torch.nn.Parameter(W), 1e-6
-    with torch.cuda.device(0):
+    with accel.device_index(0):
         if path == "op":
             got, _ = torch.ops.unsloth.rms_layernorm(X, W, 1e-6, False)
         else:
@@ -350,7 +359,8 @@ def test_multirow_launches_on_the_tensors_device(multirow, path):
 
 @pytest.mark.skipif(REPLAY_OK, reason = "this device reduces in the replayed order")
 def test_rocm_without_the_dpp_order_stays_one_row(multirow):
-    X = torch.randn(64, 128, device = "cuda")
-    W = torch.randn(128, device = "cuda")
+    """An arch the replay does not match never runs the multi-row kernels."""
+    X = torch.randn(64, 128, device = DEVICE)
+    W = torch.randn(128, device = DEVICE)
     with pytest.warns(UserWarning, match = "self-check mismatch"):
         assert rms_layernorm._multirow_checked(X, W, 1e-6, False) is None
