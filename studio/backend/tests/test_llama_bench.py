@@ -253,22 +253,29 @@ def test_a_non_executable_llama_bench_is_not_offered(tmp_path, monkeypatch):
 
 
 def test_the_server_puts_chats_model_back_before_the_run_reads_done(bench, monkeypatch):
+    from core.inference import diffusion_segment
+    from core.systemone import laya_runtime
+
     client, _, unloads = bench
     seen = []
 
     def reload(snapshot, _):
         sweep = {"holder": "sweep-test-1234", "kind": "sweep"}
         refused = client.post("/api/benchmarks/lease", json = sweep).json()["detail"]["error"]
-        seen.append((snapshot.model, llama_bench._job.status, refused))
         # The reload itself passes both fences.
         assert benchmarks_routes._admit_load(None)
         benchmarks_routes._load_done(None)
         gpu_arbiter.refuse_during_benchmark(gpu_arbiter.CHAT)
         assert gpu_arbiter.LLAMA_BENCH not in gpu_arbiter.residents()
+        # Image masks and decision models never acquire, so they look before placing themselves.
+        assert diffusion_segment._other_owner_on(0) == gpu_arbiter.LLAMA_BENCH
+        assert laya_runtime._gpu_taken()
         # Training, export and image loads would take the memory it is loading into.
         for owner in (None, gpu_arbiter.DIFFUSION):
             with pytest.raises(gpu_arbiter.BenchmarkRunningError):
                 gpu_arbiter.refuse_during_benchmark(owner)
+        # Last, since a failed assert in here only reads as a failed reload.
+        seen.append((snapshot.model, llama_bench._job.status, refused))
 
     monkeypatch.setattr(llama_cpp_update, "_reload_after_update", reload)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200

@@ -663,6 +663,12 @@ def end_benchmark() -> None:
         _benchmark_running = _benchmark_restoring = False
 
 
+def benchmark_restoring() -> bool:
+    """Not in ``residents``, which the restoring chat load prices itself against. Work that places
+    itself without acquiring asks here too."""
+    return _benchmark_restoring
+
+
 def refuse_during_benchmark(owner: Optional[str] = None) -> None:
     """Without an owner, for GPU work that is not a model load, so never acquires: training and export."""
     if _benchmark_running or (_benchmark_restoring and owner != CHAT):
