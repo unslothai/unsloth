@@ -78,7 +78,7 @@ def test_a_trainer_that_fails_leaves_nothing_behind(reuse, config):
 def test_a_value_set_by_the_caller_is_kept(reuse, config, value):
     args = config(max_length = 1024)
     _trainer(reuse, args, 64)
-    args.max_length = value  # also when it equals what the trainer filled in
+    args.max_length = value
     assert _trainer(reuse, args, 512).max_length == value
 
 
@@ -145,11 +145,9 @@ def test_a_longer_model_gets_its_whole_rows(trainers, kind):
     got = trainers[kind]
     short, long, fresh = got["rows"]
     assert got["limits"] == [64, 512, 512]
-    # TRL 0.24 cuts preference rows in the forward pass, so only SFT rows must show the limit.
     assert fresh > 100 and (short == 64 or kind != "SFT")
     assert long == fresh
     assert got["first_is_mine"] and got["first_keeps_its_limit"]
-    # KTO also fills fields the model does not decide (TRL 0.24), so a repeat build gets a copy.
     assert got["same_model_is_mine"] or kind == "KTO"
     assert got["edited"] == 100
 

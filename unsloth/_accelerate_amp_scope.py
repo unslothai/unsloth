@@ -104,7 +104,7 @@ def _own_precision(trainer):
     if theirs == mine:
         yield
         return
-    if theirs is None:  # a config made after this trainer empties the state
+    if theirs is None:
         shared.update(own)
     shared["_mixed_precision"] = mine
     env = os.environ.get("ACCELERATE_MIXED_PRECISION")

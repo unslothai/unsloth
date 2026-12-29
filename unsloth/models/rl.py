@@ -3520,7 +3520,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             "    # bfloat16 model in a float16 autocast. See unslothai/unsloth#4891.\n"
             "    os.environ['ACCELERATE_MIXED_PRECISION'] = 'bf16' if use_bf16 else 'fp16'\n"
             "    if hasattr(args, 'mixed_precision'): args.mixed_precision = 'bf16' if use_bf16 else 'fp16'\n"
-            # Accelerate keeps the last trainer's precision and refuses another one; only creating a config clears it.
+            # Accelerate refuses another trainer's precision; only creating a config clears the last one.
             "from accelerate.state import AcceleratorState as _unsloth_state\n"
             "amp = 'bf16' if args.bf16 else 'fp16' if args.fp16 else 'no'\n"
             "_unsloth_shared = _unsloth_state._shared_state\n"
@@ -4761,7 +4761,6 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         RLTrainer_name = RLTrainer_name,
         __RLTrainer_doc__ = __RLTrainer_doc__,
         RLTrainer_arguments = RLTrainer_arguments,
-        # SFT asks in unsloth/trainer.py, before the packing choice, which can build the trainer twice.
         RLTrainer_config_reuse = ""
         if trainer_file == "sft_trainer"
         else "        args = config_for_trainer(args, locals().get('model'))\n",

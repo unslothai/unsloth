@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One config for several trainers: each trainer's fills stay with it. Packing, padding_free, batch shape and ddp_find_unused_parameters are handled where they are set."""
-
 import contextlib
 import copy
 import os
@@ -37,7 +35,6 @@ _FIELDS = (
 )
 # Resolved from each trainer's train rows, so a copied config drops them.
 _FROM_ROWS = ("_unsloth_completion_only_loss", "_unsloth_resolved_completion_only")
-# id(config) -> (weak reference, {field: (caller's value, filled value)}, what the model decides).
 # Kept off the config, which is saved in training_args.bin and sent to worker processes.
 _FILLED = {}
 
@@ -97,7 +94,6 @@ def config_for_trainer(args, model = None):
 
 
 def config_values(args):
-    """The caller's values of the fields a trainer may fill in, before it does."""
     values = getattr(args, "__dict__", {})
     _, record, _ = _FILLED.pop(id(args), (None, {}, None))
     return {name: values[name] for name in _FIELDS if name in values} | _callers_values(
@@ -111,7 +107,6 @@ def noting_config_changes(
     given,
     model = None,
 ):
-    """Remember what this trainer replaced, also when it fails: a retry or the next trainer needs the caller's values."""
     try:
         yield
     finally:
@@ -121,7 +116,7 @@ def noting_config_changes(
             name: (
                 before,
                 copy.copy(values.get(name)),
-            )  # a copy: the caller may edit a dict in place
+            )
             for name, before in given.items()
             if not _same(before, values.get(name))
         }

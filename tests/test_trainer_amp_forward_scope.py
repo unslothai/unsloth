@@ -196,10 +196,9 @@ def test_installed_at_import():
 def test_an_earlier_trainer_clips_unscaled_gradients(
     tmp_path, scoped_trainer_class, monkeypatch, later
 ):
-    """A later trainer or config changes the precision Accelerate keeps for the whole process."""
     from accelerate.state import AcceleratorState
 
-    monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")  # put back after the test
+    monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")
 
     def norms(later):
         model = torch.nn.Module()
@@ -214,7 +213,6 @@ def test_an_earlier_trainer_clips_unscaled_gradients(
         model.forward = forward
         monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "fp16")
         first = _trainer(model, tmp_path, bf16 = False, fp16 = True, max_grad_norm = 1.0)
-        # Accelerate makes no fp16 scaler for a CPU: give it the one of a GPU.
         first.accelerator.native_amp = True
         first.accelerator.scaler = torch.amp.GradScaler("cpu", init_scale = 256.0)
         monkeypatch.setenv("ACCELERATE_MIXED_PRECISION", "no")

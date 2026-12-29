@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Runs in its own process: the CUDA spoof the generated trainers need on a CPU is process wide."""
+"""Runs in its own process: the CUDA spoof below is process wide."""
 
 import json
 import os
