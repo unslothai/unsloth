@@ -19332,7 +19332,7 @@ def _qwen4_long_chats_argv(
     env: Mapping[str, str],
     arch: Optional[str],
     free_mib: Optional[Sequence[int]],
-    sm: Optional[int],
+    sm: Callable[[], Optional[int]],
 ) -> Optional[list[str]]:
     """Two long chats on a 16 GB RTX 50: every prompt group takes about 620 MiB for a moment, which left 224 to 226 MiB free."""
     low, high = _KV_LEND_FREE_MIB_16
@@ -19342,7 +19342,6 @@ def _qwen4_long_chats_argv(
         _moe_switch(_MEASURED_RESERVE_SWITCH) == "off"
         or not _x86_64_linux()
         or _is_wsl()
-        or sm != 120
         or arch not in _QWEN4_ARCHS
         or "35b-a3b-ud-q4_k_m" not in model
         or len(free_mib or ()) != 1
@@ -19357,6 +19356,7 @@ def _qwen4_long_chats_argv(
         or _last_flag_value(cmd, frozenset(flags)) != "992"
         or not _moe_cache_on(cmd, env)
         or not fit_is_effectively_on(cmd, env)
+        or sm() != 120  # last: it runs nvidia-smi
     ):
         return None
     out = list(cmd)
@@ -47947,8 +47947,12 @@ class LlamaCppBackend:
             raised = (
                 _qwen4_16gb_lend_argv(cmd, env, arch)
                 or _measured_reserve_argv(cmd, env, arch, total_mib)
-                or _qwen4_long_chats_argv(
-                    cmd, env, arch, free_mib, self._single_cuda_gpu_sm(cards[0])
+                or (
+                    None
+                    if self._typed_fit_target_stays(cmd, env)
+                    else _qwen4_long_chats_argv(
+                        cmd, env, arch, free_mib, lambda: self._single_cuda_gpu_sm(cards[0])
+                    )
                 )
                 or _card24_fit_target_argv(
                     cmd, env, arch, free_mib, getattr(self, "_card24_sm86", False)
