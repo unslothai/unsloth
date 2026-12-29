@@ -8,7 +8,13 @@ import os
 import re
 import shutil
 
-__all__ = ["link_or_copy", "loaded_weights", "names_other_weights", "write_plain_index"]
+__all__ = [
+    "link_or_copy",
+    "loaded_weights",
+    "names_other_weights",
+    "older_zoo_mixes_saves",
+    "write_plain_index",
+]
 
 _A_SAVE = re.compile(r"(model|pytorch_model)(\.[^.]+)?(-\d{5}-of-\d{5})?\.(safetensors|bin)")
 _AN_INDEX = re.compile(r"(model\.safetensors|pytorch_model\.bin)\.index(\.[^.]+)?\.json")
@@ -84,6 +90,31 @@ def loaded_weights(model, folder):
             return None
         return files, index, others
     return None
+
+
+def older_zoo_mixes_saves(model):
+    """An older unsloth_zoo merges the shards an index names, also when model.safetensors beside it was loaded."""
+    from unsloth_zoo import saving_utils
+
+    if hasattr(saving_utils, "_files_of_one_save"):
+        return False
+    try:
+        folder = getattr(model, "_unsloth_modelscope_snapshot", None) or model.config._name_or_path
+        if not os.path.isdir(folder):
+            from huggingface_hub import try_to_load_from_cache
+            folder = os.path.dirname(
+                try_to_load_from_cache(
+                    folder,
+                    "config.json",
+                    cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+                    revision = getattr(model.config, "_commit_hash", None),
+                )
+            )
+        folder = os.path.join(folder, getattr(model, "_unsloth_hub_subfolder", None) or "")
+        files, _, others = loaded_weights(model, folder) or ((), None, ())
+    except Exception:
+        return False
+    return "model.safetensors" in files and any("safetensors" in n for n in others)
 
 
 def write_plain_index(folder, index, files, target):

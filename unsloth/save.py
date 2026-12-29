@@ -8754,33 +8754,6 @@ def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
     return target
 
 
-def _older_zoo_mixes_saves(model):
-    """An older unsloth_zoo merges the shards an index names, also when model.safetensors beside it was loaded."""
-    from unsloth_zoo import saving_utils
-
-    from unsloth._loaded_weights import loaded_weights
-
-    if hasattr(saving_utils, "_files_of_one_save"):
-        return False
-    try:
-        folder = getattr(model, "_unsloth_modelscope_snapshot", None) or model.config._name_or_path
-        if not os.path.isdir(folder):
-            from huggingface_hub import try_to_load_from_cache
-            folder = os.path.dirname(
-                try_to_load_from_cache(
-                    folder,
-                    "config.json",
-                    cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
-                    revision = getattr(model.config, "_commit_hash", None),
-                )
-            )
-        folder = os.path.join(folder, getattr(model, "_unsloth_hub_subfolder", None) or "")
-        files, _, others = loaded_weights(model, folder) or ((), None, ())
-    except Exception:
-        return False
-    return "model.safetensors" in files and any("safetensors" in n for n in others)
-
-
 def _subfolder_merge_base(
     model,
     token = None,
@@ -8792,13 +8765,17 @@ def _subfolder_merge_base(
 
     Only a merge passes `cleanup`, an ExitStack: checks before it need no folder with just the loaded weights.
     `save_directory` is None for a push."""
-    from unsloth._loaded_weights import loaded_weights, names_other_weights
+    from unsloth._loaded_weights import (
+        loaded_weights,
+        names_other_weights,
+        older_zoo_mixes_saves,
+    )
 
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     picked = names_other_weights(model)
     if in_place or getattr(model, "vllm_engine", None) is not None:
         picked = None
-    elif not picked and _older_zoo_mixes_saves(model):
+    elif not picked and older_zoo_mixes_saves(model):
         picked = "model.safetensors"
     if not subfolder and not picked:
         return None
