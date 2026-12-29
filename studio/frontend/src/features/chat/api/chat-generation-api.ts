@@ -153,6 +153,7 @@ export function isToolEnabledChatGenerationAdmissionError(
   );
 }
 
+/** Also the answer when a chat holds more tool arguments than the server can search. */
 export function isRequestNotStoredError(error: unknown): boolean {
   return (
     error instanceof ChatGenerationApiError &&
