@@ -1486,8 +1486,11 @@ def test_the_managed_folder_gets_no_ignore_files(env):
 
 
 def test_a_folder_reached_through_a_new_ancestor_link_is_not_followed(env):
+    # A parent of its own: Windows does not rename a folder that also holds Studio's open database.
+    parent = env.repo.parent / "code"
+    parent.mkdir()
+    env.repo = env.repo.rename(parent / "repo")
     _use_repo(env)
-    parent = env.repo.parent
     moved = parent.with_name(parent.name + "-moved")
     parent.rename(moved)
     try:
