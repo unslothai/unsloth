@@ -87,6 +87,16 @@ test("a card that these engines do not use is not shown to them", () => {
   assert.equal(hooks.useGpuInfo().available, false);
 });
 
+test("a chip that shares the computer's memory: the free RAM stays the budget", () => {
+  const chip = card(0, "AMD Radeon(TM) Graphics", 8, "vulkan", true);
+  pc("vulkan", [chip]);
+  assert.equal(hooks.useGpuInfo().available, false);
+  assert.equal(hooks.useGpuInfo().systemRamAvailableGb, 20);
+  pc("vulkan", [chip, card(1, "AMD Radeon RX 7800 XT", 16, "vulkan")]);
+  assert.equal(hooks.useGpuInfo().memoryTotalGb, 16, "only the card with its own memory counts");
+  assert.equal(hooks.useGpuInfo().systemRamAvailableGb, 20);
+});
+
 test("with PyTorch its own list stays", () => {
   pc("vulkan", [card(0, "Radeon (Vulkan)", 8, "vulkan")], { deviceBackend: "rocm" });
   (snapshot as { gpu: object }).gpu = { available: true, backend: "rocm", devices: [card(0, "Radeon", 32)] };

@@ -222,11 +222,15 @@ function mediaCardsOf(
   });
 }
 
-/** `gpu` lists what PyTorch sees: nothing without it, though the native engines run on the card. */
+/**
+ * `gpu` lists what PyTorch sees: nothing without it, though the native engines run on the card.
+ * A chip that shares the computer's memory has no memory of its own: the free RAM stays its budget.
+ */
 function mediaInventory(data: SystemInfoResponse | null) {
-  return data?.native_media_gpu && !data.gpu?.available
-    ? data.inference_gpu
-    : data?.gpu;
+  if (!data?.native_media_gpu || data.gpu?.available) return data?.gpu;
+  const inventory = data.inference_gpu;
+  const cards = (inventory?.devices ?? []).filter((device) => !sharesHostMemoryDevice(device));
+  return inventory && cards.length > 0 ? { ...inventory, devices: cards } : data.gpu;
 }
 
 function toGpuInfo(
