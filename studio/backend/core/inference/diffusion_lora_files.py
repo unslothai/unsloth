@@ -1315,10 +1315,7 @@ def _down_up_names(state: dict) -> dict:
 
 # diffusers applies a ``.alpha`` beside its own layer names in these families itself.
 _ALPHA_READ_FAMILIES = ("flux.1", "flux.1-kontext", "chroma")
-_DIFFUSERS_PAIRS = (
-    (".lora_A.weight", ".lora_B.weight"),
-    (".lora.down.weight", ".lora.up.weight"),
-)
+_DIFFUSERS_PARTS = (".lora_A.weight", ".lora_B.weight", ".lora.down.weight", ".lora.up.weight")
 
 
 def _alpha_misread(keys: list, family: Optional[str]) -> bool:
@@ -1331,9 +1328,9 @@ def _alpha_misread(keys: list, family: Optional[str]) -> bool:
     own = {k for k in keys if not k.startswith(("text_encoder.", "text_encoder_2."))}
     if not all(k.startswith(("transformer.", "unet.")) for k in own):
         return False
-    # an alpha whose pair is not found would be dropped without a word
+    # an alpha of no layer would be dropped without a word; _without_half_layers reports half a layer
     stems = [k[: -len(".alpha")] for k in own if k.endswith(".alpha")]
-    return all(any(s + a in own and s + b in own for a, b in _DIFFUSERS_PAIRS) for s in stems)
+    return all(any(s + part in own for part in _DIFFUSERS_PARTS) for s in stems)
 
 
 def _one_spelling(path: str, family: Optional[str]) -> Optional[dict]:

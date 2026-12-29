@@ -619,6 +619,22 @@ def test_text_encoder_layers_with_alpha_do_not_stop_the_transformer(tmp_path, fa
     _assert_changes(pipe, want)
 
 
+@pytest.mark.parametrize("missing", [0, 1])
+@pytest.mark.parametrize("spelling", [("lora_A", "lora_B"), ("lora.down", "lora.up")])
+@pytest.mark.parametrize(
+    "family", ["flux.2-klein", "qwen-image", "qwen-image-2.1", "sdxl", "z-image"]
+)
+def test_half_a_layer_with_alpha_does_not_stop_the_whole_ones(tmp_path, family, spelling, missing):
+    pipe = _OWN_NAMES[family]()
+    state, want = _own_names_file(pipe, spelling, 2.0, family)
+    module = next(iter(want))
+    del want[module]
+    root = "unet" if family == "sdxl" else "transformer"
+    del state[f"{root}.{module}.{spelling[missing]}.weight"]
+    lf.load_adapter(pipe, _save(tmp_path, state), "x", family)
+    _assert_changes(pipe, want)
+
+
 def test_an_sdxl_file_with_alpha_scales_each_text_encoder(tmp_path):
     pipe = _sdxl()
     pipe.text_encoder, pipe.text_encoder_2 = _tiny_clip(), _tiny_clip()
@@ -697,8 +713,9 @@ _OWN = ["transformer.a.lora_A.weight", "transformer.a.lora_B.weight"]
         ("flux.1", [*_OWN, "transformer.a.alpha"], False),
         ("chroma", [*_OWN, "transformer.a.alpha"], False),
         ("qwen-image", _OWN, False),
-        # an alpha whose pair is missing must not vanish without a word
+        # an alpha of no layer must not vanish without a word
         ("qwen-image", [*_OWN, "transformer.b.alpha"], False),
+        ("qwen-image", [*_OWN, "transformer.b.lora_A.weight", "transformer.b.alpha"], True),
         ("qwen-image", ["diffusion_model.a.lora_A.weight", "diffusion_model.a.alpha"], False),
         ("qwen-image", ["lora_unet_a.lora_down.weight", "lora_unet_a.alpha"], False),
     ],
