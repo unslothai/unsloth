@@ -840,7 +840,9 @@ def _h3_refuse_host_short_load(fam: Any, gpu_ordinal: Optional[int], **request: 
             else resolve_diffusion_device_target(ordinal = gpu_ordinal)
         )
         shortfall = _h3_preload_host_shortfall(target)
-        if shortfall is not None:
+        if shortfall is None:
+            shortfall = _h3_large_pc_shortfall(fam, target, **request)
+        else:
             if _h3_unified_pool_holds_whole_set(fam, target, **request):
                 shortfall = _h3_preload_host_shortfall(target, whole_set_resident = True)
             elif (released_gb := _h3_load_released_gb(fam, target, **request)) is not None:
@@ -1649,6 +1651,124 @@ def _h3_kept_at_load_gb(card_gb: float) -> Optional[float]:
 
     kept = h3_predicted_released_gb(card_gb)
     return 0.0 if kept is not None and _torch_is_rocm(torch) else kept
+
+
+def _h3_free_ram_decides() -> bool:
+    """Whether free RAM can give a PC of 40 GB or more the small PC's plan. Linux with an NVIDIA card: on the small
+    Radeon PCs the plan starts before the weights are read, too early for this."""
+    import torch
+
+    from .diffusion_memory import _torch_is_rocm
+    from .video_minimax_h3 import (
+        H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB,
+        h3_host_total_bytes,
+        h3_small_host,
+    )
+
+    return (
+        not _torch_is_rocm(torch)
+        and h3_small_host(True)
+        and h3_host_total_bytes() / 1e9 >= H3_DIFFUSERS_HOST_RAM_STREAMED_SET_GB
+    )
+
+
+# The card gives back more at a clip than a load foresees (the prediction allows for a desktop's own memory).
+_H3_UNFORESEEN_RELEASE_GB = 2.5
+
+
+def _h3_large_pc_shortfall(fam: Any, target: Any, **request: Any) -> Optional[str]:
+    """The refusal of a load whose every clip would be refused, on a PC of 40 GB or more."""
+    try:
+        from .gpu_residency import outgoing_server_host_bytes
+        from .video_minimax_h3 import h3_host_capacity_bytes, h3_small_plan_wanted
+
+        if not _h3_free_ram_decides():
+            return None
+        outgoing = outgoing_server_host_bytes()
+        capacity_gb = h3_host_capacity_bytes(outgoing) / 1e9
+        if h3_small_plan_wanted(capacity_gb, 0.0) is not None:
+            return None
+        released_gb = _h3_load_released_gb(fam, target, **request)
+        if (
+            released_gb is None
+            or h3_small_plan_wanted(capacity_gb, released_gb + _H3_UNFORESEEN_RELEASE_GB)
+            is not None
+        ):
+            return None
+    except Exception:  # noqa: BLE001 -- a probe must never refuse a load it cannot size
+        return None
+    return _h3_preload_host_shortfall(
+        target, released_gb = released_gb, outgoing_bytes = outgoing, large_pc_too = True
+    )
+
+
+def _h3_settle_host_plan(
+    fam: Any,
+    target: Any,
+    denoiser: Any,
+    te_scheme: Optional[str],
+    quantised: bool,
+    adapter_bytes: int = 0,
+    pipe: Any = None,
+) -> None:
+    """Before anything is pinned or kept on the card: whether this load and its clips follow the small PC's plan although
+    the PC has 40 GB or more."""
+    from .video_minimax_h3 import (
+        h3_host_capacity_bytes,
+        h3_host_total_bytes,
+        h3_settle_small_plan,
+        h3_small_plan_wanted,
+    )
+
+    h3_settle_small_plan(False)
+    try:
+        if not quantised or not _h3_free_ram_decides():
+            return
+        capacity_gb = h3_host_capacity_bytes() / 1e9
+        released_gb = _h3_default_clip_release_gb(fam, denoiser, target.device, te_scheme, pipe)
+        if h3_small_plan_wanted(capacity_gb, released_gb, adapter_bytes / 1e9):
+            h3_settle_small_plan(True)
+            logger.info(
+                "video.h3_host_plan: %.1f of %.1f GB of RAM is free, so this load follows the plan of a PC with 32 GB",
+                capacity_gb,
+                h3_host_total_bytes() / 1e9,
+            )
+    except Exception as exc:  # noqa: BLE001 -- unreadable RAM keeps the PC's own plan
+        logger.warning("video.h3_host_plan: %s", exc)
+
+
+def _h3_default_clip_release_gb(
+    fam: Any, denoiser: Any, device: Any, te_scheme: Optional[str], pipe: Any
+) -> float:
+    """Host copies (GB) that the default clip's blocks on the card give back under the larger PC's plan, as
+    ``H3Residency.planned_release_bytes`` will count them: none when the load itself keeps no block there."""
+    from itertools import accumulate, chain
+
+    from .diffusion_prequant import tensor_payload_bytes
+
+    def payload(module: Any) -> int:
+        return sum(tensor_payload_bytes(t) for t in chain(module.parameters(), module.buffers()))
+
+    blocks = [payload(block) for block in getattr(denoiser, "transformer_blocks", None) or ()]
+    top = payload(denoiser) - sum(blocks)
+
+    def released(canvas: tuple[int, int]) -> int:
+        budget = _h3_residency_budget_bytes(
+            types.SimpleNamespace(resident_bytes = lambda: 0),
+            device,
+            width = canvas[0],
+            height = canvas[1],
+            frames = fam.default_num_frames,
+            te_streamed = True,
+            te_scheme = te_scheme,
+            pipe = pipe,
+        )
+        left = budget - (top if top <= budget else 0)
+        return max((n for n in accumulate(blocks) if n <= left), default = 0)
+
+    if not released(max(fam.resolution_presets, key = lambda wh: wh[0] * wh[1])):
+        return 0.0
+    return released(fam.ui_default_resolution) / 1e9
 
 
 def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[float]:
@@ -18572,6 +18692,15 @@ class VideoBackend:
                         bool(transformer_quant_engaged and text_encoder_quant_engaged),
                         free_before_placement,
                         video_lora.side_branch_bytes(denoiser),
+                    )
+                    _h3_settle_host_plan(
+                        fam,
+                        umem_target,
+                        denoiser,
+                        text_encoder_quant_engaged,
+                        bool(transformer_quant_engaged and text_encoder_quant_engaged),
+                        video_lora.side_branch_bytes(denoiser),
+                        pipe = pipe,
                     )
                 manager.enable_auto_cpu_offload(
                     # H3 activations exceed the official 12 GB example margin.
