@@ -3,6 +3,7 @@
 
 import {
   Fragment,
+  memo,
   useEffect,
   useMemo,
   useRef,
@@ -86,7 +87,7 @@ function useFollow(at: number, live: boolean) {
   return box;
 }
 
-function Words({
+const Words = memo(function Words({
   words,
   at,
   from,
@@ -117,7 +118,7 @@ function Words({
       </Fragment>
     );
   });
-}
+});
 
 export function RecordWords({
   text,
@@ -238,7 +239,11 @@ export function RecordWords({
                     <span dir="auto">
                       <Words
                         words={group.words}
-                        at={at}
+                        // Kept within the paragraph, so that only the one being read is drawn for each word.
+                        at={Math.min(
+                          Math.max(at, start - 1),
+                          start + group.words.length,
+                        )}
                         from={start}
                         loaded={loaded}
                         onJump={onJump}
