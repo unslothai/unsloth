@@ -3897,7 +3897,7 @@ def _ensure_xpu_triton() -> None:
             pin = _pytorch_whl_leaf_url("xpu")
         elif rocm:
             family, gpu = "rocm", "AMD ROCm"
-            pin = _pytorch_whl_leaf_url(rocm[1])
+            pin = _explicit_rocm_torch_index_url() or _pytorch_whl_leaf_url(rocm[1])
         if pin is None:
             return
     harm = f"it shadows torch {family.upper()} triton, so torch.compile may not work on this GPU"
