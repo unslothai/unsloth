@@ -29,6 +29,8 @@ def _lift():
         if isinstance(node, ast.FunctionDef) and node.name in (
             "_unsloth_dpo_is_vision_model",
             "dpo_trainer_vision_model_detection",
+            "dpo_trainer_fix_columns",
+            "dpo_trainer_fix_data_collator",
         ):
             exec(ast.get_source_segment(src, node), ns)
     return ns
@@ -132,3 +134,71 @@ def test_pictures_with_a_plain_tokenizer_are_refused_not_dropped(column, streame
     del rows[0][column]
     _Rows.column_names = None if streamed else list(rows[0])
     assert is_vision_model(model("gemma3"), _Tokenizer(), _Rows()) is False
+
+
+class _LMCollator:
+    pass
+
+
+def _run_hook(
+    hook,
+    train_dataset,
+    data_collator = None,
+):
+    code = _lift()[hook]("model, train_dataset, data_collator, processing_class", "")
+    assert code
+    scope = {
+        "train_dataset": train_dataset,
+        "data_collator": data_collator,
+        "TransformersDataCollatorForLanguageModeling": _LMCollator,
+        "_unsloth_dataset_column_names": lambda d: (
+            list(next(iter(d))) if d.column_names is None else d.column_names
+        ),
+    }
+    exec(code, scope)
+    return scope["train_dataset"], scope["data_collator"]
+
+
+@pytest.mark.parametrize("hook", ["dpo_trainer_fix_columns", "dpo_trainer_fix_data_collator"])
+def test_dpo_init_allows_a_stream_without_declared_columns(hook):
+    class Stream:
+        column_names = None
+
+        def __iter__(self):
+            raise AssertionError("Column checks must not read the stream")
+
+    stream = Stream()
+    train_dataset, data_collator = _run_hook(hook, stream)
+    assert train_dataset is stream
+    assert data_collator is None
+
+
+@pytest.mark.parametrize("declared", [False, True])
+@pytest.mark.parametrize("preference", [False, True])
+def test_a_language_modeling_collator_is_dropped_for_preference_rows(declared, preference):
+    row = {"prompt": "a", "chosen": "b", "rejected": "c"} if preference else {"text": "a"}
+
+    class Rows:
+        column_names = list(row) if declared else None
+
+        def __iter__(self):
+            return iter([row])
+
+    collator = _LMCollator()
+    kept = _run_hook("dpo_trainer_fix_data_collator", Rows(), collator)[1]
+    assert kept is (None if preference else collator)
+
+
+def test_declared_columns_still_drop_the_text_of_tokenized_rows():
+    text = ["chosen", "rejected", "prompt"]
+    tokens = [f"{n}_{k}" for n in text for k in ("input_ids", "attention_mask", "labels")]
+
+    class Rows:
+        def __init__(self, names):
+            self.column_names = names
+
+        def remove_columns(self, names):
+            return Rows([n for n in self.column_names if n not in names])
+
+    assert _run_hook("dpo_trainer_fix_columns", Rows(text + tokens))[0].column_names == tokens
+    assert _run_hook("dpo_trainer_fix_columns", Rows(text))[0].column_names == text

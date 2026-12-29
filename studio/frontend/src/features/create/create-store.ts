@@ -13,15 +13,20 @@ import { type MediaSort, NEWEST_FIRST } from "./wall-sort";
 export const CREATE_VIEW_STORAGE_KEY = "unsloth_create_view";
 export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
-export type ToolMenu = "hover" | "open" | "closed";
+export type ToolMenu = "hover" | "open" | "closed" | "hidden";
+
+export type PanelRoom = "over" | "beside" | "wide";
 
 export type SingleKind = Exclude<WallMedia, "audio">;
 
 interface CreateView {
   tileHeight: number;
   setTileHeight: (tileHeight: number) => void;
-  panelOpen: boolean;
-  setPanelOpen: (panelOpen: boolean) => void;
+  panelOpen: boolean | null;
+  panelOver: boolean;
+  setPanelOpen: (open: boolean) => void;
+  panelRoom: PanelRoom;
+  setPanelRoom: (room: PanelRoom) => void;
   advancedOpen: boolean;
   setAdvancedOpen: (advancedOpen: boolean) => void;
   starred: boolean;
@@ -44,6 +49,8 @@ interface CreateView {
   setSort: (kind: WallMedia, sort: MediaSort) => void;
   single: Record<SingleKind, boolean>;
   setSingle: (kind: SingleKind, on: boolean) => void;
+  stripHidden: boolean;
+  setStripHidden: (stripHidden: boolean) => void;
   subject: Record<SingleKind, string | null>;
   setSubject: (kind: SingleKind, id: string | null) => void;
   showNew: () => void;
@@ -59,13 +66,38 @@ interface CreateView {
   setDictating: (dictating: boolean) => void;
 }
 
+export const panelShown = ({
+  panelRoom,
+  panelOver,
+  panelOpen,
+}: Pick<CreateView, "panelRoom" | "panelOver" | "panelOpen">): boolean =>
+  panelRoom === "over" ? panelOver : (panelOpen ?? panelRoom === "wide");
+
+export function migrateCreateView(stored: unknown, version: number) {
+  const { single, panelOpen, tileHeight, ...kept } = (stored ?? {}) as Partial<CreateView>;
+  return {
+    ...kept,
+    ...(version >= 3 && tileHeight !== undefined && { tileHeight }),
+    ...(panelOpen && { panelOpen }),
+  } as CreateView;
+}
+
 export const useCreateView = create<CreateView>()(
   persist(
     (set) => ({
       tileHeight: TILE_HEIGHT.initial,
       setTileHeight: (tileHeight) => set({ tileHeight }),
-      panelOpen: false,
-      setPanelOpen: (panelOpen) => set({ panelOpen }),
+      panelOpen: null,
+      panelOver: false,
+      setPanelOpen: (open) =>
+        set(({ panelRoom }) =>
+          panelRoom === "over" ? { panelOver: open } : { panelOpen: open },
+        ),
+      panelRoom: "beside",
+      setPanelRoom: (panelRoom) =>
+        set((now) =>
+          now.panelRoom === panelRoom ? now : { panelRoom, panelOver: false },
+        ),
       advancedOpen: false,
       setAdvancedOpen: (advancedOpen) => set({ advancedOpen }),
       starred: false,
@@ -94,12 +126,14 @@ export const useCreateView = create<CreateView>()(
       sorts: { image: NEWEST_FIRST, video: NEWEST_FIRST, audio: NEWEST_FIRST },
       setSort: (kind, sort) =>
         set(({ sorts }) => ({ sorts: { ...sorts, [kind]: sort } })),
-      single: { image: false, video: false },
+      single: { image: true, video: true },
       setSingle: (kind, on) =>
         set(({ single }) => ({
           single: { ...single, [kind]: on },
           picked: NO_SELECTION,
         })),
+      stripHidden: false,
+      setStripHidden: (stripHidden) => set({ stripHidden }),
       subject: { image: null, video: null },
       setSubject: (kind, id) =>
         set(({ subject }) =>
@@ -127,12 +161,8 @@ export const useCreateView = create<CreateView>()(
     }),
     {
       name: CREATE_VIEW_STORAGE_KEY,
-      version: 3,
-      // Every visit stored the size, so an old one was not chosen.
-      migrate: (stored) => ({
-        ...(stored as CreateView),
-        tileHeight: TILE_HEIGHT.initial,
-      }),
+      version: 4,
+      migrate: migrateCreateView,
       partialize: ({
         tileHeight,
         panelOpen,
@@ -143,6 +173,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        stripHidden,
       }) => ({
         tileHeight,
         panelOpen,
@@ -153,6 +184,7 @@ export const useCreateView = create<CreateView>()(
         audioToolMenu,
         sorts,
         single,
+        stripHidden,
       }),
     },
   ),

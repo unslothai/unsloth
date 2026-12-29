@@ -61,6 +61,7 @@
    {"match": "mossimage", "steps": 25, "guidance": 2.5, "fastGuidance": 1.0},
    {"match": "kromoss", "steps": 25, "guidance": 2.5, "fastGuidance": 1.0},
    {"match": "sdxl-turbo", "steps": 1, "guidance": 0.0},
+   {"match": "sd_xl_turbo", "steps": 1, "guidance": 0.0},
    {"match": "stable-diffusion-xl", "steps": 25, "guidance": 7.0, "fastGuidance": 0.0},
    {"match": "sdxl", "steps": 25, "guidance": 7.0, "fastGuidance": 0.0},
    {"match": "anima-turbo", "steps": 10, "guidance": 1.0},
@@ -73,7 +74,8 @@
   ],
   "sizes": [
    {"match": "minimax-h3-image", "width": 2048, "height": 2048},
-   {"match": "sdxl-turbo", "width": 512, "height": 512}
+   {"match": "sdxl-turbo", "width": 512, "height": 512},
+   {"match": "sd_xl_turbo", "width": 512, "height": 512}
   ],
   "fastNames": [
    {"name": "schnell", "steps": 4},

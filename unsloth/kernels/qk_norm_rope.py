@@ -17,6 +17,7 @@ from .rms_layernorm import (
 )
 from .rope_embedding import (
     fast_rope_embedding,
+    _check_shared_tables,
     _batch_position_ids,
     _sync_if_split,
     DECODE_FUSED_ROPE,
@@ -431,6 +432,7 @@ def fast_qk_norm_rope(
     """Q, K are [batch, seq_len, n_heads, head_dim]; returns [batch, n_heads, seq_len, head_dim]."""
     Wq, Wk = q_norm.weight, k_norm.weight
     batch, seq_len, _, head_dim = Q.shape
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     position_ids = _batch_position_ids(position_ids, batch, seq_len)
     if (
@@ -488,6 +490,7 @@ def decode_qk_norm_rope(q_norm, k_norm, Q, K, cos, sin, position_ids):
         Q.requires_grad or K.requires_grad or Wq.requires_grad or Wk.requires_grad
     ):
         return None
+    _check_shared_tables(cos, sin, batch, seq_len)
     cos2, sin2 = cos.squeeze(), sin.squeeze()
     if (
         head_dim % 2 != 0

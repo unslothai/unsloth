@@ -35,7 +35,12 @@ def other_owner(owner: str) -> str:
 def load_takes_the_gpu() -> bool:
     try:
         from core.inference.diffusion_device import resolve_diffusion_device_target
-        return resolve_diffusion_device_target().device != "cpu"
+
+        if resolve_diffusion_device_target().device != "cpu":
+            return True
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+
+        return native_engine_on_gpu_beside_cpu_torch()
     except Exception:  # noqa: BLE001 -- assume the handoff, which is the careful direction
         return True
 

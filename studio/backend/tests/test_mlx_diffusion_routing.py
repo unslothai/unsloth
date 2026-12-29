@@ -1663,3 +1663,19 @@ def test_a_load_waits_while_the_detailer_holds_the_slot(rig):
         assert not slot.acquire(blocking = False)
     assert not rig.engine._route_lock.locked() and not rig.mlx._generate_lock.locked()
     assert _txt2img(rig.engine)["engine"] == "mlx"
+
+
+def test_a_fallback_uses_the_token_of_the_last_load(rig):
+    """Load again on the same model keeps it and hands it the token the user has added since."""
+    from core.inference import same_media_load as same
+
+    engine = rig.engine
+    engine.begin_load("org/Model", hf_token = None)
+    engine._state.hf_token = None
+
+    def key(token):
+        return same.LoadKey("same", {}, {}, None, None, hf_token = token)
+
+    assert same.same_load(key(None), key("new"), engine._state)
+    _img2img(engine)
+    assert rig.diffusers.load_kwargs["hf_token"] == "new"

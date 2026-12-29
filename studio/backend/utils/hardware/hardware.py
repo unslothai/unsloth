@@ -2360,6 +2360,10 @@ def _collect_garbage() -> None:
 
 
 def clear_gpu_cache():
+    from .lost_card import card_lost
+
+    if card_lost():
+        return
     _collect_garbage()
 
     device = get_device()
@@ -3115,7 +3119,13 @@ def rocm_windows_free_is_untrusted() -> bool:
 _WDDM_OTHERS_COVERED_BYTES = 1536 * 1024 * 1024
 
 
-def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
+def _without_other_programs(
+    mod: Any,
+    device: Any,
+    free_bytes: int,
+    total_bytes: int,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> int:
     """WDDM CUDA only: free_bytes less what other processes hold beyond the covered part."""
     if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
         return free_bytes
@@ -3131,7 +3141,7 @@ def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes:
         return free_bytes
     if whole_card is None:
         return free_bytes
-    return min(free_bytes, whole_card + _WDDM_OTHERS_COVERED_BYTES)
+    return min(free_bytes, whole_card + covered_bytes)
 
 
 def other_programs_bytes(device: Any = None) -> int:
@@ -3156,8 +3166,13 @@ def linux_staying_bytes(loaded_servers: Callable[[], Collection[int]]) -> Option
     return staying_bytes(props, rocm = IS_ROCM, loaded_servers = loaded_servers())
 
 
-def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
+def trusted_mem_get_info(
+    device: Any = None,
+    *,
+    module: Any = None,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> tuple[int, int]:
+    """Caps ROCm free over-report; blind to other processes on Windows ROCm. ``covered_bytes=0``: no planner reserve."""
     import torch
 
     mod = module if module is not None else torch.cuda
@@ -3167,7 +3182,10 @@ def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int
     if kernel_free_mib is not None:
         free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
-        return _without_other_programs(mod, device, free_bytes, total_bytes), total_bytes
+        return (
+            _without_other_programs(mod, device, free_bytes, total_bytes, covered_bytes),
+            total_bytes,
+        )
     try:
         reserved = int(mod.memory_reserved() if device is None else mod.memory_reserved(device))
     except Exception as e:
@@ -7721,6 +7739,10 @@ def estimate_required_model_memory_gb(
     arch = extract_arch_config(config) if config is not None else None
 
     if arch is not None:
+        if arch.whisper_decoder_layers and training_method == "qlora":
+            # The trainer always loads Whisper in 16-bit.
+            training_method = vram_config.training_method = "lora"
+            load_in_4bit = vram_config.load_in_4bit = False
         # LoRA on fp8/ModelOpt keeps stored weights; Core drops 4-bit except on block fp8, which it converts to NF4.
         method = None
         if training_method == "lora" and _prequantized_bnb_4bit(

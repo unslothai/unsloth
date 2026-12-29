@@ -208,6 +208,7 @@ def test_video_rows_survive_the_shuffle_and_the_slice():
         _unsloth_grpo_unsplit_vision,
     )
 
+    unsplit_pictures = getattr(trl_utils, "unsplit_pixel_values_by_grid", dict)
     # sample 0: one 4 row video, sample 1: 4 + 8 rows, sample 2: one 4 row video
     grid = torch.tensor([[1, 2, 2], [1, 2, 2], [1, 2, 4], [1, 2, 2]])
     owners = torch.tensor([0] * 4 + [1] * 12 + [2] * 4)
@@ -224,7 +225,7 @@ def test_video_rows_survive_the_shuffle_and_the_slice():
     assert isinstance(split["pixel_values_videos"], list)
     shuffled = trl_utils.shuffle_sequence_dict(split)
     for half in trl_utils.split_tensor_dict(shuffled, 3):
-        restored = _unsloth_grpo_unsplit_vision(trl_utils.unsplit_pixel_values_by_grid(half))
+        restored = _unsloth_grpo_unsplit_vision(unsplit_pictures(half))
         sample = restored["prompt_ids"].item()
         n = restored["num_videos"][0]
         assert n == [1, 2, 1][sample]
@@ -253,12 +254,22 @@ def test_the_trl_trainer_gets_the_videos_merged_into_its_forward_kwargs():
         if isinstance(n, ast.FunctionDef) and n.name == "_generate_and_score_completions"
     )
     source = "    " + ast.get_source_segment(module_source, node)
-    if "forward_kwargs = {}" not in source:
+    listed = 'output["images"] = images' in source
+    if "forward_kwargs = {}" not in source and not listed:
         pytest.skip("this TRL has no forward_kwargs (< 0.24.0)")
     patched = grpo_trainer__generate_and_score_completions(
         "_generate_and_score_completions", source
     )
     assert "prompts = _unsloth_grpo_clean_video_prompts(prompts, self)" in patched
+    if listed:
+        assert "_unsloth_video_kwargs = _unsloth_grpo_video_batch(" in patched
+        assert patched.count("self._unsloth_video_rollout = [prompts, None]\n") == 1
+        calls = patched.count("self._get_per_token_logps_and_entropies(")
+        assert calls == patched.count("**forward_kwargs,") == 3
+        assert patched.index("forward_kwargs = dict(_unsloth_video_kwargs or {})") < patched.index(
+            "_get_per_token_logps_and_entropies("
+        )
+        return
     assert "_unsloth_video_kwargs = _unsloth_grpo_video_inputs(" in patched
     merge = patched.index("forward_kwargs = {**forward_kwargs, **_unsloth_video_kwargs}")
     old_logps = patched.index("_get_per_token_logps_and_entropies(")

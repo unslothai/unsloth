@@ -28,7 +28,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import BinaryIO, Callable, NamedTuple, Optional, Union
+from typing import BinaryIO, Callable, Collection, NamedTuple, Optional, Union
 from urllib.parse import quote, unquote
 
 from core.inference.gallery_projects import UNSAFE_NAME_CHARS, _bad_name
@@ -1876,6 +1876,7 @@ _THUMBNAIL_WIDTH = 640
 # The grid crops past these height/width ratios.
 _THUMBNAIL_MIN_RATIO = 2 / 3
 _THUMBNAIL_MAX_RATIO = 3 / 2
+_THUMBNAIL_QUALITY = 85
 _THUMBNAIL_MAX_PIXELS = 64_000_000
 _THUMBNAIL_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")
 _THUMBNAIL_VIDEO_CONTAINERS = {
@@ -1952,7 +1953,7 @@ def _image_thumbnail(source: Union[Path, BinaryIO]) -> bytes:
                 transparent = "A" in image.getbands() or "transparency" in image.info
                 image = image.convert("RGBA" if transparent else "RGB")
             buf = io.BytesIO()
-            image.save(buf, format = "WEBP", quality = 85, method = 4)
+            image.save(buf, format = "WEBP", quality = _THUMBNAIL_QUALITY, method = 4)
             return buf.getvalue()
     except Exception as exc:  # noqa: BLE001 -- surface decoder / WebP encoder failures
         raise RuntimeError(f"Thumbnail generation failed to decode the image: {exc}") from exc
@@ -1980,19 +1981,37 @@ def _decoded(mime_type: str, source: BinaryIO) -> bytes:
         return _decode(mime_type, source)
 
 
-def thumbnail(item_id: str) -> bytes:
+def _thumbnail_tag(version: tuple) -> str:
+    """Names the account by its id: from its folder, an API key could confirm a guess of the path."""
+    from utils.account_context import current_account_id
+
+    made = (_THUMBNAIL_WIDTH, _THUMBNAIL_MIN_RATIO, _THUMBNAIL_MAX_RATIO, _THUMBNAIL_QUALITY)
+    digest = hashlib.sha256(
+        repr((current_account_id(), made, version)).encode("utf-8", "surrogatepass")
+    )
+    # Weak: another Pillow release can write other bytes for the same picture.
+    return f'W/"{digest.hexdigest()[:32]}"'
+
+
+def thumbnail(item_id: str, held: Collection[str] = ()) -> tuple[str, Optional[bytes]]:
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
         with _THUMBNAIL_DECODES:
             mime_type, data = _attachment_media(ref)
             version = (item_id, len(data), zlib.crc32(data))
-            return _THUMBNAILS.get(version, lambda: _decode(mime_type, io.BytesIO(data)))
+            tag = _thumbnail_tag(version)
+            if tag in held:
+                return tag, None
+            return tag, _THUMBNAILS.get(version, lambda: _decode(mime_type, io.BytesIO(data)))
     mime_type = item_type(item_id)
     if not mime_type.startswith(("image/", "video/")):
         raise LookupError(item_id)
     with open_item(item_id) as item:
         version = (item_id, item.size, item.modified_ns)
-        return _THUMBNAILS.get(version, lambda: _decoded(mime_type, item.handle))
+        tag = _thumbnail_tag(version)
+        if tag in held:
+            return tag, None
+        return tag, _THUMBNAILS.get(version, lambda: _decoded(mime_type, item.handle))
 
 
 def item_exists(item_id: str, recorded: Optional[str] = None) -> bool:

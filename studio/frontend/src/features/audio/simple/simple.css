@@ -37,6 +37,12 @@
   background: var(--background);
   color: var(--foreground);
 }
+.record-line {
+  margin-inline: -0.2em;
+  padding-inline: 0.2em;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 3rem;
+}
 .record-word {
   transition: opacity 120ms linear, background-color 120ms linear;
 }
