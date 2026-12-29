@@ -40,8 +40,16 @@ function orAuto(v: number | string | null | undefined, served?: number | string 
 
 const LOAD_MODE_LABEL: Record<string, string> = { none: "None", dio: "DirectIO" };
 
-/** `ownModel` false: the rows load another model, so nothing read from chat's own server applies. */
-export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
+/**
+ * `ownModel` false: the rows load another model, so nothing read from chat's own server applies.
+ * `sent` is the load a run builds its rows on, which knows a size this tab forgot.
+ */
+export function chatSettings(
+  s: ChatState,
+  ownModel = true,
+  sent?: Pick<LoadModelRequest, "max_seq_length" | "n_parallel">,
+): BaseSetting[] {
+  const context = sent ? sent.max_seq_length : s.customContextLength;
   const spec = s.speculativeType ?? "auto";
   const { reasoningBudget, reasoningBudgetMessage } = currentRuntimePerModelConfig();
   const served = <T,>(v: T): T | null => (ownModel ? v : null);
@@ -49,7 +57,7 @@ export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
     {
       field: "max_seq_length",
       label: "Context",
-      value: s.customContextLength ? fmtTokens(s.customContextLength) : "Auto",
+      value: context ? fmtTokens(context) : "Auto",
     },
     {
       field: "cache_type_kv",
@@ -69,7 +77,7 @@ export function chatSettings(s: ChatState, ownModel = true): BaseSetting[] {
     {
       field: "n_parallel",
       label: "Parallel Slots",
-      value: orAuto(s.nParallel, served(s.loadedParallelSlots)),
+      value: orAuto(sent ? (sent.n_parallel ?? null) : s.nParallel, served(s.loadedParallelSlots)),
     },
     {
       field: "n_batch",

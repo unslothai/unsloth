@@ -260,10 +260,11 @@ test("a model reloaded elsewhere is restored with its new settings, not the shee
 test("a context this tab forgot is restored, and one set back to Auto is not", async () => {
   const restored = () => loads().at(-1)?.body.max_seq_length;
   status = { ...status, requested_context_length: 4096, context_length: 4096 };
-  await run();
+  // The run says what its rows loaded with, not the Auto this tab shows.
+  assert.equal(recorded(await run()).max_seq_length, "4K");
   assert.equal(restored(), 4096);
   status = { ...status, requested_context_length: 0 };
-  await run();
+  assert.equal(recorded(await run()).max_seq_length, "Auto");
   assert.equal(restored(), 0);
   // An edit made on the page and not loaded yet.
   chatState.loadedCustomContextLength = 4096;
@@ -549,7 +550,7 @@ test("a reasoning budget the environment set stays unset on every row and the re
 
 test("a slot count this tab forgot is kept on every row and the restore", async () => {
   status = { ...status, requested_parallel_slots: 4, parallel_slots: 4 };
-  await run();
+  assert.equal(recorded(await run()).n_parallel, "4");
   assert.deepEqual(loads().map((c) => c.body.n_parallel), [4, 4]);
 });
 
