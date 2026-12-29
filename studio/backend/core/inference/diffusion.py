@@ -630,6 +630,7 @@ from .diffusion_fp16_variant import (
     plan_fp16_twins,
     twin_of,
 )
+from .diffusion_file_recipe import apply_file_recipe
 from .diffusion_flow_shift import (
     SAMPLE_SIGMAS_KEY,
     apply_comfy_schedule,
@@ -16629,6 +16630,10 @@ class DiffusionBackend:
                         if compile_ctx is not None and getattr(target, "device", None) == "cuda":
                             bg_compile.start_deferred_prewarm(logger)
 
+                    if kind in ("single_file", "gguf"):
+                        apply_file_recipe(
+                            pipe, fam, base, gguf_filename, display_repo_id, repo_id, logger = logger
+                        )
                     self._raise_if_load_cancelled(_load_token)
                     # A shipped grid was tuned on the shipped scheduler: no ComfyUI shift.
                     raw_grid = _model_index_sample_sigmas(fetch_base, _base_local_dir)
