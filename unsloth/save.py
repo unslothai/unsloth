@@ -44,7 +44,6 @@ import torch
 import os
 import json
 import shutil
-import weakref
 import tempfile
 import gc
 import time
@@ -8700,59 +8699,106 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
-def _links_to_the_loaded_weights(model, folder):
-    """(folder, temporary folder to remove): the checkpoint with only the loaded weights, under their usual names."""
+def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
+    """The checkpoint with only the loaded weights, under their usual names, in a folder that `cleanup` removes."""
     import tempfile
 
     from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
 
     folder = os.path.abspath(folder)
     files, index, others = loaded_weights(model, folder)
-    # Where no links can be made to another drive (Windows), a hard link beside the checkpoint still works.
-    temporary = None
-    for parent in (None, os.path.dirname(folder)):
+    beside = _temporary_merge_parent(save_directory)
+    while not os.path.isdir(beside):
+        beside = os.path.dirname(beside)
+
+    def make(parent):
+        temporary = tempfile.mkdtemp(prefix = ".unsloth_loaded_weights_", dir = parent)
+        cleanup.callback(shutil.rmtree, temporary, True)
+        return temporary
+
+    # Windows without the right to make symbolic links can hard-link, but only on the checkpoint's own drive.
+    for parent in (None, beside, os.path.dirname(folder)):
         try:
-            temporary = tempfile.mkdtemp(prefix = ".unsloth_loaded_weights_", dir = parent)
+            temporary = make(parent)
+            link_or_copy(
+                os.path.join(folder, next(iter(files))),
+                os.path.join(temporary, "probe"),
+                copy = False,
+            )
+            os.remove(os.path.join(temporary, "probe"))
+            break
         except OSError:
             continue
-        probe = os.path.join(temporary, "probe")
-        link_or_copy(os.path.join(folder, "config.json"), probe)
-        linked = os.path.samefile(probe, os.path.join(folder, "config.json"))
-        os.remove(probe)
-        if linked:
-            break
-        shutil.rmtree(temporary, ignore_errors = True)
-        temporary = None
-    temporary = temporary or tempfile.mkdtemp(prefix = ".unsloth_loaded_weights_")
+    else:
+        need = sum(os.path.getsize(os.path.join(folder, n)) for n in files)
+        free = free_bytes(beside)
+        if free is not None and need > free * _MERGE_FREE_SPACE_RESERVE:
+            raise RuntimeError(
+                f"Unsloth: `{folder}` holds more than one save of the model, and no links to the loaded one can be "
+                f"made here. Copying it needs {need / 1e9:.1f} GB in `{beside}`, which has {free / 1e9:.1f} GB free. "
+                "Nothing was written. Save to a disk with more room, or to the drive of the checkpoint."
+            )
+        temporary = make(beside)
+    target = os.path.join(temporary, os.path.basename(folder))
+    os.mkdir(target)
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if name in files:
+            link_or_copy(path, os.path.join(target, files[name]))
+        elif name in others or name == index or not os.path.isfile(path):
+            continue
+        elif not _gguf_stage_links(name, os.path.getsize(path)):
+            shutil.copy2(path, os.path.join(target, name))
+    if index is not None:
+        write_plain_index(folder, index, files, target)
+    return target
+
+
+def _older_zoo_mixes_saves(model):
+    """An older unsloth_zoo merges the shards an index names, also when model.safetensors beside it was loaded."""
+    from unsloth_zoo import saving_utils
+
+    from unsloth._loaded_weights import loaded_weights
+
+    if hasattr(saving_utils, "_files_of_one_save"):
+        return False
     try:
-        target = os.path.join(temporary, os.path.basename(folder))
-        os.mkdir(target)
-        for name in os.listdir(folder):
-            path = os.path.join(folder, name)
-            if name in files:
-                link_or_copy(path, os.path.join(target, files[name]))
-            elif name not in others and name != index and os.path.isfile(path):
-                shutil.copy2(path, os.path.join(target, name))
-        if index is not None:
-            write_plain_index(folder, index, files, target)
-    except BaseException:
-        shutil.rmtree(temporary, ignore_errors = True)
-        raise
-    return target, temporary
+        folder = getattr(model, "_unsloth_modelscope_snapshot", None) or model.config._name_or_path
+        if not os.path.isdir(folder):
+            from huggingface_hub import try_to_load_from_cache
+            folder = os.path.dirname(
+                try_to_load_from_cache(
+                    folder,
+                    "config.json",
+                    cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+                    revision = getattr(model.config, "_commit_hash", None),
+                )
+            )
+        folder = os.path.join(folder, getattr(model, "_unsloth_hub_subfolder", None) or "")
+        files, _, others = loaded_weights(model, folder) or ((), None, ())
+    except Exception:
+        return False
+    return "model.safetensors" in files and any("safetensors" in n for n in others)
 
 
 def _subfolder_merge_base(
     model,
     token = None,
     in_place = False,
+    save_directory = None,
+    cleanup = None,
 ):
-    """The local folder to merge into, for a model loaded from a subfolder, a variant or a file its config names."""
+    """The local folder to merge into, for a model loaded from a subfolder, a variant or a file its config names.
+
+    Only a merge passes `cleanup`, an ExitStack: checks before it need no folder with just the loaded weights."""
     from unsloth._loaded_weights import loaded_weights, names_other_weights
 
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
     picked = names_other_weights(model)
     if in_place or getattr(model, "vllm_engine", None) is not None:
         picked = None
+    elif not picked and _older_zoo_mixes_saves(model):
+        picked = "model.safetensors"
     if not subfolder and not picked:
         return None
     subfolder = subfolder or "."
@@ -8782,9 +8828,13 @@ def _subfolder_merge_base(
 
     variant = getattr(model, "_unsloth_hub_variant", None) if picked else None
 
+    def picks(folder):
+        return loaded_weights(model, folder) if picked and os.path.isdir(folder) else None
+
     def is_complete(folder):
-        if picked and os.path.isdir(folder) and loaded_weights(model, folder) is not None:
-            return True
+        found = picks(folder)
+        if found is not None:
+            return all(n.endswith(".safetensors") for n in found[0])
         return not variant and _local_snapshot_is_complete(folder)
 
     weights = f".{variant}*.safetensors" if variant else ".safetensors"
@@ -8824,16 +8874,7 @@ def _subfolder_merge_base(
         folder = os.path.join(root, path) if root else None
     if folder and not Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root)):
         raise outside
-    ready, temporary = folder is not None and is_complete(folder), None
-    if ready and picked:
-        if loaded_weights(model, folder) is not None:
-            folder, temporary = _links_to_the_loaded_weights(model, folder)
-            ready = _local_snapshot_is_complete(folder)
-        elif path == "":
-            return None
-    if not ready:
-        if temporary is not None:
-            shutil.rmtree(temporary, ignore_errors = True)
+    if folder is None or not is_complete(folder):
         if in_place:
             return None
         what = f"with `{picked}`" if picked else f"from `{subfolder}`"
@@ -8845,12 +8886,18 @@ def _subfolder_merge_base(
             + (f" The download failed: {download_error}" if download_error else "")
         ) from download_error
 
+    mixed = picks(folder) is not None
+    if picked and not mixed and path == "":
+        return None
+    loaded_from = folder
+    if mixed and cleanup is not None:
+        folder = _links_to_the_loaded_weights(model, folder, save_directory, cleanup)
+
     def resolver(*args, **kwargs):
         return folder
 
-    if temporary is not None:
-        resolver.folder_is_temporary = True
-        weakref.finalize(resolver, shutil.rmtree, temporary, True)
+    if mixed:
+        resolver.one_of_the_saves_in = loaded_from
     resolver.code_root = root if source == name else None
     return resolver
 
@@ -9988,11 +10035,14 @@ def unsloth_generic_save(
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
-                _converted_base = _subfolder_merge_base(model, token, in_place)
-            if getattr(_converted_base, "folder_is_temporary", False) and (
-                os.path.isdir(save_directory)
-                and os.path.isdir(model.config._name_or_path)
-                and os.path.samefile(save_directory, model.config._name_or_path)
+                _converted_base = _subfolder_merge_base(
+                    model, token, in_place, save_directory, _merge_stack
+                )
+            if (
+                not push_to_hub
+                and hasattr(_converted_base, "one_of_the_saves_in")
+                and os.path.isdir(save_directory)
+                and os.path.samefile(save_directory, _converted_base.one_of_the_saves_in)
             ):
                 raise RuntimeError(
                     f"Unsloth: `{save_directory}` holds more than one save of the model, and a merge into the same "

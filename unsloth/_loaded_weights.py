@@ -28,6 +28,21 @@ def _shards(folder, index):
         return set()
 
 
+def _is_one_save(saves, indexes):
+    """By the names alone, so the usual checkpoint costs no read."""
+    if not indexes:
+        return len(saves) < 2
+    shards = [_A_SAVE.fullmatch(n) for n in saves]
+    return len(indexes) == 1 and (
+        not shards
+        or (
+            all(m[3] for m in shards)
+            and len({(m[1], m[2], m[3][-5:], m[4]) for m in shards}) == 1
+            and len(shards) == int(shards[0][3][-5:])
+        )
+    )
+
+
 def loaded_weights(model, folder):
     """({file: name without a variant}, index, other files) in the order transformers looks for them.
 
@@ -35,6 +50,11 @@ def loaded_weights(model, folder):
     if getattr(model, "vllm_engine", None) is not None:
         return None
     names = set(os.listdir(folder))
+    saves = {n for n in names if _A_SAVE.fullmatch(n)}
+    indexes = {n for n in names if _AN_INDEX.fullmatch(n)}
+    asked = names_other_weights(model)
+    if not asked and _is_one_save(saves, indexes):
+        return None
     variant = getattr(model, "_unsloth_hub_variant", None)
     named = getattr(getattr(model, "config", None), "transformers_weights", None)
     tag = f".{variant}" if variant else ""
@@ -57,11 +77,11 @@ def loaded_weights(model, folder):
         )
         if not files or not files.keys() <= names:
             return None  # shards in subfolders or missing: not a choice between two saves
-        indexes = {n for n in names if _AN_INDEX.fullmatch(n)}
-        others = {n for n in names if _A_SAVE.fullmatch(n)}.union(
-            *(_shards(folder, n) for n in indexes)
-        )
-        others = ((others & names) - files.keys()) | (indexes - {index})
+        listed = {n: _shards(folder, n) for n in indexes}
+        # An index that names the loaded file is of the same save: its other files (an MTP head) stay.
+        same = set() if asked else {n for n in indexes if source in listed[n]}
+        kept = files.keys() | set().union(*(listed[n] for n in same))
+        others = ((saves.union(*listed.values()) & names) - kept) | (indexes - same - {index})
         if not others and all(k == v for k, v in files.items()):
             return None
         return files, index, others
@@ -77,7 +97,11 @@ def write_plain_index(folder, index, files, target):
         json.dump(content, file, indent = 2)
 
 
-def link_or_copy(source, target):
+def link_or_copy(
+    source,
+    target,
+    copy = True,
+):
     # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
     source = os.path.realpath(source)
     for link in (os.link, os.symlink):
@@ -85,4 +109,6 @@ def link_or_copy(source, target):
             return link(source, target)
         except OSError:
             continue
+    if not copy:
+        raise OSError(f"no link to {source} can be made at {target}")
     shutil.copy2(source, target)
