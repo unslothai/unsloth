@@ -53,7 +53,6 @@ export const LOCAL_MAX_IMAGES_PER_TURN = 1;
 // Spares, as the backend counts only decodable images.
 export const DECODE_FAILURE_ALLOWANCE = 4;
 export const MAX_TOTAL_MCP_IMAGE_CHARS = 12_000_000;
-// Past the size limit, drop the oldest down to this, so the prompt stays append-only between drops.
 export const MCP_IMAGE_CHARS_AFTER_TRIM = MAX_TOTAL_MCP_IMAGE_CHARS / 2;
 // Matches the backend's payload and MIME char limits.
 export const MAX_MCP_IMAGE_MIME_CHARS = 256;
@@ -208,14 +207,12 @@ function planSteppedBound(
   }
   const out: McpImage[][][] = batches.map((batch) => batch.map(() => []));
   for (const { b, r, keep, spares } of results) {
-    // Spares take only the space that the pictures of the whole chat leave.
     for (const image of spares) if (spare > 0 && take(image, keep)) spare--;
     out[b][r] = withReturned(batches[b][r], batches[b][r].filter((image) => keep.has(image)));
   }
   return out;
 }
 
-/** How many of the newest pictures stay. Walks the chat, so that the size limit also drops in steps. */
 function steppedBudget(turns: readonly (readonly number[])[], uncapped: boolean): number {
   const sizes: number[] = [];
   let first = 0;

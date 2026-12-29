@@ -729,12 +729,10 @@ test("the uncapped upload still honours the byte bound, newest first", () => {
   const kept = boundMcpImageEnvelopes(chain, { uncapped: true })
     .map((m, index) => ({ index, n: splitMcpImages(m.content).images.length }))
     .filter((row) => row.n > 0);
-  // The 12th picture passes the limit and leaves 5; the last 4 join them.
   assert.equal(kept.length, 9);
   assert.equal(kept.at(-1)?.index, chain.length - 1);
 });
 
-/** Which pictures are sent as a chat grows by one picture result at a time. */
 function sentAsChatGrows(sizes: readonly number[], uncapped: boolean): number[][] {
   const chat = sizes.map((size, i) => [{ data: `${i}|`.padEnd(size, "A"), mimeType: "image/png" }]);
   return sizes.map((_, i) =>
@@ -752,10 +750,8 @@ test("pictures over the size limit are dropped in steps, so most messages keep t
   assert.equal(Math.min(...sent.slice(40).map((ids) => ids.length)), 20);
 });
 
-/** One picture whose data starts with its name. */
 const sized = (name: string | number, size: number) => ({ data: `${name}|`.padEnd(size, "A"), mimeType: "image/png" });
 
-/** The names sent for turns of parallel calls. */
 const sentNames = (turns: ReturnType<typeof sized>[][][], uncapped: boolean) =>
   planMcpImageBound(turns.flat().map((images) => [images]), { exchanges: turns, uncapped })
     .flat(2)
@@ -765,7 +761,6 @@ test("the pictures for the model are an unbroken run up to the newest, and its s
   let seed = 7;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   for (let chat = 0; chat < 20; chat++) {
-    // Up to 2 parallel calls with 1 to 9 pictures: the first 4 of a call are for the model, the others are spares.
     const turns = Array.from({ length: 25 }, (_, t) =>
       Array.from({ length: random() < 0.3 ? 2 : 1 }, (_, c) =>
         Array.from({ length: 1 + Math.floor(random() * (random() < 0.3 ? 9 : 3)) }, (_, i) =>
@@ -809,7 +804,6 @@ test("a parallel turn over the size limit sends what fits, and the next turn tri
   ];
   const newest = [[12, 13, 14, 15].map((name) => sized(name, 100_000))];
   assert.deepEqual(sentNames([older, parallel], false).slice(-5), ["7", "8", "9", "10", "11"]);
-  // Without spares, the space of the 4 large ones does not bring older pictures back.
   assert.deepEqual(sentNames([older, [parallel[0].slice(0, 4), parallel[1]]], false), ["11"]);
   for (const uncapped of [true, false]) {
     assert.deepEqual(sentNames([older, parallel, newest], uncapped), ["12", "13", "14", "15"]);
