@@ -202,8 +202,6 @@ def _all_plain(s):
 
 
 class _Keep:
-    """Like fsdp2_native._BlockWeightKeep: lives in the model and knows its blocks."""
-
     def __init__(self, model):
         self.blocks, self.calls = list(model.modules()), []
         model.__dict__["_unsloth_block_graph_keep"] = self
@@ -213,14 +211,12 @@ class _Keep:
 
 
 def _run_deleted(rank, res, bc):
-    """Three models of one process, one after the other, as after `del model` in a notebook or an RL script."""
     from torch.distributed.device_mesh import init_device_mesh
 
     mesh, fully_shard = init_device_mesh("cpu", (dist.get_world_size(),)), _fully_shard()
     models = []
     for _ in range(3):
         bc._CUDAGRAPH_STATE = bc._new_cudagraph_state()
-        # The root holds parameters of its own, as a model with embeddings and a head does.
         model = torch.nn.Sequential(torch.nn.Embedding(16, 8), torch.nn.Linear(8, 16))
         fully_shard(model[1], mesh = mesh)
         fully_shard(model, mesh = mesh)

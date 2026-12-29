@@ -37,7 +37,6 @@ def _stub_block_compile(auto_fsdp2):
         keep = None,
         device = None,
     ):
-        # Held weakly, as _block_compile does: the model has to own the keeper.
         keep = weakref.WeakMethod(keep) if keep is not None else lambda: None
         calls.append({"root": root, "group": group, "why": why, "keep": keep})
 

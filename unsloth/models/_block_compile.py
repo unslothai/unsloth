@@ -3578,7 +3578,7 @@ def _auto_fsdp2_enroll(
         rank, vote = None, None
     if isinstance(keep, types.MethodType):
         keep = weakref.WeakMethod(keep)
-    # `groups` and `keep` are weak: they lead to the model this session is filed under, which would never be freed.
+    # `groups` and a bound-method `keep` must be weak, or they keep the model this session is filed under alive.
     session = {
         "kind": "FSDP2",
         "owner": weakref.ref(root),
