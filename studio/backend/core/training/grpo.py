@@ -738,21 +738,25 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
     """The numbers of an ordered answer such as (2, 3), else None."""
     if "," not in text and "=" not in text:
         return None
-    if not is_reference:
-        # Closing prose or a lone "\]" may follow the answer line.
-        lines = reversed(text.splitlines())
-        text = next((line for line in lines if any(map(str.isdecimal, line))), "")
     text = _MATH_LAYOUT.sub(" ", _plain_math(text))
     if is_reference:
         found = _ORDERED_ANSWER.fullmatch(text.strip(" ."))
         inner = found[1] if found else ""
     else:
         # "x = 2, y = 3" and "2, 3" are the same answer.
-        found = _ORDERED_ANSWER.findall(_ASSIGNED.sub("", text))
-        inner = _re.split(r":|\banswer is\b", text, flags = _re.I)[-1]
-        first = _ASSIGNED.search(inner)
-        inner = _ASSIGNED.sub("", inner[first.start() :] if first else inner)
-        inner = found[-1] if found else _AND.sub(",", inner).strip(" .*")
+        plain, found = _ASSIGNED.sub("", text), None
+        for found in _ORDERED_ANSWER.finditer(plain):
+            pass
+        if found and not any(map(str.isdecimal, plain[found.end() :])):
+            inner = found[1]
+        else:
+            # Closing prose or a lone "\]" may follow the answer line.
+            lines = reversed(text.splitlines())
+            line = next((line for line in lines if any(map(str.isdecimal, line))), "")
+            inner = _re.split(r":|\banswer is\b", line, flags = _re.I)[-1]
+            first = _ASSIGNED.search(inner)
+            inner = _ASSIGNED.sub("", inner[first.start() :] if first else inner)
+            inner = _AND.sub(",", inner).strip(" .*")
     if not _COORDINATES.fullmatch(inner):
         return None
     # "(1,234)" is one number and "(1,000, 2,000)" two, but "(100,200)" may answer "(100, 200)".
