@@ -255,7 +255,6 @@ class TestOldCallers:
         )
         assert names.index("sandbox_level") == names.index("instruction_anchor_ids") + 1
         later = names[names.index("sandbox_level") + 1 :]
-        # Newer arguments may only follow these, or a caller that passes them by position breaks.
         assert later[:9] == [
             "compact_context",
             "website_policy",
