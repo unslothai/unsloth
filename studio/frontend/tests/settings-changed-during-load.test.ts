@@ -821,9 +821,10 @@ test("a failed load that emptied the slot waits for the fallback model's prompt"
   assert.deepEqual([sent(B).systemPrompt, live().params.systemPrompt, row("fallback").systemPrompt], Array(3).fill(OF_B.systemPrompt));
 });
 
-test("a temporary draft with its own slider keeps the answering model's prompt after sending", async () => {
+test("a temporary draft with its own slider keeps the answering model's prompt after sending", async (t) => {
   useBoth();
   live().setIncognito(true);
+  t.after(() => live().setIncognito(false));
   await during(B, () => {
     change({ temperature: 0.45 });
     live().setActiveThreadId("temp", { draftMaterialized: true, fromDraft: true });
@@ -834,7 +835,6 @@ test("a temporary draft with its own slider keeps the answering model's prompt a
   loaded(A);
   assert.deepEqual([live().params.systemPrompt, stored?.systemPrompt, live().params.temperature], [OF_B.systemPrompt, OF_B.systemPrompt, 0.45]);
   assert.deepEqual(threadRows.writesFor("temp"), []);
-  live().setIncognito(false);
 });
 
 test("a temporary chat left during a load is not saved", async () => {
