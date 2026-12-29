@@ -362,7 +362,7 @@ def run_image(cell: Cell, mp: Any) -> Result:
     if strip_elems:
         mp.setattr(strips, "STRIP_ELEMS", int(strip_elems))
     if cell.route == "full_map_strips":
-        mp.setenv("UNSLOTH_VAE_MPS_STOCK_DECODE", "0")  # MPS decodes whole first when it fits
+        mp.setenv("UNSLOTH_VAE_MPS_STOCK_DECODE", "0")
         mp.setattr(
             vt,
             "_host_free_mib",

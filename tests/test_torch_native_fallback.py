@@ -141,8 +141,6 @@ def test_a_refusal_of_the_starting_process_is_not_asked_again(setup, monkeypatch
 
 
 def test_a_driver_that_is_built_at_its_first_attribute_is_asked_for_one(setup):
-    """Triton 3.2 to 3.4: `driver.active` is a proxy, and reading it alone builds nothing."""
-
     class Proxy:
         def __getattr__(self, name):
             raise RuntimeError("Failed to find C compiler.")

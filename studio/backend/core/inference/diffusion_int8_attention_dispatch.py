@@ -55,7 +55,7 @@ AUTO_DITS = frozenset(
 )
 # Auto routes these only when quantized (measured against INT8-ConvRot); a bf16 load keeps its attention.
 AUTO_QUANTIZED_ONLY = frozenset({"MOSSImageTransformer"})
-# On these Radeon chips too: Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
+# Krea-2 pictures from 16-bit weights changed more than INT8 weights change them.
 ROCM_QUANTIZED_ONLY = frozenset({("Krea2Transformer2DModel", "gfx1151")})
 # On an fp16-only card INT8 was less accurate and barely faster for these.
 FP16_CARD_NATIVE_DITS = frozenset({"Krea2Transformer2DModel"})
