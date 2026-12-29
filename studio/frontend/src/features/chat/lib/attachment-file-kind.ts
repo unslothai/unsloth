@@ -151,3 +151,13 @@ export function attachmentKindLabel(
   const extension = extensionOf(name ?? "");
   return extension && extension.length <= 6 ? extension.toUpperCase() : "File";
 }
+
+/** The handover-card subtitle category: the tab's own kind label, plus the extension when it
+ *  says something the label does not ("Text · MD"). One classification feeds icon, colour and
+ *  label, so a card and its browser tab can never disagree about what a file is. */
+export function attachmentKindSubtitle(name: string | undefined): string {
+  const label = attachmentKindLabel(attachmentFileKind(name, undefined), name);
+  const extension = extensionOf(name ?? "").toUpperCase();
+  if (!extension || extension === label.toUpperCase()) return label;
+  return `${label} · ${extension}`;
+}

@@ -18,7 +18,8 @@ export function selectCodeToolNames(input: CodeToolPlacementInput): CodeToolName
   if (!input.codeToolsEnabled) return { local: [], hosted: [] };
   if (input.hostedCodeExecutionForThisTurn) return { local: [], hosted: ["code_execution"] };
   if (input.providerHostsCodeExecution) return { local: [], hosted: [] };
-  return { local: ["python", "terminal", "edit_file", "view_image"], hosted: [] };
+  // edit_file and present_file are local-only: hosted execution keeps files in the provider's sandbox.
+  return { local: ["python", "terminal", "edit_file", "view_image", "present_file"], hosted: [] };
 }
 
 export function codeToolCanRun(input: {

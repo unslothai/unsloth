@@ -7,8 +7,7 @@ import { REACT_PREVIEW_KEY_PREFIX, REACT_PREVIEW_TYPE } from "./react-preview-ty
 import { useBrowserPrefsStore } from "./prefs-store";
 import { shownOriginals } from "./downloads";
 import { sandboxHtmlOrigins } from "@/components/assistant-ui/sandbox-html-images";
-import type { SandboxHtmlTarget } from "@/components/assistant-ui/sandbox-html-open";
-import { type FileViewMode, type OpenFileInput, chatTabs, useBrowserStore } from "./store";
+import { type FileViewMode, type OpenFileInput, type SandboxHtmlTarget, chatTabs, useBrowserStore } from "./store";
 import { type SurfaceTarget, surfaceOpenKey } from "./surfaces";
 
 export { ClearBrowsingDataDialog } from "./clear-data-dialog";

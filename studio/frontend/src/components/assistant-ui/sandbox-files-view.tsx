@@ -11,7 +11,6 @@ import { useCallback, useState } from "react";
 import { toast } from "sonner";
 
 import { filesOpenInBrowser, openFileInBrowser, openHtmlInBrowser } from "@/features/browser";
-import { SandboxHtmlPreviews } from "@/features/chat";
 import { formatBytes } from "@/features/hub";
 import { useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
@@ -20,7 +19,11 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
+import {
+  type SandboxFile,
+  sandboxFileOpenKey,
+  sandboxFilePath,
+} from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -56,7 +59,7 @@ function SandboxFileRow({
       if (/\.html?$/i.test(file.name)) {
         openHtmlInBrowser({
           sandbox: { sessionId, file: file.name },
-          key: `sandbox:${sessionId}:${file.name}`,
+          key: sandboxFileOpenKey(sessionId, file.name),
           name: shortName,
           code: await blob.text(),
         });
@@ -67,7 +70,7 @@ function SandboxFileRow({
         blob,
         name: shortName,
         contentType,
-        key: `sandbox:${sessionId}:${file.name}`,
+        key: sandboxFileOpenKey(sessionId, file.name),
         sandbox: { sessionId, file: file.name },
       });
     } catch {
@@ -164,6 +167,8 @@ export function SandboxFiles({
   className?: string;
 }) {
   const t = useT();
+  // The chips are the complete record of what the tool wrote, presented ones included; a
+  // present_file call in the same message hands its files over as large cards separately.
   if (!sessionId || files.length === 0) return null;
   return (
     // No divider: the row is outside the collapsible, so collapsed cards keep no stray rule.
@@ -177,7 +182,6 @@ export function SandboxFiles({
           <SandboxFileRow key={file.name} sessionId={sessionId} file={file} />
         ))}
       </div>
-      <SandboxHtmlPreviews sessionId={sessionId} files={files} />
     </div>
   );
 }

@@ -3,7 +3,7 @@
 
 import type { DefaultTreeAdapterMap } from "parse5";
 import { isLaterVersion, sandboxFilePath } from "./sandbox-files.ts";
-import type { SandboxHtmlTarget } from "./sandbox-html-open.ts";
+import type { SandboxHtmlTarget } from "@/features/browser/store";
 
 // Set only for explicitly opened files, never inferred.
 export const sandboxHtmlOrigins = new WeakMap<Blob, SandboxHtmlTarget>();
