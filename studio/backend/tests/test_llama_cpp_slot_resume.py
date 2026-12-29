@@ -39,6 +39,12 @@ def _slots_endpoint_unreachable(monkeypatch):
     monkeypatch.setattr(llama_cpp.httpx, "get", fail, raising = False)
 
 
+@pytest.fixture(autouse = True)
+def _fixed_cap(monkeypatch):
+    # As if the user set the limit; the tests of the default one opt back in with _default_cap.
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 0)
+
+
 def _fake_slots(
     monkeypatch,
     slots,
@@ -1099,3 +1105,108 @@ def test_save_keeps_a_chat_restored_onto_a_slot_with_no_task(monkeypatch, tmp_pa
     _record_posts(monkeypatch, n_saved = 35000)
     manifest = backend.save_slots_for_resume()
     assert [e["n_saved"] for e in manifest["slots"]] == [35000]
+
+
+def _default_cap(monkeypatch):
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", 10 << 30)
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_ROOMY_MAX_BYTES", 32 << 30)
+
+
+@pytest.mark.parametrize("free_gib, cap_gib", [(5, 10), (20, 10), (40, 20), (64, 32), (1000, 32)])
+def test_save_cap_follows_the_free_disk(monkeypatch, free_gib, cap_gib):
+    _default_cap(monkeypatch)
+    assert llama_cpp._slot_save_cap(free_gib << 30) == cap_gib << 30
+
+
+@pytest.mark.parametrize("limit", [0, 1 << 30, 100 << 30])
+def test_a_save_cap_the_user_set_is_final(monkeypatch, limit):
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_MAX_BYTES", limit)
+    assert llama_cpp._slot_save_cap(1 << 40) == limit
+
+
+@pytest.mark.parametrize("free_gib, saves", [(1000, True), (32, False)])
+def test_long_chat_with_many_checkpoints_is_saved_when_the_disk_has_room(
+    monkeypatch, tmp_path, free_gib, saves
+):
+    # #9037: 105k tokens (6.4 GiB) and 64 checkpoints of 160 MiB (10 GiB), in a 131k window.
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    backend._kv_cache_context_total = 131072
+    backend._slot_ctx_checkpoints = 64
+    backend._slot_file_keeps_checkpoints = lambda: True
+    backend._prompt_tokens_per_s = lambda: 160.0
+    backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 0, count = 64, mib = 160))
+    _default_cap(monkeypatch)
+    _fake_disk(monkeypatch, free = free_gib << 30)
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 105000}])
+    posts = _record_posts(monkeypatch, n_saved = 105000)
+    assert (backend.save_slots_for_resume() is not None) is saves
+    # Over the cap is known before anything is written.
+    assert bool(posts) is saves
+
+
+@pytest.mark.parametrize("tokens_per_s, saves", [(160.0, True), (None, True), (20000.0, False)])
+def test_a_save_over_10_gib_must_beat_reading_the_chat_again(
+    monkeypatch, tmp_path, tokens_per_s, saves
+):
+    backend = _long_context_backend(tmp_path, monkeypatch)
+    backend._prompt_tokens_per_s = lambda: tokens_per_s
+    _default_cap(monkeypatch)
+    _fake_disk(monkeypatch)
+    _fake_slots(monkeypatch, [{"id": 0, "id_task": 7, "n_prompt_tokens": 200000}])
+    timeouts = []
+
+    def fake_post(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return _Resp(200, {"n_saved": 200000})
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    assert (backend.save_slots_for_resume() is not None) is saves
+    assert timeouts == ([llama_cpp._SLOT_LARGE_SAVE_TIMEOUT] if saves else [])
+
+
+def test_checkpoints_of_an_emptied_slot_do_not_count(monkeypatch, tmp_path):
+    backend = _long_context_backend(tmp_path, monkeypatch, n_slots = 2)
+    backend._slot_file_keeps_checkpoints = lambda: True
+    backend._note_slot_checkpoint(backend._process, _LOG.format(slot = 1, count = 64, mib = 200))
+    _fake_disk(monkeypatch)
+    slots = [{"id": i, "id_task": 7, "n_prompt_tokens": n} for i, n in enumerate((35000, 0))]
+    _fake_slots(monkeypatch, slots)
+    _record_posts(monkeypatch, n_saved = 35000)
+    assert backend.save_slots_for_resume() is not None
+
+
+def test_large_save_timeout_is_the_budget_of_its_callers():
+    from core.inference.chat_swap_kv import SWAP_KV_SAVE_BUDGET_S
+    assert llama_cpp._SLOT_LARGE_SAVE_TIMEOUT == SWAP_KV_SAVE_BUDGET_S
+
+
+@pytest.mark.parametrize("size_mib, timeout", [(None, 30.0), (100, 30.0), (3000, 60.0)])
+def test_restore_waits_longer_for_a_larger_file(monkeypatch, tmp_path, size_mib, timeout):
+    monkeypatch.setattr(llama_cpp, "_SLOT_SAVE_HTTP_TIMEOUT", 30.0)
+    backend = _resume_backend(tmp_path)
+    manifest = _manifest_from(backend, n_saved = 5)
+    if size_mib is not None:
+        with open(tmp_path / manifest["slots"][0]["filename"], "wb") as f:
+            f.truncate(size_mib << 20)
+    timeouts = []
+
+    def fake_post(url, **kwargs):
+        timeouts.append(kwargs["timeout"])
+        return _Resp(200, {"n_restored": 5})
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    backend.restore_slots_for_resume(manifest)
+    assert timeouts == [timeout]
+
+
+def test_a_failed_restore_is_logged_at_info(monkeypatch, tmp_path):
+    backend = _resume_backend(tmp_path)
+    messages = []
+    monkeypatch.setattr(llama_cpp.logger, "info", lambda msg, *a, **k: messages.append(msg))
+
+    def fake_post(url, **kwargs):
+        raise OSError("timed out")
+
+    monkeypatch.setattr(llama_cpp.httpx, "post", fake_post, raising = False)
+    backend.restore_slots_for_resume(_manifest_from(backend, n_saved = 5))
+    assert messages == ["slot restore failed: timed out"]

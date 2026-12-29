@@ -4545,10 +4545,13 @@ def _hf_offline_if_unreachable_for(model_name):
     return _hf_offline_if_unreachable()
 
 
+# (limit, limit on a disk with room for it): #9037. A size the user sets is final.
 try:
-    _SLOT_SAVE_MAX_BYTES = int(os.environ.get("UNSLOTH_SLOT_SAVE_MAX_BYTES") or (10 << 30))
-except ValueError:
+    _SLOT_SAVE_MAX_BYTES = int(os.environ["UNSLOTH_SLOT_SAVE_MAX_BYTES"])
+    _SLOT_SAVE_ROOMY_MAX_BYTES = 0
+except (KeyError, ValueError):
     _SLOT_SAVE_MAX_BYTES = 10 << 30
+    _SLOT_SAVE_ROOMY_MAX_BYTES = 32 << 30
 
 # Seconds; bounded because the idle loop holds the lifecycle gate across a slot save.
 try:
@@ -4562,6 +4565,23 @@ if _SLOT_SAVE_HTTP_TIMEOUT <= 0:
 # Bytes per second that a slot file is written and, after the reload, read back.
 _SLOT_FILE_BYTES_PER_S = 1 << 30
 _SLOT_SAVE_MIN_TIMEOUT = 5.0
+# A save past _SLOT_SAVE_MAX_BYTES may take the whole budget of its caller (SWAP_KV_SAVE_BUDGET_S).
+_SLOT_LARGE_SAVE_TIMEOUT = 45.0
+# A restore cannot be cancelled, so giving up early only loses the file: allow for a slow disk.
+_SLOT_RESTORE_MIN_BYTES_PER_S = 50 << 20
+
+
+def _slot_save_cap(free: int) -> int:
+    return max(_SLOT_SAVE_MAX_BYTES, min(_SLOT_SAVE_ROOMY_MAX_BYTES, free // 2))
+
+
+def _slot_restore_timeout(path: Path) -> float:
+    try:
+        size = path.stat().st_size
+    except OSError:
+        size = 0
+    return max(_SLOT_SAVE_HTTP_TIMEOUT, size / _SLOT_RESTORE_MIN_BYTES_PER_S)
+
 
 _SLOT_RESUME_STRICT_FLAGS = frozenset({"--override-kv", "--kv-unified-per-slot"})
 
@@ -71732,9 +71752,10 @@ class LlamaCppBackend:
         slot_tokens = self._slot_tokens()
         skip: set[int] = set()
         rate = held = None
+        if slot_tokens and self._slot_file_keeps_checkpoints():
+            held = self._slot_checkpoint_bytes()
         if compact_swa and slot_tokens:
             rate = self._prompt_tokens_per_s()
-            held = self._slot_checkpoint_bytes()
             skip = self._slots_quicker_to_read_again(slot_tokens, rate)
             if skip:
                 logger.info("Not saving slots %s: reading them again is quicker", sorted(skip))
@@ -71743,7 +71764,11 @@ class LlamaCppBackend:
             if slot_tokens is None
             else sum(tokens for slot, tokens in slot_tokens.items() if slot not in skip)
         )
+        cap = _SLOT_SAVE_MAX_BYTES
+        save_timeout = _SLOT_SAVE_HTTP_TIMEOUT
         try:
+            free = shutil.disk_usage(save_dir).free
+            cap = _slot_save_cap(free)
             context_total = (
                 self._kv_cache_context_total
                 or self._effective_context_length
@@ -71764,18 +71789,31 @@ class LlamaCppBackend:
                 )
 
             estimate = kv_bytes(context_total if cached is None else min(cached, context_total))
-            estimate += int(sum(size for slot, size in (held or {}).items() if slot not in skip))
-            if estimate > _SLOT_SAVE_MAX_BYTES:
+            # A slot emptied since then no longer holds the checkpoints it logged.
+            estimate += int(
+                sum(
+                    size
+                    for slot, size in (held or {}).items()
+                    if slot not in skip and slot_tokens.get(slot)
+                )
+            )
+            if estimate > cap:
                 logger.info(
                     "Skipping slot save: estimated %d bytes exceeds cap %d "
                     "(raise UNSLOTH_SLOT_SAVE_MAX_BYTES to keep long chats across a reload)",
                     estimate,
-                    _SLOT_SAVE_MAX_BYTES,
+                    cap,
                 )
                 return None
+            if estimate > _SLOT_SAVE_MAX_BYTES:
+                save_timeout = max(save_timeout, _SLOT_LARGE_SAVE_TIMEOUT)
+                speed = rate or (self._prompt_tokens_per_s() if cached else None)
+                if speed and 2 * estimate / _SLOT_FILE_BYTES_PER_S > cached / speed:
+                    logger.info("Skipping slot save: reading the chat again is quicker")
+                    return None
             # The write has no size limit: need disk for the most the slots can hold, or the cap if unknown.
             most = kv_bytes(context_total, self._slot_ctx_checkpoints)
-            if shutil.disk_usage(save_dir).free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
+            if free < (most or _SLOT_SAVE_MAX_BYTES) + (1 << 30):
                 logger.info("Skipping slot save: insufficient free disk")
                 return None
         except Exception:
@@ -71790,7 +71828,7 @@ class LlamaCppBackend:
                 break
             filename = f"resume-{token}-slot{slot}.bin"
             path = save_dir / filename
-            timeout = _SLOT_SAVE_HTTP_TIMEOUT
+            timeout = save_timeout
             if rate and slot_tokens.get(slot):
                 timeout = min(timeout, max(_SLOT_SAVE_MIN_TIMEOUT, slot_tokens[slot] / rate))
             try:
@@ -71804,7 +71842,7 @@ class LlamaCppBackend:
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
-                logger.debug(f"slot {slot} save failed: {e}")
+                logger.info(f"slot {slot} save failed: {e}")
                 # The server opens the file again for the checkpoints, which would undo this unlink.
                 self._unfinished_slot_files.append(path)
                 with contextlib.suppress(OSError):
@@ -71837,15 +71875,15 @@ class LlamaCppBackend:
                 n_written = 0
             total_bytes += n_written
             entries.append({"id": slot, "filename": filename, "n_saved": n_saved})
-            if total_bytes > _SLOT_SAVE_MAX_BYTES:
+            if total_bytes > cap:
                 break
         if not entries:
             return None
-        if total_bytes > _SLOT_SAVE_MAX_BYTES:
+        if total_bytes > cap:
             logger.info(
                 "Discarding slot save: %d bytes exceeds cap %d",
                 total_bytes,
-                _SLOT_SAVE_MAX_BYTES,
+                cap,
             )
             for entry in entries:
                 with contextlib.suppress(OSError):
@@ -71863,15 +71901,17 @@ class LlamaCppBackend:
                     params = {"action": "restore"},
                     json = {"filename": str(entry["filename"])},
                     headers = self._auth_headers,
-                    timeout = _SLOT_SAVE_HTTP_TIMEOUT,
+                    timeout = _slot_restore_timeout(
+                        Path(manifest.get("dir") or "") / str(entry["filename"])
+                    ),
                     trust_env = False,
                     verify = _local_ssl_context(),
                 )
             except Exception as e:
-                logger.debug(f"slot restore failed: {e}")
+                logger.info(f"slot restore failed: {e}")
                 break
             if resp.status_code != 200:
-                logger.debug(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
+                logger.info(f"slot {entry.get('id')} restore returned HTTP {resp.status_code}")
 
     def _maybe_recover_from_mtp_crash(
         self,

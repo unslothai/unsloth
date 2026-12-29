@@ -3039,7 +3039,7 @@ export const zhCN = {
           "获取 API 请求中指定但尚未下载的 GGUF。开启后，任何持有 API 密钥的人都可以占用你的磁盘空间和带宽。",
         keepKv: "卸载后保留聊天上下文",
         keepKvDescription:
-          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 10 GB 磁盘空间。",
+          "在空闲卸载前，或在图像或视频模型占用 GPU 前保存 KV 缓存，让恢复的聊天无需重新读取历史。最多占用 32 GB 磁盘空间。",
         keepKvKeywords: "kv 缓存 上下文 切换 恢复 图像 视频",
         apiOnly: "仅卸载由 API 加载的模型",
         apiOnlyDescription:

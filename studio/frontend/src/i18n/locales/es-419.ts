@@ -3284,7 +3284,7 @@ export const es419 = {
         idleUnsaved: "Aún no se guardó.",
         keepKv: "Conservar el contexto del chat entre descargas de memoria",
         keepKvDescription:
-          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 10 GB en disco.",
+          "Guarda la caché KV antes de liberar el modelo por inactividad, o antes de que un modelo de imagen o video ocupe la GPU, para que los chats reanudados no tengan que volver a leer el historial. Hasta 32 GB en disco.",
         keepKvKeywords:
           "kv cache caché contexto cambio swap reanudar imagen video",
         apiOnly: "Liberar solo los modelos cargados por la API",

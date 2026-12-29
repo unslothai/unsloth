@@ -3257,7 +3257,7 @@ export const id = {
         idleUnsaved: "Belum disimpan.",
         keepKv: "Pertahankan konteks chat saat model dilepas",
         keepKvDescription:
-          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 10 GB di disk.",
+          "Simpan cache KV sebelum pelepasan karena tidak aktif, atau sebelum model gambar atau video mengambil alih GPU, agar chat yang dilanjutkan tidak perlu membaca ulang riwayat. Hingga 32 GB di disk.",
         keepKvKeywords:
           "kv cache context swap resume image video konteks lanjutkan gambar",
         apiOnly: "Hanya lepas model yang dimuat oleh API",

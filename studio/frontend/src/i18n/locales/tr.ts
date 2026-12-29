@@ -3251,7 +3251,7 @@ export const tr = {
         idleUnsaved: "Henüz kaydedilmedi.",
         keepKv: "Bellekten kaldırmalar arasında sohbet bağlamını koru",
         keepKvDescription:
-          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 10 GB.",
+          "Boşta bellekten kaldırmadan veya bir görüntü ya da video modeli GPU'yu almadan önce KV önbelleğini kaydedin; böylece devam ettirilen sohbetler geçmişi yeniden okumaz. Diskte en fazla 32 GB.",
         keepKvKeywords:
           "kv cache context swap resume image video önbellek bağlam devam görüntü",
         apiOnly: "Yalnızca API tarafından yüklenen modelleri bellekten kaldır",
