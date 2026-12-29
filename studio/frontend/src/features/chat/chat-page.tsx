@@ -767,14 +767,7 @@ const IMMEDIATE_CONTEXT_PANEL =
   typeof navigator !== "undefined" &&
   isWebKitGTK(navigator.platform, navigator.userAgent);
 
-const ARTIFACT_PANEL_DEFAULT_SIZE = "38%";
-const BROWSER_PANEL_DEFAULT_PX = 540;
-
-function browserPanelDefaultSize(split: HTMLElement | null | undefined): string {
-  const width = split?.getBoundingClientRect().width ?? 0;
-  if (width <= 0) return "50%";
-  return `${Math.min(50, Math.max(30, (BROWSER_PANEL_DEFAULT_PX / width) * 100))}%`;
-}
+const ARTIFACT_PANEL_DEFAULT_SIZE = "40%";
 const ARTIFACT_PANEL_TRANSITION_MS = 260;
 const ARTIFACT_LAYOUT_INSTANT_ATTRIBUTE = "data-artifact-layout-instant";
 
@@ -867,12 +860,14 @@ const SingleContent = memo(function SingleContent({
   const defaultPanelSizeRef = useRef(ARTIFACT_PANEL_DEFAULT_SIZE);
   useEffect(() => {
     const dockWidth = useBrowserPrefsStore.getState().dockWidth;
-    defaultPanelSizeRef.current = !showBrowserPanel
-      ? ARTIFACT_PANEL_DEFAULT_SIZE
-      : dockWidth === null
-        ? browserPanelDefaultSize(contextSurfaceRef.current?.closest<HTMLElement>(".chat-artifact-split"))
-        : `${dockWidth}%`;
+    defaultPanelSizeRef.current =
+      showBrowserPanel && dockWidth !== null ? `${dockWidth}%` : ARTIFACT_PANEL_DEFAULT_SIZE;
   });
+  const resetArtifactPanelWidth = () => {
+    artifactPanelWidthRef.current = null;
+    useBrowserPrefsStore.getState().setDockWidth(null);
+    artifactPanelRef.current?.resize(ARTIFACT_PANEL_DEFAULT_SIZE);
+  };
   const showContextPanel = browserDocked;
   const [settingsDockSlot, setSettingsDockSlot] = useState<HTMLDivElement | null>(null);
   const settingsDockable = browserDocked && !browserFullView && chatActive;
@@ -1163,6 +1158,7 @@ const SingleContent = memo(function SingleContent({
             window.addEventListener("pointermove", moved);
           }}
           onKeyUp={rememberArtifactPanelWidth}
+          onDoubleClick={resetArtifactPanelWidth}
           className={cn(
             "relative z-30 w-5 bg-transparent transition-[width,margin] duration-[260ms] ease-[var(--ease-out-cubic)] hover:bg-transparent hover:shadow-none active:bg-transparent active:shadow-none focus-visible:bg-transparent focus-visible:shadow-none focus-visible:ring-0 focus-visible:ring-offset-0 focus-visible:outline-none",
             chatOnRight ? "-ml-4 -mr-1" : "-ml-1 -mr-4",
@@ -5835,9 +5831,9 @@ export function ChatPage({
           >
             <div className="relative flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden">
             {activityDocked ? (
-              <div className="absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end bg-background pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
+              <div className="pointer-events-none absolute left-0 right-[var(--thread-scrollbar-gutter,10px)] top-[var(--studio-content-top-inset,0px)] z-20 flex h-[var(--studio-chat-header-height,48px)] items-start justify-end pr-[max(0px,calc(var(--spacing)*4-var(--thread-scrollbar-gutter,10px)))] pt-[var(--studio-chat-header-padding-top,11px)]">
                 {showContextMeter ? (
-                  <div ref={setContextMeterHost} className="contents" />
+                  <div ref={setContextMeterHost} className="pointer-events-auto contents" />
                 ) : null}
               </div>
             ) : null}
