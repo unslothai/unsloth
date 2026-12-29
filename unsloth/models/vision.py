@@ -2641,8 +2641,9 @@ def _continue_generated_cache(model, cache):
         type(layer) not in (DynamicLayer, DynamicSlidingWindowLayer) for layer in growing.layers
     ):
         return cache
-    # Slots past the written rows hold nothing.
-    seen = int(cache.get_seq_length())
+    # transformers 4.57's full layers do not count all-zero rows (padding); its sliding layers count every row.
+    kinds = {type(layer): layer for layer in cache.layers}
+    seen = max(int(layer.get_seq_length()) for layer in kinds.values())
     init_values = "value_states" in inspect.signature(DynamicLayer.lazy_initialization).parameters
     for src, dst in zip(cache.layers, growing.layers):
         if not src.is_initialized:
@@ -3213,12 +3214,12 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         force_dynamic_cache = False
 
     # Our own default is sized for this call only; a static cache the caller asked for stays theirs.
+    requested_cache = kwargs.get("cache_implementation") or getattr(
+        generation_config, "cache_implementation", None
+    )
     auto_static = (
         cache_implementation == "static"
-        and _caller_cache is None
-        and kwargs.get("cache_implementation") is None
-        and getattr(kwargs.get("generation_config"), "cache_implementation", None) is None
-        and getattr(generation_config, "cache_implementation", None) in (None, "hybrid")
+        and requested_cache in (None, "dynamic", "hybrid")
         and Version(transformers_version) >= Version("4.57.0")
     )
     compile_decode = (

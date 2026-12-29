@@ -64,6 +64,9 @@ def test_the_returned_cache_can_be_continued(model, length, name):
         for a, b in zip(out.logits, fresh.logits):
             torch.testing.assert_close(a, b, atol = 1e-3, rtol = 1e-3)
         cache = output_cache(out)
+        # Another chat in between must not write into the held cache.
+        other = torch.randint(5, 200, ids.shape, generator = generator)
+        model.generate(input_ids = other, **OPTIONS)
         # The next question.
         question = torch.randint(5, 200, (2, 5), generator = generator)
         ids = torch.cat((out.sequences, question), dim = 1)
@@ -76,3 +79,42 @@ def test_a_static_cache_the_caller_asked_for_is_left_alone(model):
     ids = torch.randint(5, 200, (1, 10))
     out = model.generate(input_ids = ids, cache_implementation = "static", **OPTIONS)
     assert not hasattr(output_cache(out), "_unsloth_auto_static")
+
+
+@pytest.mark.parametrize("where", ["model", "call"])
+def test_a_config_that_asks_for_a_growing_cache_can_be_continued(model, where):
+    from transformers import GenerationConfig
+    from unsloth.models._cache_kwarg import output_cache
+
+    given = {}
+    if where == "model":
+        model.generation_config.cache_implementation = "dynamic"
+    else:
+        given["generation_config"] = GenerationConfig(
+            cache_implementation = "dynamic", pad_token_id = 0
+        )
+    ids = torch.randint(5, 200, (1, 10))
+    out = model.generate(input_ids = ids, **given, **OPTIONS)
+    ids = torch.cat((out.sequences, ids[:, :5]), dim = 1)
+    more = model.generate(input_ids = ids, past_key_values = output_cache(out), **OPTIONS)
+    assert torch.equal(more.sequences, model.generate(input_ids = ids, **OPTIONS).sequences)
+
+
+def test_other_prompts_leave_the_returned_rows_alone(model):
+    from unsloth.models._cache_kwarg import output_cache
+
+    def rows(cache):
+        return [t for layer in cache.layers for t in (layer.keys, layer.values)]
+
+    first, other = torch.randint(5, 200, (2, 1, 20)).unbind()
+    out = model.generate(input_ids = first, **OPTIONS)
+    held = [output_cache(out)]
+    ids = torch.cat((out.sequences, first[:, :5]), dim = 1)
+    held.append(output_cache(model.generate(input_ids = ids, past_key_values = held[0], **OPTIONS)))
+    saved = [[t.clone() for t in rows(cache)] for cache in held]
+    for prompt in (other, other[:, :10]):
+        model.generate(input_ids = prompt, max_new_tokens = 8, do_sample = False)
+        model.generate(input_ids = prompt, **OPTIONS)
+    model.generate(input_ids = ids, past_key_values = held[0], **OPTIONS)
+    for cache, before in zip(held, saved):
+        assert all(torch.equal(a, b) for a, b in zip(rows(cache), before))
