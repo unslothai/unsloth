@@ -44,7 +44,9 @@ def pc(monkeypatch):
             monkeypatch.setitem(sys.modules, "torch", None)
         monkeypatch.setattr(torch_free, "torch_absent", lambda: not torch)
         monkeypatch.setattr(video_sd_cpp, "host_device", lambda: "cuda")
-        target = SimpleNamespace(device = device, backend = device)
+        target = diffusion_device.DiffusionDeviceTarget(
+            device, None, device, None, False, False, False
+        )
         monkeypatch.setattr(
             diffusion_device, "resolve_diffusion_device_target", lambda **_k: target
         )
