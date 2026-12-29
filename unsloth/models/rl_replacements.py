@@ -7672,7 +7672,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                             # Unverified shape: defer until the packed reference exists, so a declined packed path wastes no PG forward.
                             _pg_forward_fn = _pg_run_forward
                 except Exception as _pg_err:
-                    from unsloth.out_of_memory import is_out_of_memory  # body-local, as above
+                    from unsloth.out_of_memory import is_out_of_memory
 
                     _pg_result = None
                     _pg_use = False
@@ -8062,7 +8062,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                         flush = True,
                                     )
                 except Exception as _pk_err:
-                    from unsloth.out_of_memory import is_out_of_memory  # body-local, as above
+                    from unsloth.out_of_memory import is_out_of_memory
 
                     _pk_hidden = None
                     _pk_sel = None
@@ -8146,7 +8146,7 @@ def grpo_trainer__get_per_token_logps_and_entropies(function_name, function):
                                 unwrapped_model._unsloth_prefix_grouper_nograd_unsafe = _pg_u
                             _pg_use = False
                     except Exception as _pg_err3:
-                        from unsloth.out_of_memory import is_out_of_memory  # body-local, as above
+                        from unsloth.out_of_memory import is_out_of_memory
 
                         _pg_result = None
                         _pg_use = False

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One answer to "did the GPU run out of memory": PyTorch and the driver raise different errors for it."""
-
 import functools
 import re
 import sys
@@ -17,9 +15,7 @@ _FULL_CARD = re.compile(r"\b(cuda|hip|xpu|mps|npu)\b.{0,40}\bout of memory", re.
 
 
 def is_out_of_memory(error):
-    """PyTorch's allocator raises OutOfMemoryError. The driver (a kernel load, a stream, a graph) raises
-    torch.AcceleratorError "CUDA error: out of memory", a plain RuntimeError before torch 2.8, and a library
-    such as cuBLAS "CUBLAS_STATUS_ALLOC_FAILED". Other errors, such as an illegal address, are no reason to try again."""
+    """PyTorch's OutOfMemoryError, or a driver or cuBLAS error for a full card. Errors like an illegal address are not."""
     if isinstance(error, _OUT_OF_MEMORY):
         return True
     text = str(error) if isinstance(error, RuntimeError) else ""
@@ -32,7 +28,7 @@ def out_of_memory_errors():
         # Nothing is raised while tracing, and torch 2.6 cannot trace sys.exc_info.
         return (_OUT_OF_MEMORY,)
     error = sys.exc_info()[1]
-    # A failed compile quotes the error it wraps: its own handlers decide, as for PyTorch's error.
+    # A failed compile quotes the error it wraps: its own handlers decide.
     compiling = type(error).__module__.startswith(("torch._dynamo", "torch._inductor"))
     if not compiling and is_out_of_memory(error):
         return (_OUT_OF_MEMORY, type(error))

@@ -158,8 +158,6 @@ def test_the_check_adds_no_graph_break_and_no_recompile():
 
 
 class _Kernel:
-    """What Triton keeps of a compiled kernel: nothing on the card before its first launch."""
-
     loads = []
 
     def __init__(self):
@@ -312,7 +310,6 @@ def _names_pytorchs_error(node):
 
 
 def test_no_place_looks_for_pytorchs_error_alone():
-    """`except torch.OutOfMemoryError` misses the driver's error: use unsloth.out_of_memory."""
     found = []
     for path in sorted(PACKAGE.rglob("*.py")):
         if path.name == "out_of_memory.py":
