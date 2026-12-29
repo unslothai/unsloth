@@ -478,7 +478,7 @@ def test_kto_precomputed_reference_rewrite_is_anchored():
     chained = source
     for edit in rl.RL_FUNCTIONS["kto_trainer"]:
         chained = edit(name, chained)
-    assert chained == new
+    assert chained == rl.preference_trainer_complete_reference_adapter(name, new)
 
 
 # Verbatim from TRL v1.6.0: the only layout kto_trainer_align_completion_logps clamps.

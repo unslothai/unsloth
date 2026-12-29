@@ -122,6 +122,19 @@ export function researchReasoningRequested(
   );
 }
 
+export function thinkingIsOff(state: RuntimeReasoningFields): boolean {
+  if (!state.supportsReasoning || state.reasoningAlwaysOn) return false;
+  if (state.supportsReasoningOff && !state.reasoningEnabled) return true;
+  return (
+    state.reasoningStyle === "reasoning_effort" &&
+    clampReasoningEffortToLevels(
+      state.reasoningEffort,
+      state.reasoningEffortLevels,
+      state.reasoningEffortDefault,
+    ) === "none"
+  );
+}
+
 export function externalReasoningTakesEffort(
   caps: ExternalReasoningCapabilities,
 ): boolean {
@@ -633,7 +646,10 @@ export function providerHostsCodeExecution(
   );
 }
 
+// https://developers.openai.com/api/docs/guides/tools-image-generation/
 const OPENAI_IMAGE_GENERATION_MODEL_PREFIXES = [
+  "chat-latest",
+  "gpt-6",
   "gpt-5.5-pro",
   "gpt-5.5",
   "gpt-5.4-pro",

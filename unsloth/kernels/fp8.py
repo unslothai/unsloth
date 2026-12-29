@@ -3262,17 +3262,42 @@ def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
         delta = XA.new_empty((XA.shape[0], Bt.shape[1])).addmm_(XA, Bt, alpha = s, beta = 0)
         if X.shape[0] == 0:
             return delta
+    return fp8_linear_onto(delta, X, weight, weight_scale, s if traced else 1)
+
+
+def fp8_linear_onto(
+    delta,
+    X,
+    weight,
+    weight_scale,
+    s = 1,
+    product = torch.float32,
+):
+    """s * delta + X @ W.t() with per-row scales; a bf16 `product` keeps small deltas, added after its rounding."""
+    traced = torch.compiler.is_compiling()
     if not weight.is_contiguous():
         weight, weight_scale = weight.contiguous(), weight_scale.contiguous()
     if not _fp8_row_add_kernel_ok(X, weight):
         W = weight_dequant(weight, weight_scale, X.dtype).t()
-        out = torch.addmm(delta, X, W, beta = s if traced else 1)
+        out = torch.addmm(delta, X, W, beta = s)
         return out if out.dtype == X.dtype else out.to(X.dtype)
     one = _fp8_unit_scale(X.device)
     scale = weight_scale.float().view(1, -1)
     if not traced:
-        from .fp8_lora import fp8_lora_accum
-        return fp8_lora_accum(X, weight, scale, delta, one, False, False)
+        from . import fp8_lora
+
+        if product == torch.float32:
+            return fp8_lora.fp8_lora_accum(X, weight, scale, delta, one, False, False)
+        codes, x_scale = fp8_lora.quantize_rowwise(X, torch.float8_e4m3fn)
+        base = torch._scaled_mm(
+            codes,
+            weight.t(),
+            scale_a = one,
+            scale_b = one,
+            out_dtype = product,
+            use_fast_accum = True,
+        )
+        return fp8_lora._fp8_accum_epilogue(base, x_scale, scale, delta)
     # As plain operations: Inductor fuses the scales, the LoRA and the rounding into one kernel.
     codes, x_scale = _quantize_fp8_per_row(X)
     base = torch._scaled_mm(
@@ -3280,7 +3305,7 @@ def fp8_linear_add(X, weight, weight_scale, XA, Bt, s):
         weight.t(),
         scale_a = one,
         scale_b = one,
-        out_dtype = torch.float32,
+        out_dtype = product,
         use_fast_accum = True,
     )
     # Not delta's dtype: the traced matmul follows an autocast.

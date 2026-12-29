@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-export type AgentsMdRecord = { text: string };
+export type AgentsMdRecord = {
+  text: string;
+  projectInstructions?: string | null;
+};
 
 export const EMPTY_AGENTS_MD: AgentsMdRecord = { text: "" };
+
+const pendingInstructions = new Map<string, Promise<unknown>>();
+
+export function trackProjectInstructions(projectId: string, save: Promise<unknown>): void {
+  const pending = Promise.allSettled([pendingInstructions.get(projectId), save]);
+  pendingInstructions.set(projectId, pending);
+  void pending.then(() => {
+    if (pendingInstructions.get(projectId) === pending) pendingInstructions.delete(projectId);
+  });
+}
+
+export function waitForProjectInstructions(projectId: string) {
+  return pendingInstructions.get(projectId);
+}
 
 let agentsMdEdits = 0;
 

@@ -25,6 +25,16 @@ def _fp8():
     return fp8
 
 
+def _no_room(error):
+    # The CPU allocator raises a plain RuntimeError; `..kernels` cannot be imported there without Triton.
+    text = str(error)
+    return (
+        isinstance(error, (torch.OutOfMemoryError, MemoryError))
+        or "can't allocate memory" in text
+        or "not enough memory" in text
+    )
+
+
 def _fp8_classes():
     try:
         fp8 = _fp8()
@@ -138,8 +148,7 @@ def _float32_stack(experts, name):
         packed = False
     if packed:
         dtype = packed_param_dtype(param)
-        # A GGUF stack goes back onto its own grid elsewhere.
-        if getattr(param, "packed_format", None) == "gguf" or dtype not in _HALF:
+        if dtype not in _HALF:
             return None
     else:
         dtype = param.dtype
@@ -149,7 +158,9 @@ def _float32_stack(experts, name):
             return None
     try:
         weight = param.dequantize(torch.float32) if packed else param.data.float()
-    except torch.OutOfMemoryError:
+    except Exception as error:
+        if not _no_room(error):
+            raise
         return None
     experts._parameters[name] = nn.Parameter(weight, requires_grad = False)
     return param, dtype
@@ -420,7 +431,7 @@ def _patch_param_wrapper():
             self.merged_adapters[:] = merged_before
             weight = rows = None  # frees the float32 stack
             restore()
-            if fp8 or not isinstance(error, torch.OutOfMemoryError):
+            if fp8 or not _no_room(error):
                 raise
             out_of_memory = True
         if out_of_memory:
@@ -484,7 +495,9 @@ def patch_peft_lora_merge() -> bool:
                 else:
                     try:
                         upcast = weight.data.float()
-                    except torch.OutOfMemoryError:
+                    except Exception as error:
+                        if not _no_room(error):
+                            raise
                         weight = None
                     else:
                         dtype = weight.dtype

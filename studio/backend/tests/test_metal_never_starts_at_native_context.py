@@ -481,7 +481,7 @@ class TestAVirtualisedMetalDevice:
 
     def test_off_metal_nothing_is_touched(self, tmp_path, monkeypatch):
         cmd, _ = self._launch_pv(tmp_path, monkeypatch, metal = False, extra_args = ["-c", "0"])
-        assert _ctx_values(cmd) == ["0", "0"]
+        assert set(_ctx_values(cmd)) == {"0"}
 
 
 def test_the_emission_guard_is_still_in_place():

@@ -33,6 +33,9 @@ class _Record:
     epoch: Any
     prior: Callable[[], Any]
     key: Any = None
+    # The accounts that loaded or rejoined this load, and those of the model it replaces (None: unknown).
+    accounts: frozenset = frozenset()
+    prior_accounts: Optional[frozenset] = None
 
 
 def _weak(state: Any) -> Callable[[], Any]:
@@ -46,8 +49,8 @@ def _weak(state: Any) -> Callable[[], Any]:
 
 _lock = threading.Lock()
 _current: dict[str, _Record] = {}
-# Previous publisher (token, engine, state) of the resident state; a failed load keeps it.
-_published: dict[str, tuple[str, Any, Any]] = {}
+# Previous publisher (token, engine, state, accounts) of the resident state; a failed load keeps it.
+_published: dict[str, tuple[str, Any, Any, Optional[frozenset]]] = {}
 _seen: dict[tuple[str, str], "OrderedDict[str, None]"] = {}
 _cancelled: dict[tuple[str, str], "OrderedDict[str, float]"] = {}
 
@@ -106,7 +109,10 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
             and not in_flight
             and _describes(record, engine)
         ):
-            _published[modality] = (record.token, engine, _weak(state))
+            # After a failed load the engine can still swap the state of the model that stayed.
+            failed = getattr(getattr(engine, "_loading", None), "error", None) is not None
+            accounts = record.prior_accounts if failed else record.accounts
+            _published[modality] = (record.token, engine, _weak(state), accounts)
     # A cached load can publish its state before begin_load returns.
     return state
 
@@ -129,7 +135,7 @@ def rejoin(
             return False
         _generation += 1
         token = load_token or f"studio-{uuid.uuid4().hex}"
-        _current[modality] = replace(record, token = token)
+        _current[modality] = replace(record, token = token, accounts = record.accounts | {_account()})
         _remember(_seen, modality, token)
         return True
 
@@ -153,8 +159,16 @@ def admitted(
     with _lock:
         _generation += 1
         token = load_token or f"studio-{uuid.uuid4().hex}"
+        published = _published.get(modality)
+        replaced = published is not None and published[1] is engine and published[2]() is prior
         _current[modality] = _Record(
-            token, engine, getattr(engine, "_load_token", None), _weak(prior), key
+            token,
+            engine,
+            getattr(engine, "_load_token", None),
+            _weak(prior),
+            key,
+            frozenset({_account()}),
+            published[3] if replaced else None,
         )
         _remember(_seen, modality, token)
 
@@ -167,6 +181,39 @@ def _describes(record: _Record, engine: Any) -> bool:
         return True
     state = getattr(engine, "_state", None)
     return state is not None and state is not record.prior()
+
+
+def _anothers_model(modality: str, engine: Any) -> Any:
+    """The state that the newest load replaces, if this managed account neither loaded nor rejoined it."""
+    from hub.services.models.account_access import managed_account
+
+    if not managed_account():
+        return None
+    with _lock:
+        record = _current.get(modality)
+        if record is None or record.engine is not engine:
+            return None
+        if record.prior_accounts is not None and _account() in record.prior_accounts:
+            return None
+        return record.prior()
+
+
+def replaces_anothers_model(modality: str, engine: Any) -> bool:
+    return _anothers_model(modality, engine) is not None
+
+
+def holds_anothers_model(modality: str, engine: Any) -> bool:
+    """That model is still in the engine, so its status describes it although this account holds the card."""
+    state = _anothers_model(modality, engine)
+    return state is not None and getattr(engine, "_state", None) is state
+
+
+def own_load_id(modality: str, engine: Any) -> Optional[str]:
+    with _lock:
+        record = _current.get(modality)
+        if record is None or _account() not in record.accounts or not _describes(record, engine):
+            return None
+        return record.token
 
 
 def _slot_token(modality: str, engine: Any) -> Optional[str]:

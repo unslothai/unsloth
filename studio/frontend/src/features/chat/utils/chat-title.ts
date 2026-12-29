@@ -205,7 +205,6 @@ export interface ExternalRoutingFields {
 }
 
 export type ExternalRoutingUnavailableReason =
-  | "connections-disabled"
   | "connection-missing"
   | "missing-api-key";
 
@@ -226,10 +225,6 @@ export function resolveExternalRouting(
 ): ExternalRoutingTarget {
   const selection = parseExternalModelId(checkpoint);
   if (selection === null) return { kind: "local" };
-
-  if (!useExternalProvidersStore.getState().connectionsEnabled) {
-    return { kind: "unavailable", reason: "connections-disabled" };
-  }
 
   const provider = loadExternalProviders().find(
     (c) => c.id === selection.providerId,

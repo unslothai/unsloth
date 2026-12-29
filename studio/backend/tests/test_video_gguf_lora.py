@@ -20,8 +20,9 @@ gguf_utils = pytest.importorskip("diffusers.quantizers.gguf.utils")
 from safetensors.torch import save_file  # noqa: E402
 
 import core.inference.video as video_mod  # noqa: E402
-from core.inference import video_lora  # noqa: E402
+from core.inference import video_gguf_lora, video_lora  # noqa: E402
 from core.inference.video_families import detect_video_family  # noqa: E402
+from utils.account_context import OWNER, AccountContext, run_as  # noqa: E402
 
 _TESTS_DIR = str(Path(__file__).resolve().parent)
 if _TESTS_DIR not in sys.path:
@@ -433,6 +434,23 @@ def test_a_real_gguf_load_attaches_them(fake_runtime, monkeypatch, tmp_path, lor
     assert asked == ([(True, [(path, 0.8)], "ltx-2.5", True)] if loras else [])
     assert status["baked_loras"] == (["style"] if loras else [])
     assert status["lora_strength_in_place"] is bool(loras)
+    assert (status["baked_lora_files"], status["switchable_loras"]) == (
+        {},
+        ["style"] if loras else [],
+    )
+    names = ("baked_loras", "baked_lora_specs", "baked_lora_files", "switchable_loras")
+    seen = {
+        account.username: run_as(account, backend.status)
+        for account in (OWNER, AccountContext("a" * 32, "alice"))
+    }
+    assert {k: seen[OWNER.username][k] for k in names} == {k: status[k] for k in names}
+    hidden = "another account's LoRA"
+    assert {k: seen["alice"][k] for k in names} == {
+        "baked_loras": [hidden] if loras else [],
+        "baked_lora_specs": [],
+        "baked_lora_files": {},
+        "switchable_loras": [],
+    }
     assert video_mod._memory_levers_key(backend._state).get("loras") == ("style" if loras else None)
 
 
@@ -982,9 +1000,10 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
 
     monkeypatch.setattr(ltx, "_ltx2_modules", modules)
 
-    path = _ltx_lora(tmp_path, ltx._backend(monkeypatch, [])._state.pipe.transformer, 0.2)
+    dit = ltx._backend(monkeypatch, [])._state.pipe.transformer
+    path = _ltx_lora(tmp_path, dit, 0.2)
 
-    def loaded(strength):
+    def loaded(strength, path = path):
         backend = ltx._backend(monkeypatch, [])
         pipe = backend._state.pipe
         _pack(pipe.transformer.transformer_blocks)
@@ -1020,6 +1039,17 @@ def test_a_clip_after_a_new_strength_is_the_fresh_loads_clip(monkeypatch, saved,
         m.lora_A, m.lora_B = a, b
     assert _change(monkeypatch, backend, [(path, 1.0)])
     assert same(clip(backend, "back"), first)
+    vars(backend._state).update(kind = "gguf", offload_policy = "streaming")
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *a, **k: None)
+    layers = [
+        n for n, m in dit.named_modules() if isinstance(m, torch.nn.Linear) and ".attn1." in n
+    ]
+    other = _factor_file(tmp_path, dit, "other", 6, torch.float16, None, layers)
+    assert _change(monkeypatch, backend, [(other, 0.1)])
+    got = clip(backend, "another LoRA")
+    assert same(got, clip(loaded(0.1, other), "loaded with it")) and not same(got, first)
+    assert _change(monkeypatch, backend, [(path, 1.0)])
+    assert same(clip(backend, "back again"), first)
 
 
 def test_strengths_that_also_sit_elsewhere_still_load_the_model(monkeypatch, tmp_path):
@@ -1289,3 +1319,44 @@ def test_another_gguf_is_not_a_strength_change(monkeypatch, tmp_path):
         assert mark and mark == video_mod._local_file_mark(str(tmp_path), file.name)
     assert video_mod._local_file_mark("unsloth/LTX-2.5-GGUF", file.name) is None
     assert video_mod._local_file_mark(str(tmp_path), None) is None
+
+
+@pytest.mark.parametrize("rocm", [False, True])
+def test_full_strength_factors_stay_in_their_file_and_still_take_a_new_strength(
+    monkeypatch, tmp_path, rocm
+):
+    from safetensors.torch import save_file
+
+    monkeypatch.setattr(
+        "core.inference.rocm_shared_mapping.shared_mapping_wanted", lambda *_a: rocm
+    )
+    g = torch.Generator().manual_seed(0)
+    state = {
+        "diffusion_model.proj.lora_A.weight": torch.randn(4, 32, generator = g).bfloat16(),
+        "diffusion_model.proj.lora_B.weight": torch.randn(16, 4, generator = g).bfloat16(),
+    }
+    path = tmp_path / "one.safetensors"
+    save_file(state, str(path))
+    before = path.read_bytes()
+
+    def build(strength):
+        module = torch.nn.Module()
+        module.proj = torch.nn.Linear(32, 16, bias = False, dtype = torch.bfloat16)
+        torch.nn.init.zeros_(module.proj.weight)
+        deltas = video_lora.read_deltas([(str(path), strength)], family = "ltx-2.5", as_stored = True)
+        read = [t.data_ptr() for t in deltas["proj"][0][:2]]
+        video_gguf_lora.attach_(module, deltas)
+        name = video_lora.SIDE_BRANCH_ADAPTER
+        held = [module.proj.lora_A[name].weight, module.proj.lora_B[name].weight]
+        return module, held, [t.data_ptr() for t in held] == read
+
+    module, held, same_pages = build(1.0)
+    assert same_pages is not rocm
+    assert torch.equal(held[0], state["diffusion_model.proj.lora_A.weight"])
+    assert torch.equal(held[1], state["diffusion_model.proj.lora_B.weight"])
+    assert build(0.5)[2] is False
+    video_lora.rescale_side_branch_(module, [(str(path), 0.5)], family = "ltx-2.5")
+    x = torch.randn(2, 32, generator = g).bfloat16()
+    with torch.no_grad():
+        assert torch.equal(module.proj(x), build(0.5)[0].proj(x))
+    assert path.read_bytes() == before

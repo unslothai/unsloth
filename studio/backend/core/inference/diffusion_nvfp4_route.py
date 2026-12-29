@@ -237,7 +237,7 @@ def checkpoint_is_nvfp4(model_path: Optional[str], filename: Optional[str] = Non
             return _name_says_nvfp4(filename)
         from .diffusion_prequant import declares_nvfp4_checkpoint
 
-        return bool(declares_nvfp4_checkpoint(raw))
+        return raw.rstrip("/").lower().endswith("-nvfp4") or declares_nvfp4_checkpoint(raw)
     except Exception:  # noqa: BLE001 -- unreadable is "not known to be NVFP4"
         return False
 
@@ -262,15 +262,16 @@ def _normalized_pick(model_path: Optional[str], filename: Optional[str]) -> tupl
 
 def _dir_declares_nvfp4(path: str) -> bool:
     from .diffusion_prequant import declares_nvfp4_checkpoint
-    return bool(declares_nvfp4_checkpoint(path))
+    return path.rstrip("/\\").lower().endswith("-nvfp4") or declares_nvfp4_checkpoint(path)
 
 
-def _switch_refuses_checkpoint(model_path: Optional[str], base_repo: Optional[str]) -> bool:
+def _switch_refuses_checkpoint(*pick: Optional[str]) -> bool:
+    from .diffusion_nvfp4_flag import refuse_disabled_nvfp4_checkpoint
     try:
-        from .diffusion_prequant import declares_nvfp4_checkpoint
-        return any(declares_nvfp4_checkpoint(p) for p in (model_path, base_repo) if p)
-    except Exception:  # noqa: BLE001
-        return False
+        refuse_disabled_nvfp4_checkpoint(*pick)
+    except ValueError:
+        return True
+    return False
 
 
 def _families(media: str) -> tuple:
@@ -586,7 +587,11 @@ def plan_nvfp4_route(
         and checkpoint_is_nvfp4(transformer_prequant_path)
     )
     ckpt_pick = bool(model_path) and checkpoint_is_nvfp4(model_path, gguf_filename)
-    if ckpt_pick and not enabled and _switch_refuses_checkpoint(model_path, base_repo):
+    if (
+        ckpt_pick
+        and not enabled
+        and _switch_refuses_checkpoint(model_path, base_repo, gguf_filename)
+    ):
         ckpt_pick = False
     if not (dit_pick or te_pick or prequant_pick or ckpt_pick):
         return None

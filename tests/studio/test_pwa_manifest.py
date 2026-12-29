@@ -22,6 +22,7 @@ def test_index_links_install_icons():
     html = (FRONTEND / "index.html").read_text(encoding = "utf-8")
     links = re.findall(r'<link\s+rel="manifest"\s+href="([^"]+)"', html)
     assert links == ["/manifest.webmanifest"]
+    assert re.search(r'<link\s+rel="manifest"[^>]*\scrossorigin="use-credentials"', html)
 
     apple_icons = re.findall(
         r'<link\s+rel="apple-touch-icon"\s+sizes="180x180"\s+href="([^"]+)"',

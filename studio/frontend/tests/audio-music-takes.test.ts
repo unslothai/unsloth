@@ -104,7 +104,7 @@ test("Stop after take 2 keeps two takes; a failed take 2 keeps take 1 and reject
   assert.deepEqual(failed.shown, [1001]);
 });
 
-test("batch and single takes stay one request", async () => {
+test("batch and single takes stay one request; a spoken line can be a take too", async () => {
   for (const [how, count] of [
     ["batch", 3],
     ["sequential", 1],
@@ -126,7 +126,7 @@ test("batch and single takes stay one request", async () => {
     take: 2,
     group_id: GROUP,
   });
-  assert.equal(speak.take, undefined);
+  assert.deepEqual([speak.take, speak.group_id], [2, GROUP]);
 });
 
 test("the music hook drives the takes and shows status text only", () => {

@@ -16,6 +16,7 @@ from .diffusion_fp8_dequant import chunk_rows, dequant_rows, fused_dequant_enabl
 from .diffusion_grouped_int8 import GROUPED_BITS, grouped_conf, grouped_layer_problem
 from .diffusion_init_buffers import is_fp32_init_table
 from .diffusion_load_stop import raise_if_load_stopped
+from .diffusion_nvfp4_flag import nvfp4_blocked, nvfp4_checkpoint_disabled_message
 from .diffusion_single_file_converters import host_ram_budget_scope
 from .diffusion_small_host import FP8_STORAGE_HOST_RESERVE_MIB
 
@@ -743,6 +744,8 @@ def _hosted_file_error(filename: str, metadata: Any) -> Optional[str]:
         return None
     try:
         stated = json.loads(metadata.get(UNSLOTH_METADATA_KEY) or "{}")
+        if nvfp4_blocked(stated["scheme"]):
+            return nvfp4_checkpoint_disabled_message()
         base, scheme = stated["base_model_id"], str(stated["scheme"]).upper()
     except (KeyError, TypeError, ValueError):
         return None

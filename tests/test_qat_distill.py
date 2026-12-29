@@ -127,6 +127,26 @@ def test_teacher_is_the_exact_16bit_base_and_restores(scheme):
     assert {p.data_ptr() for p in student.parameters()} == ptrs
 
 
+def test_teacher_reads_no_neftune_noise():
+    try:
+        from transformers.integrations import neftune_post_forward_hook
+    except ImportError:  # transformers 4
+        from transformers.trainer_utils import neftune_post_forward_hook
+
+    student, reference = _student("int4")
+    student.train()
+    embed = student.get_input_embeddings()
+    embed.neftune_noise_alpha = 5.0
+    embed.register_forward_hook(neftune_post_forward_hook)
+    x = _ids()
+    with torch.no_grad():
+        base_logits = reference.lm_head(reference.model(input_ids = x).last_hidden_state)
+        with qd.qat_teacher(student):
+            teacher = student(input_ids = x).logits
+        assert not torch.equal(student(input_ids = x).logits, student(input_ids = x).logits)
+    assert torch.equal(teacher, base_logits)
+
+
 def test_distilling_model_is_not_rounded_and_rounded_model_refuses():
     # int8 weight-only rounds frozen bases in place unless the model distills.
     student, reference = _student("int8", distill = 0.5)
@@ -232,6 +252,30 @@ def test_loss_and_grads_match_fp64_oracle(beta, temperature, coef, dtype):
     num = sum(((got[k].double() - want[k].double()) ** 2).sum() for k in got) ** 0.5
     den = sum((want[k].double() ** 2).sum() for k in want) ** 0.5
     assert den > 0 and num / den < grad_tol, (num / den).item()
+
+
+@pytest.mark.parametrize(
+    "config",
+    [None, types.SimpleNamespace(tp_size = 2, cp_size = 1, sp_size = 1, non_data_parallel_size = 2)],
+)
+def test_tensor_parallel_ranks_give_the_loss_of_one_process(config):
+    from transformers import Trainer
+
+    student, _ = _student("int8", distill = 0.5)
+    x = _ids(2, 10)
+    inputs = {"input_ids": x, "labels": x.clone()}
+    trainer = Trainer.__new__(type("Counting", (Trainer,), {}))
+    trainer.model_accepts_loss_kwargs, trainer.compute_loss_func = True, None
+    trainer.model, trainer._loss_shifts_labels = types.SimpleNamespace(_tp_size = 2), False
+    trainer.is_deepspeed_enabled = False
+    trainer.args = types.SimpleNamespace(average_tokens_across_devices = True, world_size = 4, n_gpu = 1)
+    trainer.accelerator = types.SimpleNamespace(
+        num_processes = 4, gather = lambda count: count.repeat(4), parallelism_config = config
+    )
+    items = trainer._get_num_items_in_batch([inputs], torch.device("cpu"))
+    got = qd.qat_distill_compute_loss(trainer, student, inputs, num_items_in_batch = items)
+    want = qd.qat_distill_compute_loss(_Trainer(), student, inputs, num_items_in_batch = x.numel())
+    torch.testing.assert_close(got, want)
 
 
 def test_gradient_accumulation_is_exact_with_num_items():

@@ -127,6 +127,6 @@ for (const page of ["features/images/images-page.tsx", "features/video/video-pag
     ]) {
       assert.ok(text.includes(needle), needle);
     }
-    if (page.includes("images")) assert.ok(text.includes("downloadOnly ? currentLoadAdvanced(repoId, false)"));
+    if (page.includes("images")) assert.ok(text.includes("downloadOnly ? currentLoadAdvanced(repoId, false, false, { filename })"));
   });
 }

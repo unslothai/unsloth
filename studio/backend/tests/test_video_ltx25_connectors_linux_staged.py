@@ -384,7 +384,7 @@ def test_a_lora_loads_as_before(monkeypatch, sizes, weight, second_run):  # noqa
         )
         return 36 * early.GB
 
-    monkeypatch.setattr(video_lora, "refuse_other_model", lambda *_a, **_k: None)
+    monkeypatch.setattr(video_lora, "refuse_unusable_loras", lambda *_a, **_k: None)
     monkeypatch.setattr(V.VideoBackend, "_estimate_download_bytes", estimate)
     monkeypatch.setattr(V, "_assert_pick_is_not_speech", lambda *_a, **_k: None)
     monkeypatch.setattr(

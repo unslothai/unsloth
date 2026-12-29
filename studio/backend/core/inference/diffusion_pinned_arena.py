@@ -180,6 +180,9 @@ class PinnedArena:
         dst = self._take(nbytes).view(tensor.dtype).view(tensor.shape)
         dst.copy_(tensor.detach())
         self.payload_bytes += nbytes
+        if tensor.device.type == "cpu":
+            from .diffusion_prequant_cache import adopt_pinned
+            adopt_pinned(tensor, dst)
         return dst
 
     def pin(self, tensor: Any) -> Any:
@@ -274,8 +277,8 @@ def pinned_arena_for_group_offload(
             try:
                 return original.__func__(tensor, low_cpu_mem_usage)
             except RuntimeError as exc:
-                from .diffusion_memory import wsl2_pin_refused
-                if not wsl2_pin_refused(exc):
+                from .diffusion_memory import pin_refused
+                if not pin_refused(exc):
                     raise
                 return original.__func__(tensor, True)
         if tensor.device.type != "cpu":

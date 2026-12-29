@@ -15,6 +15,11 @@ from typing import Any, Optional
 GGUF_W8A8_ENV = "UNSLOTH_DIFFUSION_GGUF_W8A8"
 SPEED_OPTIM = "gguf_int8_matmul"
 FAMILIES = frozenset({"ltx-2.5", "ltx-2"})
+WAN_FAMILIES = frozenset({"wan2.2-ti2v-5b", "wan2.2-t2v-a14b"})
+WAN_ARCHS = frozenset({"gfx1151"})
+# Mean bits per weight: Q4_K_M 5.3, Q5_K_S 5.5. Wider files were picked for their precision.
+_WAN_MAX_BITS = 5.4
+VIDEO_FAMILIES = FAMILIES | WAN_FAMILIES
 _SAME_DENOISER = {"ltx-2": "ltx-2.5"}  # LTX-2.3 has the same layers and widths.
 # gfx1200: RX 9060 XT, gfx1201: RX 9070 / R9700, gfx1151: Ryzen AI Max
 ROCM_ARCHS = frozenset({"gfx1200", "gfx1201", "gfx1151"})
@@ -97,7 +102,11 @@ def _refusal(
             or torch.cuda.get_device_properties(index).total_memory < _GFX1200_MIN_BYTES
         ):
             return "on gfx1200 only for LTX-2.5 on the 16 GB card"
+        if name in WAN_FAMILIES and arch not in WAN_ARCHS:
+            return "Wan takes it on Ryzen AI Max only"
         return None
+    if name in WAN_FAMILIES:
+        return "Wan takes it on Ryzen AI Max only"
     return auto_bf16_when_resident_cap_reason(
         _SAME_DENOISER.get(name, name), tuple(torch.cuda.get_device_capability(index))
     )
@@ -144,7 +153,7 @@ def install(
     target: Any,
     *,
     requested: Optional[str] = None,
-    families: Any = FAMILIES,
+    families: Any = VIDEO_FAMILIES,
     types: Any = None,
     min_rows: int = MIN_ROWS,
     logger: Any = None,
@@ -157,6 +166,8 @@ def install(
     start = checked = time.perf_counter()
     try:
         why = _refusal(family, target, requested)
+        if not why and name in WAN_FAMILIES and _mean_bits(transformer) > _WAN_MAX_BITS:
+            why = "the file has over 4 bits"
         marked = 0 if why else mark(transformer, name, types = types, min_rows = min_rows)
         if marked:
             from . import diffusion_gguf_rotq_triton as gguf_rotq
@@ -195,6 +206,25 @@ def install(
         else:
             logger.info("diffusion.gguf_w8a8: bf16 multiply kept (%s)", why or "no matching linear")
     return marked
+
+
+def install_all(
+    denoisers: list,
+    family: Any,
+    target: Any,
+    *,
+    logger: Any = None,
+    **kwargs: Any,
+) -> int:
+    counts = [install(dit, family, target, logger = logger, **kwargs) for dit in denoisers]
+    if all(counts):
+        return sum(counts)
+    for dit, count in zip(denoisers, counts):
+        if count:
+            unmark(dit)
+            if logger is not None:
+                logger.info("diffusion.gguf_w8a8: bf16 multiply kept in both denoisers")
+    return 0
 
 
 def _multiply_name(target: Any) -> str:
@@ -249,6 +279,8 @@ def mark(
     for fqn, module in transformer.named_modules():
         if not (wanted(module, fqn) if listed is None else fqn in listed):
             continue
+        if family in WAN_FAMILIES and not fqn.startswith("blocks."):
+            continue
         on = (
             isinstance(module, GGUFLinear)
             and _packed(module, types)
@@ -263,8 +295,22 @@ def mark(
     for module in transformer.modules():
         _mark_shared(module)
         _fold_gelu(module)
-    setattr(transformer, _WHOLE, bool(count) and not left)
+    # Only LTX gains INT8 attention from being whole.
+    setattr(transformer, _WHOLE, bool(count) and not left and family not in WAN_FAMILIES)
     return count
+
+
+def _mean_bits(transformer: Any) -> float:
+    """Measured from the weights: file names can be wrong or name no quant type."""
+    from diffusers.quantizers.gguf.utils import GGUFLinear
+
+    linears = [
+        m
+        for n, m in transformer.named_modules()
+        if n.startswith("blocks.") and isinstance(m, GGUFLinear)
+    ]
+    stored = sum(m.weight.numel() * m.weight.element_size() for m in linears)
+    return 8 * stored / max(1, sum(m.in_features * m.out_features for m in linears))
 
 
 def _packed(module: Any, types: Any) -> bool:

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+/** Lower often draws nothing new; near 1 the thing outgrows the mask and is cut off at its edge. */
+export const INPAINT_STRENGTH = 0.8;
+
 // Default mask options send nothing.
 export const MASK_BLUR_DEFAULT = 0;
 export const MASK_BLUR_MAX = 64;

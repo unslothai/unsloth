@@ -255,6 +255,14 @@ def gate_torch_stack_import(reason: str, log = None) -> bool:
     return imported
 
 
+def gate_torchao_import() -> None:
+    """torchao imports torch._dynamo, and its probes keep a failed answer for the whole process."""
+    try:
+        gate_torch_stack_import("torchao probe", logger)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("torchao import gate skipped: %r", exc)
+
+
 def _prime_cuda_driver() -> None:
     try:
         from utils.cuda_driver_prime import prime_cuda_driver  # noqa: PLC0415
@@ -582,6 +590,7 @@ _MEDIA_PREWARM_TASKS = ("text-to-image", _VIDEO_TASK)
 
 _diffusers_prewarm_lock = threading.Lock()
 _diffusers_prewarmed = False
+_diffusers_import_failed = False
 
 
 def _a_local_model_would_load_through_diffusers() -> bool:
@@ -691,7 +700,8 @@ def prewarm_diffusers_if_image_models_exist(
     *, warm_quantization: bool = True, load_waits: bool = False
 ) -> bool:
     """``load_waits``: a model needing diffusers is downloading."""
-    global _diffusers_prewarmed
+    global _diffusers_prewarmed, _diffusers_import_failed
+    _diffusers_import_failed = False
     if _diffusers_prewarmed:
         return False
     if os.environ.get(DIFFUSERS_PREWARM_DISABLE_ENV_VAR) == "1":
@@ -741,6 +751,7 @@ def prewarm_diffusers_if_image_models_exist(
             except Exception as exc:  # noqa: BLE001 -- the load path imports it again and reports
                 logger.debug("diffusers prewarm skipped: %r", exc)
                 purge_partial_import("diffusers")
+                _diffusers_import_failed = True
                 return False
 
         # Never nest in the diffusers lock: CPython takes the child lock first.
@@ -888,10 +899,26 @@ def wait_for_media_imports(reason: str, log = None) -> None:
 DOWNLOAD_IMPORTS_ENV_VAR = "UNSLOTH_STUDIO_DOWNLOAD_IMPORTS"
 
 
+def _stop_if_diffusers_is_broken(cancel_event: Optional[threading.Event]) -> None:
+    """The load would fail on the same import after its whole download."""
+    if cancel_event is None:
+        return
+    with _ModuleLockManager("diffusers"):
+        try:
+            import diffusers  # noqa: F401, PLC0415
+        except Exception as exc:  # noqa: BLE001
+            purge_partial_import("diffusers")
+            cancel_event.import_error = exc.with_traceback(None)
+            cancel_event.set()
+
+
 def import_beside_download(
-    load_progress: Callable[[], dict], then: Optional[Callable[[], None]] = None
+    load_progress: Callable[[], dict],
+    then: Optional[Callable[[], None]] = None,
+    *,
+    cancel_event: Optional[threading.Event] = None,
 ) -> None:
-    """The load must call wait_for_media_imports before importing."""
+    """The load must call wait_for_media_imports before importing, and report ``cancel_event.import_error``."""
     global _media_page_warm_thread
     if (
         _diffusers_prewarmed
@@ -907,7 +934,12 @@ def import_beside_download(
         missing = (seen.get("bytes_total") or seen.get("expected_bytes") or 0) - (
             seen.get("bytes_downloaded") or seen.get("downloaded_bytes") or 0
         )
-        if missing < _IMPORTS_MIN_DOWNLOAD_BYTES or not _early_media_imports_fit():
+        if missing < _IMPORTS_MIN_DOWNLOAD_BYTES:
+            return
+        if not _media_stack_installed():
+            _stop_if_diffusers_is_broken(cancel_event)
+            return
+        if not _early_media_imports_fit():
             return
         # On this thread first: an older unsloth_zoo's download import takes the same window.
         from utils import hf_xet_fallback  # noqa: PLC0415
@@ -918,13 +950,13 @@ def import_beside_download(
                 return
 
             def run() -> None:
-                if (
-                    prewarm_diffusers_if_image_models_exist(
-                        warm_quantization = False, load_waits = True
-                    )
-                    and then is not None
+                if prewarm_diffusers_if_image_models_exist(
+                    warm_quantization = False, load_waits = True
                 ):
-                    then()
+                    if then is not None:
+                        then()
+                elif _diffusers_import_failed:
+                    _stop_if_diffusers_is_broken(cancel_event)
 
             thread = threading.Thread(
                 target = run,

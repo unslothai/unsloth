@@ -30,7 +30,7 @@ os.environ["UNSLOTH_IS_PRESENT"] = "1"
 import asyncio
 import contextvars
 import queue
-import random
+import secrets
 import re
 import sqlite3
 import shlex
@@ -67,6 +67,7 @@ from .browser_agent import (
 )
 from .computer_use import execute_computer_tool, is_computer_tool
 from .media_chat_tools import MEDIA_CHAT_TOOLS
+from .tool_facts import ASK_USER_SHOWN
 from .web_documents import document_text, may_be_document
 from . import file_history
 from . import self_kill_guard
@@ -138,6 +139,8 @@ from core.inference.mcp_client import (
     note_probe_problem,
     oauth_client_kwargs,
     oauth_storage_kwargs,
+    connection_headers,
+    may_be_local,
     parse_server_headers,
     parse_stdio_command,
     probe_refusal,
@@ -161,9 +164,11 @@ from utils.account_context import (
     is_owner_context,
 )
 from utils.current_date_prompt_settings import strip_current_date_update_note
+from utils.encryption_support import EncryptionUnavailable
 from utils.host_policy import _literal_ip_address
 from core.inference.providers import _metadata_host as _provider_metadata_host
 from utils import (
+    network_firewall,
     sandbox_file_size_limit,
     sandbox_memory_limit,
     tool_result_limit,
@@ -233,8 +238,10 @@ _DDGS_RESET_MARKERS = (
     "forcibly closed",  # Windows WSAECONNRESET (10054)
 )
 _DDGS_HTTP1_RETRY_LOCK = threading.Lock()
-# Per-engine connect cap: a blocked tier 1 must not spend the whole tool budget (#15143).
+# Connect cap: a blocked engine or dead page must not spend the whole tool budget (#15143).
 _SEARCH_CONNECT_TIMEOUT = 10
+# Longest silence from an engine or page; a slow answer that keeps arriving is not cut (#27701).
+_SEARCH_READ_TIMEOUT = 20
 # primp's and httpx's wording for a connect timeout; a read timeout is "operation timed out".
 _DDGS_CONNECT_TIMEOUT_MARKERS = ("connection timed out", "connecttimeout")
 _DDGS_CONNECT_TIMEOUT_LOCK = threading.Lock()
@@ -361,6 +368,11 @@ _OS_SANDBOX_CONTAINED_COMMANDS = frozenset(
 # The sandbox shares the host network, so these get only the per-call proxy that refuses metadata addresses.
 _OS_SANDBOX_PROXIED_COMMANDS = frozenset({"curl", "wget"})
 _OS_SANDBOX_BACKENDS = frozenset({"bubblewrap", "macos-seatbelt"})
+_HOST_SCREEN_REASONS = frozenset({"untrusted_host_blocked", "unreadable_host_blocked"})
+_BLOCKED_WEBSITE_CALL = {
+    "type": "blocked_website",
+    "description": "Blocked: this website is blocked in Settings > Security",
+}
 _MXC_BACKENDS = frozenset({"mxc-processcontainer"})
 _CHMOD_MODE_RE = re.compile(r"[0-7]{3,4}|[ugoa]*[-+=][rwxXst]*(,[ugoa]*[-+=][rwxXst]*)*")
 _CHMOD_OPTION_RE = re.compile(r"-[vcf]+")
@@ -839,6 +851,46 @@ _PLAIN_CMD_DOWNLOAD_HINT = (
 _PLAIN_CHMOD_HINT = (
     "In the OS sandbox chmod runs only as a plain `chmod MODE FILE...`: no -R, globs, $ or xargs."
 )
+
+
+def _network_gate(
+    firewalled,
+    tool,
+    session_id,
+    thread_id,
+    output_callback,
+    cancel_event,
+    task = None,
+    agreed_site = None,
+):
+    if not firewalled:
+        return None
+    from .network_gate import NetworkGate
+    return NetworkGate(
+        tool, session_id, thread_id, output_callback, cancel_event, task, agreed_site
+    )
+
+
+def _watched_network(gate, env):
+    from . import sandbox_egress
+
+    rc_dir = tempfile.mkdtemp(prefix = "us-egress-rc-")
+    try:
+        sandbox_egress.write_empty_rc_files(rc_dir)
+        proxy = sandbox_egress.EgressProxy(gate = gate)
+    except OSError:
+        logger.warning("Could not start the network checkpoint", exc_info = True)
+        shutil.rmtree(rc_dir, ignore_errors = True)
+        return None
+    env = dict(env)
+    env.update(sandbox_egress.proxy_environment(f"http://127.0.0.1:{proxy.port}", rc_dir))
+    env["_UNSLOTH_EGRESS_ONLY"] = f"127.0.0.1:{proxy.port}"
+
+    def close() -> None:
+        proxy.close()
+        shutil.rmtree(rc_dir, ignore_errors = True)
+
+    return env, close
 
 
 def _runs_in_os_sandbox(prepared, backends = _OS_SANDBOX_BACKENDS) -> bool:
@@ -7379,7 +7431,16 @@ def has_text_only_provisional_card(name: str) -> bool:
 
 
 def _web_search_fetches_url(name: str, arguments: dict) -> bool:
-    return name == "web_search" and bool(str(arguments.get("url", "") or "").strip())
+    url = str(arguments.get("url", "") or "").strip()
+    if name != "web_search" or not url:
+        return False
+    if network_firewall.confines_code():
+        return False
+    if not network_firewall.blocked_domains():
+        return True
+    from .web_access_policy import check_url_access
+
+    return check_url_access(_normalize_url_scheme(url), None)[0]
 
 
 def _browser_opens_workspace_file(name: str, arguments: dict) -> bool:
@@ -9560,7 +9621,12 @@ def _python_is_high_risk(code: str) -> bool:
     if not code or not code.strip():
         return False
     analysis = _signal_escape_analysis(code)
-    if _check_code_safety(code, analysis = analysis) is not None:
+    if (
+        _check_code_safety(
+            code, network_confined = network_firewall.confines_code(), analysis = analysis
+        )
+        is not None
+    ):
         return True
     if any(_terminal_is_high_risk(command) for command in analysis[1].get("shell_commands", ())):
         return True
@@ -14965,7 +15031,25 @@ def ask_user_options(raw) -> list[str]:
     return options[:ASK_USER_MAX_OPTIONS]
 
 
+# Why this message cannot ask. The tool stays listed: a list that changes makes the server read the whole chat again.
+_NO_QUESTION_NOW: ContextVar[str | None] = ContextVar("no_question_now", default = None)
+_NO_QUESTION_WHY = {
+    "skipped": "the user skipped the last one and leaves the decision to you",
+    "queued": "the user sent this message while you were still working and may be away",
+    "asked": "you have already asked in your last replies",
+}
+
+
+def set_no_question_now(why: str | None) -> None:
+    _NO_QUESTION_NOW.set(why)
+
+
 def _ask_user_result(arguments: dict) -> str:
+    if why := _NO_QUESTION_WHY.get(_NO_QUESTION_NOW.get()):
+        return (
+            f"This question was not shown: {why}. Choose what fits best yourself, go on with "
+            "the work, and say in your answer what you chose."
+        )
     asked = _well_formed(str(arguments.get("question") or "")).strip()
     question = " ".join(asked.split())
     options = ask_user_options(arguments.get("options"))
@@ -14989,7 +15073,7 @@ def _ask_user_result(arguments: dict) -> str:
         )
     listed = "; ".join(options)
     return (
-        f"Asked the user: {question} Options: {listed}. Your "
+        f"{ASK_USER_SHOWN} {question} Options: {listed}. Your "
         "response ended here; the user's answer is their next message. Continue from it."
     )
 
@@ -15566,7 +15650,7 @@ def _mcp_searched_names(messages: list[dict]) -> list[str]:
 
 def _runs_local_mcp(server: dict) -> bool:
     """Managed editors count too: their loopback tools run code here."""
-    return is_stdio(server["url"]) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
+    return may_be_local(server) or server.get("builtin_id") in mcp_servers_db.MANAGED_MCP_IDS
 
 
 def _mcp_server_allowed(server: dict, include_stdio: bool = True) -> bool:
@@ -16136,8 +16220,11 @@ async def set_mcp_project_scope(session_id: str | None) -> None:
 
 
 def _enabled_mcp_servers(servers: list[dict]) -> list[dict]:
+    from auth.policy import permission_granted
     from core.inference.studio_tools_mcp import keyless_caller
 
+    if not servers or not permission_granted("mcp"):
+        return []
     keyless = keyless_caller(current_account())
     selected = _MCP_SERVER_IDS.get()
     enabled = [
@@ -16205,7 +16292,7 @@ async def _discover_mcp_tools(server: dict) -> list[dict]:
         oauth["oauth_flow"] = OAUTH_FLOW_WEB
     return await list_tools_async(
         url = server["url"],
-        headers = parse_server_headers(server),
+        headers = connection_headers(server),
         timeout = probe_timeout(
             server["url"], bool(server.get("use_oauth")), server.get("oauth_flow")
         ),
@@ -16441,7 +16528,7 @@ async def mcp_search_tools(
     if get_tool_policy() is False:
         return []
     await get_enabled_mcp_tools(include_stdio = include_stdio, server_ids = server_ids)
-    servers = _enabled_mcp_servers(await asyncio.to_thread(mcp_servers_db.list_servers))
+    servers = await asyncio.to_thread(lambda: _enabled_mcp_servers(mcp_servers_db.list_servers()))
     if server_ids is not None:
         servers = [server for server in servers if server["id"] in server_ids]
     servers = [s for s in servers if _mcp_server_allowed(s, include_stdio)]
@@ -16645,6 +16732,7 @@ def execute_tool(
     page_out: dict | None = None,
     request_text: str = "",
     count_text = None,
+    agreed_site: "Callable[[str], bool] | None" = None,
 ) -> str:
     """disable_sandbox skips python/terminal checks, blocklist and caps; secrets stay stripped."""
     from state.tool_policy import require_tool_access
@@ -16850,6 +16938,10 @@ def execute_tool(
         allow_disabled = _mcp_run_selects(server)
         if not server.get("is_enabled") and not allow_disabled:
             return f"Error: MCP server '{display}' is disabled"
+        from auth.policy import permission_granted
+
+        if not permission_granted("mcp"):
+            return "Error: this account is not allowed to use MCP tools"
         if mcp_project_excludes(server_id, session_id):
             return f"Error: MCP server '{display}' is not enabled for this project"
         selected = _MCP_SERVER_IDS.get()
@@ -16880,7 +16972,10 @@ def execute_tool(
             )
             return fit_output(_drop_forged_ui_sentinels(result))
         mcp_scope = mcp_session_scope(session_id, thread_id)
-        headers = parse_server_headers(server)
+        try:
+            headers = connection_headers(server)
+        except EncryptionUnavailable as exc:
+            return f"Error: {exc}"
         url = server["url"]
         use_oauth = bool(server.get("use_oauth"))
         mapping = (
@@ -16924,6 +17019,7 @@ def execute_tool(
             row = mcp_servers_db.get_server(server_id)
             return (
                 row is not None
+                and permission_granted("mcp")
                 and (bool(row.get("is_enabled")) or allow_disabled)
                 and row.get("url") == url
                 and parse_server_headers(row) == headers
@@ -17031,8 +17127,19 @@ def execute_tool(
             _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
             return fit_output(started_read.result(start))
-        return fit_output(
-            _web_search(
+        page_gate = _PAGE_GATE.set(
+            _network_gate(
+                bool(url) and network_firewall.confines_code(),
+                "web",
+                session_id,
+                thread_id,
+                output_callback,
+                cancel_event,
+                agreed_site = agreed_site,
+            )
+        )
+        try:
+            found = _web_search(
                 query,
                 url = url or None,
                 timeout = effective_timeout,
@@ -17046,8 +17153,10 @@ def execute_tool(
                 note = f"\n\n{own_file}{_NOT_READ}, and this search did not read it. {read_it}"
                 if own_file
                 else "",
-            ),
-        )
+            )
+        finally:
+            _PAGE_GATE.reset(page_gate)
+        return fit_output(found)
     if name == "background_task":
         from . import tool_tasks
         result = tool_tasks.execute_background_task(
@@ -17125,6 +17234,8 @@ def execute_tool(
     if name in MEDIA_CHAT_TOOLS:
         if name == "generate_image":
             from .generate_image_tool import run_generate_image as run_media_tool
+        elif name == "edit_picture":
+            from .generate_image_tool import run_edit_picture as run_media_tool
         else:
             from .generate_video_tool import run_generate_video as run_media_tool
         from .moved_chats import note_generated
@@ -17173,7 +17284,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
 
         if not rag_db.RAG_AVAILABLE:
             return "Knowledge base search is unavailable on this server."
-        from core.rag.document_query import picked_kb_ids
+        from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import search_knowledge_base_with_sources
     except Exception as exc:  # noqa: BLE001
         logger.warning("RAG tool unavailable: %s", exc)
@@ -17183,7 +17294,7 @@ def _search_knowledge_base(arguments: dict, rag_scope: dict | None) -> str:
     text, sources = search_knowledge_base_with_sources(
         query = str(query),
         scope_kb_id = picked_kb_ids(scope),
-        scope_thread_id = scope.get("thread_id"),
+        scope_thread_id = searched_threads(scope),
         scope_project_id = scope.get("project_id"),
         top_k = top_k,
         **_scope_retrieval_kwargs(scope),
@@ -17276,23 +17387,26 @@ def _search_conversation(arguments: dict, rag_scope: dict | None) -> str:
             branch_messages = scope.get("branch_messages"),
         )
 
-    found = _recall(top_k)
-    if not found:
-        return "No earlier turns of this conversation matched that query."
+    from core.rag.retrieval import query_vector_memo
 
-    if budget is not None:
-        counter = scope.get("token_counter")
-        attempt = max(1, int(top_k or 1))
-        while True:
-            if _conversation_search_cost(found[0], counter) <= int(budget):
-                return _rendered_conversation_search(found)
-            if attempt <= 1:
-                return "There is no room left in this context to search earlier conversation."
-            attempt -= 1
-            found = _recall(attempt)
-            if not found:
-                return "No earlier turns of this conversation matched that query."
-    return _rendered_conversation_search(found)
+    with query_vector_memo(), conversation_archive.recall_session():
+        found = _recall(top_k)
+        if not found:
+            return "No earlier turns of this conversation matched that query."
+
+        if budget is not None:
+            counter = scope.get("token_counter")
+            attempt = max(1, int(top_k or 1))
+            while True:
+                if _conversation_search_cost(found[0], counter) <= int(budget):
+                    return _rendered_conversation_search(found)
+                if attempt <= 1:
+                    return "There is no room left in this context to search earlier conversation."
+                attempt -= 1
+                found = _recall(attempt)
+                if not found:
+                    return "No earlier turns of this conversation matched that query."
+        return _rendered_conversation_search(found)
 
 
 # Role, call id and template wrapping around a tool message.
@@ -17761,12 +17875,12 @@ def rag_autoinject_reaches_retrieval(
     """Token counting shares this; the score floor is left out because only the search settles it."""
     if not rag_scope:
         return False, False
-    from core.rag.document_query import picked_kb_ids
+    from core.rag.document_query import picked_kb_ids, searched_threads
 
     enabled = rag_scope.get("autoinject")
     if enabled is None:
         enabled = _autoinject_enabled()
-    thread_id = rag_scope.get("thread_id")
+    thread_id = searched_threads(rag_scope)
     kb_ids = picked_kb_ids(rag_scope)
     whole_doc_requested = bool(thread_id) and not kb_ids and _thread_whole_doc_enabled(rag_scope)
     if not enabled and not whole_doc_requested:
@@ -17793,7 +17907,8 @@ def _thread_document_ids(thread_id) -> set | None:
 
         conn = rag_db.get_connection()
         try:
-            docs = store.list_documents(conn, store.thread_scope(thread_id))
+            ids = [thread_id] if isinstance(thread_id, str) else thread_id
+            docs = [d for i in ids for d in store.list_documents(conn, store.thread_scope(i))]
         finally:
             conn.close()
     except Exception:  # noqa: BLE001
@@ -17821,6 +17936,14 @@ def build_rag_autoinject(
         )
     # The retries and the dense probe re-ask the same query: encode it once.
     with query_vector_memo():
+        if rag_scope and rag_scope.get("main_thread_id"):
+            return _build_side_chat_autoinject(
+                conversation,
+                rag_scope,
+                whole_document_only = whole_document_only,
+                passages_only = passages_only,
+                prompt_room = prompt_room,
+            )
         return _build_rag_autoinject(
             conversation,
             rag_scope,
@@ -17828,6 +17951,27 @@ def build_rag_autoinject(
             passages_only = passages_only,
             prompt_room = prompt_room,
         )
+
+
+def _build_side_chat_autoinject(
+    conversation: list[dict],
+    rag_scope: dict,
+    *,
+    whole_document_only: bool,
+    passages_only: bool,
+    prompt_room: Callable[[list[dict]], int] | None,
+) -> dict | None:
+    build = functools.partial(_build_rag_autoinject, conversation, prompt_room = prompt_room)
+    found = None
+    if not passages_only:
+        found = build(rag_scope, whole_document_only = True) or build(
+            {**rag_scope, "main_thread_id": None},
+            whole_document_only = True,
+            beside_thread_id = rag_scope["main_thread_id"],
+        )
+    if found or whole_document_only:
+        return found
+    return build(rag_scope, passages_only = True)
 
 
 def _cover_thread_attachments(
@@ -17838,12 +17982,14 @@ def _cover_thread_attachments(
     top_k,
     document_opening,
     ranked_thread_lead = None,
+    other_docs = 0,
 ):
     if not thread_docs or not 1 < len(thread_docs) <= top_k:
         return None
     from core.rag.document_query import requested_document_set_size
 
-    if requested_document_set_size(query) not in (0, len(thread_docs)):
+    counts = (0, len(thread_docs), len(thread_docs) + other_docs)
+    if requested_document_set_size(query) not in counts:
         return None
     if ranked_thread_lead is not None:
         lead_id = ranked_thread_lead.get("chunkId")
@@ -17894,17 +18040,17 @@ def _build_rag_autoinject(
     whole_document_only: bool = False,
     passages_only: bool = False,
     prompt_room: Callable[[list[dict]], int] | None = None,
+    beside_thread_id: str | None = None,
 ) -> dict | None:
     enabled, whole_doc_requested = rag_autoinject_reaches_retrieval(conversation, rag_scope)
     if whole_document_only and not whole_doc_requested:
         return None
     if not enabled and not whole_doc_requested:
         return None
-    thread_id = rag_scope.get("thread_id")
     query = _last_user_text(conversation)
     try:
         from core.inference import instruction_pin
-        from core.rag.document_query import picked_kb_ids
+        from core.rag.document_query import picked_kb_ids, searched_threads
         from core.rag.tool import (
             document_opening,
             render_sources,
@@ -17918,6 +18064,7 @@ def _build_rag_autoinject(
     text: str | None = None
     sources: list[dict] = []
 
+    thread_id = searched_threads(rag_scope)
     floor_override = rag_scope.get("autoinject_min_score")
     floor = float(floor_override) if floor_override is not None else _autoinject_floor()
     context = _earlier_questions(conversation)
@@ -18007,22 +18154,48 @@ def _build_rag_autoinject(
         if whole is not None:
             whole_document = True
             text, sources = whole
-            project_id = rag_scope.get("project_id")
-            if project_id:
+            companions = []
+            if beside_thread_id:
+                companions.append({"scope_thread_id": beside_thread_id, "min_dense_score": None})
+            if rag_scope.get("project_id"):
+                companions.append(
+                    {"scope_project_id": rag_scope["project_id"], "min_dense_score": floor}
+                )
+            for companion in companions:
+                search = functools.partial(
+                    search_for_autoinject,
+                    query = query,
+                    **companion,
+                    top_k = top_k,
+                    context = context,
+                    column_names = not long_document,
+                )
+                proj = None
                 try:
-                    proj = search_for_autoinject(
-                        query = query,
-                        scope_project_id = project_id,
-                        top_k = top_k,
-                        min_dense_score = floor,
-                        context = context,
-                        # A long document may be shortened later by the stored text of its passages.
-                        column_names = not long_document,
-                        **_scope_retrieval_kwargs(rag_scope),
-                    )
+                    scope_kwargs = _scope_retrieval_kwargs(rag_scope)
+                    proj = search(**scope_kwargs)
+                    if "scope_thread_id" in companion:
+                        # A named file's cover counts as a hit, so look for real ones without it.
+                        if scope_kwargs["mode"] == "lexical" and not search(
+                            top_k = 1, name_thread_documents = False, **scope_kwargs
+                        ):
+                            proj = search(mode = "hybrid") or proj
+                        covered = _cover_thread_attachments(
+                            query,
+                            beside_thread_id,
+                            _thread_document_ids(beside_thread_id),
+                            proj[1] if proj else [],
+                            top_k,
+                            document_opening,
+                            other_docs = len({s.get("documentId") for s in sources}),
+                        )
+                        if covered:
+                            proj = (None, covered[0])
+                        if proj:
+                            best = {s["documentId"]: s["chunkId"] for s in reversed(proj[1])}
+                            proj[1].sort(key = lambda s: s["chunkId"] != best[s["documentId"]])
                 except Exception as exc:  # noqa: BLE001
-                    logger.warning("RAG project retrieval (whole-doc companion) failed: %s", exc)
-                    proj = None
+                    logger.warning("RAG retrieval beside a whole document failed: %s", exc)
                 if proj is not None:
                     merged = sources + proj[1]
                     trimmed = _trim(render_sources(merged), merged, budget, keep_first = len(sources))
@@ -18615,7 +18788,8 @@ def _pinned_create_connection(addresses, origin = None):
             raise OSError(f"{origin} did not resolve here and no proxy took it")
 
         port = address[1]
-        expiry = None if timeout is None else time.monotonic() + timeout
+        dial_budget = max(_SEARCH_CONNECT_TIMEOUT, 2 * _PINNED_DIAL_TIMEOUT * len(addresses))
+        expiry = None if timeout is None else time.monotonic() + min(timeout, dial_budget)
         probe_timeout = (
             None
             if timeout is None
@@ -18966,13 +19140,28 @@ async def _daemon_getaddrinfo(
     return await future
 
 
-def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -> str | None:
+def _youtube_transcript_text(
+    url: str,
+    deadline,
+    cancel_event,
+    website_policy,
+    blocked_sites = (),
+) -> str | None:
     from core.youtube_transcript import extract_video_id, fetch_transcript, watch_url
-    from .web_access_policy import check_url_access
 
     video_id = extract_video_id(url)
-    if video_id is None or not check_url_access(watch_url(video_id), website_policy)[0]:
+    if video_id is None:
         return None
+    reason, _, deadline = _page_hop(watch_url(video_id), website_policy, blocked_sites, deadline)
+    if reason:
+        return None
+    gate = _PAGE_GATE.get()
+
+    def permitted(target):
+        reason, host = _search_url_access(target, website_policy, blocked_sites)
+        # The optional caption worker must not open a card after the page read has moved on.
+        return not reason and (gate is None or not gate.check(host, 443, prompt = False))
+
     # At most half the deadline, so the watch page fallback still has time.
     timeout = _YOUTUBE_TRANSCRIPT_TIMEOUT_S
     if deadline is not None:
@@ -18985,8 +19174,14 @@ def _youtube_transcript_text(url: str, deadline, cancel_event, website_policy) -
         loop = asyncio.new_event_loop()
         loop.getaddrinfo = partial(_daemon_getaddrinfo, loop)
         try:
+            restricted = (
+                gate or website_policy or blocked_sites or network_firewall.blocked_domains()
+            )
+            kwargs = {"permitted": permitted} if restricted else {}
             result.put(
-                loop.run_until_complete(asyncio.wait_for(fetch_transcript(video_id), timeout))
+                loop.run_until_complete(
+                    asyncio.wait_for(fetch_transcript(video_id, **kwargs), timeout)
+                )
             )
         except Exception:
             result.put(None)
@@ -19478,6 +19673,15 @@ def _pinned_netloc(ip: str, port: int | None) -> str:
     return f"{host}:{port}" if port else host
 
 
+_PAGE_GATE: "contextvars.ContextVar" = contextvars.ContextVar("unsloth_page_gate", default = None)
+
+
+def _page_refusal(host: str) -> str | None:
+    gate = _PAGE_GATE.get()
+    refusal = gate.check(host, 443) if gate is not None else None
+    return f"Blocked: {refusal}." if refusal else None
+
+
 def _search_url_access(
     url: str,
     website_policy,
@@ -19489,6 +19693,17 @@ def _search_url_access(
     if not allowed:
         return reason, ""
     return web_search_settings.blocked_site_reason(url, blocked_sites), host
+
+
+def _page_hop(url, website_policy, blocked_sites, deadline):
+    reason, host = _search_url_access(url, website_policy, blocked_sites)
+    if reason or _PAGE_GATE.get() is None:
+        return reason, host, deadline
+    asked_at = time.monotonic()
+    refused = _page_refusal(host)
+    if deadline is not None:
+        deadline += time.monotonic() - asked_at
+    return refused, host, deadline
 
 
 def _is_bot_check(status: int, headers) -> bool:
@@ -19528,13 +19743,10 @@ def _fetch_url_raw(
 ) -> tuple[str | None, "str | bytes", str]:
     """SSRF-guarded fetch; a string returned by on_redirect is the error, and that hop is never sent."""
     from urllib.parse import urlparse
-    from .web_access_policy import check_url_access
 
     # A bare host would otherwise fail the policy gate's http(s) scheme check.
     url = _normalize_url_scheme(url)
-    allowed, reason, canonical_host = check_url_access(url, website_policy)
-    if allowed:
-        reason = web_search_settings.blocked_site_reason(url, blocked_sites)
+    reason, canonical_host, deadline = _page_hop(url, website_policy, blocked_sites, deadline)
     if reason:
         return reason, "", ""
 
@@ -19548,7 +19760,8 @@ def _fetch_url_raw(
         max_bytes = _MAX_FETCH_BYTES
         current_url = url
         current_host = canonical_host
-        ua = random.choice(_USER_AGENTS)
+        # Not random.choice: training runs fetch too, and their seed must not move.
+        ua = secrets.choice(_USER_AGENTS)
         pending_post = post_data
         pending_method = method
         http_error = None
@@ -19623,6 +19836,7 @@ def _fetch_url_raw(
             except _HTTPError as e:
                 if e.code not in (301, 302, 303, 307, 308):
                     if meta_out is not None:
+                        meta_out["status"] = e.code
                         meta_out["bot_check"] = _is_bot_check(e.code, e.headers)
                     http_error = f"Failed to fetch URL: HTTP {e.code} {getattr(e, 'reason', '')}"
                     declared = e.headers.get("Content-Type") and e.headers.get_content_type()
@@ -19656,8 +19870,8 @@ def _fetch_url_raw(
                         )
                         if refused:
                             return refused, "", ""
-                    hop_error, current_host = _search_url_access(
-                        current_url, website_policy, blocked_sites
+                    hop_error, current_host, deadline = _page_hop(
+                        current_url, website_policy, blocked_sites, deadline
                     )
                     if hop_error is not None:
                         return hop_error, "", ""
@@ -19730,10 +19944,14 @@ def _fetch_url_raw(
                 raw_bytes, current_url
             )
             if not refresh_url:
+                if meta_out is not None:
+                    meta_out["host"] = current_host
                 break
             current_url = refresh_url
             pending_post = None
-            hop_error, current_host = _search_url_access(current_url, website_policy, blocked_sites)
+            hop_error, current_host, deadline = _page_hop(
+                current_url, website_policy, blocked_sites, deadline
+            )
             if hop_error is not None:
                 return hop_error, "", ""
         else:
@@ -20480,7 +20698,11 @@ def _fetch_page_text(
     page_out: dict | None = None,
 ) -> str:
     page = _download_page(
-        url, timeout = timeout, cancel_event = cancel_event, website_policy = website_policy
+        url,
+        timeout = timeout,
+        cancel_event = cancel_event,
+        website_policy = website_policy,
+        page_out = page_out,
     )
     if page_out is not None:
         # The text of a page can itself start like an error.
@@ -20493,9 +20715,8 @@ def _download_page(
     timeout: int = 30,
     cancel_event = None,
     website_policy: dict | None = None,
+    page_out: dict | None = None,
 ):
-    # One deadline for the whole fetch so the HTML fallback does not get a fresh timeout.
-    deadline = None if timeout is None else time.monotonic() + timeout
     from .web_access_policy import check_url_access
 
     # Before the policy gate (needs a scheme) and the README routing (reads host/path).
@@ -20503,25 +20724,43 @@ def _download_page(
     allowed, reason, _hostname = check_url_access(url, website_policy)
     if not allowed:
         return reason
-    policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     settings = _saved_search_settings()
     if settings is None:
         return f"Failed to fetch URL: {SEARCH_SETTINGS_UNREADABLE}"
     blocked_sites = settings.blocked_sites
     if reason := web_search_settings.blocked_site_reason(url, blocked_sites):
         return reason
+    if refused := _page_refusal(_hostname):
+        return refused
+    if page_out is not None:
+        page_out["host"] = _hostname
+    deadline = None if timeout is None else time.monotonic() + timeout
+    timeout = _search_read_timeout(timeout)
+    policy_kwargs = {"website_policy": website_policy} if website_policy is not None else {}
     if blocked_sites:
         policy_kwargs["blocked_sites"] = blocked_sites
+
+    gate = _PAGE_GATE.get()
+
+    def fetch(target, **kwargs):
+        nonlocal deadline
+        waited = gate.waited if gate is not None else 0.0
+        try:
+            return _fetch_url_raw(target, deadline = deadline, **kwargs)
+        finally:
+            # An approval inside one attempt must not shorten the next one.
+            if gate is not None and deadline is not None:
+                deadline += gate.waited - waited
+
     readme_api_url = _github_repo_readme_api_url(url)
     if readme_api_url:
-        err, body, _ctype = _fetch_url_raw(
+        err, body, _ctype = fetch(
             readme_api_url,
             timeout = timeout,
             extra_headers = {
                 "Accept": "application/vnd.github.raw+json",
                 "X-GitHub-Api-Version": "2022-11-28",
             },
-            deadline = deadline,
             cancel_event = cancel_event,
             **policy_kwargs,
         )
@@ -20530,10 +20769,9 @@ def _download_page(
 
     raw_file_url = _github_blob_raw_url(url)
     if raw_file_url:
-        err, body, _ctype = _fetch_url_raw(
+        err, body, _ctype = fetch(
             raw_file_url,
             timeout = timeout,
-            deadline = deadline,
             cancel_event = cancel_event,
             **policy_kwargs,
         )
@@ -20542,15 +20780,19 @@ def _download_page(
 
     transcript = None
     if not web_search_settings.blocked_site_reason("https://www.youtube.com/", blocked_sites):
-        transcript = _youtube_transcript_text(url, deadline, cancel_event, website_policy)
+        waited = gate.waited if gate is not None else 0.0
+        transcript = _youtube_transcript_text(
+            url, deadline, cancel_event, website_policy, blocked_sites
+        )
+        if gate is not None and deadline is not None:
+            deadline += gate.waited - waited
     if transcript:
         return ("text", url, transcript)
 
-    meta: dict = {}
-    err, body, content_type = _fetch_url_raw(
+    meta = page_out if page_out is not None else {}
+    err, body, content_type = fetch(
         url,
         timeout = timeout,
-        deadline = deadline,
         cancel_event = cancel_event,
         meta_out = meta,
         **policy_kwargs,
@@ -20582,7 +20824,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, html_to_markdown
+    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20603,15 +20845,28 @@ def _render_page(
         summary = _youtube_page_summary(url, body)
         if summary:
             return _truncate_page_text(summary, max_chars, start)
+    footer = footer_contact(body, url) if text.strip() else ""
+
+    def fits(shown: str) -> bool:
+        return (
+            not start
+            and bool(shown)
+            and len(shown) <= max_chars
+            and len(shown) <= _dense_char_limit(shown, max_chars)
+        )
+
     # a page that fits keeps same-site links so the model can follow them.
-    if (
-        not start
-        and text
-        and len(text) <= max_chars
-        and len(text) <= _dense_char_limit(text, max_chars)
-    ):
-        return text
-    return _truncate_page_text(site_links.strip(text), max_chars, start)
+    if not fits(text):
+        text = site_links.strip(text)
+        if not footer or not fits(text):
+            return _truncate_page_text(text + footer, max_chars, start)
+    if footer:
+        room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
+        if room < len(footer):
+            footer = footer[: footer.rfind("\n", 0, room + 1)]
+        if footer.strip("\n-"):
+            text += footer
+    return text
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
@@ -20623,6 +20878,12 @@ def _is_ddgs_servfail(exc: BaseException) -> bool:
     )
 
 
+def _is_connect_timeout(exc: BaseException) -> bool:
+    return type(exc).__name__ == "TimeoutException" and any(
+        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
+    )
+
+
 def _search_failure_message(exc: BaseException, timeout: int) -> str:
     """ddgs raises for empty sweeps too, so a generic Search failed message would misreport them."""
     name = type(exc).__name__
@@ -20631,9 +20892,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             "Search failed: the search engines are rate limiting this machine. Wait a minute "
             'before searching again, or read a known page directly with {"url": "<URL>"}.'
         )
-    if name == "TimeoutException" and any(
-        marker in str(exc).lower() for marker in _DDGS_CONNECT_TIMEOUT_MARKERS
-    ):
+    if _is_connect_timeout(exc):
         return (
             "Search failed: the search engines could not be reached within "
             f"{_search_connect_timeout(timeout):g}s, so they may be blocked on this network. "
@@ -20641,7 +20900,7 @@ def _search_failure_message(exc: BaseException, timeout: int) -> str:
             'directly with {"url": "<URL>"}.'
         )
     if name == "TimeoutException":
-        budget = f" within {timeout}s" if timeout else ""
+        budget = f" within {_search_read_timeout(timeout):g}s" if timeout else ""
         return f"Search failed: the search engines did not respond{budget}."
     if _is_ddgs_servfail(exc):
         return (
@@ -20658,6 +20917,10 @@ def _search_connect_timeout(timeout) -> float:
     return min(timeout, _SEARCH_CONNECT_TIMEOUT) if timeout else _SEARCH_CONNECT_TIMEOUT
 
 
+def _search_read_timeout(timeout) -> float:
+    return min(timeout, _SEARCH_READ_TIMEOUT) if timeout else _SEARCH_READ_TIMEOUT
+
+
 class _PrimpWithConnectTimeout:
     _unsloth_connect_timeout = True
 
@@ -20668,7 +20931,11 @@ class _PrimpWithConnectTimeout:
         return getattr(self._module, name)
 
     def Client(self, *args, **kwargs):
-        ours = {"connect_timeout": _search_connect_timeout(kwargs.get("timeout"))}
+        timeout = kwargs.get("timeout")
+        ours = {
+            "connect_timeout": _search_connect_timeout(timeout),
+            "read_timeout": _search_read_timeout(timeout),
+        }
         if sys.platform == "win32":
             # primp's own lookup binds UDP on every address, triggering a Windows Firewall prompt.
             ours["dns_resolver"] = "system"
@@ -20722,7 +20989,7 @@ def _ddgs_text(client, query, max_results, backend) -> list:
 
 
 def _install_ddgs_connect_timeout() -> None:
-    """Caps only the connect time, so a slow engine that did connect can still answer late (#15143)."""
+    """Caps the connect time (#15143) and the silence after it (#27701), not the whole answer."""
     try:
         import concurrent.futures
 
@@ -20749,7 +21016,7 @@ def _install_ddgs_connect_timeout() -> None:
                 current = self.client.timeout
                 self.client.timeout = httpx.Timeout(
                     connect = _search_connect_timeout(current.connect),
-                    read = current.read,
+                    read = _search_read_timeout(current.read),
                     write = current.write,
                     pool = current.pool,
                 )
@@ -20907,12 +21174,17 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
                     raise
             client = getattr(self, "client", None)
             proxy = config.get("proxy")
-            if dns_servfail:
-                import httpx
+            import httpx
 
+            read_timeout = _search_read_timeout(timeout)
+            if dns_servfail:
                 # primp may have taken its proxy from the environment, so keep that proxy on the httpx retry.
                 proxy = proxy or getattr(client, "proxy", None)
-                timeout = httpx.Timeout(timeout, connect = _search_connect_timeout(timeout))
+                timeout = httpx.Timeout(
+                    timeout, connect = _search_connect_timeout(timeout), read = read_timeout
+                )
+            else:
+                timeout = httpx.Timeout(timeout, read = read_timeout)
             # httpx's jar only: primp 0.15 (ddgs 9.8.0) get_cookies aborts the process on a miss.
             cookies = getattr(client, "cookies", None)
             # httpx may lack primp's zstd decoder, so let it pick accept-encoding.
@@ -21331,8 +21603,10 @@ def _web_search(
 
         effective_query = scope_search_query(query, website_policy)
         # Check the keys: a normalized policy is truthy even without restrictions.
-        restricted = bool(blocked_sites) or any(
-            (website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains")
+        restricted = (
+            bool(blocked_sites)
+            or any((website_policy or {}).get(key) for key in ("allowedDomains", "blockedDomains"))
+            or bool(network_firewall.blocked_domains())
         )
         wanted = max_results * _POLICY_OVERFETCH if restricted else max_results
         deadline = time.monotonic() + timeout if timeout else None
@@ -21374,7 +21648,13 @@ def _web_search(
                     found = _usable_search_results(candidates, website_policy, blocked_sites)
                     rejected_results = rejected_results or bool(candidates and not found)
                 except Exception as exc:  # noqa: BLE001 - try the next tier before classifying the failure
-                    last_error = exc
+                    # An empty later tier must not hide that an engine went silent (#27701).
+                    if not (
+                        type(last_error).__name__ == "TimeoutException"
+                        and not _is_connect_timeout(last_error)
+                        and _search_failure_message(exc, timeout) == EMPTY_SEARCH_RESULTS[0]
+                    ):
+                        last_error = exc
                     continue
                 seen = {r.get("href") for r in results}
                 results += [r for r in found if r.get("href") not in seen]
@@ -22812,6 +23092,9 @@ def _check_signal_escape_patterns(code: str):
         if any(h.startswith(p) for p in _METADATA_HOST_PREFIXES):
             return True
         return False
+
+    def _is_blocked_website(host: str) -> bool:
+        return network_firewall.blocks(_normalize_host(host))
 
     def _is_trusted_host(host: str) -> bool:
         h = _normalize_host(host)
@@ -24397,6 +24680,8 @@ def _check_signal_escape_patterns(code: str):
                                 "description": "Blocked: cloud-metadata host",
                             }
                         )
+                    elif _is_blocked_website(host_lit):
+                        network_calls.append(_BLOCKED_WEBSITE_CALL | {"line": node.lineno})
                     elif not _is_trusted_host(host_lit):
                         network_calls.append(
                             {
@@ -24571,6 +24856,8 @@ def _check_signal_escape_patterns(code: str):
                             "description": "Blocked: cloud-metadata host",
                         }
                     )
+                elif any(_is_blocked_website(h) for h in hosts):
+                    network_calls.append(_BLOCKED_WEBSITE_CALL | {"line": node.lineno})
                 elif any(not _is_trusted_host(h) for h in hosts):
                     network_calls.append(
                         {
@@ -24664,6 +24951,7 @@ def _check_code_safety(
     code: str,
     *,
     host_approved: bool = False,
+    network_confined: bool = False,
     analysis: "tuple | None" = None,
     _depth: int = 0,
 ) -> str | None:
@@ -24674,7 +24962,12 @@ def _check_code_safety(
         for command in info.get("shell_commands", ()):
             payload = _nested_python_payload(command)
             if payload:
-                nested = _check_code_safety(payload, host_approved = host_approved, _depth = _depth + 1)
+                nested = _check_code_safety(
+                    payload,
+                    host_approved = host_approved,
+                    network_confined = network_confined,
+                    _depth = _depth + 1,
+                )
                 if nested is not None:
                     return nested
     if not safe:
@@ -24691,6 +24984,7 @@ def _check_code_safety(
             item.get("description", "")
             for item in info.get("network_calls", [])
             if not (host_approved and item.get("type") == "untrusted_host_blocked")
+            and not (network_confined and item.get("type") in _HOST_SCREEN_REASONS)
         ]
         file_reasons = [
             item.get("description", "") for item in info.get("sensitive_file_reads", [])
@@ -27410,11 +27704,14 @@ def _python_exec(
                 "was written. Remove the coding line and run it again."
             )
 
+        firewalled = not disable_sandbox and network_firewall.confines_code()
         error = None
         if not disable_sandbox:
             # The allowlist is advisory, so a user's approval lifts it; API keys keep it.
             error = _check_code_safety(
-                code, host_approved = host_access_approved and not _api_host_access_refused()
+                code,
+                host_approved = host_access_approved and not _api_host_access_refused(),
+                network_confined = firewalled,
             )
     except RecursionError:
         return _PYTHON_TOO_DEEP_TO_SCREEN
@@ -27432,6 +27729,7 @@ def _python_exec(
     tmp_path = None
     _scratch_name = None
     prepared = None
+    watch_close = None
     try:
         workdir = _get_workdir(session_id)
         confinement = _account_confinement()
@@ -27493,6 +27791,14 @@ def _python_exec(
         )
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
+        gate = _network_gate(
+            firewalled, "python", session_id, thread_id, output_callback, cancel_event, task
+        )
+        if firewalled and (not use_launch_planner or sys.platform == "win32"):
+            watched = _watched_network(gate, safe_env)
+            if watched is None:
+                return network_firewall.CHECKPOINT_FAILED
+            safe_env, watch_close = watched
         if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
@@ -27505,6 +27811,9 @@ def _python_exec(
                     timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "python",
                     cancel_event = cancel_event,
+                    # MXC would replace the checkpoint config and drop session packages.
+                    egress_proxy = firewalled and sys.platform != "win32",
+                    egress_gate = gate,
                     private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_access_approved and _reaches_host_paths("python", code),
@@ -27512,6 +27821,12 @@ def _python_exec(
                 host_paths = ("python", code),
                 folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
             )
+            if firewalled and sys.platform != "win32" and not prepared.egress_proxy:
+                watched = _watched_network(gate, prepared.env)
+                if watched is None:
+                    return network_firewall.CHECKPOINT_FAILED
+                prepared.env = watched[0]
+                prepared.cleanup_callbacks.append(watched[1])
             proc = os_sandbox.spawn_prepared_launch(
                 prepared, **_apply_prepared_launch(prepared, popen_kwargs)
             )
@@ -27551,6 +27866,8 @@ def _python_exec(
                     output_callback(output)
                 except Exception:  # noqa: BLE001 - observer must never kill the tool
                     logger.debug("tool output_callback raised", exc_info = True)
+        if gate is not None:
+            output += gate.note()
         if task is not None:
             _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
@@ -27622,6 +27939,8 @@ def _python_exec(
         return _truncate(f"Execution error: {e}")
     finally:
         _call_finished(call_token)
+        if watch_close is not None:
+            watch_close()
         if _scratch_name:
             with _scratch_lock:
                 _active_scratch.discard(_scratch_name)
@@ -27761,6 +28080,7 @@ def _bash_exec(
     spill_scope = None
     call_token = None
     prepared = None
+    watch_close = None
     _scratch_name = None
     try:
         try:
@@ -27814,6 +28134,7 @@ def _bash_exec(
             if confinement is None:
                 shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
+        firewalled = not disable_sandbox and network_firewall.confines_code()
         host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
@@ -27829,7 +28150,18 @@ def _bash_exec(
         )
         if base_preexec is _sandbox_preexec:
             _refresh_sandbox_memory_limit()
-        if confinement is None or not confinement.confines:
+        gate = _network_gate(
+            firewalled, "terminal", session_id, thread_id, output_callback, cancel_event, task
+        )
+        use_launch_planner = confinement is None or not confinement.confines
+        if not use_launch_planner and contained:
+            return _truncate(f"Blocked command(s) for safety: {', '.join(sorted(contained))}")
+        if firewalled and (not use_launch_planner or sys.platform == "win32"):
+            watched = _watched_network(gate, safe_env)
+            if watched is None:
+                return network_firewall.CHECKPOINT_FAILED
+            safe_env, watch_close = watched
+        if use_launch_planner:
             prepared = _prepare_tool_launch(
                 os_sandbox.ToolLaunchPlan(
                     argv = tuple(shell_argv),
@@ -27840,7 +28172,9 @@ def _bash_exec(
                     timeout_seconds = timeout if task is None else task.ceiling_s,
                     execution_kind = "terminal",
                     cancel_event = cancel_event,
-                    egress_proxy = bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    egress_proxy = (firewalled and sys.platform != "win32")
+                    or bool(contained & _OS_SANDBOX_PROXIED_COMMANDS),
+                    egress_gate = gate,
                     private_temp_dir = private_temp_dir,
                 ),
                 host_access_approved = host_reach_approved,
@@ -27849,6 +28183,12 @@ def _bash_exec(
                 forced_required = forced_required,
                 folder_sandboxed = folder_sandboxed,
             )
+            if firewalled and sys.platform != "win32" and not prepared.egress_proxy:
+                watched = _watched_network(gate, prepared.env)
+                if watched is None:
+                    return network_firewall.CHECKPOINT_FAILED
+                prepared.env = watched[0]
+                prepared.cleanup_callbacks.append(watched[1])
             in_mxc = profile == "cmd_isolated"
             if contained and (
                 host_folder
@@ -27867,8 +28207,6 @@ def _bash_exec(
             )
             _note_tool_execution(prepared.execution_record)
         else:
-            if contained:
-                return _truncate(f"Blocked command(s) for safety: {', '.join(sorted(contained))}")
             popen_kwargs.update(cwd = workdir, env = safe_env)
             if sys.platform != "win32":
                 popen_kwargs["preexec_fn"] = base_preexec
@@ -27894,6 +28232,8 @@ def _bash_exec(
         output, timed_out, omitted = _drain_process_output(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
+        if gate is not None:
+            output += gate.note()
         if task is not None:
             _record_task_end(task, proc, timed_out, output, not disable_sandbox)
         if prepared is not None:
@@ -27974,6 +28314,8 @@ def _bash_exec(
         return _truncate(f"Execution error: {e}")
     finally:
         _call_finished(call_token)
+        if watch_close is not None:
+            watch_close()
         if prepared is not None:
             prepared.cleanup()
             os_sandbox.finalize_prepared_cleanup(prepared)

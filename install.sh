@@ -2842,6 +2842,7 @@ print(f"{v.value // 1000}.{v.value % 1000 // 10}")
 
 _has_usable_nvidia_gpu() {
     _nv_smi_wedged=""
+    _nv_proc_only=""
     if _cvd_hides_nvidia; then
         return 1
     fi
@@ -2864,6 +2865,7 @@ _has_usable_nvidia_gpu() {
     fi
     if [ -d /proc/driver/nvidia/gpus ] && \
        [ -n "$(ls -A /proc/driver/nvidia/gpus 2>/dev/null)" ]; then
+        _nv_proc_only=1
         return 0
     fi
     _nvidia_library_inventory >/dev/null 2>&1 && return 0
@@ -4769,6 +4771,7 @@ _amd_prefer_discrete_gfx() {
 
 _amd_request_has_a_wheel_route() {
     _AMD_REQUEST_TARGET_GFX=""
+    _AMD_REFUSED_IGPU=""
     # Only a probe-resolved target may clear a safety gate; a declared one just routes.
     _AMD_REQUEST_TARGET_SOURCE=""
     _amd_visible_masks_select_no_gpu && return 1
@@ -4830,6 +4833,15 @@ _amd_request_has_a_wheel_route() {
     _arwr_sel=$(_amd_prefer_discrete_gfx "$_arwr_pref" "$_arwr_sel")
     [ "$_arwr_sel" = gfx906 ] && [ "$_arwr_count" -gt 1 ] && return 1
     _amd_gfx_has_wheel_route "$_arwr_sel" || return 1
+    # CUDA_VISIBLE_DEVICES also masks HIP, but doesn't mean the user chose AMD.
+    if [ "${1:-}" = nvidia ] && _amd_gfx_is_shadowing_integrated "$_arwr_sel" && \
+       [ -z "${HIP_VISIBLE_DEVICES:-}${ROCR_VISIBLE_DEVICES:-}" ] && \
+       { [ -z "${_nv_proc_only:-}" ] || _nvidia_library_inventory >/dev/null 2>&1; }; then
+        case "${_PREV_TORCH_VER:-}" in
+            *+rocm*|*+gfx*) ;;
+            *) _AMD_REFUSED_IGPU="$_arwr_sel"; return 1 ;;
+        esac
+    fi
     _AMD_REQUEST_TARGET_GFX="$_arwr_sel"
     _AMD_REQUEST_TARGET_SOURCE=probe
     return 0
@@ -4838,7 +4850,7 @@ _amd_request_has_a_wheel_route() {
 # Single answer to "does NVIDIA win" so index selection and reroutes agree (#10450).
 _nvidia_gpu_wins_over_amd() {
     _has_usable_nvidia_gpu || return 1
-    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route; then
+    if _rocm_torch_explicitly_requested && _amd_request_has_a_wheel_route nvidia; then
         return 1
     fi
     return 0
@@ -5708,6 +5720,7 @@ _rocm_bnb_compatible_generic_tag() {
 
 # Mirrors Get-TorchIndexUrl in install.ps1.
 get_torch_index_url() {
+    _AMD_REFUSED_IGPU=""
     _AMD_REQUEST_TARGET_GFX=""
     _AMD_REQUEST_TARGET_SOURCE=""
     _base="${UNSLOTH_PYTORCH_MIRROR:-https://download.pytorch.org/whl}"
@@ -5739,10 +5752,13 @@ get_torch_index_url() {
     fi
     # Here too: UNSLOTH_TORCH_BACKEND=cuda would make _ensure_rocm_torch return early (#10450).
     if [ "$_nvidia_detected" -eq 1 ] && _rocm_torch_explicitly_requested && \
-       _amd_request_has_a_wheel_route; then
+       _amd_request_has_a_wheel_route nvidia; then
         echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH is set (or remembered from an earlier run) and an AMD GPU is present -- selecting ROCm PyTorch over CUDA." >&2
         echo "[INFO] One torch install serves one vendor: the NVIDIA card will not be available to training until the installer is re-run with UNSLOTH_FORCE_ROCM_TORCH=0." >&2
         _nvidia_detected=0
+    elif [ -n "${_AMD_REFUSED_IGPU:-}" ]; then
+        echo "[INFO] UNSLOTH_FORCE_ROCM_TORCH ignored: its AMD target is the integrated GPU $_AMD_REFUSED_IGPU, so CUDA PyTorch stays for the NVIDIA GPU." >&2
+        echo "[INFO] Set HIP_VISIBLE_DEVICES to the AMD GPU to use (it also has to be set at launch), or UNSLOTH_ROCM_GFX_ARCH=$_AMD_REFUSED_IGPU for the integrated one." >&2
     fi
     if [ "$_nvidia_detected" -eq 0 ]; then
         case "$(uname -m)" in
@@ -6171,7 +6187,7 @@ _pypi_unsloth_admits_torch() {
         esac
     fi
     _pua_out=$(_run_bounded --secs "$_pua_secs" "$VENV_DIR/bin/python" - "$@" 2>/dev/null <<'PY' || true
-import gzip, json, re, signal, sys, urllib.request
+import gzip, json, platform, re, signal, sys, urllib.request
 want, urls = sys.argv[1], sys.argv[2:]
 def rel(v):
     return tuple(int(x) for x in re.findall(r"\d+", v)[:3]) + (0,) * (3 - len(re.findall(r"\d+", v)[:3]))
@@ -6191,8 +6207,16 @@ def fetch(url):
     finally:
         signal.alarm(0)
     return json.loads(gzip.decompress(body) if packed else body)
+def here(req):
+    # Unsloth can name one torch range per platform. A term this does not know counts as true.
+    env = {"sys_platform": sys.platform, "platform_machine": platform.machine()}
+    def term(text):
+        m = re.fullmatch(r"\s*(sys_platform|platform_machine)\s*(==|!=)\s*[\"']([^\"']+)[\"']\s*", text)
+        return m is None or (env[m.group(1)] == m.group(3)) == (m.group(2) == "==")
+    marker = req.partition(";")[2]
+    return not marker.strip() or any(all(map(term, re.split(r"\s+and\s+", g))) for g in re.split(r"\s+or\s+", marker))
 def admits(reqs):
-    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q]
+    specs = [q for q in reqs if re.match(r"^torch\s*[<>=!~(]", q) and "extra ==" not in q and here(q)]
     if len(specs) != 1:
         raise ValueError(specs)
     ops = {"<": lambda a, b: a < b, "<=": lambda a, b: a <= b, ">": lambda a, b: a > b,
@@ -7988,8 +8012,8 @@ _unsloth_desktop_install_spec=""
 if [ -n "${UNSLOTH_DESKTOP_BACKEND_VERSION:-}" ]; then
     _unsloth_desktop_install_spec="unsloth>=${UNSLOTH_DESKTOP_BACKEND_VERSION}"
 fi
-_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.16}"
-_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.13"
+_unsloth_release_install_spec="${_unsloth_desktop_install_spec:-unsloth>=2026.12.17}"
+_unsloth_zoo_install_spec="unsloth-zoo>=2026.12.14"
 
 # A lagging index may lack these floors (#14031); the marker stops Desktop preflight repairing forever.
 _UNSLOTH_FEED_CEILING_MARKER="$VENV_DIR/unsloth_feed_ceiling.json"

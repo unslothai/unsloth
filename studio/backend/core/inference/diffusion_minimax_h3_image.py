@@ -4523,6 +4523,7 @@ class _ShardReader:
     def get(self, key: str) -> Any:
         from safetensors import safe_open
 
+        raise_if_load_stopped()
         path = self.map[key]
         handle = self._open.get(path)
         if handle is None:
@@ -5939,15 +5940,14 @@ def other_adapter_kind_refusal(
 
 def read_lora_deltas(loras: Sequence[tuple], into: Optional[dict] = None) -> dict:
     """Maps module path to (A, B, scale * weight) terms; without config or .alpha, alpha = r as in diffusers."""
-    from safetensors.torch import load_file
-
+    from .diffusion_lora_files import read_lora_file
     from .video_lora import _H3_HEAD_DIM, checked_lora_alpha, h3_kohya_module
 
     out = into if into is not None else {}
     for path, weight in loras:
         if not float(weight):
             continue
-        state = load_file(str(path))
+        state = read_lora_file(str(path))
         refuse_other_adapter_kinds(Path(str(path)).name, state)
         meta = _lora_metadata(str(path))
         parts: dict = {}
@@ -6304,6 +6304,7 @@ def load_h3_image_vae(root: Path, *, dtype: Any = None) -> Any:
     for path in files:
         with safe_open(str(path), framework = "pt", device = "cpu") as f:
             for key in f.keys():
+                raise_if_load_stopped()
                 tensor = f.get_tensor(key)
                 pairs = (
                     convert_native_vae_tensor(key, tensor, heads, head_dim)
@@ -6960,8 +6961,12 @@ def demote_dit_blocks(
         getattr(plan, "te_card", None) is not None
         and getattr(pipe, "_unsloth_h3_te_kept", None) is not None
     ):
-        # The encoder's host copies hold the RAM these blocks need; the next prompt reloads it.
-        pipe._drop_text_encoder()
+        # Only the host copies compete with the extra blocks on the first card.
+        fill = getattr(pipe, "_unsloth_h3_te_fill", None)
+        if fill is not None and fill.release_host_copies():
+            gc.collect()  # free group cycles before measuring room for the extra blocks
+        else:
+            pipe._drop_text_encoder()
     refusal = demotion_host_refusal(
         plan, resident - keep, encoder_loaded = getattr(pipe, "text_encoder", None) is not None
     )

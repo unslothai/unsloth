@@ -3,6 +3,7 @@
 
 import errno
 import os
+import types
 
 import numpy as np
 import pytest
@@ -288,7 +289,10 @@ def cpu_merge(monkeypatch):
 
 
 @pytest.mark.parametrize("reuse", ["1", "0"])
-def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, monkeypatch, reuse):
+@pytest.mark.parametrize("precreated", [False, True])
+def test_merged_16bit_save_of_packed_moe_lora(
+    moe_case, tmp_path, cpu_merge, monkeypatch, reuse, precreated
+):
     from unsloth.save import unsloth_generic_save
 
     shards = {}
@@ -304,7 +308,13 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     monkeypatch.setenv("UNSLOTH_GGUF_REUSE_MERGE_BASE", reuse)
     monkeypatch.setattr(gp, "write_gguf_dense_base", record_shards)
     out = tmp_path / "merged"
+    if precreated:
+        out.mkdir(mode = 0o750)
+        original = out.stat()
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    if precreated:
+        assert os.path.samestat(original, out.stat())
+        assert original.st_mode == out.stat().st_mode
     assert shards
     for name, stat in shards.items():
         assert os.path.samestat(stat, (out / name).stat()) == (reuse == "1"), name
@@ -319,8 +329,199 @@ def test_merged_16bit_save_of_packed_moe_lora(moe_case, tmp_path, cpu_merge, mon
     _assert_packed_model_untouched(moe_case)
 
 
+def _link_folder(link, target):
+    if os.name == "nt":
+        import _winapi
+        _winapi.CreateJunction(str(target), str(link))
+    else:
+        link.symlink_to(target, target_is_directory = True)
+
+
+def test_only_a_new_or_empty_folder_takes_the_merge_files(tmp_path, monkeypatch):
+    from unsloth.save import _is_new_or_empty_folder
+
+    out, link = tmp_path / "out", tmp_path / "link"
+    assert _is_new_or_empty_folder(str(out))
+    out.mkdir()
+    _link_folder(link, out)
+    assert _is_new_or_empty_folder(str(out))
+    assert _is_new_or_empty_folder(str(link))
+
+    with monkeypatch.context() as patch:
+        stat = os.stat
+
+        def other_disk(path, **kwargs):
+            result = stat(path, **kwargs)
+            if os.fspath(path) != str(link):
+                return result
+            return types.SimpleNamespace(st_dev = result.st_dev + 1, st_mode = result.st_mode)
+
+        patch.setattr(os, "stat", other_disk)
+        assert not _is_new_or_empty_folder(str(link))
+
+    with monkeypatch.context() as patch:
+
+        def unreadable(path):
+            raise PermissionError(errno.EACCES, "Permission denied", path)
+
+        patch.setattr(os, "listdir", unreadable)
+        assert not _is_new_or_empty_folder(str(out))
+
+    (out / ".keep").touch()
+    assert not _is_new_or_empty_folder(str(out))
+    assert not _is_new_or_empty_folder(str(link))
+    assert not _is_new_or_empty_folder(str(out / ".keep"))
+    (out / ".keep").unlink()
+    out.rmdir()
+    assert not _is_new_or_empty_folder(str(link))
+
+
+def test_a_save_through_a_link_moves_the_files(moe_case, tmp_path, cpu_merge):
+    from unsloth.save import unsloth_generic_save
+
+    out, link = tmp_path / "out", tmp_path / "link"
+    out.mkdir()
+    _link_folder(link, out)
+    unsloth_generic_save(moe_case["lora"], None, str(link), save_method = "merged_16bit")
+    assert os.path.samefile(link, out)
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+
+
+@pytest.mark.parametrize("fails", ["merge", "move"])
+def test_a_failed_save_leaves_the_premade_folder_empty(
+    moe_case, tmp_path, cpu_merge, monkeypatch, fails
+):
+    import shutil
+
+    import unsloth_zoo.saving_utils as zoo
+    from unsloth.save import unsloth_generic_save
+
+    out = tmp_path / "merged"
+    out.mkdir()
+    before_failure = []
+    if fails == "merge":
+        merge = zoo.merge_and_overwrite_lora
+
+        def failing_merge(*args, **kwargs):
+            merge(*args, **kwargs)
+            before_failure.extend(os.listdir(kwargs["save_directory"]))
+            raise OSError(errno.ENOSPC, "No space left on device")
+
+        monkeypatch.setattr(zoo, "merge_and_overwrite_lora", failing_merge)
+    else:
+        replace = os.replace
+
+        def cross_device(src, dst, **kwargs):
+            if os.path.dirname(os.fspath(dst)) == str(out):
+                raise OSError(errno.EXDEV, "Invalid cross-device link")
+            return replace(src, dst, **kwargs)
+
+        def full_disk(src, dst):
+            if os.path.basename(src) == "config.json":
+                with open(dst, "wb") as file:
+                    file.write(b"{")
+                before_failure.extend(os.listdir(out))
+                raise OSError(errno.ENOSPC, "No space left on device")
+            shutil.copyfile(src, dst)
+
+        monkeypatch.setattr(os, "replace", cross_device)
+        monkeypatch.setattr(shutil, "move", full_disk)
+    with pytest.raises(OSError, match = "No space left"):
+        unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
+    assert any(name.endswith(".safetensors") for name in before_failure)
+    assert os.listdir(out) == []
+    assert not list(tmp_path.glob(".unsloth_gguf_dense_base_*"))
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_a_studio_export_moves_the_files_into_its_premade_folder(
+    moe_case, tmp_path, cpu_merge, monkeypatch, fails
+):
+    for module in ("structlog", "fastapi"):
+        pytest.importorskip(module)
+    from pathlib import Path
+
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "studio" / "backend"))
+    import core.export.export as studio
+    import unsloth.save as S
+
+    class Tokenizer:
+        def save_pretrained(self, save_directory, **kwargs):
+            (Path(save_directory) / "tokenizer.json").write_text("{}", encoding = "utf-8")
+
+    out, moved, move = tmp_path / "exports" / "model", [], S._move_merged_model
+
+    def record(source, target):
+        assert os.path.isdir(target) and os.listdir(target) == []
+        moved.extend(name for name in os.listdir(source) if name.endswith(".safetensors"))
+        if fails:
+            monkeypatch.setattr(S, "_place_gguf_output", place_until_config)
+        move(source, target)
+
+    place = S._place_gguf_output
+
+    def place_until_config(src, dst):
+        if dst.endswith("config.json"):
+            raise OSError(errno.ENOSPC, "No space left on device")
+        place(src, dst)
+
+    monkeypatch.setattr(S, "_move_merged_model", record)
+    monkeypatch.setattr(studio, "_IS_MLX", False)
+    monkeypatch.setattr(studio, "_export_runtime_available", lambda: True)
+    monkeypatch.setattr(studio, "resolve_export_write_dir", Path)
+    lora = moe_case["lora"]
+    save = types.MethodType(S.unsloth_generic_save_pretrained_merged, lora)
+    monkeypatch.setattr(lora, "save_pretrained_merged", save, raising = False)
+    backend = object.__new__(studio.ExportBackend)
+    backend.__dict__.update(
+        current_model = lora,
+        current_tokenizer = Tokenizer(),
+        current_checkpoint = str(moe_case["folder"]),
+        is_peft = True,
+        is_vision = False,
+        decision = None,
+        diffusion_lm_profile = None,
+    )
+    ok, message, path = backend.export_merged_model(str(out), format_type = "16-bit (FP16)")
+    assert moved, message
+    assert not list(out.parent.glob(".unsloth_gguf_dense_base_*"))
+    if fails:
+        assert not ok and "No space left" in message
+        assert os.listdir(out) == []
+        return
+    assert ok, message
+    assert os.path.samefile(path, out)
+    assert (out / "config.json").is_file() and (out / "tokenizer.json").is_file()
+    _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
+
+
+def test_config_is_moved_last(tmp_path, monkeypatch):
+    import unsloth.save as S
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    (source / "extra").mkdir(parents = True), target.mkdir()
+    for name in ("config.json", "model.safetensors", "extra/a.txt"):
+        (source / name).touch()
+    moved, place = [], S._place_gguf_output
+
+    def killed_before_config(src, dst):
+        if dst.endswith("config.json"):
+            raise KeyboardInterrupt
+        place(src, dst)
+        moved.append(os.path.basename(dst))
+
+    monkeypatch.setattr(S, "_place_gguf_output", killed_before_config)
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "listdir", lambda path: ["config.json", "model.safetensors", "extra"])
+        with pytest.raises(KeyboardInterrupt):
+            S._move_merged_model(str(source), str(target))
+    assert moved == ["model.safetensors", "extra"]
+    assert os.listdir(target) == []
+
+
+@pytest.mark.parametrize("precreated", [False, True])
 def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
-    moe_case, tmp_path, cpu_merge, monkeypatch
+    moe_case, tmp_path, cpu_merge, monkeypatch, precreated
 ):
     import inspect
     import shutil
@@ -346,6 +547,8 @@ def test_merged_16bit_save_fits_beside_its_own_temporary_copy(
 
     monkeypatch.setattr(shutil, "disk_usage", limited)
     out = tmp_path / "merged"
+    if precreated:
+        out.mkdir()
     unsloth_generic_save(moe_case["lora"], None, str(out), save_method = "merged_16bit")
     _assert_is_the_oracle_merge(_read_checkpoint(out), moe_case["base"], moe_case["merged"])
 

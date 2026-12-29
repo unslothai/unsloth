@@ -40,17 +40,117 @@ class EmptyPromptError(GRPOConfigError):
     """One row without a prompt: it is left out, not a reason to refuse the dataset."""
 
 
+def _reply_text(message: dict) -> str:
+    """TRL may split off the reasoning; a reply cut inside it has no content."""
+    content = message.get("content")
+    text = _content_text(content)
+    for key in ("reasoning_content", "thinking", "reasoning"):
+        reasoning = message.get(key)
+        if isinstance(reasoning, str) and reasoning.strip() and "</think>" not in text:
+            return f"<think>{reasoning}" + (f"</think>{text}" if content else "")
+    return text
+
+
 def _completion_text(completion: Any) -> str:
     """TRL passes a message list for conversational prompts, else a string."""
     if isinstance(completion, str):
         return completion
     if isinstance(completion, dict):
-        return _content_text(completion.get("content"))
+        return _reply_text(completion)
     if isinstance(completion, (list, tuple)):
-        return "".join(
-            _content_text(m.get("content")) if isinstance(m, dict) else str(m) for m in completion
-        )
+        return "".join(_reply_text(m) if isinstance(m, dict) else str(m) for m in completion)
     return "" if completion is None else str(completion)
+
+
+_THINK_TAGS = {
+    "<|channel>thought\n": "<think>",
+    "<|channel>": "<think>",
+    "<channel|>": "</think>",
+    "[THINK]": "<think>",
+    "[/THINK]": "</think>",
+    "<|content_thinking|>": "<think>",
+    "<|content_text|>": "</think>",
+}
+_HEADER_TOKENS = ("<|start|>", "<|channel|>", "<|message|>")
+_REASONING_TOKENS = {*_THINK_TAGS, "<think>", "</think>", *_HEADER_TOKENS}
+# GPT-OSS answers in the channel "final", Muse Glimmer with "to=user".
+_HEADER = _re.compile(
+    r"(?:^|<\|start\|>|(?=<\|channel\|>))([^<]*(?:<\|channel\|>[^<]*)?)(<\|message\|>|$)"
+)
+_ANSWER_HEADER = _re.compile(r"[^<]*<\|channel\|>\s*final\b[^<]*|\w*\s*(?:to=user\s*)?")
+
+
+def _with_think_tags(text: str, opened: bool = False) -> str:
+    if any(token in text for token in _HEADER_TOKENS):
+        parts = ["", "<|message|>", *_HEADER.split(text)]
+        messages = [
+            (_ANSWER_HEADER.fullmatch(header) is not None, body)
+            for header, sent, body in zip(parts[::3], parts[1::3], parts[2::3])
+            if sent and body.strip()
+        ]
+        thoughts = "\n".join(body for answers, body in messages if not answers)
+        final = [body for answers, body in messages if answers]
+        text = f"<think>{thoughts}" + (f"</think>{final[-1]}" if final else "")
+    for mark, tag in _THINK_TAGS.items():
+        text = text.replace(mark, tag)
+    if opened:  # an empty reasoning still shows that the one from the prompt has ended
+        return text
+    if text.startswith("</think>"):
+        text = text[len("</think>") :]
+    return _re.sub(r"<think>\s*</think>\s*", "", text)
+
+
+def _reasoning_reader(tokenizer: Any, opened: bool = False) -> Optional[Callable]:
+    """TRL decodes without special tokens, which glues the reasoning of some models to their answer."""
+    tok = getattr(tokenizer, "tokenizer", tokenizer)
+    added = getattr(tok, "added_tokens_decoder", None) or {}
+    special = {i: str(token) for i, token in added.items() if getattr(token, "special", False)}
+    if not opened and _REASONING_TOKENS.isdisjoint(special.values()):
+        return None
+    hidden = {i for i, token in special.items() if token not in _REASONING_TOKENS}
+    hidden |= {i for i in getattr(tok, "all_special_ids", ()) if i not in special}
+
+    last = [None, None]
+
+    def read(completion_ids) -> list[str]:
+        if last[0] is not completion_ids:  # every reward gets the same list: decode it once
+            kept = [[i for i in ids if i not in hidden] for ids in completion_ids]
+            texts = tok.batch_decode(kept, skip_special_tokens = False)
+            last[:] = completion_ids, [_with_think_tags(text, opened) for text in texts]
+        return last[1]
+
+    return read
+
+
+def _prompt_opens_reasoning(tokenizer: Any) -> bool:
+    try:
+        prompt = tokenizer.apply_chat_template(
+            [{"role": "user", "content": "x"}], tokenize = False, add_generation_prompt = True
+        )
+        return _with_think_tags(prompt).rstrip().endswith("<think>")
+    except Exception:
+        return False
+
+
+def _on_readable_replies(func: Callable, read: Callable, opened: bool) -> Callable:
+    def reward(
+        prompts = None,
+        completions = None,
+        completion_ids = None,
+        **kwargs,
+    ) -> list[float]:
+        replies = list(completions or [])
+        if completion_ids is not None and len(completion_ids) == len(replies):
+            replies = [
+                reply if isinstance(reply, (list, tuple)) and len(reply) > 1 else text
+                for reply, text in zip(replies, read(completion_ids))
+            ]
+        if opened:
+            texts = [_completion_text(reply) for reply in replies]
+            replies = [t if "think>" in t else f"<think>{t}" for t in texts]
+        return func(prompts = prompts, completions = replies, **kwargs)
+
+    return reward
 
 
 class _AutoReference(str):
@@ -725,11 +825,18 @@ def reward_names(rewards: Iterable[dict]) -> list[str]:
     return names
 
 
-def build_reward_functions(rewards: Iterable[dict]) -> tuple[list[Callable], list[float]]:
+def build_reward_functions(
+    rewards: Iterable[dict], tokenizer: Any = None
+) -> tuple[list[Callable], list[float]]:
     rewards = validate_rewards(rewards)
     funcs, weights = [], []
+    opened = tokenizer is not None and _prompt_opens_reasoning(tokenizer)
+    read = _reasoning_reader(tokenizer, opened)
     for spec, name in zip(rewards, reward_names(rewards)):
         func = _BUILDERS[spec["type"]](spec)
+        in_answer = spec["type"] in ANSWER_REWARDS and (spec.get("extract") or "auto") == "auto"
+        if read is not None:
+            func = _on_readable_replies(func, read, opened and in_answer)
         func.__name__ = name
         func.__qualname__ = name
         funcs.append(func)

@@ -261,7 +261,8 @@ def _hub(
         if path is None:
             raise OSError("offline")
         with safe_open(path, framework = "pt") as f:
-            return types.SimpleNamespace(tensors = dict.fromkeys(f.keys()))
+            info = {k: types.SimpleNamespace(shape = f.get_slice(k).get_shape()) for k in f.keys()}
+            return types.SimpleNamespace(tensors = info)
 
     def from_cache(repo, name, _token, *, local_files_only, **_k):
         assert local_files_only

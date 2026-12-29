@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Callable, Iterable, Optional
 
 from loggers import get_logger
+from .torch_free import torch_absent
 from utils.download_capacity import download_free_bytes
 
 logger = get_logger(__name__)
@@ -122,6 +123,12 @@ def hardware_plan(
     working_set: Any = "probe",
 ) -> dict[str, Any]:
     """devices: [] means no CUDA, None unknown (not refused); working_set is Metal's bytes, else None."""
+    if torch_absent():
+        return {
+            "weights": None,
+            "vram_gib": None,
+            "refusal": "Setting up Restyle needs PyTorch, which this install does not have. Upgrade to the full install.",
+        }
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":
@@ -718,7 +725,7 @@ def install_accelerator() -> str:
 def _ensure_engine(cancel: threading.Event) -> str:
     """The installer verifies the release checksum before extraction."""
     from core.inference.sd_cpp_backend import _install_allowed, ensure_sd_server_binary
-    from core.inference.video_restyle import binary_supports_cosmos3
+    from core.inference.video_restyle import binary_supports_cosmos3, engine_problem
 
     if not _install_allowed():
         raise SetupError(
@@ -736,6 +743,8 @@ def _ensure_engine(cancel: threading.Event) -> str:
             f"The stable-diffusion.cpp server at {binary} has no Cosmos3 support. Remove that build "
             "(or unset SD_SERVER_PATH) so Studio can install its own."
         )
+    if problem := engine_problem(binary):
+        raise SetupError(problem)
     return binary
 
 

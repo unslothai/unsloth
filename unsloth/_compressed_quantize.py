@@ -761,6 +761,7 @@ def _export_from_files(args, auto_model):
                 _out_of_memory,
                 trust_remote_code = args.trust_remote_code,
                 variant = args.variant,
+                folder_is_temporary = args.model_is_temporary,
             )
         except OSError:
             raise
@@ -783,6 +784,18 @@ def _say_kept(kept):
         )
 
 
+def _tell_the_caller(error):
+    kind = type(error).__name__
+    text = str(error).strip() or kind
+    if kind != "RuntimeError" or not text.startswith("Unsloth"):
+        text = f"{kind}: {text}"
+    try:
+        with open(os.environ["UNSLOTH_EXPORT_ERROR_FILE"], "w", encoding = "utf-8") as file:
+            file.write(text[:2000])
+    except (KeyError, OSError):
+        pass
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", required = True, help = "merged 16bit HF checkpoint dir")
@@ -798,6 +811,11 @@ def main():
     ap.add_argument("--trust-remote-code-tokenizer", action = "store_true")
     ap.add_argument("--lora", default = "", help = "safetensors with the merged LoRA's factors")
     ap.add_argument("--variant", default = "", help = "weight-filename variant for the output shards")
+    ap.add_argument(
+        "--model-is-temporary",
+        action = "store_true",
+        help = "files of --model may be deleted once read, if the disk is too full to keep them",
+    )
     ap.add_argument("--cpu", action = "store_true", help = "leave the card alone")
     ap.add_argument(
         "--or-cpu",
@@ -813,7 +831,9 @@ def main():
     try:
         _export(args)
     except Exception as e:
-        if args.cpu or not _out_of_memory(e):
+        # By name: `_shards` loads its module anew each time.
+        if args.cpu or type(e).__name__ == "MergeIsGone" or not _out_of_memory(e):
+            _tell_the_caller(e)
             raise
         if args.or_cpu:
             print(
@@ -821,16 +841,17 @@ def main():
                 flush = True,
             )
             sys.exit(NO_ROOM_ON_THE_CARD)
-        print(
+        advice = (
             "Unsloth: the card ran out of memory during the export. Close other programs that use the card and export "
             "again"
             + (
                 ', or use save_method = "nvfp4a16" or "fp8": they need no calibration samples and can run on the CPU.'
                 if args.needs_calibration
                 else ". The CPU was not used because there is too little free RAM for this model."
-            ),
-            flush = True,
+            )
         )
+        print(advice, flush = True)
+        _tell_the_caller(RuntimeError(advice))
         raise
 
 

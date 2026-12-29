@@ -21,6 +21,7 @@ def db(tmp_path, monkeypatch):
         conn.execute(
             "CREATE TABLE IF NOT EXISTS chat_projects(id TEXT PRIMARY KEY, archived INTEGER DEFAULT 0)"
         )
+        conn.execute("CREATE TABLE IF NOT EXISTS chat_threads(id TEXT PRIMARY KEY)")
         return conn
 
     monkeypatch.setattr(memory.studio_db, "get_connection", connect)
@@ -735,7 +736,9 @@ def test_memory_preview_reads_the_connection_and_key_under_one_guard(monkeypatch
             return 8192
 
     monkeypatch.setattr(providers.providers_db, "get_provider", lambda _id: dict(store[_id]))
-    monkeypatch.setattr(providers.credential_secrets, "get_provider_api_key", keys.get)
+    monkeypatch.setattr(
+        providers.credential_secrets, "get_provider_api_key", lambda _id, **_: keys.get(_id)
+    )
     monkeypatch.setattr(providers, "ExternalProviderClient", Client)
     monkeypatch.setattr(inf, "_request_may_use_saved_provider_key", lambda _request: True)
 

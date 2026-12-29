@@ -601,6 +601,7 @@ for (const [label, catalog] of [
 ] as const) {
   const offered = new Set(catalogToModelOptions(catalog, "gguf-only").map((o) => o.id));
   for (const group of catalog) {
+    if (group.torchFreeOnly) continue;
     assert.ok(
       group.artifacts.some((artifact) => offered.has(artifact.repoId)),
       `${label}: "${group.displayName}" vanished on a gguf-only host`,

@@ -1702,6 +1702,12 @@ def set_kron_weights(pipe: Any, weights: dict) -> None:
 
 def unload_adapters(pipe: Any, *, keep_changes: bool = False) -> None:
     """``keep_changes``: the layers were merged, the norm and bias changes stay applied."""
+    from .diffusion_lora_placement import keep_placement
+    with keep_placement(pipe):
+        _unload_adapters(pipe, keep_changes)
+
+
+def _unload_adapters(pipe: Any, keep_changes: bool) -> None:
     from . import diffusion_lora_changes as lora_changes
 
     if not keep_changes:

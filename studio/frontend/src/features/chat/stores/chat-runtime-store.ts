@@ -19,7 +19,10 @@ import {
 } from "../utils/chat-full-access.ts";
 import { forgetThreadReads } from "../api/thread-read-cache.ts";
 import type { ImageDisclosure } from "../api/mcp-image";
+import type { PaidPicture } from "../paid-picture";
 import { onMcpDataCleared } from "../api/mcp-server-mutation-tracker";
+import type { LocalPick } from "../utils/local-pick";
+import type { NetworkRequest } from "../utils/network-request";
 import type { SandboxPaths } from "../utils/sandbox-paths";
 import type { ComputerUseAsk } from "../../computer-use/summary";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the hub index pulls in React.
@@ -36,7 +39,11 @@ import {
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the npu index pulls in React.
 import { isNpuModelId } from "@/features/npu/api";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
-import { persistReasoningEnabled } from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
+import {
+  localReasoningEffort,
+  persistLocalReasoningEffort,
+  persistReasoningEnabled,
+} from "@/features/model-picker/components/model-selector/reasoning-enabled-pin";
 // eslint-disable-next-line no-restricted-imports -- Leaf module; the model-picker index pulls in chat.
 import type { ModelSelectorChangeMeta } from "@/features/model-picker/components/model-selector/types";
 import {
@@ -77,6 +84,7 @@ import {
   type RecommendedSamplingKey,
   RECOMMENDED_SAMPLING_KEYS,
   type PresetOwnedParams,
+  editedSamplingKey,
   getPresetOwnedParams,
   isSamePresetConfig,
   isRecommendedSamplingKey,
@@ -106,6 +114,8 @@ import {
   kimiSearchExcludesThinking,
   providerHostsCodeExecution,
   resolveExternalReasoningEffort,
+  type RuntimeReasoningFields,
+  thinkingIsOff,
 } from "../provider-capabilities";
 import {
   PERSISTED_INFERENCE_PARAM_KEYS,
@@ -176,8 +186,15 @@ import {
   type ModelLifecycleLease,
   type ModelLifecyclePhase,
 } from "../utils/model-lifecycle-gate";
+import type { QueuedChatRunSettings } from "../utils/queued-chat-run-settings";
 import { shouldAdvanceQueuedSettingsEpoch } from "../utils/queued-settings-epoch";
 import { prefillLabelShown, withPrefillFit } from "../lib/generation-progress";
+import {
+  ALWAYS_ALLOW_PREFIX,
+  loadAlwaysAllowed,
+  forgetAlwaysAllowed,
+  rememberTool,
+} from "../utils/always-allow-storage";
 import { adoptFirstTurnConfirmations } from "../utils/adopt-first-turn-confirmations";
 import type { MmprojFallbackReason } from "../types/api";
 import type {
@@ -651,6 +668,27 @@ function acceptEdit(key: string, order: EditOrder | undefined): boolean {
   return true;
 }
 
+type ModelPick = EditOrder & { serial: number; id: string };
+const pickedModelKeys = new Map<string, ModelPick>();
+let picks = 0;
+
+function notePickedForModel(id: string | undefined, picked: PersistedInferenceParams, order?: EditOrder): void {
+  if (!id) return;
+  const pick = { ...(order ?? { revision: editClock, nonce: 1 }), id, serial: ++picks };
+  for (const key of Object.keys(picked)) pickedModelKeys.set(`${id}:${key}`, pick);
+}
+
+export function latestModelPick(ids: readonly string[], key: PersistedInferenceParamKey): ModelPick | undefined {
+  let latest: ModelPick | undefined;
+  for (const id of ids) {
+    const pick = pickedModelKeys.get(`${id}:${key}`);
+    if (!pick) continue;
+    if (!latest || (pick.revision - latest.revision || pick.nonce - latest.nonce ||
+        pick.serial - latest.serial) > 0) latest = pick;
+  }
+  return latest;
+}
+
 function observeEditClock(): void {
   try {
     const previous = JSON.parse(readStorageValue(CROSS_WINDOW_EDIT_KEY) ?? "null");
@@ -1036,6 +1074,7 @@ const UNSENT_TEMPORARY_CHAT = "unsent-temporary-chat";
 const temporaryChatSettings = new Map<string, ThreadScopedSettings>();
 // A later snapshot holds inherited values too, so keep the source seen on entry.
 let inheritsSystemPrompt = false;
+let inheritsReasoningEffort = false;
 let activeThreadScopedSettings: ThreadScopedSettings | null = null;
 // Captured on thread entry: edits in an open chat must not move the defaults.
 let globalThreadScopedDefaults: ThreadScopedSettings | null = null;
@@ -1236,10 +1275,12 @@ export async function clearInheritedSystemPrompt(prompt: string): Promise<void> 
 
   const state = useChatRuntimeStore.getState();
   const nextByModel = { ...state.paramsByModel };
+  observeEditClock();
   let changed = false;
   for (const [id, entry] of Object.entries(nextByModel)) {
     if (entry?.systemPrompt === prompt) {
       nextByModel[id] = { ...entry, systemPrompt: "" };
+      notePickedForModel(id, { systemPrompt: "" });
       changed = true;
     }
   }
@@ -1292,11 +1333,55 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
 }
 
 const explicitlyEditedThreadFields = new Set<string>();
+type ModelPage = Pick<ChatRuntimeStore, "params" | "paramsByModel" | "rememberParamsPerModel">;
+type BegunChat = { state: ModelPage; typed: ThreadScopedSettings; resolved?: ThreadScopedSettings };
+const chatsBegunDuringLoad = new Map<string, BegunChat>();
+let sentFromDraft: { threadId: string; typed: ThreadScopedSettings } | null = null;
+
+const NEW_CHAT_PARAM_KEYS = ["systemPrompt", "systemVariables", "seed", "repetitionPenalty"] as const;
+
+function typedForNewChat(state: ChatRuntimeStore): ThreadScopedSettings {
+  return Object.fromEntries(NEW_CHAT_PARAM_KEYS.filter((key) => loadEdits && key in loadEdits.before).map((key) => [key, state.params[key]]));
+}
+
+function newChatParams(page: ModelPage | undefined, checkpoint: string): ThreadScopedSettings {
+  if (!page) return {};
+  const memory = modelMemory(page, checkpoint);
+  return Object.fromEntries(NEW_CHAT_PARAM_KEYS.map((key) => [key, firstSetThreadScopedValue(memory[key], page.params[key])]));
+}
+
+function saveChatsLeftDuringLoad(checkpoint: string): void {
+  for (const [id, begun] of chatsBegunDuringLoad) {
+    // A retry must not pick up the next load or another chat's connected model.
+    const model = isExternalModelId(checkpoint) ? begun.state.params.checkpoint : checkpoint;
+    const settingsDefaults = begun.resolved ??= sanitizeThreadScopedSettings(newChatParams(begun.state, model));
+    if (keepTemporaryChatSettings(id)) {
+      temporaryChatSettings.set(id, { ...settingsDefaults, ...temporaryChatSettings.get(id) });
+      chatsBegunDuringLoad.delete(id);
+      continue;
+    }
+    void import("../utils/chat-history-storage")
+      .then(({ updateStoredChatThread }) => updateStoredChatThread(id, { settingsPatch: {}, settingsDefaults }))
+      .then(() => {
+        if (chatsBegunDuringLoad.get(id) === begun) chatsBegunDuringLoad.delete(id);
+      })
+      .catch(() => undefined);
+  }
+}
+
+/** A new chat stores the installation's level, which is not its own. */
+export function chatOwnsReasoningEffort(): boolean {
+  return !inheritsReasoningEffort && threadScopedOverride("reasoningEffort") !== undefined;
+}
+
+function isFromPreviousModel(key: string): boolean {
+  return chatsBegunDuringLoad.has(threadScopedSettingsThreadId ?? "") && isThreadScopedParamKey(key);
+}
 
 // A model's recommendation is no edit: storing it pins it over the next model's.
 function isUnownedSampling(key: string): boolean {
   return (
-    isRecommendedSamplingKey(key) &&
+    (isRecommendedSamplingKey(key) || isFromPreviousModel(key)) &&
     !explicitlyEditedThreadFields.has(key) &&
     (activeThreadScopedSettings as Record<string, unknown> | null)?.[key] === undefined
   );
@@ -1308,7 +1393,7 @@ export function chatOwnedSamplingKeys(): RecommendedSamplingKey[] {
 }
 
 function withoutUnownedSampling(settings: ThreadScopedSettings): ThreadScopedSettings {
-  for (const key of RECOMMENDED_SAMPLING_KEYS) {
+  for (const key of THREAD_SCOPED_PARAM_KEYS) {
     if (isUnownedSampling(key)) delete (settings as Record<string, unknown>)[key];
   }
   return settings;
@@ -1691,7 +1776,9 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
     return globalThreadScopedDefaults;
   }
   const own = getReplayedParams(true, rowsForQuant(state, state.paramsByModel, checkpoint), paramsUnderChatValues, checkpoint, true);
-  const remembered = THREAD_SCOPED_PARAM_KEYS.filter((key) => memory[key] !== undefined);
+  const remembered = THREAD_SCOPED_PARAM_KEYS.filter(
+    (key) => memory[key] !== undefined && !(loadEdits && key in loadEdits.before),
+  );
   return {
     ...globalThreadScopedDefaults,
     ...Object.fromEntries(remembered.map((key) => [key, own[key]])),
@@ -1701,10 +1788,13 @@ function defaultsUnderOpenChat(state: ChatRuntimeStore): ThreadScopedSettings | 
 function restoreThreadScopedParams(params: InferenceParams): InferenceParams {
   paramsUnderChatValues = params;
   const kept: Record<string, unknown> = {};
+  const chat = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "");
+  const begun = chat?.resolved ?? newChatParams(chat?.state, params.checkpoint);
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
     const held = firstSetThreadScopedValue(
       heldThreadScopedParamValue(key),
       threadScopedOverride(key),
+      begun[key],
     );
     if (held === undefined || isSameThreadScopedValue(held, params[key])) {
       continue;
@@ -1744,8 +1834,9 @@ function withoutActiveThreadParams(
   if (receivedTokenLimit?.checkpoint === params.checkpoint && isExternalModelId(params.checkpoint)) {
     params = { ...params, maxTokens: receivedTokenLimit.value };
   }
+  const beforeEdits = params.checkpoint === state.params.checkpoint ? loadEdits?.before : undefined;
   if (threadScopedSettingsThreadId === null && pendingPairingThreadId === null) {
-    return params;
+    return { ...params, ...beforeEdits };
   }
   const remembered = params.checkpoint
     ? state.paramsByModel[params.checkpoint]
@@ -1764,7 +1855,7 @@ function withoutActiveThreadParams(
     }
     restored[key] = own;
   }
-  return hasKeys(restored) ? { ...params, ...restored } : params;
+  return { ...params, ...restored, ...beforeEdits };
 }
 
 function withoutCapturedThreadEdits(
@@ -1890,19 +1981,16 @@ export function shareLevelWithSideChat(thread: () => string | undefined): () => 
 }
 
 function withoutAlwaysAllowed({ activeThreadId, alwaysAllowToolsBySession }: ChatRuntimeStore) {
-  if (!threadCapturesSampling()) return new Map<string, Map<string, string>>();
-  const asking = [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())];
-  return new Map(
-    [...alwaysAllowToolsBySession].filter(([scope]) => !asking.some((id) => scope.endsWith(`:${id}`))),
-  );
+  const asking = threadCapturesSampling()
+    ? [activeThreadId, ...Array.from(sideChatThreads, (thread) => thread())]
+    : undefined;
+  return forgetAlwaysAllowed(alwaysAllowToolsBySession, asking);
 }
 
 /** For a thread about to hold another conversation; version bump stops late answers recording grants. */
 export function forgetChatPermissions(threadId: string): void {
   useChatRuntimeStore.setState((state) => ({
-    alwaysAllowToolsBySession: new Map(
-      [...state.alwaysAllowToolsBySession].filter(([scope]) => !scope.endsWith(`:${threadId}`)),
-    ),
+    alwaysAllowToolsBySession: forgetAlwaysAllowed(state.alwaysAllowToolsBySession, [threadId]),
     chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + 1,
   }));
   if (!hasChatFullAccess(useChatRuntimeStore.getState().chatFullAccessGrants, threadId)) return;
@@ -1999,6 +2087,7 @@ export function ownsUnsentTemporaryChat(): boolean {
 export function forgetUnsentTemporaryChat(): void {
   if (ownsUnsentTemporaryChat()) flushThreadScopedSettingsWrite();
   temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
+  chatsBegunDuringLoad.delete(UNSENT_TEMPORARY_CHAT);
 }
 
 export function takeTemporaryChatSettings(
@@ -2006,6 +2095,11 @@ export function takeTemporaryChatSettings(
   character?: ThreadScopedSettings,
 ): ThreadScopedSettings | undefined {
   const unsent = temporaryChatSettings.get(UNSENT_TEMPORARY_CHAT);
+  const pending = chatsBegunDuringLoad.get(UNSENT_TEMPORARY_CHAT);
+  if (pending && !character && !temporaryChatSettings.has(threadId)) {
+    chatsBegunDuringLoad.set(threadId, pending);
+  }
+  chatsBegunDuringLoad.delete(UNSENT_TEMPORARY_CHAT);
   temporaryChatSettings.delete(UNSENT_TEMPORARY_CHAT);
   return temporaryChatSettings.get(threadId) ?? character ?? unsent;
 }
@@ -2699,7 +2793,7 @@ function isHeldThreadScopedField(field: string): boolean {
   return heldThreadScopedEdits.some((edit) => edit.field === field);
 }
 
-function threadCapturesSampling(): boolean {
+export function threadCapturesSampling(): boolean {
   const threadId = settingsChatId();
   return (
     threadId !== null &&
@@ -2722,6 +2816,7 @@ function captureThreadScopedEdit(
     }
     if (field === "systemPrompt") inheritsSystemPrompt = false;
     if (field === "reasoningEffort" && value !== undefined) {
+      inheritsReasoningEffort = false;
       activeThreadScopedSettings = {
         ...activeThreadScopedSettings,
         reasoningEffort: value as ReasoningEffort,
@@ -2862,12 +2957,14 @@ export function resolvePreserveThinkingOnLoad(resp: {
 
 /** Without auto-compaction, an unanswered switch is left to the server. */
 export function localPreserveThinkingField(
-  state: Pick<
-    ChatRuntimeStore,
-    "supportsPreserveThinking" | "preserveThinking" | "autoCompactEnabled"
-  >,
+  state: RuntimeReasoningFields &
+    Pick<
+      ChatRuntimeStore,
+      "supportsPreserveThinking" | "preserveThinking" | "autoCompactEnabled"
+    >,
 ): { preserve_thinking?: boolean } {
-  const { supportsPreserveThinking, preserveThinking, autoCompactEnabled } = state;
+  const { supportsPreserveThinking, autoCompactEnabled } = state;
+  const preserveThinking = state.preserveThinking && !thinkingIsOff(state);
   const unanswered = storedPreserveThinking === null && preserveThinking;
   return supportsPreserveThinking && (autoCompactEnabled || !unanswered)
     ? { preserve_thinking: preserveThinking }
@@ -2940,7 +3037,43 @@ function codeDeclinedOnEnteringFullAccess(state: ChatRuntimeStore): boolean {
     : false;
 }
 
-export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
+function modelMemory(state: ModelPage, checkpoint: string): PersistedInferenceParams {
+  return (state.rememberParamsPerModel && state.paramsByModel[checkpoint]) || {};
+}
+
+export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => InferenceParams;
+
+function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
+  const chat = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "");
+  const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
+  let defaults: ThreadScopedSettings | undefined;
+  return (live, checkpoint) => {
+    const own = getReplayedParams(
+      sent.rememberParamsPerModel,
+      rowsForQuant(live, sent.paramsByModel, checkpoint),
+      { ...sent.params, ...recommendedValuesForPick(live.loadedSampling, sent.activePresetSource, sent.presetEditedKeys) },
+      checkpoint,
+      true,
+      loadedContextFor(checkpoint) ?? undefined,
+    );
+    defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
+    if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
+    const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
+    const base = loadedModelParams(live.params);
+    const params = { ...base, maxTokens: live.params.maxTokens };
+    for (const key of [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const]) {
+      const slider = editedSamplingKey(key);
+      const held = slider && (sent.activePresetSource === "custom" || sent.presetEditedKeys.includes(slider));
+      if (held || before[key] !== now[key] || sent.activePreset !== live.activePreset ||
+          (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key])) {
+        setInferenceParam(params, key, own[key]);
+      }
+    }
+    return { ...params, ...defaults };
+  };
+}
+
+export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T & { inheritedParams: InheritedParams } {
   const owned: ThreadScopedSettings = {
     reasoningEnabled: state.reasoningEnabled,
     reasoningEffort: state.reasoningEffort,
@@ -2954,12 +3087,18 @@ export function withChatOwnedSettings<T extends ChatRuntimeStore>(state: T): T {
   Object.assign(owned, pausePillsForResearch(state, owned as Partial<ChatRuntimeStore>));
   // Unowned sampling stays unset so a new model's load supplies it.
   const params: Record<string, unknown> = { ...state.params };
+  const typed = threadScopedSettingsThreadId === null ? typedForNewChat(state) : {};
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
+    if (key in typed) continue;
     if (firstSetThreadScopedValue(heldThreadScopedParamValue(key), threadScopedOverride(key)) === undefined) {
       params[key] = undefined;
     }
   }
-  return { ...state, ...owned, params: params as unknown as T["params"] };
+  return { ...state, ...owned, params: params as unknown as T["params"], inheritedParams: inheritedParams(state) };
+}
+
+export function loadedModelParams(params: InferenceParams): InferenceParams {
+  return paramsUnderChatValues?.checkpoint === params.checkpoint ? paramsUnderChatValues : params;
 }
 
 export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, live: T): T {
@@ -2973,15 +3112,21 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
   if (pinOwnsLiveReasoningEffort(run)) next.reasoningEffort = live.reasoningEffort;
   // Every load sets Think from the model, not the chat.
   next.reasoningEnabled = live.reasoningEnabled;
-  const loaded = (paramsUnderChatValues?.checkpoint === live.params.checkpoint
-    ? paramsUnderChatValues
-    : live.params) as unknown as Record<string, unknown>;
-  const params: Record<string, unknown> = { ...run.params };
+  const inherited = (run as { inheritedParams?: InheritedParams }).inheritedParams?.(live, live.params.checkpoint) ?? live.params;
+  const params: Record<string, unknown> = { ...run.params, maxTokens: inherited.maxTokens };
   for (const key of THREAD_SCOPED_PARAM_KEYS) {
-    if (params[key] === undefined) params[key] = loaded[key];
+    if (params[key] === undefined) params[key] = inherited[key];
   }
   next.params = params;
   return next as T;
+}
+
+export function withModelMemory(
+  { params, inheritedParamKeys = [], inheritedParams: inherited }: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams">,
+  checkpoint: string,
+): InferenceParams {
+  const own = inherited?.(useChatRuntimeStore.getState(), checkpoint);
+  return own ? { ...params, ...Object.fromEntries(inheritedParamKeys.map((key) => [key, own[key]])) } : params;
 }
 
 /** Read the level live: Full access survives a chat switch; codeToolsEnabled doesn't. */
@@ -3511,11 +3656,12 @@ type ChatRuntimeStore = {
       toolName?: string;
       sandboxPaths?: SandboxPaths;
       mcpConnection?: string;
-      /** The call stands word for word in a text of the chat: only a press on this card answers it. */
       quoted?: boolean;
+      paidPicture?: PaidPicture;
       rememberedApproval?: "pending" | "retry" | "gone";
     }
   >;
+  toolNetworkRequests: Record<string, NetworkRequest>;
   webFetchToolsEnabled: boolean;
   /** A list: unresolved threads share "__default", so one clear must not remove a sibling. */
   toolStatusByThreadId: Record<string, ToolStatusEntry[]>;
@@ -3656,6 +3802,7 @@ type ChatRuntimeStore = {
   externalContextWindows: Record<string, { window: number; displayOnly: boolean }>;
   modelLoading: boolean;
   loadingModelPick: (LoadingModelPick & { selectionSuperseded: boolean }) | null;
+  localPick: LocalPick | null;
   activeLoadId: string | null;
   activeNativePathToken: string | null;
   activeNativePathExpiresAtMs: number | null;
@@ -3790,8 +3937,14 @@ type ChatRuntimeStore = {
     sandboxPaths?: SandboxPaths,
     mcpConnection?: string,
     quoted?: boolean,
+    paidPicture?: PaidPicture,
   ) => void;
   clearToolConfirmation: (toolCallId: string) => void;
+  setToolNetworkRequest: (
+    toolCallId: string,
+    request: NetworkRequest | null,
+    requestId?: string,
+  ) => void;
   setWebFetchToolsEnabled: (enabled: boolean) => void;
   setRagEnabled: (enabled: boolean) => void;
   setRagPanelHidden: (hidden: boolean) => void;
@@ -4005,6 +4158,11 @@ const scalarSettingMutationVersions = Object.fromEntries(
   SCALAR_SETTING_KEYS.map((key) => [key, 0]),
 ) as Record<ScalarSettingKey, number>;
 
+export function reasoningDefaultVersion(): string {
+  const { reasoningEnabled, reasoningEffort } = scalarSettingMutationVersions;
+  return `${reasoningEnabled}:${reasoningEffort}`;
+}
+
 let loadedModelReasoningMode: {
   checkpoint: string;
   enabled: boolean;
@@ -4183,6 +4341,7 @@ function getParamsByModelAfterEdit(
   keepEditedSamplingFromForget(state, nextParams.checkpoint, changedParams);
   // After a preset pick file only edits: a snapshot would replay preset values later.
   if (
+    (nextParams.checkpoint !== state.params.checkpoint && nextParams.checkpoint === modelForEdits(state)) ||
     modelsShowingPresetPick.has(nextParams.checkpoint) ||
     modelsWithForgottenSampling.has(nextParams.checkpoint)
   ) {
@@ -4354,6 +4513,63 @@ function withSelectedPreset(
   return { ...params, ...Object.fromEntries(filled.map((key) => [key, owned[key]])) };
 }
 
+/** What the loaded model had before settings were changed for the one being loaded. */
+let loadEdits: {
+  before: PersistedInferenceParams;
+  presetPicked: boolean;
+  policy: Pick<ChatRuntimeStore, "activePresetSource" | "presetEditedKeys">;
+} | null = null;
+
+export let samplingEditVersion = 0;
+
+export function modelOnPage(state: Pick<ChatRuntimeStore, "loadingModelPick" | "params">): string {
+  const pick = state.loadingModelPick;
+  return pick && !pick.selectionSuperseded
+    ? withoutNamedQuant(pick.id, pick.ggufVariant)
+    : state.params.checkpoint;
+}
+
+function modelForEdits(state: ChatRuntimeStore): string {
+  return state.rememberParamsPerModel ? modelOnPage(state) : state.params.checkpoint;
+}
+
+function shownParams(state: ChatRuntimeStore, keys: string[]): PersistedInferenceParams {
+  return Object.fromEntries(keys.map((key) => [key, state.params[key as PersistedInferenceParamKey]]));
+}
+
+function noteLoadEdits(state: ChatRuntimeStore, edited: PersistedInferenceParams, presetPicked: boolean): void {
+  if (!loadEdits) return;
+  loadEdits.before = { ...shownParams(state, Object.keys(pickRememberedChanges(edited))), ...loadEdits.before };
+  loadEdits.presetPicked ||= presetPicked;
+}
+
+function undoLoadEdits(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+  const edits = loadEdits;
+  let undone: Partial<ChatRuntimeStore> = {};
+  if (edits && state.params.checkpoint && hasKeys(edits.before)) {
+    const { before, presetPicked, policy } = edits;
+    if (presetPicked) {
+      undone = { paramsByModel: forgetModelParams(state, null, state.params.checkpoint) ?? state.paramsByModel };
+    } else {
+      saveSettingsPatch({
+        inferenceParams: before,
+        activePresetSource: policy.activePresetSource,
+        presetEditedKeys: {
+          ...keptKeysMap(RECOMMENDED_SAMPLING_KEYS, false),
+          ...keptKeysMap(policy.presetEditedKeys, true),
+        },
+      });
+      if (sentFromDraft && sentFromDraft.threadId === pendingPairingThreadId) {
+        sentFromDraft.typed = typedForNewChat(state);
+      }
+      noteThreadScopedDefaults(before);
+      undone = { ...policy, params: restoreThreadScopedParams({ ...state.params, ...before }) };
+    }
+  }
+  loadEdits = null;
+  return undone;
+}
+
 function rememberOutgoingModel(
   state: ChatRuntimeStore,
   outgoing: InferenceParams,
@@ -4366,11 +4582,13 @@ function rememberOutgoingModel(
     state.activePresetSource === "custom" ||
     modelsShowingPresetPick.has(outgoing.checkpoint)
   ) {
+    loadEdits = null;
     return null;
   }
   const picked = pickRememberedParams(
     withoutActiveThreadParams(state, outgoing),
   );
+  loadEdits = null;
   const forgotten = modelsWithForgottenSampling.has(outgoing.checkpoint);
   if (forgotten) for (const key of SAVED_SAMPLING_KEYS) delete picked[key];
   const snapshot = recordMaxTokensAsMax(
@@ -4469,6 +4687,13 @@ function broadcastParamEdit(
   const shared = { ...values };
   delete shared.maxSeqLength;
   if (!hasKeys(shared) && !hasKeys(samplingHolds)) return;
+  const order = nextEditOrder([
+    ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
+    ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
+    ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
+    ...(defaults ? ["activePreset"] : []),
+  ]);
+  if (useChatRuntimeStore.getState().rememberParamsPerModel) notePickedForModel(checkpoint, shared, order);
   writeStorageValue(
     CROSS_WINDOW_EDIT_KEY,
     JSON.stringify({
@@ -4478,12 +4703,7 @@ function broadcastParamEdit(
       samplingHolds,
       rememberedMaxTokens,
       checkpoint,
-      ...nextEditOrder([
-        ...Object.keys(shared).flatMap((key) => [key, `model:${checkpoint}:${key}`]),
-        ...Object.keys(samplingHolds).flatMap((key) => [`hold:${key}`, `hold:${checkpoint}:${key}`]),
-        ...(hasKeys(samplingHolds) ? ["activePresetSource"] : []),
-        ...(defaults ? ["activePreset"] : []),
-      ]),
+      ...order,
     }),
   );
 }
@@ -5731,8 +5951,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   chatFullAccessThreadByRunId: {},
   sandboxLevel: loadSandboxLevel(),
   bypassConfirmOpen: false,
-  alwaysAllowToolsBySession: new Map<string, Map<string, string>>(),
+  alwaysAllowToolsBySession: loadAlwaysAllowed(),
   toolConfirmations: {},
+  toolNetworkRequests: {},
   webFetchToolsEnabled: loadBool(CHAT_WEB_FETCH_TOOLS_ENABLED_KEY, false),
   ragEnabled: false,
   ragPanelHidden: false,
@@ -5789,6 +6010,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   externalContextWindows: {},
   modelLoading: false,
   loadingModelPick: null,
+  localPick: null,
   hydratePersistedSettings: async () => {
     if (get().settingsHydrated) {
       return;
@@ -5961,13 +6183,24 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   endModelLoading: (lease) => {
     if (chatModelLifecycleGate.release(lease)) {
       set({ modelLoading: false });
+      const { checkpoint } = get().params;
+      if (!checkpoint) return;
+      const threadId = threadScopedSettingsThreadId;
+      if (threadId !== null && chatsBegunDuringLoad.delete(threadId)) scheduleThreadScopedSettingsWrite(threadId);
+      if (chatsBegunDuringLoad.size) saveChatsLeftDuringLoad(checkpoint);
     }
   },
   setLoadingModelPick: (pick) =>
-    set({
-      loadingModelPick: pick
-        ? { ...pick, selectionSuperseded: false }
-        : null,
+    set((state) => {
+      const undone = undoLoadEdits(state);
+      const { activePresetSource, presetEditedKeys } = { ...state, ...undone };
+      if (pick) loadEdits = { before: {}, presetPicked: false, policy: { activePresetSource, presetEditedKeys } };
+      return {
+        ...undone,
+        loadingModelPick: pick
+          ? { ...pick, selectionSuperseded: false }
+          : null,
+      };
     }),
   clearLoadingModelPick: (expected) =>
     set((state) => {
@@ -5980,7 +6213,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       ) {
         return state;
       }
-      return { loadingModelPick: null };
+      return { ...undoLoadEdits(state), loadingModelPick: null };
     }),
   setModelRequiresTrustRemoteCode: (modelRequiresTrustRemoteCode) =>
     set({ modelRequiresTrustRemoteCode }),
@@ -6022,6 +6255,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         replayed,
         options?.maxTokensCap ?? (replayed ? externalDisplayCap(params.checkpoint) ?? undefined : undefined),
       );
+      if (fromModelDefaults && !checkpointChanged && loadEdits) {
+        Object.assign(nextParams, shownParams(state, Object.keys(loadEdits.before)));
+      }
       const effective = replayed
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
@@ -6051,6 +6287,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         for (const key of RECOMMENDED_SAMPLING_KEYS) captureThreadScopedEdit(key);
       }
       const fromPreset = options?.fromPreset === true;
+      if (fromPreset && state.modelLoading && options.persist !== false && threadCapturesSampling()) {
+        for (const key of NEW_CHAT_PARAM_KEYS) captureThreadScopedEdit(key, null, nextParams[key]);
+      }
       if (fromPreset || (!fromModelDefaults && sharedParams.maxTokens !== undefined)) {
         receivedTokenLimit = null;
       }
@@ -6058,21 +6297,30 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
+      const editsModel = options?.persist !== false && !fromModelDefaults;
+      if (editsModel && !checkpointChanged && (fromPreset || SAVED_SAMPLING_KEYS.some((key) => key in changedParams))) {
+        samplingEditVersion++;
+      }
+      const editedModel =
+        editsModel && !checkpointChanged && options?.fromThinkingMode !== true
+          ? modelForEdits(state)
+          : nextParams.checkpoint;
+      if (editedModel !== nextParams.checkpoint) noteLoadEdits(state, sharedParams, fromPreset);
       const paramsByModel = fromPreset
-        ? forgetModelParams(state, outgoing, nextParams.checkpoint)
+        ? forgetModelParams(state, outgoing, editedModel)
         : getParamsByModelAfterEdit(
             state,
             outgoing,
-            nextParams,
+            { ...nextParams, checkpoint: editedModel },
             sharedParams,
-            options?.persist !== false && !fromModelDefaults,
+            editsModel,
           );
       if (persistingGlobally) {
         persistParamEdit(
           sharedParams,
           state,
           checkpointChanged || fromPreset ? null : paramsByModel,
-          nextParams.checkpoint,
+          editedModel,
           fromModelDefaults || options?.fromThinkingMode === true,
           fromPreset ? { values: nextParams, pinsSampling: options?.pinsSampling === true } : undefined,
         );
@@ -6188,6 +6436,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const edited = chatEditedSamplingKeys(threadId);
       for (const key of keys) {
         edited.delete(key);
+        if (get().modelLoading && isThreadScopedParamKey(key)) {
+          captureThreadScopedEdit(key, null, get().params[key]);
+        }
         if (isRecommendedSamplingKey(key) && isThreadScopedParamKey(key)) {
           captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[key], null, false);
         }
@@ -6208,7 +6459,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         setInferenceParam(values as InferenceParams, key, state.params[key]);
         if (key === "minP") values.minPMode = state.params.minPMode;
       }
-      broadcastParamEdit(state.params.checkpoint, values, releasedHolds);
+      broadcastParamEdit(modelForEdits(state), values, releasedHolds);
       return {
         receivedPreset: null,
         presetEditedKeys: state.presetEditedKeys.filter(
@@ -6568,8 +6819,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (carryAutoCompact) {
         unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
       }
-      if (activeThreadId !== state.activeThreadId && threadSettingsWriteThreadId !== null) {
-        flushThreadScopedSettingsWrite();
+      if (activeThreadId !== state.activeThreadId) {
+        sentFromDraft = options?.fromDraft && activeThreadId ? { threadId: activeThreadId, typed: {} } : null;
+        if (threadSettingsWriteThreadId !== null) flushThreadScopedSettingsWrite();
       }
       if (activeThreadId) chatFullAccessDecidedSinceOpen.delete(activeThreadId);
       const own = activeThreadId
@@ -6722,15 +6974,37 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         ? (settings as ThreadScopedSettings)
         : null;
       activeThreadScopedSettings = hasKeys(heldMarkers) ? { ...stored, ...heldMarkers } : stored;
+      let typed: ThreadScopedSettings = {};
+      const before = chatsBegunDuringLoad.get(threadId ?? "");
+      const begun = before?.resolved ?? newChatParams(before?.state, state.params.checkpoint);
+      if (threadId !== null && stored === null) {
+        const chat = before ?? {
+          state: {
+            params: { ...state.params, ...globalThreadScopedDefaults } as InferenceParams,
+            paramsByModel: state.paramsByModel,
+            rememberParamsPerModel: state.rememberParamsPerModel,
+          },
+          typed: typedForNewChat(state),
+        };
+        if (state.modelLoading) chatsBegunDuringLoad.set(threadId, chat);
+        typed = { ...chat.typed, ...(sentFromDraft?.threadId === threadId ? sentFromDraft.typed : {}) };
+        for (const key of Object.keys(typed)) explicitlyEditedThreadFields.add(key);
+      }
+      const begunDuringLoad = threadId !== null && !state.modelLoading && state.params.checkpoint && chatsBegunDuringLoad.delete(threadId);
       inheritsSystemPrompt = threadId !== null && stored?.systemPrompt === undefined &&
         !heldFields.has("systemPrompt");
+      inheritsReasoningEffort = threadId !== null && stored?.reasoningEffort === undefined &&
+        !heldFields.has("reasoningEffort");
       const nextState: Partial<ChatRuntimeStore> = {};
       const target = nextState as Record<string, unknown>;
       const applied: Record<string, unknown> = {};
       const paramsPatch: Record<string, unknown> = {};
       const { checkpoint } = state.params;
-      const unpickedEffort =
-        !globalReasoningEffortSaved && isExternalModelId(checkpoint) ? state.reasoningEffortDefault : null;
+      const effortOfModel = !isExternalModelId(checkpoint)
+        ? localReasoningEffort([checkpoint], state.reasoningEffortLevels, state.reasoningEffortDefault)
+        : globalReasoningEffortSaved
+          ? null
+          : state.reasoningEffortDefault;
       for (const key of THREAD_SCOPED_SETTING_KEYS) {
         if (heldFields.has(key)) {
           if (isClampedPillKey(key) && heldPills[key] !== undefined) {
@@ -6778,9 +7052,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           }
           continue;
         }
-        const value =
-          key === "reasoningEffort" && stored?.[key] === undefined && unpickedEffort
-            ? unpickedEffort
+        const value = typed[key] !== undefined
+          ? typed[key]
+          : stored?.[key] === undefined && begun[key] !== undefined
+          ? begun[key]
+          : key === "reasoningEffort" && stored?.[key] === undefined && effortOfModel
+            ? effortOfModel
             : firstSetThreadScopedValue(
                 stored?.[key],
                 npuPillDefault(checkpoint, key),
@@ -6848,7 +7125,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (state.reasoningEnabled || target.reasoningEnabled) target.reasoningEnabled = false;
         }
       }
-      if (threadId !== null && (stored === null || heldFields.size > 0)) {
+      if (threadId !== null && (stored === null || heldFields.size > 0 || begunDuringLoad)) {
         scheduleThreadScopedSettingsWrite(
           threadId,
           stored === null
@@ -6964,6 +7241,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (!modelId || !hasKeys(patch)) return state;
       // A connected-model save is private: fence only published notifications.
       observeEditClock();
+      notePickedForModel(modelId, patch);
       for (const key of Object.keys(patch)) {
         const barrier = { revision: editClock, nonce: 1 };
         acceptEdit(`model:${modelId}:${key}`, barrier);
@@ -7118,6 +7396,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (checkpoint && pinned !== undefined && pinned !== reasoningEffort) {
       setModelReasoningEffort(checkpoint, null);
     }
+    if (checkpoint && !isExternalModelId(checkpoint)) {
+      persistLocalReasoningEffort(checkpoint, reasoningEffort);
+    }
     set((state) => {
       if (pinned !== reasoningEffort) effortDisplacedByPin = null;
       setScalarSettingVersion(
@@ -7136,7 +7417,8 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       setScalarSettingVersion(
         "preserveThinking",
         preserveThinking,
-        state.preserveThinking,
+        // The live value can be the model's default, which nobody chose yet.
+        storedPreserveThinking ?? !preserveThinking,
       );
       notePreserveThinkingPreference(preserveThinking);
       return {
@@ -7356,7 +7638,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (isHeldThreadScopedField("permissionMode")) {
       hydratedDefaultsByHeldField.set("permissionMode", permissionMode);
     }
-    if (permissionMode === "ask") set({ alwaysAllowToolsBySession: new Map() });
+    if (permissionMode === "ask") {
+      set({ alwaysAllowToolsBySession: forgetAlwaysAllowed(get().alwaysAllowToolsBySession) });
+    }
     get().setPermissionMode(permissionMode);
   },
   setBypassPermissions: (bypassPermissions) =>
@@ -7466,6 +7750,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       if (current?.get(toolName) === connection) return state;
       const next = new Map(state.alwaysAllowToolsBySession);
       next.set(sessionId, new Map(current ?? []).set(toolName, connection));
+      rememberTool(sessionId, toolName, connection, temporaryChatSettings, next);
       return { alwaysAllowToolsBySession: next };
     }),
   forgetToolsAllowed: (toolPrefix) =>
@@ -7490,6 +7775,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     sandboxPaths,
     mcpConnection,
     quoted,
+    paidPicture,
   ) =>
     set((state) => ({
       toolConfirmations: {
@@ -7506,6 +7792,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           sandboxPaths,
           mcpConnection,
           quoted,
+          paidPicture,
         },
       },
     })),
@@ -7522,6 +7809,17 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const next = { ...state.toolConfirmations };
       delete next[toolCallId];
       return { toolConfirmations: next };
+    }),
+  setToolNetworkRequest: (toolCallId, request, requestId) =>
+    set((state) => {
+      const shown = state.toolNetworkRequests[toolCallId];
+      if (request === null) {
+        if (!shown || (requestId !== undefined && shown.id !== requestId)) return state;
+        const next = { ...state.toolNetworkRequests };
+        delete next[toolCallId];
+        return { toolNetworkRequests: next };
+      }
+      return { toolNetworkRequests: { ...state.toolNetworkRequests, [toolCallId]: request } };
     }),
   setWebFetchToolsEnabled: (webFetchToolsEnabled) =>
     set((state) => {
@@ -8148,6 +8446,13 @@ if (typeof window !== "undefined" && typeof window.addEventListener === "functio
   window.addEventListener(AUTH_SESSION_CLEARED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener(AUTH_SESSION_STORED_EVENT, clearChatFullAccessOnAuthChange);
   window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key.startsWith(ALWAYS_ALLOW_PREFIX)) {
+      useChatRuntimeStore.setState((state) => ({
+        alwaysAllowToolsBySession: loadAlwaysAllowed(state.alwaysAllowToolsBySession, temporaryChatSettings, event.key),
+        chatPermissionChoiceVersion: state.chatPermissionChoiceVersion + (event.newValue === null ? 1 : 0),
+      }));
+      return;
+    }
     if (event.key !== CROSS_WINDOW_EDIT_KEY || !event.newValue) return;
     let edit: {
       key?: unknown;
@@ -8393,6 +8698,7 @@ function adoptParamsFromAnotherWindow(
         .map((key) => [key, samplingHolds[key]]))
     : undefined;
   if (!hasKeys(received) && !hasKeys(holds ?? {})) return;
+  if (state.rememberParamsPerModel) notePickedForModel(checkpoint, received, order);
   if (live) noteReceivedParams(state, checkpoint, received);
   const windowSize = rememberedWindow(checkpoint);
   const displayCap = windowSize ?? externalDisplayCap(checkpoint);

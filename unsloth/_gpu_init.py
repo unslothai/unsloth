@@ -546,6 +546,8 @@ from .import_fixes import (
     patch_peft_shared_active_adapter,
     patch_peft_lora_only_bias,
     patch_peft_normed_embeddings,
+    patch_peft_slow_adapter_filter,
+    patch_peft_token_rows_head_bias,
     fix_peft_stale_torchao_import_error,
     fix_peft_torchao_missing_tensor_subclass,
     fix_transformers_torchao_buffer_init,
@@ -657,6 +659,8 @@ patch_peft_float8_adapter_upcast()
 patch_peft_shared_active_adapter()
 patch_peft_lora_only_bias()
 patch_peft_normed_embeddings()
+patch_peft_token_rows_head_bias()
+patch_peft_slow_adapter_filter()
 # After peft is importable: peft.tuners.lora.torchao binds is_torchao_available by value.
 fix_peft_stale_torchao_import_error()
 # peft.tuners.lora.model imported dispatch_torchao by value, so both copies must be replaced.
@@ -735,6 +739,8 @@ del patch_peft_float8_adapter_upcast
 del patch_peft_shared_active_adapter
 del patch_peft_lora_only_bias
 del patch_peft_normed_embeddings
+del patch_peft_token_rows_head_bias
+del patch_peft_slow_adapter_filter
 del fix_peft_stale_torchao_import_error
 del fix_peft_torchao_missing_tensor_subclass
 del fix_transformers_torchao_buffer_init

@@ -550,7 +550,7 @@ def runtime_ok() -> bool:
 # ROCm runs only the layout-preserving RMS norm: MIOpen convs are slower on channels-last output.
 ROCM_ENV = "UNSLOTH_VAE_FUSED_ROCM"
 _ROCM_ARCHS = frozenset({"gfx1151"})
-_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage"})
+_ROCM_VAES = frozenset({"AutoencoderKLQwenImage21", "AutoencoderKLQwenImage", "AutoencoderKLWan"})
 _ROCM_BLOCK_S = 128
 _ROCM_BLOCK_C = 16
 
@@ -692,6 +692,10 @@ def rms_norm_act_nchw(
     act: bool = True,
 ) -> Any:
     """Output keeps x's own contiguous layout; unsupported inputs run the stock module."""
+    if (
+        x.dim() == 5 and not x.is_contiguous()
+    ):  # Wan's enlarging steps hand their frames over permuted
+        x = x.contiguous()
     if not _rms_nchw_fusable(x, norm):
         _count("rocm_rms_stock")
         y = type(norm).forward(norm, x)  # the class forward: this module's own is the patched one

@@ -3,6 +3,7 @@
 
 """DDP defaults for Unsloth trainers; under reentrant checkpointing find_unused_parameters=True crashes."""
 
+import functools
 import os
 
 import torch
@@ -698,14 +699,20 @@ def _ddp_has_lazy_buckets():
     return None
 
 
-def _ddp_lazy_buckets_reason(full_finetune = True, grad_accum = 1):
+def _ddp_lazy_buckets_reason(
+    full_finetune = True,
+    grad_accum = 1,
+    grpo_peft = False,
+):
     """Why DDP must not get lazy_bucket_allocation = True, or None when it should."""
     mode = os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower()
     if mode in ("0", "false", "off", "no"):
         return "off"
     if mode not in ("1", "true", "on", "yes"):
         if not full_finetune:
-            return "off"  # LoRA: the buckets hold only the adapters' gradients (MBs)
+            # GRPO scores through the unwrapped model and averages gradients itself.
+            # With expert LoRA the unused reducer buckets can span several GiB.
+            return None if grpo_peft and _ddp_has_lazy_buckets() is None else "off"
         try:
             grad_accum = int(grad_accum or 1)
         except (TypeError, ValueError):
@@ -726,6 +733,18 @@ def _grad_accum_steps(trainer, accelerator):
         if isinstance(value, int) and not isinstance(value, bool):
             return value
     return 1
+
+
+def _handler_sets_lazy_buckets(handler):
+    """A user's own handler class that names lazy_bucket_allocation keeps its value; UNSLOTH_DDP_LAZY_BUCKETS=1 wins."""
+    from accelerate.utils import DistributedDataParallelKwargs
+
+    if os.environ.get("UNSLOTH_DDP_LAZY_BUCKETS", "").strip().lower() in ("1", "true", "on", "yes"):
+        return False
+    return _LAZY_KWARG in handler.to_kwargs() or (
+        _LAZY_KWARG in type(handler).__dataclass_fields__
+        and _LAZY_KWARG not in DistributedDataParallelKwargs.__dataclass_fields__
+    )
 
 
 def _lazy_buckets_handler(handler):
@@ -762,6 +781,7 @@ def _prepare_ddp_handler(
     accelerator,
     model,
     grad_accum = 1,
+    grpo_peft = False,
 ):
     from accelerate.utils import DDPCommunicationHookType, DistributedDataParallelKwargs
 
@@ -795,7 +815,9 @@ def _prepare_ddp_handler(
     elif hook and hook not in _COMM_HOOKS and hook not in ("0", "none", "off"):
         _note("hook_bad", f"Unsloth: UNSLOTH_DDP_COMM_HOOK={hook} ignored (use bf16 or fp16).")
     # torch >= 2.15: lazy buckets are freed after backward, not held beside the next micro-batch's gradients.
-    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum)
+    lazy = _ddp_lazy_buckets_reason(_is_full_finetune(model), grad_accum, grpo_peft)
+    if lazy is None and _handler_sets_lazy_buckets(handler):
+        lazy = "off"
     if lazy is None:
         handler = _lazy_buckets_handler(handler)
         changed = True
@@ -808,6 +830,62 @@ def _prepare_ddp_handler(
         _note("lazy_bad", f"Unsloth: DDP lazy_bucket_allocation = False ({lazy}).")
     if changed:
         accelerator.ddp_handler = handler
+
+
+def _undo_evaluation_prepare(trainer):
+    """evaluate() before the first train() leaves the bare model marked as prepared (compiled, with torch_compile).
+    accelerate then never puts it in DDP, and each rank trains on its own gradients."""
+    from torch.nn.parallel import DistributedDataParallel
+
+    accelerator, model = trainer.accelerator, trainer.model
+    wrapped = trainer.model_wrapped
+    if (
+        not _plain_ddp(accelerator)
+        or isinstance(getattr(wrapped, "_orig_mod", wrapped), DistributedDataParallel)
+        or (wrapped is model and not getattr(model, "_is_accelerate_prepared", False))
+        # Layouts that do not use DDP.
+        or getattr(trainer, "is_distributed_loading_by_transformers", False)
+        or getattr(trainer, "is_tp_enabled", False)
+        or len(set((getattr(model, "hf_device_map", None) or {}).values())) > 1
+        or any(
+            vars(m).get(mark)
+            for m in model.modules()
+            for mark in ("_unsloth_tp", "_unsloth_pp", "_unsloth_fsdp2_native")
+        )
+    ):
+        return
+    from .._accelerate_amp_scope import _STASH, strip_accelerate_amp_forward
+
+    # The prepare for training puts autocast on again.
+    if strip_accelerate_amp_forward(model):
+        del vars(model)[_STASH]
+    model._is_accelerate_prepared = False
+    models = accelerator._models
+    models[:] = [m for m in models if m is not model and m is not wrapped]
+    trainer.model_wrapped = model
+
+
+def patch_trainer_evaluation_before_train(Trainer):
+    """`_wrap_model` runs once at the start of train() with `model_wrapped`."""
+    original = getattr(Trainer, "_wrap_model", None)
+    if original is None or getattr(original, "_unsloth_evaluation_before_train", False):
+        return
+
+    @functools.wraps(original)
+    def _wrap_model(
+        self,
+        model,
+        training = True,
+        *args,
+        **kwargs,
+    ):
+        if training and model is getattr(self, "model_wrapped", None):
+            _undo_evaluation_prepare(self)
+            model = self.model_wrapped
+        return original(self, model, training, *args, **kwargs)
+
+    _wrap_model._unsloth_evaluation_before_train = True
+    Trainer._wrap_model = _wrap_model
 
 
 def install_unsloth_ddp_comm_defaults(trainer):
@@ -826,7 +904,15 @@ def install_unsloth_ddp_comm_defaults(trainer):
             if getattr(model, "_unsloth_fsdp2_native", False) is not True:
                 try:
                     _prepare_ddp_handler(
-                        accelerator, model, _grad_accum_steps(trainer, accelerator)
+                        accelerator,
+                        model,
+                        _grad_accum_steps(trainer, accelerator),
+                        grpo_peft = getattr(model, "peft_config", None) is not None
+                        and getattr(
+                            getattr(trainer, "training_step", None),
+                            "_unsloth_grpo_ddp_sync_wrapped",
+                            False,
+                        ),
                     )
                 except Exception as e:
                     _note("err_pre", f"Unsloth: DDP defaults skipped ({e}).")

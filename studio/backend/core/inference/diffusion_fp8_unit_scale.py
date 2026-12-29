@@ -497,9 +497,15 @@ def shift_weights_for_short_sums(pipe: Any, logger: Any = None) -> int:
             for c in dict(getattr(pipe, "components", None) or {}).values()
             if hasattr(c, "modules")
         ]
+        from .diffusion_lora_quant_merge import unmerged_weights
         from .diffusion_memory import host_copied_ids
 
-        n = tg.shift_weights((m for c in parts for m in c.modules()), cards, host_copied_ids(parts))
+        n = tg.shift_weights(
+            (m for c in parts for m in c.modules()),
+            cards,
+            host_copied_ids(parts),
+            unmerged_weights(pipe),
+        )
     except Exception as exc:
         if logger is not None:
             logger.warning("fp8: weights not prepared for short sums: %s", exc)

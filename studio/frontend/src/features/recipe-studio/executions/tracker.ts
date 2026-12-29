@@ -185,7 +185,8 @@ async function followRecipeJob({
             typeof event.payload.artifact_path === "string"
               ? event.payload.artifact_path
               : latestExecution.artifact_path,
-          error: null,
+          error:
+            typeof event.payload.error === "string" ? event.payload.error : null,
         };
         onUpsert(latestExecution);
         wakePollSleep?.();

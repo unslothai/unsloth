@@ -7,7 +7,7 @@ import os
 from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
-from playwright_image_model_footprint import _api_payload
+from playwright_image_model_footprint import _api_payload, open_advanced
 
 BASE = os.environ.get("BASE_URL", "http://127.0.0.1:4173")
 
@@ -64,7 +64,7 @@ def run_case(browser, case):
     page = context.new_page()
     page.on("pageerror", lambda error: errors.append(str(error)))
     page.goto(f"{BASE}/images", wait_until = "domcontentloaded")
-    page.get_by_role("button", name = "Advanced", exact = True).click()
+    open_advanced(page)
     memory = page.get_by_role("combobox", name = "Memory", exact = True)
     memory.scroll_into_view_if_needed()
     expect(memory).to_be_visible()
