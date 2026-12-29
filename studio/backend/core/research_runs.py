@@ -1507,6 +1507,7 @@ def _fit_synthesis_context(
     inference: dict[str, Any] | None = None,
     room: int = 0,
     fixed_cost: int = 0,
+    expand: bool = True,
 ) -> tuple[str, list[str]]:
     """Shares the budget by priority; an oversized JSON block becomes {}, keeping JSON valid."""
     total_budget = _synthesis_evidence_budget(fixed_chars, inference)
@@ -1532,7 +1533,7 @@ def _fit_synthesis_context(
     # Prose takes fewer tokens than its cost, so half the reserve and two thirds of the rest do.
     window = _prompt_char_budget(_SYNTHESIS_CONTEXT_RESERVE_TOKENS // 2, inference)
     beside = max(fixed_chars + payload_chars, (fixed_cost + payload_cost) * 2 // 3)
-    passage_room = math.inf if window is None else window - beside
+    passage_room = (math.inf if window is None else window - beside) if expand else 0
     return _fit_attachments(notes, room, evidence_budget, passage_room), serialized_payloads
 
 
@@ -4062,7 +4063,7 @@ class ResearchSupervisor:
                 payloads,
                 len(scaffold),
                 _run_inference_request(run),
-                fixed_cost = _prompt_cost(scaffold),
+                expand = False,
             )
             listed = _document_catalog_block()
             document_source_catalog = found_catalog
@@ -4077,6 +4078,29 @@ class ResearchSupervisor:
             notes, documents_block = found_notes, ""
             read_whole.clear()
             return fitted
+
+        def _shorten_evidence(
+            messages: list[dict],
+            evidence: str,
+            payloads: list[dict],
+            scaffold: str,
+            refused: Exception | None = None,
+        ) -> str:
+            shorter, _ = _fit_synthesis_context(
+                notes, payloads, len(scaffold), _run_inference_request(run), expand = False
+            )
+            if len(shorter) >= len(evidence):
+                return evidence
+            logger.warning(
+                "research.evidence_shortened run_id=%s chars=%s",
+                run["id"],
+                len(evidence),
+                exc_info = refused,
+            )
+            messages[1]["content"] = messages[1]["content"].replace(
+                _shield_untrusted(evidence), _shield_untrusted(shorter), 1
+            )
+            return shorter
 
         async def _stream_with_pictures(messages: list[dict], evidence: str, **kwargs: Any):
             from core.inference.orchestrator import routed_slot
@@ -4198,13 +4222,20 @@ class ResearchSupervisor:
                 break
             except (RunCancelled, LeaseLost):
                 raise
-            except Exception:
+            except Exception as exc:
                 if documents_block and not documents_are_only_evidence:
                     audit_evidence_text = _drop_documents(
                         audit_messages, audit_evidence_text, [research_state], audit_scaffold
                     )
-                elif not _shorten_attachments(audit_messages):
-                    raise
+                else:
+                    refused_evidence = audit_evidence_text
+                    audit_evidence_text = _shorten_evidence(
+                        audit_messages, refused_evidence, [research_state], audit_scaffold, exc
+                    )
+                    if audit_evidence_text == refused_evidence and not _shorten_attachments(
+                        audit_messages
+                    ):
+                        raise
             await self._check_active(run["id"])
         synthesis_audit: dict[str, Any] = {}
         for candidate in (audit_response, audit_reasoning):
@@ -4309,29 +4340,6 @@ class ResearchSupervisor:
         ]
         _add_made_files(synthesis_messages)
 
-        def _shorten_evidence(refused: Exception | None = None) -> bool:
-            nonlocal evidence_text
-            shorter, _ = _fit_synthesis_context(
-                notes,
-                [synthesis_audit, research_state],
-                len(report_scaffold),
-                _run_inference_request(run),
-                fixed_cost = _prompt_cost(report_scaffold),
-            )
-            if len(shorter) >= len(evidence_text):
-                return False
-            logger.warning(
-                "research.evidence_shortened run_id=%s chars=%s",
-                run["id"],
-                len(evidence_text),
-                exc_info = refused,
-            )
-            synthesis_messages[1]["content"] = synthesis_messages[1]["content"].replace(
-                _shield_untrusted(evidence_text), _shield_untrusted(shorter), 1
-            )
-            evidence_text = shorter
-            return True
-
         def _delivered(draft: str) -> str:
             """What the reader would get: a model out of budget pads with citations validation drops."""
             return _with_partly_read_note(
@@ -4418,8 +4426,19 @@ class ResearchSupervisor:
                         [synthesis_audit, research_state],
                         report_scaffold,
                     )
-                elif not (_shorten_evidence(exc) or _shorten_attachments(synthesis_messages)):
-                    raise
+                else:
+                    refused_evidence = evidence_text
+                    evidence_text = _shorten_evidence(
+                        synthesis_messages,
+                        refused_evidence,
+                        [synthesis_audit, research_state],
+                        report_scaffold,
+                        exc,
+                    )
+                    if evidence_text == refused_evidence and not _shorten_attachments(
+                        synthesis_messages
+                    ):
+                        raise
             await self._check_active(run["id"])
         asked_back = (
             follows_assistant and synthesis_finish_reason != "length" and _asks_back(report)
@@ -4436,7 +4455,12 @@ class ResearchSupervisor:
                 inference = _run_inference_request(run),
             ):
                 # A request that fits can still leave no room for the report.
-                _shorten_evidence()
+                evidence_text = _shorten_evidence(
+                    synthesis_messages,
+                    evidence_text,
+                    [synthesis_audit, research_state],
+                    report_scaffold,
+                )
             recovery_reason = (
                 "exhausted its output budget"
                 if synthesis_finish_reason == "length"

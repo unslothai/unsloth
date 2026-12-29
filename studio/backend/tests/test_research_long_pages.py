@@ -431,6 +431,45 @@ def test_more_passages_leave_room_beside_long_instructions(
     assert len(evidence.split("### Passages found")[1]) >= kept
 
 
+@pytest.mark.parametrize("context_length", [None, 16_384, 65_536])
+@pytest.mark.parametrize("refused", ["synthesis_audit", "synthesis"])
+@pytest.mark.parametrize(
+    "error", [RuntimeError("context exceeded"), worker.ModelFirstOutputTimeout("too slow")]
+)
+def test_a_refused_request_is_asked_again_without_the_added_passages(
+    research_home, monkeypatch, context_length, refused, error
+):
+    sources = [
+        {
+            "chunkId": f"c{n}",
+            "documentId": "d",
+            "filename": "a.pdf",
+            "page": n,
+            "text": f"Passage {n}. " + "word " * 780,
+        }
+        for n in range(5)
+    ]
+
+    def respond(phase, prompt):
+        if phase == refused and len(_evidence(prompt)) > 7_000:
+            raise error
+
+    _create({"kb_id": "kb"}, maxSteps = 2)
+    finished, _, prompts = _process(
+        monkeypatch,
+        [{"action": "search", "title": "Find", "query": "similar tools"}],
+        [("text", LINKED, "Short.")],
+        "text" + tools.RAG_SOURCES_SENTINEL + json.dumps(sources),
+        context_length,
+        respond,
+    )
+
+    assert finished["status"] == "completed"
+    first, again = (_evidence(prompt) for _, prompt in prompts[refused])
+    assert len(first) > 10_000 > 7_000 >= len(again) > 5_000
+    assert "Passage 0." in again
+
+
 def test_cut_document_passages_say_so(research_home, monkeypatch):
     sources = [
         {
