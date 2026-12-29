@@ -1163,6 +1163,32 @@ def test_chart_formats_date_marked_numeric_categories(
     assert office_formats._chart_lines(root) == [f"{a} | {b}" for a, b in zip(*rows)]
 
 
+def test_bubble_sizes_stay_with_their_series_and_point_index():
+    C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
+    pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
+    series = lambda name, sizes: (
+        f"<c:ser><c:tx><c:v>{name}</c:v></c:tx>"
+        f"<c:xVal><c:numLit>{pt(0, 10)}{pt(1, 20)}</c:numLit></c:xVal>"
+        f"<c:yVal><c:numLit>{pt(0, 6)}{pt(1, 8)}</c:numLit></c:yVal>"
+        f"<c:bubbleSize>{sizes}</c:bubbleSize></c:ser>"
+    )
+    east = f"<c:numRef><c:numCache>{pt(1, 42)}</c:numCache></c:numRef>"
+    west = f"<c:numLit>{pt(0, 0)}{pt(1, 17)}</c:numLit>"
+    root = ET.fromstring(
+        f"<c:bubbleChart {C}>{series('East', east)}{series('West', west)}</c:bubbleChart>"
+    )
+    assert office_formats._chart_lines(root) == [
+        "East",
+        "X | Y | Bubble size",
+        "10 | 6",
+        "20 | 8 | 42",
+        "West",
+        "X | Y | Bubble size",
+        "10 | 6 | 0",
+        "20 | 8 | 17",
+    ]
+
+
 def test_scatter_series_keep_their_own_x_values():
     C = 'xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"'
     pt = lambda i, v: f'<c:pt idx="{i}"><c:v>{v}</c:v></c:pt>'
