@@ -955,7 +955,7 @@ def _gguf_dense_load_saveable(model):
 
 
 def base_changed_since_load(model):
-    """`config._name_or_path` no longer holds the base's weights: a LoRA was merged into them, or full finetuning."""
+    """True when the base's weights differ from its checkpoint: a LoRA was merged in, or it was full-finetuned."""
     base = model.get_base_model() if isinstance(model, PeftModel) else model
     return getattr(base, "_unsloth_peft_merged", False) or getattr(
         base, "_unsloth_full_finetuning", False
@@ -964,7 +964,6 @@ def base_changed_since_load(model):
 
 @contextmanager
 def _without_adapters(model):
-    """The base model with its adapter wrappers taken off; they go back on exit."""
     base, swapped = model.get_base_model(), []
     try:
         for parent in base.modules():
@@ -975,7 +974,7 @@ def _without_adapters(model):
                         plain = plain.original_module
                         continue
                     if plain.merged:
-                        # A copy: merging again would round the live weights a second time.
+                        # Unmerge a copy: unmerging in place would round the live weights a second time.
                         plain = copy.deepcopy(plain)
                         plain.unmerge()
                     plain = plain.base_layer
@@ -993,7 +992,6 @@ def write_changed_base(
     directory,
     dtype = None,
 ):
-    """Writes the base as save_pretrained_merged writes a model without an adapter."""
     with torch.inference_mode(False), torch.no_grad(), _without_adapters(model) as base:
         unsloth_generic_save(base, None, directory, save_method = "merged_16bit", dtype = dtype)
 
