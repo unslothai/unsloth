@@ -258,18 +258,18 @@ def create_early_stopping_callback(
                 self._restore_rank_weights(model, rank_snapshot, progress)
             else:
                 self._best_weights = weights
-            if (
-                isinstance(self._best_weights, _DiskBestWeights)
-                and getattr(args, "save_total_limit", None)
-                and folder.resolve().parent == Path(args.output_dir).resolve()
-                and (sharded or state.is_world_process_zero)
-            ):
-                try:
+            try:
+                if (
+                    isinstance(self._best_weights, _DiskBestWeights)
+                    and getattr(args, "save_total_limit", None)
+                    and folder.resolve().parent == Path(args.output_dir).resolve()
+                    and (sharded or state.is_world_process_zero)
+                ):
                     self._best_weights.pin(args.output_dir)
-                except OSError as exc:
-                    logger.warning(
-                        f"Could not protect the best weights from checkpoint rotation: {exc}"
-                    )
+            except OSError as exc:
+                logger.warning(
+                    f"Could not protect the best weights from checkpoint rotation: {exc}"
+                )
 
         def _restore_rank_weights(self, model, snapshot, progress):
             trainable = self._trainable_parameters(model)
