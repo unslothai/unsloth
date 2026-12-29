@@ -237,7 +237,7 @@ def test_only_chips_with_a_timed_card_take_the_whole_step_without_padding(versio
         taken = [card for index, card in enumerate(cards) if D.pays_without_padding(index)]
     finally:
         D.pays_without_padding.cache_clear()
-    timed = [(8, 9), (12, 0)] if version < (3, 5) else [(8, 0), (8, 6), (8, 9), (12, 0)]
+    timed = [(12, 0)] if version < (3, 5) else [(8, 0), (8, 6), (8, 9), (12, 0)]
     assert taken == timed
 
 

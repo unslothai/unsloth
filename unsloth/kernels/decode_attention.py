@@ -137,7 +137,7 @@ def pays_without_padding(device):
     """On a T4 torch's own attention, started from Python, is up to 14% faster than this kernel."""
     card = torch.cuda.get_device_capability(device)
     if triton is not None and TRITON < (3, 5):
-        return card in {(8, 9), (12, 0)}  # timed: L4, RTX 5090
+        return card == (12, 0)  # timed: RTX 5090
     return card in _TIMED
 
 
