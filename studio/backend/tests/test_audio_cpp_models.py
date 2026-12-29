@@ -53,6 +53,8 @@ def _gguf_bytes(
             out += struct.pack("<Q", len(v)) + v
         elif vtype == 4:
             out += struct.pack("<I", value)
+        elif vtype == 9 and isinstance(value, bytes):
+            out += value
         elif vtype == 9:
             out += struct.pack("<IQ", 0, value) + b"\0" * value
     return bytes(out) + b"\0" * 64
@@ -117,6 +119,39 @@ KOKORO_SPEC = {
         ]
     },
 }
+
+
+@pytest.mark.parametrize(
+    "order", ["data names offsets", "offsets data names", "names offsets data"]
+)
+def test_embedded_config_order(order):
+    config = b'{"voices":["one"]}'
+    parts = {
+        "names": struct.pack("<IQQ", 8, 1, 11) + b"config.json",
+        "offsets": struct.pack("<IQQ", 10, 1, 0),
+        "data": struct.pack("<IQ", 0, len(config)) + config,
+    }
+    extra = [(f"audiocpp.embedded_files.{name}", 9, parts[name]) for name in order.split()]
+    header = acm.parse_header(
+        io.BytesIO(_gguf_bytes(family = "kokoro_tts", spec = KOKORO_SPEC, extra = extra))
+    )
+    assert header.embedded_files == ("config.json",)
+    assert header.config == {"voices": ["one"]}
+
+
+def test_pinned_audio_snapshot_does_not_borrow_other_revisions(hub, monkeypatch):
+    from hub.services.models import gguf_variants as gv
+    from utils import hf_cache_settings
+
+    monkeypatch.setitem(hf_cache_settings._EXPLICIT_CACHE_ENV, "HF_HUB_CACHE", str(hub))
+    monkeypatch.setenv("HF_HUB_CACHE", str(hub))
+    repo = "community/Voices-GGUF"
+    snap = _snapshot(hub, repo)
+    pinned = _snapshot(hub, repo, "b" * 40, main = False)
+    for directory, quant in [(snap, "q8_0"), (pinned, "q4_k_m")]:
+        _put(directory, f"voice-{quant}.gguf", _gguf_bytes(family = "kokoro_tts"))
+    answer = asyncio.run(gv.get_gguf_variants_answer(repo, offline = True, local_path = str(pinned)))
+    assert [v.filename for v in answer.response.variants if v.downloaded] == ["voice-q4_k_m.gguf"]
 
 
 def _kokoro(root):
