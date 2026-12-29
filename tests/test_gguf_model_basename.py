@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 
 import pytest
+from local_names import stored_names
 
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -226,10 +227,9 @@ def test_helper_is_module_level_and_adds_no_locals_to_the_gguf_entrypoint():
             break
         if isinstance(stmt, ast.If) and _always_exits(stmt.body) and not stmt.orelse:
             continue
+        bound |= stored_names(stmt)
         for sub in ast.walk(stmt):
-            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Store):
-                bound.add(sub.id)
-            elif isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Del):
+            if isinstance(sub, ast.Name) and isinstance(sub.ctx, ast.Del):
                 unbound.add(sub.id)
     assert saw_snapshot, (
         "expected `arguments = dict(locals())` in unsloth_save_pretrained_gguf; "

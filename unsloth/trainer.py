@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 import copy
+import copyreg
 import logging
 import math
 import os
@@ -114,6 +115,7 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         "_own_max_seq_length",
         "_own_completion_only_loss",
         "_config_max_length",
+        "_followed",
     )
 
     def __init__(
@@ -142,6 +144,8 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
         return getattr(self, "_padding_free", False)
 
     def __call__(self, examples):
+        if getattr(self, "_followed", None) is not None:
+            self._follow()
         if getattr(self, "_padding_free", False):
             from unsloth.utils.mm_packing import pack_multimodal_documents
 
@@ -161,6 +165,14 @@ class UnslothVisionDataCollator(_UnslothVisionDataCollatorBase):
                 rope_index = getattr(self, "_mm_rope_index", None),
             )
         return self._collate_unpacked(examples)
+
+    def _follow(self):
+        collator, seen = self._followed
+        settings = _collator_settings(collator)
+        for name, value in settings.items():
+            if name not in seen or value is not seen[name]:
+                setattr(self, name, value)
+        self._followed = (collator, settings)
 
     def _collate(self, examples):
         view = self
@@ -274,6 +286,27 @@ def _has_other_token_inputs(batch, shape):
     )
 
 
+def _collator_settings(collator):
+    return {
+        name: getattr(collator, name)
+        for name in copyreg._slotnames(type(collator))
+        if name != "train_on_responses_only" and name[0] != "_" and hasattr(collator, name)
+    }
+
+
+def _own_collator(collator):
+    # Not copy.copy: a subclass may drop attributes in __copy__ or __getstate__.
+    own = object.__new__(type(collator))
+    for name in copyreg._slotnames(type(collator)):
+        if hasattr(collator, name):
+            setattr(own, name, getattr(collator, name))
+    if hasattr(collator, "__dict__"):
+        own.__dict__ = collator.__dict__
+    if isinstance(own, UnslothVisionDataCollator) and getattr(own, "_followed", None) is None:
+        own._followed = (collator, _collator_settings(collator))
+    return own
+
+
 def _collator_within(
     collator,
     limit,
@@ -283,7 +316,7 @@ def _collator_within(
     if type(collator) is not UnslothVisionDataCollator:
         return collator
     if completion_only_loss is False and not getattr(collator, "_own_completion_only_loss", True):
-        collator = copy.copy(collator)
+        collator = _own_collator(collator)
         collator.completion_only_loss = False
     if (
         type(limit) is not int
@@ -299,7 +332,7 @@ def _collator_within(
         f"{collator.max_seq_length}. A row whose image or video would be cut keeps its length. To use another "
         "length, pass UnslothVisionDataCollator(model, processor, max_seq_length = ...)."
     )
-    collator = copy.copy(collator)
+    collator = _own_collator(collator)
     collator._config_max_length = limit
     return collator
 
@@ -913,9 +946,10 @@ def _route_vision_assistant_only_loss(
                 "instruction_part = ..., response_part = ...) as data_collator."
             )
             return user_collator
-        data_collator = user_collator
-        if data_collator is None:
+        if user_collator is None:
             data_collator = UnslothVisionDataCollator(model, processing_class)
+        else:
+            data_collator = _own_collator(user_collator)
         data_collator.train_on_responses_only = masker
         print(
             "Unsloth: assistant_only_loss = True -> using Unsloth's train_on_responses_only "

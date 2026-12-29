@@ -4075,10 +4075,25 @@ def _is_fp8_weight_quant_config(quant):
     return False
 
 
-def _float8_tensor_linear(X, weight, bias):
-    """One torchao FP8 layer: 128 x 128 scales run in Unsloth's kernel, other layouts in torchao's."""
-    from ..kernels.utils import Float8Tensor, float8_block_linear
+def _remember_torchao_kernel_package():
+    import torchao.utils
+    for name in ("_is_mslk_available", "_is_fbgemm_gpu_genai_available"):
+        search = getattr(torchao.utils, name, None)
+        if search is None or hasattr(search, "_unsloth_answer"):
+            continue
+        answer = search()
 
+        def remembered(answer = answer):
+            return answer
+
+        remembered._unsloth_answer = answer
+        for module_name, module in list(sys.modules.items()):
+            if module_name.startswith("torchao.") and getattr(module, name, None) is search:
+                setattr(module, name, remembered)
+
+
+def _float8_tensor_linear(X, weight, bias):
+    from ..kernels.utils import Float8Tensor, float8_block_linear
     out = float8_block_linear(X, weight, bias) if isinstance(weight, Float8Tensor) else None
     return torch.nn.functional.linear(X, weight, bias) if out is None else out
 
@@ -4106,7 +4121,13 @@ def _float8_tensor_linear_forward(self, input):
         # Falcon adds to the result in place, which autograd refuses on a view.
         return out if type(self) is torch.nn.Linear else out.clone()
     if self.weight.requires_grad:
-        return torch.nn.functional.linear(input, self.weight, self.bias)
+        from ..kernels.utils import Float8Tensor, float8_block_linear
+
+        out = None
+        # torchao's block kernel times 48 variants for every size of prompt, up to a minute each.
+        if not torch.is_grad_enabled() and isinstance(self.weight, Float8Tensor):
+            out = float8_block_linear(input, self.weight, self.bias)
+        return torch.nn.functional.linear(input, self.weight, self.bias) if out is None else out
     return _float8_tensor_linear(input, self.weight, self.bias)
 
 
@@ -4194,6 +4215,10 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
         runs_as_plain_linear,
     )
 
+    try:
+        _remember_torchao_kernel_package()
+    except Exception:
+        pass
     decode_raw_read_leaves(model)
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
@@ -8175,25 +8200,79 @@ def _hub_adapter_tokenizer_name(
     return name
 
 
+def _adapter_tokenizer_for_vllm(
+    name,
+    kwargs,
+    config,
+    hub_adapter = None,
+):
+    """Hands the engine the folder of a LoRA's tokenizer; None if it has to keep the base model's."""
+    import inspect
+    from transformers import AutoTokenizer
+    from unsloth_zoo.vllm_utils import load_vllm
+
+    folder, keep = name, "Using the base model's tokenizer."
+    reason = "is not in the cache"
+    if "tokenizer_path" not in inspect.signature(load_vllm).parameters:
+        if hub_adapter is None:
+            return name
+        print(
+            f"Unsloth: this unsloth_zoo cannot give vLLM the tokenizer of {name}: "
+            f"`pip install --upgrade unsloth_zoo`. {keep}"
+        )
+        return None
+    hub = {k: v for k, v in (hub_adapter or {}).items() if k in ("token", "revision", "cache_dir")}
+    try:
+        # As the engine reads it: False, since None asks on the terminal. A Hub repo is in the cache afterwards.
+        tokenizer = AutoTokenizer.from_pretrained(
+            name,
+            local_files_only = bool((hub_adapter or {}).get("local_files_only")),
+            trust_remote_code = False,
+            **hub,
+        )
+        if not os.path.isdir(name):
+            folder = _resolve_hub_repo_local_dir(name, filenames = ("tokenizer_config.json",), **hub)
+        largest = max(tokenizer.get_vocab().values())
+        rows = int(config.get_text_config().vocab_size)
+    except Exception as error:
+        folder, reason = None, f"could not be read ({type(error).__name__})"
+    if folder is None:
+        if hub_adapter is None:
+            return name
+        print(f"Unsloth: the tokenizer of {name} {reason} for vLLM. {keep}")
+        return None
+    if largest >= rows:
+        print(
+            f"Unsloth: the tokenizer of {name} has token ids up to {largest}, but vLLM runs the base model with "
+            f"{rows} tokens. {keep}"
+        )
+        return None
+    kwargs["tokenizer_path"] = folder
+    return name
+
+
 def _resolve_checkpoint_tokenizer_name(
     old_model_name,
     kwargs,
     require_processor = False,
     hub_adapter = None,
-    fast_inference = False,
+    vllm_loads = False,
+    is_peft = False,
+    config = None,
 ):
     """Always pops tokenizer_name from kwargs, since callers also pass it explicitly downstream."""
     explicit = kwargs.pop("tokenizer_name", None)
     if explicit is not None:
         return explicit
     if hub_adapter is not None and not os.path.isdir(old_model_name):
-        # load_vllm uses the base tokenizer and accepts no separate tokenizer or revision.
-        if fast_inference:
+        name = _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
+    else:
+        name, hub_adapter = old_model_name, None
+        has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
+        if not (has_config and _has_local_tokenizer_files(old_model_name)):
             return None
-        return _hub_adapter_tokenizer_name(old_model_name, require_processor, **hub_adapter)
-    has_config = os.path.exists(os.path.join(old_model_name, "tokenizer_config.json"))
-    if not (has_config and _has_local_tokenizer_files(old_model_name)):
-        return None
-    if require_processor and not _has_local_processor_files(old_model_name):
-        return None
-    return old_model_name
+        if require_processor and not _has_local_processor_files(old_model_name):
+            return None
+    if name is not None and vllm_loads and is_peft and "tokenizer_path" not in kwargs:
+        return _adapter_tokenizer_for_vllm(name, kwargs, config, hub_adapter)
+    return name

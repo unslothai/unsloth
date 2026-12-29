@@ -6,6 +6,12 @@ import { getHfEndpoint } from "@/lib/hf-endpoint";
 import { hubFetch } from "@/lib/hub-fetch";
 import { listFiles } from "@huggingface/hub";
 import { useEffect, useMemo, useState } from "react";
+import {
+  type ListedHubRepo,
+  keepSize,
+  keptSizes,
+  sizeStamp,
+} from "./hub-size-store";
 
 // Hub counts packed MLX weights full width.
 const sizes = new Map<string, number | null>();
@@ -38,7 +44,7 @@ function coolingDown(key: string): boolean {
   return at !== undefined && Date.now() - at < FAILURE_COOLDOWN_MS;
 }
 
-function fetchSize(id: string): Promise<number | null> {
+function fetchSize(id: string, stamp: string): Promise<number | null> {
   const key = keyOf(id);
   const flying = inflight.get(key);
   if (flying) {
@@ -60,6 +66,7 @@ function fetchSize(id: string): Promise<number | null> {
   })
     .then((bytes) => {
       sizes.set(key, bytes);
+      keepSize(key, stamp, bytes ?? 0);
       failedAt.delete(key);
       return bytes;
     })
@@ -75,6 +82,7 @@ function fetchSize(id: string): Promise<number | null> {
 export function useHubRepoSizes(
   ids: readonly string[],
   enabled: boolean,
+  listed: readonly ListedHubRepo[],
 ): ReadonlyMap<string, number> {
   const [version, bump] = useState(0);
   const joined = enabled ? ids.join("\n") : "";
@@ -83,19 +91,31 @@ export function useHubRepoSizes(
       return;
     }
     let live = true;
+    const refresh = () => {
+      if (live) {
+        bump((n) => n + 1);
+      }
+    };
+    const stamps = new Map(listed.map((r) => [keyOf(r.id), sizeStamp(r)]));
+    let restored = false;
+    for (const [key, bytes] of keptSizes(stamps)) {
+      if (!sizes.has(key)) {
+        sizes.set(key, bytes || null);
+        restored = true;
+      }
+    }
+    if (restored) {
+      refresh();
+    }
     for (const id of joined.split("\n")) {
       if (!sizes.has(keyOf(id)) && !coolingDown(keyOf(id))) {
-        void fetchSize(id).then(() => {
-          if (live) {
-            bump((n) => n + 1);
-          }
-        });
+        void fetchSize(id, stamps.get(keyOf(id)) ?? "").then(refresh);
       }
     }
     return () => {
       live = false;
     };
-  }, [joined]);
+  }, [joined, listed]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: `version` marks a listing that arrived.
   return useMemo(() => {
     const out = new Map<string, number>();

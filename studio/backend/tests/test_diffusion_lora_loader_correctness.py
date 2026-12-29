@@ -699,7 +699,6 @@ def test_a_picture_with_diffusers_names_and_alpha_is_the_picture_of_the_referenc
 
 
 def _flux2_file(lead, spelling, alpha, native):
-    """An adapter on every layer of a FLUX.2 model, in the original names or in diffusers' own."""
     down, up = spelling
     pipe = flux2()
     file, want = {}, {}
@@ -1143,7 +1142,6 @@ def _flux3_fused_file(
     spelling,
     alpha = None,
 ):
-    """A file in FLUX.3's own names with one ``qkv`` layer per block, and the same adapter in separate layers."""
     down, up = spelling
     file, pairs = {}, {}
 
@@ -1190,6 +1188,34 @@ def test_a_flux3_qkv_layer_is_the_same_adapter_as_separate_layers(
         layers = [got[lf.flux3_module_name(f"{block}{name}_proj")[0]] for name in "qkv"]
         whole = torch.cat([up for _, up, _ in layers]) @ layers[0][0]
         assert torch.equal(whole, ((alpha or RANK) / RANK * b) @ a)
+
+
+@pytest.mark.parametrize("alpha, rslora", [(8, False), (8, True), (0, False)])
+@pytest.mark.parametrize("fused", [True, False])
+@pytest.mark.parametrize("lead", ["diffusion_model.", "model.diffusion_model."])
+def test_flux3_alpha_pattern_in_the_names_of_the_file_sets_the_strength(
+    tmp_path, lead, fused, alpha, rslora
+):
+    a, b = _pair(16, 48, 95)
+    block = "single_blocks.0."
+    layers = {"qkv": b} if fused else {f"{c}_proj": rows for c, rows in zip("qkv", b.chunk(3))}
+    file = {}
+    for layer, up in layers.items():
+        file[f"{lead}{block}{layer}.lora_A.weight"] = a.clone()
+        file[f"{lead}{block}{layer}.lora_B.weight"] = up.contiguous()
+    patterns = {block + layer: alpha for layer in layers}
+    config = {"r": RANK, "lora_alpha": RANK, "use_rslora": rslora, "alpha_pattern": patterns}
+    saved = json.dumps({f"transformer.{k}": v for k, v in config.items()})
+    path = str(tmp_path / "lora.safetensors")
+    save_file(file, path, metadata = {"format": "pt", "lora_adapter_metadata": saved})
+    pipe = flux3()
+    lf.load_adapter(pipe, path, "x", FLUX3)
+    scale = alpha / RANK ** (0.5 if rslora else 1)
+    want = {
+        f"single_transformer_blocks.0.attn.to_{c}": scale * rows @ a
+        for c, rows in zip("qkv", b.chunk(3))
+    }
+    _assert_changes(pipe, want)
 
 
 def test_a_flux3_file_with_qkv_and_separate_layers_loads_both(tmp_path):

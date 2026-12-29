@@ -11,12 +11,15 @@ import tempfile
 import uuid
 import wave
 from collections.abc import Callable, Iterator
+from functools import lru_cache
 from pathlib import Path
 from typing import Any, NamedTuple, Optional
 
 import numpy as np
 
 from core.inference.audio_inputs import (
+    DEFAULT_AMOUNT,
+    DEFAULT_BACKGROUND_LEVEL,
     MAX_RATE,
     AudioInputError,
     _av_open,
@@ -26,8 +29,6 @@ from core.inference.audio_inputs import (
 
 EFFECTS = ("phone", "radio", "room", "hall", "far", "warm")
 BACKGROUNDS = ("rain", "cafe", "hum")
-DEFAULT_AMOUNT = 0.6
-DEFAULT_BACKGROUND_LEVEL = 0.4
 TAIL_SECONDS = {"room": 0.4, "far": 0.7, "hall": 1.8}
 
 _UNREADABLE = "This clip could not be read."
@@ -37,6 +38,8 @@ _WORK_RMS = 0.1
 _CEILING = 0.97
 _GATE = 1e-5
 _LOOP_SECONDS = 20
+# One 20 s loop at 48 kHz stereo is 7.7 MB; larger loops are not kept.
+_KEPT_LOOP_SAMPLES = 2 * 48000 * _LOOP_SECONDS
 _RAMP_SECONDS = 0.008
 # WAV sizes are 32-bit.
 _WAV_MAX_BYTES = (1 << 32) - (1 << 16)
@@ -249,6 +252,7 @@ def _saturated(block: np.ndarray, drive: float) -> np.ndarray:
 class _Loop:
     def __init__(self, tile: np.ndarray):
         self._tile = tile.astype(np.float32)
+        self._tile.setflags(write = False)
 
     def at(self, first: int, count: int) -> np.ndarray:
         return np.take(self._tile, np.arange(first, first + count), axis = 0, mode = "wrap")
@@ -348,10 +352,19 @@ def _hum(rng: np.random.Generator, rate: int, channels: int) -> np.ndarray:
 _BACKGROUND_MAKERS = {"rain": _rain, "cafe": _cafe, "hum": _hum}
 
 
-def _background(kind: str, rate: int, channels: int) -> _Loop:
+def _make_background(kind: str, rate: int, channels: int) -> _Loop:
     # Fixed, so the saved clip matches its preview.
     rng = np.random.default_rng(20)
     return _Loop(_level(_BACKGROUND_MAKERS[kind](rng, rate, channels)))
+
+
+# One per kind: people try them all, then save.
+_kept_background = lru_cache(maxsize = len(_BACKGROUND_MAKERS))(_make_background)
+
+
+def _background(kind: str, rate: int, channels: int) -> _Loop:
+    small = rate * channels * _LOOP_SECONDS <= _KEPT_LOOP_SAMPLES
+    return (_kept_background if small else _make_background)(kind, rate, channels)
 
 
 def _mixed(blocks: Effect, amount: float) -> Effect:

@@ -1134,7 +1134,6 @@ _FLUX2_NATIVE = re.compile(
 
 
 def _flux2_prefixed(key: str) -> str:
-    """A bare name, or one with PEFT's prefix, gets the prefix diffusers expects for its spelling."""
     name = key.removeprefix("base_model.model.")
     if _FLUX2_OWN.match(name):
         return "transformer." + name
@@ -1142,10 +1141,7 @@ def _flux2_prefixed(key: str) -> str:
 
 
 def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Optional[dict]:
-    """The weights in diffusers' names with their strength folded in; None when diffusers reads the file.
-
-    Its converter takes a file with one prefix only, and neither bare names nor alphas.
-    """
+    """None when diffusers reads the file: its converter takes one prefix, and neither bare names nor alphas."""
     from .diffusion_lora_changes import FLUX2_FAMILIES
 
     if family not in FLUX2_FAMILIES:
@@ -1158,7 +1154,7 @@ def _flux2_names(path: str, family: Optional[str], layers: Optional[dict]) -> Op
     if not (
         named != list(keys)
         or (native and any(k.startswith("transformer.") for k in named))
-        # a lora_down file without alphas gets them from _fill_missing_alphas
+        # native lora_down keys are converted here, not left to _fill_missing_alphas
         or any(k.endswith(".alpha") or ".lora_down." in k for k in native)
         # saved settings name the layers as the file does: diffusers finds none of them after it renamed the layers
         or (native and _rewrite_metadata(path))
@@ -1580,7 +1576,6 @@ def _flux3_split(key: str) -> Optional[tuple[str, str, str]]:
 
 
 def _flux3_split_qkv(raw: dict) -> dict:
-    """FLUX.3's own names hold Q, K and V in one ``qkv`` layer: each takes A whole and its third of B's rows."""
     if not any(".qkv." in key or "_qkv." in key for key in raw):
         return raw
     out: dict = {}
@@ -1607,10 +1602,25 @@ def _flux3_split_qkv(raw: dict) -> dict:
     return out
 
 
+def _flux3_renamed_patterns(raw: dict, metadata: Optional[dict]) -> Optional[dict]:
+    """``alpha_pattern`` may use the file's own layer names, which are gone once the layers are renamed."""
+    patterns = (metadata or {}).get("alpha_pattern")
+    renamed: dict = {}
+    for layout, module, _ in filter(None, map(_flux3_split, raw)) if patterns else ():
+        alpha = _pattern_value(patterns, module, None) if layout in ("bfl", "bfl-model") else None
+        if alpha is not None:
+            stem = module.removesuffix("qkv")
+            for name in [module] if stem == module else [f"{stem}{c}_proj" for c in "qkv"]:
+                renamed[re.escape(flux3_module_name(name)[0])] = alpha
+    return {**metadata, "alpha_pattern": {**renamed, **patterns}} if renamed else metadata
+
+
 def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
     """None when diffusers' own loader already reads the whole file."""
     import torch
 
+    saved = _rewrite_metadata(path)
+    metadata = _flux3_renamed_patterns(raw, saved)
     whole, raw = raw, _flux3_split_qkv(raw)
     split = {key: _flux3_split(key) for key in raw}
     if any(v is None for v in split.values()):
@@ -1632,11 +1642,15 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
         )
         return converted == f"transformer.{target}.lora_A.weight"
 
-    if raw is whole and all(
-        suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
-        # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
-        and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
-        for layout, module, suffix in split.values()
+    if (
+        raw is whole
+        and metadata is saved
+        and all(
+            suffix in ("lora_A.weight", "lora_B.weight", "lora_B.bias")
+            # diffusers converts only ``diffusion_model.`` keys, not ``model.diffusion_model.`` ones.
+            and (layout == "diffusers" or (layout == "bfl" and plain_bfl(module)))
+            for layout, module, suffix in split.values()
+        )
     ):
         return None
     renamed: dict = {}
@@ -1661,7 +1675,7 @@ def _flux3_native_lora(pipe: Any, raw: dict, path: str) -> Optional[dict]:
                 f"LoRA key {key} names a layer another key already adapts ({target})"
             )
         renamed[out_key] = raw[key]
-    normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], _rewrite_metadata(path))
+    normalized = normalize_lora(renamed, FLUX3_FAMILIES[0], metadata)
     for target in swapped:
         for key in (f"transformer.{target}.lora_B.weight", f"transformer.{target}.lora_B.bias"):
             t = normalized.get(key)
