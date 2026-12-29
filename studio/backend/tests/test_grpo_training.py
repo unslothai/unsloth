@@ -2709,6 +2709,10 @@ def test_grpo_question_mentions_choices_without_their_labels():
         ("A -5\nB -4", "A", "\n\nA. 5\nB. 4"),
         ("A - 5\nB - 4", "A", ""),
         ("Option A: 5\nOption B: 4", "A", ""),
+        ("A : 5\nB : 4", "A", ""),
+        ("A . 5\nB . 4", "A", ""),
+        ("A. 50\nB. 40", "A", "\n\nA. 5\nB. 4"),
+        ("A. 4\nB. 5", "A", "\n\nA. 5\nB. 4"),
     ],
 )
 def test_grpo_matches_listed_choices_with_their_signs_and_labels(body, answer, suffix):
