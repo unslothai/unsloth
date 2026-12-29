@@ -19909,8 +19909,8 @@ _PROMPT_FREE_FLOORS = (
 # Chosen by the experts, not by the file name: with IQ4_XS among them the upload overlap for prompts skips layers.
 _QWEN4_SPILL_CHAIN_SWITCH = "UNSLOTH_QWEN4_SPILL_CHAIN"
 _QWEN4_SPILL_READERS = ("LLAMA_MOE_PROMPT_CHAIN", "LLAMA_MOE_EXPERTS_AT")
-# Experts of the embedded drafter included: UD-Q4_K_M has 19.3 GiB.
-_QWEN4_SPILL_EXPERT_BYTES = (19 << 30, 20 << 30)
+# Experts of the embedded drafter included: UD-Q4_K_S has 18.5 GiB, UD-Q4_K_M 19.3 GiB.
+_QWEN4_SPILL_EXPERT_BYTES = (18 << 30, 20 << 30)
 _QWEN4_SPILL_EXPERT_TYPES = frozenset(
     {_GGML_TYPE_IQ4_XS, _GGML_TYPE_Q4_K, _GGML_TYPE_Q5_K, _GGML_TYPE_Q6_K}
 )

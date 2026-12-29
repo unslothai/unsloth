@@ -5973,9 +5973,10 @@ def test_experts_partly_iq4_xs_get_the_prompt_chain_on_a_16_gb_rtx_50(tmp_path, 
     check(True)
     check(True, free = 14849)
     check(True, free = 15360)
+    check(True, gib = 18.52)
     for case in (
         {"free": 14848},
-        {"gib": 18.5},
+        {"gib": 17.52},
         {"gib": 21.2},
         {"types": {Q4_K, Q5_K, Q6_K}},
         {"types": {IQ4_XS, Q4_K, 21}},
