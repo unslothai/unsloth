@@ -697,3 +697,78 @@ def test_a_plain_lm_in_a_subfolder_loads_from_it(tmp_path, monkeypatch):
     with pytest.raises(Captured):
         FastDecisionModel.from_pretrained(str(tmp_path), subfolder = "lm", decision_head = "clef")
     assert seen == [str(tmp_path / "lm")]
+
+
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_hub_saves_during_training_hold_the_trained_head(tmp_path, monkeypatch, full_finetuning):
+    import shutil
+    import types
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3,
+        decision_head = "clef",
+        head_width = 32,
+        max_seq_length = 512,
+        full_finetuning = full_finetuning,
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        **kwargs,
+    ):
+        uploads.append(tmp_path / f"hub-{len(uploads)}")
+        shutil.copytree(folder_path, uploads[-1], ignore = shutil.ignore_patterns(*ignore_patterns))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    # transformers 5 goes through hf_api(), 4 calls the two functions.
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", hub.upload_folder)
+    DecisionTrainer(
+        model = model,
+        processing_class = processor,
+        train_dataset = items,
+        head_learning_rate = 5e-3,
+        args = TrainingArguments(
+            output_dir = str(tmp_path / "run"),
+            per_device_train_batch_size = 2,
+            max_steps = 2,
+            learning_rate = 5e-3,
+            report_to = "none",
+            save_steps = 1,
+            push_to_hub = True,
+            hub_model_id = "user/decisions",
+        ),
+    ).train()
+    assert len(uploads) >= 2
+    for step, upload in enumerate(uploads[:2], 1):
+        saved = tmp_path / "run" / f"checkpoint-{step}"
+        for name in (
+            "joint_head.safetensors",
+            "joint_head_config.json",
+            "unsloth_decision_config.json",
+        ):
+            assert (upload / name).read_bytes() == (saved / name).read_bytes(), (step, name)
+        assert not (upload / "optimizer.pt").exists()
+    reloaded, _ = FastDecisionModel.from_pretrained(str(uploads[1]), max_seq_length = 512)
+    for name, value in model.head.state_dict().items():
+        assert torch.equal(
+            reloaded.head.state_dict()[name].float().cpu(), value.float().cpu()
+        ), name
