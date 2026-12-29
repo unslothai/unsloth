@@ -8,6 +8,7 @@ import base64
 import io
 import sys
 import threading
+import types
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -315,6 +316,30 @@ def test_a_compiled_load_pairs_too(monkeypatch):
     assert all(s in value for value in seen for s in dynamic_text.sources_for(pipe.transformer))
     assert dynamic_text._compiler_config().dynamic_sources == before
     assert router.disabled_reason is None
+
+
+def test_a_copy_made_at_load_has_the_kernels_of_the_first_step(monkeypatch):
+    jobs = [("a red fox", 7), ("a castle", 8)]
+    want = _solo(monkeypatch, jobs)
+    backend, pipe, router = _backend(monkeypatch, two_cards = True)
+    armed = []
+
+    def swap(transformer):
+        armed.append(transformer)
+        for m in transformer.modules():
+            if type(m) is torch.nn.Linear:
+                m.forward = types.MethodType(torch.nn.Linear.forward, m)
+
+    def swapped(module):
+        return sum("forward" in m.__dict__ for m in module.modules() if type(m) is torch.nn.Linear)
+
+    assert dynamic_text.install(pipe.transformer, dynamic = None)
+    int8_fused.run_on_first_call(pipe.transformer, "int8_gemm", swap)
+    assert router.build_at_load(4096 + 64) is None
+    assert swapped(router.replica) == swapped(pipe.transformer) > 0
+    _equal(_render(backend, prompts = [p for p, _ in jobs], seeds = [s for _, s in jobs]), want)
+    assert router.stats["pairs_parallel"] == STEPS, router.stats
+    assert router.stats["replica_rebuilds"] == 0 and len(armed) == 1
 
 
 def test_the_attention_gate_of_an_amd_card_runs_on_both_copies(monkeypatch):

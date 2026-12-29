@@ -3892,6 +3892,14 @@ def _first_forward_hook_ids(module: Any) -> set:
     return {h.id for h in handles if hasattr(h, "id")}
 
 
+def _run_first_forward_hooks(module: Any) -> None:
+    """A copy made before the first forward would keep the stock kernels: its weights still match the source's."""
+    ids = _first_forward_hook_ids(module)
+    for i, hook in list(module._forward_pre_hooks.items()):
+        if i in ids:
+            hook(module, (), {}) if i in module._forward_pre_hooks_with_kwargs else hook(module, ())
+
+
 def _root_hook_refusal(module: Any) -> Optional[str]:
     """The root hook that keeps a pair started outside ``__call__`` on one card, else None: the second card's call
     does not run the source's root hooks. Let through by name only, so an unknown hook refuses."""
@@ -5997,6 +6005,9 @@ class CfgParallelRouter:
                 raise _NoRoomForCopy(
                     f"replica needs {need_mib} MiB{beside}, {free} MiB free on {self.secondary}"
                 )
+            if at_load:
+                with outside_capture(), _device_context(self.primary):
+                    _run_first_forward_hooks(module)
             self.fingerprint = weights_fingerprint(module)
             # Copying weights to the replica card is CUDA work another pipeline's capture prohibits.
             with outside_capture(), _device_context(self.secondary):
