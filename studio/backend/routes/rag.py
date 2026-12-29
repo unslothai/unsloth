@@ -888,6 +888,7 @@ def list_all_uploaded_documents(subject: str = Depends(get_current_subject)) -> 
             except OSError:
                 size = None
         view["sizeBytes"] = size
+        view["sha256"] = doc["sha256"]
         view["kbName"] = kb_names.get(doc.get("kb_id"))
         view["projectName"] = project_names.get(doc.get("project_id"))
         out.append(view)

@@ -13,6 +13,7 @@ import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
   ApiMonitorEntry,
+  ApiMonitorModel,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
 import { useMonitorOverlayStore } from "@/features/settings/stores/monitor-overlay-store";
@@ -65,6 +66,7 @@ import {
   formatTokens,
   modelPhase,
   modelRows,
+  monitorModels,
   niceCeiling,
   partialRateCoverage,
   recentRequests,
@@ -72,6 +74,7 @@ import {
   requestTotals,
   samplesInWindow,
   thinSamples,
+  totalQueue,
 } from "./live-history";
 import {
   ModelsTable,
@@ -348,6 +351,57 @@ function lastFinished(
   );
 }
 
+function modelFacts({
+  context_length: context,
+  queue,
+}: Pick<ApiMonitorModel, "context_length" | "queue">): string {
+  return [
+    context ? `${formatTokens(context)} context` : null,
+    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
+    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
+function LoadedModelList({
+  models,
+}: { models: readonly ApiMonitorModel[] }): ReactElement {
+  return (
+    <ul
+      aria-label="Loaded models"
+      className="flex flex-col gap-1.5 px-5 pb-3 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2"
+    >
+      {models.map((entry, index) => (
+        <li
+          key={`${entry.model}#${index}`}
+          className="flex min-w-0 items-center justify-between gap-4"
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            {entry.queue?.active ? (
+              <LiveDot tone="busy" />
+            ) : (
+              <span
+                aria-hidden={true}
+                className="size-2 shrink-0 rounded-full bg-emerald-500"
+              />
+            )}
+            <span
+              className="truncate font-mono text-ui-12 text-foreground"
+              title={entry.model}
+            >
+              {entry.model}
+            </span>
+          </span>
+          <span className="shrink-0 text-ui-11 text-muted-foreground tabular-nums">
+            {modelFacts(entry)}
+          </span>
+        </li>
+      ))}
+    </ul>
+  );
+}
+
 function ModelCard({
   api,
   phase,
@@ -379,12 +433,11 @@ function ModelCard({
   const coverage = partialRateCoverage(phase);
   const livePrefill =
     phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
-  const queue = api?.queue;
-  const facts = [
-    api?.context_length ? `${formatTokens(api.context_length)} context` : null,
-    queue ? `${queue.active}/${queue.capacity} slots busy` : null,
-    queue && queue.queued > 0 ? `${queue.queued} queued` : null,
-  ].filter(Boolean);
+  const models = monitorModels(api);
+  const several = models.length > 1;
+  const facts = modelFacts(
+    several ? { queue: totalQueue(models) } : (models[0] ?? {}),
+  );
 
   return (
     <section
@@ -394,25 +447,31 @@ function ModelCard({
       <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3 @max-5xl/monitor:gap-x-4 @max-5xl/monitor:gap-y-1.5 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3 @max-5xl/monitor:pb-2">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex min-w-0 flex-col">
-            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">Model</span>
+            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">
+              {several ? "Models" : "Model"}
+            </span>
             <span
               className={cn(
-                "truncate font-mono text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
-                api?.active_model ? "text-foreground" : "text-muted-foreground",
+                "truncate text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
+                !several && "font-mono",
+                models.length > 0 ? "text-foreground" : "text-muted-foreground",
               )}
-              title={api?.active_model ?? undefined}
+              title={several ? undefined : models[0]?.model}
             >
-              {api?.active_model ?? "No model loaded"}
+              {several
+                ? `${models.length} models loaded`
+                : (models[0]?.model ?? "No model loaded")}
             </span>
-            {facts.length > 0 && (
+            {facts && (
               <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
-                {facts.join(" · ")}
+                {facts}
               </span>
             )}
           </div>
         </div>
         <PhaseReadout phase={phase} finished={finished} />
       </div>
+      {several && <LoadedModelList models={models} />}
 
       <div className="flex flex-col gap-2 px-5 pb-4 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2.5">
         <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
@@ -446,7 +505,7 @@ function ModelCard({
           />
           {peak === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
-              {api?.active_model
+              {models.length > 0
                 ? "Send a chat or an API request to see tokens per second"
                 : "No tokens yet"}
             </div>

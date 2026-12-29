@@ -260,7 +260,7 @@ def _last_line(text: str) -> Optional[str]:
 
 _NUMBER = _re.compile(r"-?(?:\d[\d,]*(?:\.(?:\d+|(?=[eE][-+]?\d)))?|\.\d+)(?:[eE][-+]?\d+)?")
 # "-$5" is negative unless it joins two numbers ("$3-$5"); a spaced "- $5" is a bullet or subtraction.
-_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-[$\u20ac\u00a3\u00a5]\s*$")
+_MINUS_BEFORE_CURRENCY = _re.compile(r"(?<![\w.,])-(?:\\?\$|[\u20ac\u00a3\u00a5])\s*$")
 _LATEX_GROUP_COMMA = _re.compile(r"(?<=\d)(?:,\\!|\{,\})(?=\d{3}(?!\d))")
 _EXPONENT = r"\s?(?:\^|\*\*)\s?(?:\{\s*[+-]?\d\s*\}|[+-]?\d)(?!\.?\d)"
 _UNIT_POWER = rf"(?:\s?\${_EXPONENT}\s?\$|\s?\\\({_EXPONENT}\s?\\\)|{_EXPONENT})"

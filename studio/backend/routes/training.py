@@ -6289,6 +6289,8 @@ def _detect_caption_column(entry: dict, columns: list[str]) -> Optional[str]:
 def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
     from datasets import load_dataset
 
+    from core.inference.mcp_images import flattened_rgb
+
     kwargs = {"split": "train"}
     if entry.get("no_checks"):
         kwargs["verification_mode"] = "no_checks"
@@ -6321,7 +6323,7 @@ def _materialize_hf_dataset(entry: dict, dest: Path, cap: int) -> int:
         img = row[image_col]
         if img is None:
             continue
-        img = img.convert("RGB")
+        img = flattened_rgb(img, background = (255, 255, 255))
         stem = f"img_{written:04d}"
         img.save(dest / f"{stem}.png", format = "PNG")
         if caption_col:

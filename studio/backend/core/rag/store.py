@@ -903,6 +903,15 @@ def _donor_vectors_by_rowid(conn: sqlite3.Connection, source: dict, chunk_ids) -
     return rows if len(rows) == len(found) and found == set(chunk_ids) else None
 
 
+def embedding_models(conn: sqlite3.Connection, scope: str) -> list[str | None]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT embedding_model FROM documents WHERE scope=?", (scope,)
+        )
+    ]
+
+
 def chunk_vector(conn: sqlite3.Connection, scope: str, chunk_id: str):
     dim = rag_db.vec_table_dim(conn)
     if not dim:

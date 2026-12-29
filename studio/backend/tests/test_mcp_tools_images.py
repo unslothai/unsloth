@@ -282,6 +282,14 @@ def test_edit_and_upscale_inputs_land_in_their_body_fields(monkeypatch, args, ex
     assert bodies(studio, "/api/inference/images/generate") == [{**args, **expected}]
 
 
+def test_blank_images_from_a_chat_model_run_as_text_to_image(monkeypatch):
+    blank = {"path": "", "data_url": "", "gallery_id": "", "video_id": "", "frame": "first"}
+    args = {"prompt": "a red fox", "init_image": blank, "mask_image": blank, "workflow": ""}
+    result, studio = run_tool(monkeypatch, fake_studio(PAYLOADS), "generate_image", args)
+    assert result["isError"] is False, result
+    assert bodies(studio, "/api/inference/images/generate") == [{"prompt": "a red fox"}]
+
+
 LORAS = {
     ("GET", "/api/inference/images/loaded-loras"): {
         "loras": [{"id": "pixel", "name": "Pixel art", "weight": 0.8, "trigger": "pxl"}]

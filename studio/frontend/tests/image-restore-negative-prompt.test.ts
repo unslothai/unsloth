@@ -64,6 +64,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     status: undefined,
     recipeModelToReload,
     restoredFrom: { current: null },
+    usedPrompts: (state.usedPrompts = { current: {} }),
     offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
@@ -149,6 +150,7 @@ test("restoring an image-input recipe reopens its own tab and leaves the Create 
     restore({ prompt: "a fox", guidance: 5, steps: 20, seed: 7, width: 1024, height: 1024, workflow, strength: 0.4 });
     assert.equal(state.setWorkflow, tab, workflow);
     assert.deepEqual(state.setPromptFor, [tab, "a fox"], workflow);
+    assert.deepEqual(state.usedPrompts, { current: { [tab]: "a fox" } }, workflow);
   }
 });
 

@@ -346,9 +346,17 @@ def test_offloaded_device_maps_keep_transformers_path(tmp_path):
     class _Q:
         quantization_config = None
 
-    pel._before_loading(
-        _Q(), model, [os.path.join(tmp_path, "model.safetensors")], {"model": "cpu", "lm_head": 0}
-    )
+    before = [
+        _Q(),
+        model,
+        [os.path.join(tmp_path, "model.safetensors")],
+        {"model": "cpu", "lm_head": 0},
+    ]
+    if pel._transformers_scales_experts():
+        pel._before_loading(*before)
+    else:
+        with pytest.raises(pel._ExpertsWouldBeRandom, match = "wrong before transformers 5.15"):
+            pel._before_loading(*before)
     assert pel._PLAN_ATTR not in model.__dict__
     assert "gate_up_proj" in model.model.layers[0].mlp.experts._parameters
 

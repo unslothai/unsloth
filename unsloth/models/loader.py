@@ -17,6 +17,7 @@ from ._utils import (
 )
 from ._custom_dtype import register_custom_dtype
 from .._fp8_adapter import point_adapters_at_original, record_fp8_source
+from .._no_network import loads_without_network
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
 from .granite import FastGraniteModel
 from .llama import FastLlamaModel, logger, _vllm_will_load_weights, stock_transformers_family
@@ -107,6 +108,7 @@ from .loader_utils import (
     prepare_device_map,
     requested_device_map,
     _offline_aware_load,
+    repos_loaded_instead,
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
@@ -2350,6 +2352,7 @@ class FastLanguageModel(FastLlamaModel):
         return get_mtp_head(model, *args, **kwargs)
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load
@@ -3348,6 +3351,7 @@ class FastModel(FastBaseModel):
         return FastBaseModel.for_training(model, use_gradient_checkpointing)
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @gc_freeze_during_load
     @onthefly_lowbit_load
     @tensor_parallel_env_load

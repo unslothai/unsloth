@@ -11,6 +11,7 @@ import {
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
 import { type ReactNode, useEffect, useMemo, useState } from "react";
 
+import { CardGlow } from "@/components/card-glow";
 import {
   AlertDialog,
   AlertDialogAction,
@@ -58,7 +59,7 @@ import { useSimpleMode } from "../stores/simple-mode";
 import { useVoicesPage } from "../stores/voices-page";
 import { Getting } from "./box";
 import { useSimpleFilter } from "./filter";
-import { CARD, DIALOG, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, SmallButton, Voice } from "./look";
+import { ANY_WAY, CARD, DIALOG, LoadFailed, ON_ROW, Pick, PlayDot, PlayMark, ROW, SOFT, SmallButton, Voice } from "./look";
 import { SourceBox } from "./source-box";
 
 const MOST_FILTERS = 7;
@@ -91,6 +92,8 @@ export function SimpleVoices({
 }: SimpleVoicesProps) {
   const voices = useAudioVoicesStore((state) => state.voices);
   const refresh = useAudioVoicesStore((state) => state.refresh);
+  const failed = useAudioVoicesStore((state) => state.error !== null && state.voices.length === 0);
+  const loading = useAudioVoicesStore((state) => state.loading);
   useEffect(() => void refresh(), [refresh]);
   const adding = useVoicesPage((state) => state.adding);
   const chosen = useSimpleFilter((state) => state.voices);
@@ -180,6 +183,11 @@ export function SimpleVoices({
             </div>
           )}
         </div>
+        {failed && (
+          <LoadFailed busy={loading} onRetry={() => void refresh()}>
+            Could not load your voices.
+          </LoadFailed>
+        )}
         {shown.length > 0 && (
           <ul className="grid grid-cols-1 gap-x-4 gap-y-0.5 @min-[34rem]/list:grid-cols-2">
             {shown.map((voice) => {
@@ -211,10 +219,10 @@ export function SimpleVoices({
                     />
                   </span>
                   <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
-                    <span className="truncate text-ui-15 font-medium">
+                    <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>
                       {voice.name}
                     </span>
-                    <span className="truncate text-ui-13 text-muted-foreground">
+                    <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-13 text-muted-foreground")}>
                       {voice.line}
                     </span>
                   </span>
@@ -285,7 +293,7 @@ export function SimpleVoices({
           </div>
         )}
         {words && shown.length === 0 && all.length > 0 && (
-          <p className="px-2.5 py-4 text-ui-14 text-muted-foreground">
+          <p className="px-2.5 py-4 text-ui-14 text-muted-foreground [overflow-wrap:anywhere]">
             No voice matches “{query.trim()}”.
           </p>
         )}
@@ -345,7 +353,7 @@ export function SimpleVoices({
       >
         <AlertDialogContent size="sm">
           <AlertDialogHeader>
-            <AlertDialogTitle>Delete {deleting?.name}?</AlertDialogTitle>
+            <AlertDialogTitle className="[overflow-wrap:anywhere]">Delete {deleting?.name}?</AlertDialogTitle>
             <AlertDialogDescription>
               The voice is gone for good. Clips it already spoke are kept.
             </AlertDialogDescription>
@@ -383,7 +391,7 @@ function Way({
   icon,
   title,
   line,
-  colours: [one, two],
+  colours,
   onClick,
 }: {
   icon: IconSvgElement;
@@ -398,10 +406,9 @@ function Way({
       onClick={onClick}
       className="group/way relative flex min-h-36 cursor-pointer flex-col justify-end gap-1 overflow-hidden rounded-[26px] bg-card p-5 text-left shadow-[var(--composer-shadow)] outline-none transition-transform hover:-translate-y-0.5 focus-visible:ring-2 focus-visible:ring-ring motion-reduce:transition-none"
     >
-      <span
-        aria-hidden={true}
-        className="absolute -right-8 -top-14 size-44 rounded-full opacity-45 blur-2xl transition-opacity duration-300 group-hover/way:opacity-70"
-        style={{ background: `linear-gradient(140deg, ${one}, ${two})` }}
+      <CardGlow
+        colours={colours}
+        className="opacity-45 transition-opacity duration-300 group-hover/way:opacity-70"
       />
       <HugeiconsIcon
         icon={icon}

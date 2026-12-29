@@ -1,6 +1,9 @@
 /* SPDX-License-Identifier: AGPL-3.0-only */
 /* Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0 */
 
+/* As in tailwindcss: a page can load this file before index.css, and the first mention sets the order. */
+@layer theme, base, components, utilities;
+
 /* In the layer of the rule it outranks: an important rule outside every layer loses to one inside. */
 @layer utilities {
   .create-menu.create-menu.create-menu[data-slot] {
