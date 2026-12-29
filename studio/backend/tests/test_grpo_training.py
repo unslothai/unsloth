@@ -797,6 +797,18 @@ def test_numeric_match_keeps_a_spaced_minus_before_a_currency_sign_positive():
     assert _score(spec, completions, answers) == [1.0, 1.0, 1.0, 1.0, 0.0, 0.0]
 
 
+def test_numeric_match_keeps_the_minus_before_an_escaped_dollar():
+    spec = {"type": "numeric_match"}
+    completions = [r"\boxed{-\$5}", r"so it fell by $-\$1,250.50$", r"-\$1/2", "\u2212\\$5"]
+    assert _score(spec, completions, ["-5", "-1250.5", "-0.5", "-5"]) == [1.0, 1.0, 1.0, 1.0]
+    assert _score(spec, ["-5", "5"], [r"-\$5", r"-\$5"]) == [1.0, 0.0]
+    assert _score(spec, ["Answer:\n- \\$5", r"$\$8-\$5$", r"\$5"], ["5", "5", "5"]) == [
+        1.0,
+        1.0,
+        1.0,
+    ]
+
+
 def test_numeric_match_reads_latex_digit_group_commas():
     answers = [
         r"$5! \times 5! = \boxed{14,\!400}$",
@@ -1036,6 +1048,22 @@ def test_openmath_expected_answer_is_the_reference():
         _dataset([{"messages": chat, "expected_answer": "0"}])
     )
     assert (answer, mapped[0]["answer"]) == ("messages", "14")
+
+
+def test_grpo_skips_null_text_in_chat_content_blocks():
+    def content(text):
+        return [{"type": "thinking", "text": None}, {"type": "text", "text": text}]
+
+    messages = [
+        {"role": "user", "content": content("Capital of France?")},
+        {"role": "assistant", "content": content("Paris")},
+    ]
+    rows = _dataset([{"messages": messages}])
+    spec = {"type": "exact_match"}
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows, rewards = [spec])
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Capital of France?"}]
+    assert mapped[0]["answer"] == "Paris"
+    assert _score(spec, ["Paris", "NoneParis"], [mapped[0]["answer"]] * 2) == [1, 0]
 
 
 def test_question_answer_columns_become_chat_prompts():
@@ -2215,6 +2243,56 @@ def test_grpo_rows_without_a_prompt_are_left_out():
     assert "empty in every row" in host.progress[-1]["error"]
 
 
+@pytest.mark.parametrize(
+    "empty",
+    [
+        {"question": None, "choices": None, "answer": None},
+        {"question": " ", "choices": ["Mars", "Earth"], "answer": "unknown"},
+    ],
+)
+def test_grpo_skipped_prompts_do_not_hide_the_choices(empty):
+    question = "Which planet is larger?"
+    rows = [
+        {"question": question, "choices": ["Earth", "Mars"], "answer": "A"},
+        {"question": question, "choices": ["Mars", "Earth"], "answer": "B"},
+    ]
+    info, held = _prepare_harness()._prepare_grpo_dataset(
+        _dataset([empty, *rows]),
+        _grpo(rewards = [{"type": "exact_match"}]),
+        eval_dataset = _dataset(rows),
+    )
+    for split in (info["dataset"], held):
+        assert [row["prompt"][-1]["content"] for row in split] == [
+            f"{question}\n\nA. Earth\nB. Mars",
+            f"{question}\n\nA. Mars\nB. Earth",
+        ]
+        assert list(split["answer"]) == ["A", "B"]
+
+
+def test_grpo_prompt_detection_ignores_unused_images(tmp_path):
+    datasets = pytest.importorskip("datasets")
+    rows = datasets.Dataset.from_dict(
+        {
+            "question": [None, "2+2?"],
+            "answer": [None, "A"],
+            "choices": [None, ["4", "5"]],
+            "image": [None, str(tmp_path / "missing.png")],
+        }
+    ).cast_column("image", datasets.Image())
+    mapped, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert mapped[0]["prompt"][-1]["content"] == "2+2?\n\nA. 4\nB. 5"
+
+
+def test_grpo_skipped_prompts_do_not_hide_the_final_assistant_answer():
+    chat = [{"role": "user", "content": "2+2?"}, {"role": "assistant", "content": "4"}]
+    rows = _dataset([{"messages": None}, {"messages": []}, {"messages": chat}])
+    host = _prepare_harness()
+    result = host._prepare_grpo_dataset(rows, _grpo(), eval_dataset = rows)
+    assert result is not None, host.progress
+    info, held = result
+    assert list(info["dataset"]) == list(held) == [{"prompt": chat[:1], "answer": "4"}]
+
+
 def test_prepare_grpo_dataset_keeps_qa_context():
     dataset = pytest.importorskip("datasets").Dataset.from_list
     train = dataset(
@@ -2671,6 +2749,55 @@ def test_grpo_uses_correct_only_when_no_other_answer_is_there():
     for rewards in ([{"type": "numeric_match"}], [{"type": "exact_match", "weight": 0}]):
         with pytest.raises(g.GRPOConfigError, match = "answer_column"):
             g.build_prompt_dataset(rows, rewards = rewards)
+
+
+def test_grpo_question_mentions_choices_without_their_labels():
+    question = "What is the units digit of the larger value?\n12\n13"
+    rows = _dataset(
+        [
+            {"question": question, "choices": ["3", "2"], "answer": "A"},
+            {"question": question, "choices": ["2", "3"], "answer": "B"},
+            {"question": question + "\n(A) 3\n(B) 2", "choices": ["3", "2"], "answer": "A"},
+        ]
+    )
+    build = _grpo_module().build_prompt_dataset
+    train, selector, answer = build(rows)
+    assert [p[-1]["content"] for p in train["prompt"]] == [
+        question + "\n\nA. 3\nB. 2",
+        question + "\n\nA. 2\nB. 3",
+        question + "\n(A) 3\n(B) 2",
+    ]
+    assert list(train["answer"]) == ["A", "B", "A"]
+    assert build(rows.select([1]), selector, answer)[0][0] == train[1]
+
+
+@pytest.mark.parametrize(
+    ("body", "answer", "suffix"),
+    [
+        ("0.5\n1.4", 0, "\n\n0. 5\n1. 4"),
+        ("0. 5\n1. 4", 0, ""),
+        ("a) 5\r\nb) 4", "A", ""),
+        ("[A] 5\n[B] 4", "A", ""),
+        ("A.5\nB.4", "A", ""),
+        ("**A.** 5\n**B.** 4", "A", ""),
+        ("`A` 5\n`B` 4", "A", ""),
+        ("__A__: 5\n__B__: 4", "A", ""),
+        ("**A** -5\n**B** -4", "A", "\n\nA. 5\nB. 4"),
+        ("A *5\nB *4", "A", "\n\nA. 5\nB. 4"),
+        ("A -5\nB -4", "A", "\n\nA. 5\nB. 4"),
+        ("A - 5\nB - 4", "A", ""),
+        ("Option A: 5\nOption B: 4", "A", ""),
+        ("A : 5\nB : 4", "A", ""),
+        ("A . 5\nB . 4", "A", ""),
+        ("A. 50\nB. 40", "A", "\n\nA. 5\nB. 4"),
+        ("A. 4\nB. 5", "A", "\n\nA. 5\nB. 4"),
+    ],
+)
+def test_grpo_matches_listed_choices_with_their_signs_and_labels(body, answer, suffix):
+    question = "Compare.\n" + body
+    rows = _dataset([{"question": question, "choices": ["5", "4"], "answer": answer}])
+    train, _, _ = _grpo_module().build_prompt_dataset(rows)
+    assert train[0]["prompt"][-1]["content"] == question + suffix
 
 
 def test_grpo_context_mentions_choices_without_their_labels():

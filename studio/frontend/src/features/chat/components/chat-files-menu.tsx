@@ -338,7 +338,7 @@ export async function openChatFile(
   const html =
     file.kind === "html" || /\.html?$/i.test(file.sandbox?.name ?? "");
   // null: the edits come to nothing; undefined: leave the tab's diff alone.
-  const diff = file.edits && (file.edits.join("\n") || null);
+  let diff = file.edits && (file.edits.join("\n") || null);
   const place = file.sandbox;
   const read = options.load ?? (place && (() => loadSandboxFile(place.sessionId, place.name)));
   let found: Blob | null;
@@ -346,8 +346,8 @@ export async function openChatFile(
     try {
       found = await read();
     } catch (error) {
-      // What the chat did to a file outlives it.
-      if (!(diff && isMissing(error))) throw error;
+      if (!file.edits?.length || !isMissing(error)) throw error;
+      diff ||= `@@ @@\n\\ ${translate("chatExtras.edits.noLines")}`;
       found = null;
     }
   } else if (file.dataUrl) {

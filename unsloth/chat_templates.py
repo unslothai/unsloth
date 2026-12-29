@@ -177,6 +177,25 @@ def _render_dataset_row(row, tokenizer):
     return text, empty, False, _has_media(row, value)
 
 
+def _text_eos_settings(tokenizer, eos, add_special_tokens):
+    # Match sft_prepare_dataset, including turn markers outside all_special_tokens.
+    special = getattr(tokenizer, "all_special_tokens", None) or ()
+    ends = tuple(t for t in special if isinstance(t, str) and t)
+    try:
+        added = getattr(tokenizer, "added_tokens_decoder", None) or {}
+    except NotImplementedError:
+        added = {}
+    ends += tuple(str(t) for t in added.values() if getattr(t, "special", False) and str(t))
+    auto_eos = False
+    if add_special_tokens:
+        try:
+            probe = tokenizer("a", add_special_tokens = True)["input_ids"]
+            auto_eos = bool(probe) and probe[-1] == getattr(tokenizer, "eos_token_id", None)
+        except Exception:
+            pass
+    return ends + (eos,), auto_eos
+
+
 def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
     # mlx-lm's TokenizerWrapper is not callable; Unsloth's attributes live on the HF tokenizer.
     if tokenizer.__class__.__name__ == "TokenizerWrapper" and hasattr(tokenizer, "_tokenizer"):
@@ -198,6 +217,8 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
     problems = []
     pending = {True: [], False: []}
     measured = []
+    eos = getattr(text_tokenizer, "eos_token", None)
+    text_ends, auto_eos = None, False
 
     # Flush as we go: holding every rendered row would not fit a large corpus.
     def flush(add_special_tokens):
@@ -229,6 +250,11 @@ def check_dataset(dataset, tokenizer, max_seq_length, response_part = None):
         add_special_tokens = is_plain_text and not (
             bos is not None and (bos_in_template or text.startswith(bos))
         )
+        if is_plain_text and eos and not text.endswith(eos):
+            if text_ends is None:
+                text_ends, auto_eos = _text_eos_settings(text_tokenizer, eos, not bos_in_template)
+            if not (auto_eos and add_special_tokens) and not text.rstrip().endswith(text_ends):
+                text += eos
         pending[add_special_tokens].append((i, text))
         if len(pending[add_special_tokens]) >= 1024:
             flush(add_special_tokens)

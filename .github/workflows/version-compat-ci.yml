@@ -36,6 +36,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   # -n 4: the suites are fetch-bound, and upstream throttles more workers.
   pinned-symbol-matrix:
