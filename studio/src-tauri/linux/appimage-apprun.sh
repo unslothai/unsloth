@@ -165,6 +165,7 @@ if [ "$unsloth_webkit_mode" = bundled ]; then
 
   # A per-mount path makes GStreamer reload every plugin on each launch, so use /proc/self/cwd (usr).
   unsloth_gst_state="${XDG_CACHE_HOME:-${HOME:-}/.cache}/unsloth-studio"
+  # ld.so.cache: a plugin that could not load stays off the list until its libraries are installed.
   unsloth_gst_stamp="$(stat -L -c %Y-%s "$APPDIR/usr/lib/libgstreamer-1.0.so.0" /etc/ld.so.cache 2>/dev/null |
     tr '\n' _)"
   if [ -d "$APPDIR/usr/lib/gstreamer-1.0" ] && [ -n "$unsloth_gst_stamp" ] &&
