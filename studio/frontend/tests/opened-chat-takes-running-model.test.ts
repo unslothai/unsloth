@@ -56,16 +56,28 @@ type Options = {
   chat?: Record<string, unknown> | null;
   modelThinking?: boolean;
   selected?: { id: string; quant: string };
+  otherModelThinking?: boolean;
+  created?: boolean;
+  saveFirst?: boolean;
+  held?: boolean;
+  /** Runs while the switch waits for the model's status. */
+  whileWaiting?: (chat: ChatRuntime) => void | Promise<void>;
 };
+type ChatRuntime = typeof chatRuntime;
 
 /** Runs selectModel's adopt block on the real store and status handler. */
 async function select(t: TestContext, options: Options = {}) {
   const { adoptOnly = true, status, reloadHint = false, config, chat = null } = options;
+  let { whileWaiting } = options;
   const selected = options.selected ?? { id: OTHER, quant: QUANT };
   storage.clear();
   storage.set("unsloth_chat_settings_imported_to_studio_db", "true");
   if (options.modelThinking !== undefined) {
     storage.set(`unsloth_model_reasoning_enabled::${MODEL}`, String(options.modelThinking));
+  }
+  if (options.otherModelThinking !== undefined) {
+    storage.set("unsloth_chat_reasoning_enabled", String(options.otherModelThinking));
+    storage.set(`unsloth_model_reasoning_enabled::${OTHER}`, String(options.otherModelThinking));
   }
   settingsHttp.settings = { rememberParamsPerModel: false };
   threadRows.reset();
@@ -79,8 +91,17 @@ async function select(t: TestContext, options: Options = {}) {
   const store = runtime.useChatRuntimeStore;
   await store.getState().hydratePersistedSettings();
   store.getState().setCheckpoint(selected.id, selected.quant);
-  store.getState().setActiveThreadId("chat");
-  store.getState().applyThreadScopedSettings("chat", chat);
+  if (options.otherModelThinking !== undefined) {
+    store.setState({ reasoningEnabled: options.otherModelThinking, reasoningEffort: "low" });
+  }
+  const applyChat = () => {
+    const onOtherModel = store.getState().params.checkpoint !== MODEL;
+    store.getState().applyThreadScopedSettings("chat", chat, { onOtherModel });
+  };
+  store.getState().setActiveThreadId("chat", { fromDraft: options.created });
+  if (options.held) runtime.beginThreadScopedPairing("chat");
+  else applyChat();
+  if (options.saveFirst) await runtime.awaitThreadScopedSettingsWrite("chat");
   store.setState({ activeNativePathToken: "picked-file", activeNativePathExpiresAtMs: 1 });
 
   const scope = {
@@ -104,7 +125,12 @@ async function select(t: TestContext, options: Options = {}) {
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
     servedCheckpoint: () => MODEL,
-    getInferenceStatus: async () => ({ ...RUNNING, ...status }),
+    getInferenceStatus: async () => {
+      const act = whileWaiting;
+      whileWaiting = undefined;
+      await act?.(runtime);
+      return { ...RUNNING, ...status };
+    },
     ensureGpuDeviceCache: async () => {},
     loadManagedLlamaFlags: async () => null,
     loadPathForEngine: (_engine: unknown, _id: string, path: string) => path,
@@ -137,7 +163,9 @@ async function select(t: TestContext, options: Options = {}) {
   await new Function(...Object.keys(scope), `${adoptBlock}\nreturn run();`)(
     ...Object.values(scope),
   );
+  if (options.held) applyChat();
   const state = store.getState();
+  await runtime.awaitThreadScopedSettingsWrite("chat");
   await runtime.flushPendingChatSettings();
   await runtime.awaitStartedThreadScopedSettingsWrites();
   return {
@@ -146,6 +174,7 @@ async function select(t: TestContext, options: Options = {}) {
     effort: state.reasoningEffort,
     gpus: state.selectedGpuIds,
     fileToken: state.activeNativePathToken,
+    saved: { ...chat, ...threadRows.rows.get("chat") } as Record<string, unknown>,
   };
 }
 
@@ -202,4 +231,60 @@ test("opening a chat keeps the thinking and effort saved in it", async (t) => {
   // A pick starts at the model's settings.
   const picked = await select(t, { adoptOnly: false, chat });
   assert.deepEqual([picked.thinking, picked.effort], [true, "high"]);
+});
+
+test("a thinking or effort change made during the switch is kept and saved", async (t) => {
+  const chat = { reasoningEnabled: false, reasoningEffort: "medium" };
+  const change = ({ useChatRuntimeStore }: ChatRuntime) => {
+    useChatRuntimeStore.getState().setReasoningEnabled(true);
+    useChatRuntimeStore.getState().setReasoningEffort("low");
+  };
+  const changeAndSave = async (runtime: ChatRuntime) => {
+    change(runtime);
+    await runtime.awaitThreadScopedSettingsWrite("chat");
+  };
+  for (const saved of [chat, null]) {
+    for (const [name, options] of Object.entries({
+      pending: { whileWaiting: change },
+      saved: { whileWaiting: changeAndSave },
+      "before the chat's settings are read": { whileWaiting: change, held: true },
+    })) {
+      const opened = await select(t, { chat: saved, modelThinking: false, ...options });
+      assert.deepEqual([opened.thinking, opened.effort], [true, "low"], name);
+      assert.equal(opened.saved.reasoningEnabled, true, name);
+      assert.equal(opened.saved.reasoningEffort, "low", name);
+    }
+  }
+});
+
+test("a chat without saved thinking follows its model each time it is opened", async (t) => {
+  const setup = { modelThinking: false, otherModelThinking: true };
+  const editTemperature = ({ useChatRuntimeStore }: ChatRuntime) => {
+    const { params, setParams } = useChatRuntimeStore.getState();
+    setParams({ ...params, temperature: 0.3 });
+  };
+  const saveTemperature = async (runtime: ChatRuntime) => {
+    editTemperature(runtime);
+    await runtime.awaitThreadScopedSettingsWrite("chat");
+  };
+  for (const [name, options] of Object.entries({
+    "switched before the first save": {},
+    "switched after the first save": { saveFirst: true },
+    "another setting still being saved": { whileWaiting: editTemperature },
+    "another setting saved first": { whileWaiting: saveTemperature },
+    "left before the model was loaded": { saveFirst: true, status: { active_model: OTHER } },
+  })) {
+    const first = await select(t, { ...setup, ...options });
+    if (first.adopted) assert.deepEqual([first.thinking, first.effort], [false, "high"], name);
+    const again = await select(t, { ...setup, chat: first.saved });
+    assert.deepEqual([again.thinking, again.effort], [false, "high"], `${name}, reopened`);
+  }
+});
+
+test("a chat that was just sent keeps the thinking it was sent with", async (t) => {
+  const setup = { modelThinking: false, otherModelThinking: true };
+  for (const saveFirst of [false, true]) {
+    const sent = await select(t, { ...setup, created: true, saveFirst });
+    assert.deepEqual([sent.thinking, sent.saved.reasoningEnabled], [true, true]);
+  }
 });

@@ -43,9 +43,9 @@ import {
   loadedGpuMemoryFields,
   normalizeSpeculativeType,
   noteLoadedModelReasoningMode,
+  openChatThinking,
   pinHoldsLiveEffort,
   reasoningEffortSaved,
-  savedInOpenChat,
   threadScopedOverride,
   resolveLoadedSpeculativeSettings,
   resolvePreserveThinkingOnLoad,
@@ -321,9 +321,9 @@ export function applyActiveModelStatusToStore(
   // Adoption keeps the restored thinking value; the pin seeds loads only.
   const pinnedThinking = options.adoptingExistingServerModel
     ? null
-    : ((options.openingChat ? savedInOpenChat("reasoningEnabled") : undefined) ??
+    : ((options.openingChat ? openChatThinking("reasoningEnabled") : undefined) ??
       pinnedReasoningEnabled(checkpointId));
-  const chatEffort = options.openingChat ? savedInOpenChat("reasoningEffort") : undefined;
+  const chatEffort = options.openingChat ? openChatThinking("reasoningEffort") : undefined;
   const currentSpecType = normalizeSpeculativeType(status.speculative_type);
   const incomingMlxKvQuant = normalizeMlxKvQuant(status.mlx_kv_quant_requested);
   const incomingMlxInt8Prefill = status.mlx_int8_prefill_requested === true;
