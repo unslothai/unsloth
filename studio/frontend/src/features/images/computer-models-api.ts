@@ -63,7 +63,9 @@ export function useComputerLoad(
   const cancelled = useRef(false);
   const [failed, setFailed] = useState<ComputerLoad | null>(null);
   const ended = useRef(onEnd);
-  ended.current = onEnd;
+  useEffect(() => {
+    ended.current = onEnd;
+  });
 
   const finish = useCallback(async (last: ComputerLoad) => {
     const connections = await refreshImageConnections(last.provider_id);
