@@ -10,6 +10,7 @@ import os
 import subprocess
 import sys
 import warnings
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
@@ -53,6 +54,7 @@ def _unsloth_training_arguments():
     ns = {
         "TrainingArguments": TrainingArguments,
         "Optional": Optional,
+        "dataclass": dataclass,
         "QGaloreConfig": object,
         "warnings": warnings,
     }
