@@ -381,7 +381,7 @@ export function EmptyPanel({
 }: {
   icon: IconSvgElement;
   title: string;
-  body: string;
+  body?: string;
 }): ReactElement {
   return (
     <div
@@ -397,9 +397,11 @@ export function EmptyPanel({
         <p className="text-ui-14 font-semibold tracking-tight text-foreground">
           {title}
         </p>
-        <p className="max-w-md text-ui-12p5 leading-relaxed text-muted-foreground">
-          {body}
-        </p>
+        {body && (
+          <p className="max-w-md text-ui-12p5 leading-relaxed text-muted-foreground">
+            {body}
+          </p>
+        )}
       </div>
     </div>
   );
