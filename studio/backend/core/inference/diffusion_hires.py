@@ -604,9 +604,20 @@ def _base_cache_copy(base: dict) -> dict:
     return out
 
 
+def _lora_stamps(state: Any) -> dict:
+    pipe = getattr(state, "pipe", None)
+    read = getattr(pipe, "_unsloth_lora_file_sigs", None) or {}
+    on = [path for _n, path, weight in getattr(pipe, "_unsloth_loras", ()) or () if weight]
+    return {path: read[path] for path in on if path in read}
+
+
 def _base_cache_get(state: Any, key: Optional[str]) -> Optional[dict]:
+    from .diffusion_lora import file_stamp
+
     entry = getattr(state, _BASE_CACHE_ATTR, None) if key is not None else None
     if entry is None or entry[0] != key:
+        return None
+    if any(file_stamp(path) != stamp for path, stamp in entry[2].items()):
         return None
     base = _base_cache_copy(entry[1])
     base["warmup_render"] = False
@@ -643,7 +654,7 @@ def _admit_base_cache_hit(backend: Any, state: Any, kwargs: dict) -> None:
 def _base_cache_put(state: Any, key: Optional[str], base: dict) -> None:
     if state is None:
         return
-    entry = (key, _base_cache_copy(base)) if key is not None else None
+    entry = (key, _base_cache_copy(base), _lora_stamps(state)) if key is not None else None
     try:
         object.__setattr__(state, _BASE_CACHE_ATTR, entry)
     except Exception:  # noqa: BLE001

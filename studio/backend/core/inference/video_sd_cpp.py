@@ -17,7 +17,7 @@ from typing import Any, Callable, NamedTuple, Optional
 
 from loggers import get_logger
 
-from .torch_free import TorchRequiredError, torch_absent, torch_required
+from .torch_free import TorchRequiredError, torch_absent, torch_required, torch_required_for
 from .video_families import VIDEO_CANCELLED_MSG, ltx25_is_dev, ltx_pick_version
 
 logger = get_logger(__name__)
