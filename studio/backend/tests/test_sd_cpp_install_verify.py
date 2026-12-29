@@ -6,6 +6,7 @@ from __future__ import annotations
 import io
 import os
 import re
+import subprocess
 import sys
 import time
 import types
@@ -643,6 +644,25 @@ def test_a_vulkan_module_that_loads_installs(tmp_path, monkeypatch):
     assert cli == root / _CLI
     assert (root / _VK_MODULE).is_file()
     assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
+
+
+@pytest.mark.parametrize("winerror, refused", [(193, False), (126, True)])
+def test_the_module_probe_does_not_judge_another_architecture(
+    tmp_path, monkeypatch, winerror, refused
+):
+    # Windows ARM64 with an x64 Python: its loader answers 193 for the ARM64 module sd-cli loads fine.
+    fake = tmp_path / "ctypes.py"
+    fake.write_text(
+        f"def CDLL(*a, **k):\n    e = OSError('refused'); e.winerror = {winerror}; raise e\n"
+    )
+    real = subprocess.run
+
+    def run(cmd, **kw):
+        code = f"import sys; sys.path.insert(0, {str(tmp_path)!r})\n{cmd[3]}"
+        return real([*cmd[:3], code, *cmd[4:]], **kw)
+
+    monkeypatch.setattr(subprocess, "run", run)
+    assert bool(sdmod.probe_module_loads(tmp_path / _VK_MODULE)) is refused
 
 
 def test_the_module_probe_reads_the_loader_error(tmp_path):
