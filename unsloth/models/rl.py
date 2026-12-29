@@ -5181,6 +5181,13 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             _wrap_grpo_ddp_gradient_sync(getattr(created_module, f"Unsloth{RLTrainer_name}"))
         except Exception as e:
             logger.info(f"Unsloth: Could not wrap GRPO DDP gradient sync for {RLTrainer_name}: {e}")
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    if trainer_file == "grpo_trainer":
+        # Before context parallelism, which wraps the scoring methods it finds on the class.
+        wrap_rl_scoring_overlength(
+            getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file
+        )
     if trainer_file in ("dpo_trainer", "grpo_trainer"):
         try:
             trainer_cls = getattr(created_module, f"Unsloth{RLTrainer_name}")
@@ -5296,6 +5303,7 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             logger.info(
                 f"Unsloth: Could not add the shared-prefix forward to {RLTrainer_name}: {e}"
             )
+    wrap_rl_scoring_overlength(getattr(created_module, f"Unsloth{RLTrainer_name}"), trainer_file)
 
 
 # The AST fused-head forward ignores UNSLOTH_RETURN_HIDDEN_STATES, so these trainers need the fallback.
@@ -8629,6 +8637,9 @@ def patch_trl_async_grpo():
         async_module.save_lora_adapter = _async_grpo_tensor_save(save_lora_adapter)
 
     trainer_class = async_module.AsyncGRPOTrainer
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_grpo_trainer")
     original_sync = getattr(trainer_class, "_sync_weight_lora", None)
     if callable(original_sync) and not getattr(original_sync, "_unsloth_tensor_sync", False):
         trainer_class._sync_weight_lora = _async_grpo_tensor_sync_scope(original_sync)
@@ -8964,6 +8975,9 @@ def patch_trl_async_distillation():
     trainer_class = getattr(module, "AsyncDistillationTrainer", None)
     if trainer_class is None:
         return
+    from ._rl_scoring_length import wrap_rl_scoring_overlength
+
+    wrap_rl_scoring_overlength(trainer_class, "async_distillation_trainer")
     try:
         _patch_async_distill_teacher_stats(trainer_class)
     except Exception as e:

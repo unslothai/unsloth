@@ -1807,6 +1807,46 @@ def test_the_second_card_follows_a_lora_change_without_a_reload(monkeypatch, cha
         cr.stop_pool(rig.pool)
 
 
+def test_the_second_card_serves_the_loads_loras_while_the_first_holds_others(monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference.diffusion_families import load_lora_signature
+
+    cr = _cr()
+    rig = _MergedLoraRig(cr, monkeypatch, [X])
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+        rig.pool.run_request({"prompt": "change", "loras": [Y]})
+        pin = load_lora_signature(d._default_lora_specs(rig.state.pipe))
+        assert pin == (X,)
+        unnamed = dict(prompt = "unnamed", loras = list(pin), expected_load_loras = pin)
+        assert rig.beside_a_slow_render(**unnamed) == "cuda:1"
+        assert load_lora_signature(d._load_lora_specs(rig.child._state.pipe)) == (X,)
+        assert rig.pool.describe()["failovers"] == 0
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
+@pytest.mark.parametrize("cached", [True, False])
+def test_the_second_card_keeps_the_chats_rule_for_loras(monkeypatch, cached):
+    from contextlib import nullcontext
+
+    from core.inference import diffusion_lora
+
+    cr = _cr()
+    rig, seen = _MergedLoraRig(cr, monkeypatch, [X]), []
+    rig.before_child = lambda kw: seen.append(diffusion_lora._CACHE_ONLY.get())
+    try:
+        assert rig.beside_a_slow_render(**rig.default("before")) == "cuda:1"
+        lane = rig.pool.lanes[0]
+        with diffusion_lora.cache_only_loras() if cached else nullcontext():
+            lane.backend._generate_impl(**rig.default("chat"))
+        assert seen == [False, cached]
+    finally:
+        rig.gate.release()
+        cr.stop_pool(rig.pool)
+
+
 def test_a_second_card_that_starts_after_a_lora_change_loads_the_new_set(monkeypatch):
     cr = _cr()
     rig = _MergedLoraRig(cr, monkeypatch, [X])
