@@ -27,8 +27,6 @@ import type { MediaListCards } from "@/hooks/use-media-load-cards";
 import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { getHubWebEndpoint } from "@/lib/hf-endpoint";
-import { openLink } from "@/lib/open-link";
 import { snapInlinePadding } from "@/lib/snap-padding";
 import { cn } from "@/lib/utils";
 import {
@@ -81,12 +79,14 @@ import {
 } from "./model-selector/hub-section";
 import { PillTabs } from "./model-selector/pill-tabs";
 import type { MediaName } from "@/lib/loaded-media-name";
+import type { AudioTool } from "../../audio/model-tools";
 import type {
   ExternalModelOption,
   ModelDownloadFootprintResolver,
   ModelOption,
   ModelPickTarget,
   ModelSelectorChangeMeta,
+  MoreModels,
 } from "./model-selector/types";
 
 export type {
@@ -130,13 +130,10 @@ interface ModelSelectorProps {
   rowNote?: (id: string) => ReactNode;
   leadIds?: readonly string[];
   cpuLoad?: boolean;
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
   /** Search Hub button's opening Hub filter; also shows the button on curated task pickers. */
   hubCapability?: HubCapabilityFilter;
-  hubRepo?: string;
   placeholder?: string;
   triggerLabel?: string;
   align?: "start" | "end";
@@ -329,7 +326,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint,
   onEject,
   onBrowseHub,
-  browseHubHint,
   onConfigureConnection,
   task,
   catalog,
@@ -341,6 +337,7 @@ function ModelSelectorContent({
   leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
   align = "start",
 }: {
   open: boolean;
@@ -356,7 +353,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onEject?: (modelId?: string) => void;
   onBrowseHub?: () => void;
-  browseHubHint?: string;
   onConfigureConnection?: (providerId: string) => void;
   task?: HfTaskFilter;
   catalog?: CatalogGroup[];
@@ -367,10 +363,8 @@ function ModelSelectorContent({
   rowNote?: (id: string) => ReactNode;
   leadIds?: readonly string[];
   cpuLoad?: boolean;
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
   align?: "start" | "end";
 }) {
   const t = useT();
@@ -608,7 +602,6 @@ function ModelSelectorContent({
               onSelect={handlePick}
               resolveDownloadFootprint={resolveDownloadFootprint}
               onBrowseHub={onBrowseHub}
-              browseHubHint={browseHubHint}
               onConfigureConnection={onConfigureConnection}
               onConfigure={openConfigPage}
               onEject={hasSelection && onEject ? onEject : undefined}
@@ -622,6 +615,7 @@ function ModelSelectorContent({
               leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
+              audioTool={audioTool}
               npu={npu}
               onDeviceInventoryChange={setHasDeviceModels}
               section={effectiveHubSection}
@@ -676,8 +670,8 @@ export function ModelSelector({
   leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
   hubCapability,
-  hubRepo,
   placeholder,
   triggerLabel,
   align,
@@ -800,10 +794,6 @@ export function ModelSelector({
 
   function handleBrowseHub() {
     setOpen(false);
-    if (hubRepo) {
-      openLink(`${getHubWebEndpoint()}/${hubRepo}`);
-      return;
-    }
     void navigate({
       to: "/hub",
       search: {
@@ -811,6 +801,7 @@ export function ModelSelector({
         capability: hubCapability,
         audioTask:
           hubCapability === "audio" && task ? [task].flat() : undefined,
+        audioTool,
       },
     });
   }
@@ -848,7 +839,6 @@ export function ModelSelector({
         onSelect={handleSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
         onEject={onEject ? handleEject : undefined}
-        browseHubHint={hubRepo ? `Open ${hubRepo} in a new tab` : undefined}
         onBrowseHub={
           task && communityModelPolicy === "none" && !hubCapability
             ? undefined
@@ -865,6 +855,7 @@ export function ModelSelector({
         leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        audioTool={audioTool}
         align={align}
       />
     </Popover>

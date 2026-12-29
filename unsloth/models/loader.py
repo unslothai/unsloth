@@ -443,7 +443,6 @@ def _revision_for_tokenizer_repo(
     model_revision,
     is_peft = False,
 ):
-    """An adapter-hosted tokenizer keeps the caller's revision; otherwise it follows the resolved model."""
     repo = str(tokenizer_name if tokenizer_name else model_name).lower()
     if is_peft and repo == str(old_model_name).lower():
         return revision
@@ -2833,10 +2832,18 @@ class FastLanguageModel(FastLlamaModel):
         )
         is_peft = peft_config is not None
         adapter_commit = revision
+        hub_adapter = None
         # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
         if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
+            hub_adapter = dict(
+                token = token,
+                revision = adapter_revision,
+                trust_remote_code = trust_remote_code,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
             )
         _raise_if_modeling_ignores_config(model_config, model_types)
         if len(model_types) == 1:
@@ -3023,10 +3030,12 @@ class FastLanguageModel(FastLlamaModel):
             use_gradient_checkpointing, max_seq_length, dtype
         )
 
-        tokenizer_name = _resolve_checkpoint_tokenizer_name(old_model_name, kwargs)
-
         if fast_inference:
             fast_inference, model_name = fast_inference_setup(model_name, model_config)
+
+        tokenizer_name = _resolve_checkpoint_tokenizer_name(
+            old_model_name, kwargs, False, hub_adapter, fast_inference
+        )
 
         # For PEFT, model_name is the base model here, while `revision` names the adapter.
         if not is_peft:
@@ -3084,7 +3093,7 @@ class FastLanguageModel(FastLlamaModel):
             trust_remote_code = trust_remote_code,
             revision = model_revision,
             tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, revision, model_revision, is_peft
+                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
             ),
             fast_inference = fast_inference,
             gpu_memory_utilization = gpu_memory_utilization,
@@ -3295,6 +3304,7 @@ from ..kernels import (
 from .vision import (
     FastBaseModel,
     _audio_lm_class,
+    _config_maps_audio_auto_class,
     _is_text_seq2seq_config,
     restore_embedding_for_trained_tokens,
 )
@@ -3309,6 +3319,16 @@ try:
     AutoModelForVision2Seq = AutoModelForImageTextToText
 except:
     from transformers import AutoModelForVision2Seq
+
+
+def _checkpoint_needs_processor(config, auto_model, is_vlm):
+    if getattr(config, "audio_config", None) is not None:
+        return True
+    if getattr(auto_model, "__name__", "") == "AutoModelForSeq2SeqLM" or (
+        is_vlm and _is_text_seq2seq_config(config)
+    ):
+        return False
+    return is_vlm or _has_vision_config(config) or _config_maps_audio_auto_class(config)
 
 
 class FastModel(FastBaseModel):
@@ -3841,10 +3861,17 @@ class FastModel(FastBaseModel):
             return _dispatch_diffusion()
         is_peft = peft_config is not None
         adapter_commit = revision
-        # A name that was mapped, or a ModelScope folder, is not the repo the adapter's files come from.
+        hub_adapter = None
         if is_peft and model_name == old_model_name:
             adapter_commit = adapter_revision = _probed_adapter_commit(
                 old_model_name, revision, token, local_files_only, kwargs.get("cache_dir")
+            )
+            hub_adapter = dict(
+                token = token,
+                revision = adapter_revision,
+                trust_remote_code = trust_remote_code,
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
             )
         model_types_all = ",".join(model_types) + ","
         if getattr(_model_type_config, "model_type", None) == "glm5_next_text" or (
@@ -4283,17 +4310,6 @@ class FastModel(FastBaseModel):
                 supports_sdpa = False
         auto_model = _compiled_auto_model(auto_model)
 
-        # A VLM checkpoint dir also needs local processor files; else the base repo's tokenizer is used.
-        _ckpt_arch = getattr(model_config, "architectures", None) or []
-        _ckpt_is_vlm = any(
-            x.endswith("ForConditionalGeneration") for x in _ckpt_arch
-        ) or _has_vision_config(model_config)
-        # T5 / BART end in ForConditionalGeneration too but ship a tokenizer, not a processor.
-        _ckpt_is_vlm = _ckpt_is_vlm and not _is_text_seq2seq_config(model_config)
-        tokenizer_name = _resolve_checkpoint_tokenizer_name(
-            old_model_name, kwargs, require_processor = _ckpt_is_vlm
-        )
-
         _qwen3_asr_key_mapping = None
         # vLLM reads the package layout (thinker_config) itself, so fast_inference keeps the repo config.
         if user_config is None and not fast_inference:
@@ -4536,6 +4552,14 @@ class FastModel(FastBaseModel):
                 auto_model = _resolve_non_vlm_auto_model(model_config, **_probe_hub_kwargs)
         _sync_registered_auto_classes(auto_model)
 
+        tokenizer_name = _resolve_checkpoint_tokenizer_name(
+            old_model_name,
+            kwargs,
+            _checkpoint_needs_processor(model_config, auto_model, is_vlm),
+            hub_adapter,
+            fast_inference,
+        )
+
         load_in_4bit_kwargs = load_in_4bit
         load_in_8bit_kwargs = load_in_8bit
         if quantization_config is not None and not fast_inference:
@@ -4593,7 +4617,7 @@ class FastModel(FastBaseModel):
             trust_remote_code = trust_remote_code,
             revision = model_revision,
             tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, revision, model_revision, is_peft
+                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
             ),
             model_types = model_types,
             tokenizer_name = tokenizer_name,

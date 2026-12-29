@@ -10,7 +10,7 @@ registerBundlerResolver();
 const { pageModels, pickLabel, rowOnPage } =
   await import("../src/features/audio/page-models.ts");
 const { audioModelsForTask } = await import("../src/features/audio/catalog.ts");
-const { AUDIO_CPP_MODELS, audioCppWorkflowsFor } = await import(
+const { AUDIO_CPP_MODELS, audioCppToolsFor } = await import(
   "../src/features/audio/audio-cpp-catalog.ts"
 );
 
@@ -24,7 +24,7 @@ const catalog = (
     Object.entries(entries).map(([id, e]) => [
       id.toLowerCase(),
       {
-        workflows: e.workflows,
+        tools: Object.fromEntries(e.workflows.map((tool) => [tool, "Q8_0"])),
         supported: e.supported ?? e.workflows.length > 0,
       },
     ]),
@@ -45,7 +45,7 @@ test("each page lists the seed models whose catalog entry runs there, in the pag
       const entry = AUDIO_CPP_MODELS.find(
         (m) => m.id.toLowerCase() === row.id.toLowerCase(),
       );
-      return entry && audioCppWorkflowsFor(entry).includes(page);
+      return entry && audioCppToolsFor(entry).includes(page);
     }).map((row) => row.id);
     assert.deepEqual(
       [...ids(page, { isMac: false })].sort(),
@@ -108,16 +108,16 @@ test("on a Mac a catalog model is runnable, an unknown non-audio.cpp model is no
   };
   const rows = [
     { id: "Jmica/Drama-3-GGUF", name: "Drama 3" },
-    { id: "someone/Unknown-TTS", name: "Unknown" },
+    { id: "someone/Unknown-TTS", name: "Unknown", task: "text-to-speech" },
   ];
   assert.deepEqual(ids("speak", prefs, rows), ["Jmica/Drama-3-GGUF"]);
-  assert.deepEqual(ids("speak", { isMac: false }, rows), [
+  assert.deepEqual(ids("speak", { ...prefs, isMac: false }, rows), [
     "Jmica/Drama-3-GGUF",
     "someone/Unknown-TTS",
   ]);
 });
 
-test("backend workflows beat the catalog, which beats the seed, which beats the name hints", () => {
+test("the row's files beat the catalog, which beats the seed; a name decides nothing", () => {
   const kokoro =
     AUDIO_CPP_MODELS.find((m) => m.id.endsWith("/Kokoro-82M-GGUF"))?.id ?? "";
   const prefs = {
@@ -125,7 +125,7 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
     catalog: catalog({ [kokoro]: { workflows: ["clone"] } }),
   };
   assert.deepEqual(
-    pagesOf({ id: kokoro, audioWorkflows: ["music"] }, prefs),
+    pagesOf({ id: kokoro, audioTools: ["music"] }, prefs),
     ["music"],
   );
   assert.deepEqual(pagesOf({ id: kokoro }, prefs), ["clone"]);
@@ -136,38 +136,17 @@ test("backend workflows beat the catalog, which beats the seed, which beats the 
   const mio = "x/MioTTS-GGUF";
   assert.deepEqual(
     pagesOf({ id: mio, task: "text-to-speech" }, { isMac: false }),
-    ["clone"],
+    ["speak"],
   );
   assert.deepEqual(
     pagesOf(
       { id: mio, task: "text-to-speech" },
       {
         isMac: false,
-        catalog: catalog({ [mio]: { workflows: ["speak"] } }),
+        catalog: catalog({ [mio]: { workflows: ["clone"] } }),
       },
     ),
-    ["speak"],
-  );
-});
-
-test("a VibeVoice Hub row lists on Speak and Clone, VibeVoice-ASR on Transcribe", () => {
-  const hub = { isMac: false };
-  assert.deepEqual(
-    pagesOf(
-      { id: "audio-cpp/VibeVoice-7B-GGUF", task: "text-to-speech" },
-      hub,
-    ),
-    ["speak", "clone"],
-  );
-  assert.deepEqual(
-    pagesOf(
-      {
-        id: "audio-cpp/VibeVoice-ASR-GGUF",
-        task: "automatic-speech-recognition",
-      },
-      hub,
-    ),
-    ["transcribe"],
+    ["clone"],
   );
 });
 
@@ -219,15 +198,8 @@ test("an unsupported catalog entry does not hide a model the seed knows", () => 
 test("the Audio page builds its picker lists from pageModels and the catalog hook", () => {
   const page = readSrc("features/audio/audio-page.tsx");
   assert.match(page, /const audioCatalog = useAudioCatalog\(active\);/);
-  assert.match(
-    page,
-    /pageModels\(ttsWorkflow, MODELS_BY_MODE\.speak, pagePrefs\)/,
-  );
-  assert.match(
-    page,
-    /rowOnPage\(pageWorkflow, row, pagePrefs\) && ownKind\(row\),\s*\[pageWorkflow, pagePrefs, ownKind\]/,
-  );
-  assert.match(page, /pageWorkflow === "edit"\s*\?\s*undefined/);
+  assert.match(page, /pageModels\(toolKey, MODELS, pagePrefs\)/);
+  assert.match(page, /rowOnPage\(toolKey, row, pagePrefs\),\s*\[toolKey, pagePrefs\]/);
   assert.match(page, /moreModels=\{selectorMoreModels\}/);
   assert.doesNotMatch(
     page,
