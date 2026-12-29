@@ -19,7 +19,11 @@ from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
-from typing import NamedTuple, Optional
+from types import SimpleNamespace
+from typing import TYPE_CHECKING, NamedTuple, Optional
+
+if TYPE_CHECKING:
+    from core.inference.audio_cpp_models import AudioCppModel
 
 from fastapi import HTTPException
 from loggers import get_logger
@@ -1180,7 +1184,7 @@ class VariantsAnswer(NamedTuple):
     # Per-quant source for row metadata when one shared directory cannot answer.
     variant_context_sources: Optional[dict[str, str]] = None
     says_audio_cpp: bool = False
-    other_engines: tuple[GgufVariantDetail, ...] = ()
+    mixed_model: Optional[AudioCppModel] = None
 
 
 def _default_variant_candidates(variants, repo_id: Optional[str] = None) -> list[str]:
@@ -1341,28 +1345,6 @@ async def _audio_cpp_variants_answer(
             )
         return rows
 
-    def _others() -> tuple[GgufVariantDetail, ...]:
-        by_name: dict[str, list] = {}
-        for file in model.others:
-            name = gguf_variant_family(file.path)
-            if is_main_gguf_variant_path(file.path, name):
-                by_name.setdefault(name, []).append(file)
-        rows = []
-        for name, files in by_name.items():
-            files.sort(key = lambda f: f.path)
-            variant = replace(model.variant, key = name, primary = files[0].path, files = tuple(files))
-            size = sum(f.size for f in files)
-            rows.append(
-                GgufVariantDetail(
-                    filename = files[0].path,
-                    quant = name,
-                    size_bytes = size,
-                    download_size_bytes = size,
-                    downloaded = audio_cpp_files.is_downloaded(replace(model, variant = variant)),
-                )
-            )
-        return tuple(rows)
-
     details = await listing_thread(not network, _details)
     loadable = [row.quant for row in details if row.downloaded]
     return VariantsAnswer(
@@ -1378,29 +1360,57 @@ async def _audio_cpp_variants_answer(
         ),
         None,
         cache_authorized = False,
-        other_engines = await listing_thread(not network, _others) if model.others else (),
+        mixed_model = model if model.others else None,
     )
 
 
 def _beside_audio_rows(listed: VariantsAnswer, audio: VariantsAnswer) -> VariantsAnswer:
-    others = {row.filename: row for row in audio.other_engines}
+    from core.inference import audio_cpp_files
+
+    model = audio.mixed_model
+    others = {f.path for f in model.others}
     rest = [row for row in listed.response.variants if row.filename in others]
     hidden_by = {
         row.quant.lower() for row in listed.response.variants if row.filename not in others
     }
-    hidden = [row for name, row in others.items() if gguf_variant_key(name).lower() in hidden_by]
-    rest += hidden
-    loadable = [
-        *(audio.response.loadable_variants or ()),
-        *(listed.response.loadable_variants or ()),
-        *(row.quant for row in hidden if row.downloaded),
-    ]
+    shown = {gguf_variant_family(row.filename) for row in rest}
+    hidden = {
+        gguf_variant_family(path)
+        for path in others
+        if gguf_variant_key(path).lower() in hidden_by
+        and is_main_gguf_variant_path(path, gguf_variant_family(path))
+    } - shown
+    kept = {row.quant for row in rest}
+    loadable = list(audio.response.loadable_variants or ())
+    loadable.extend(key for key in listed.response.loadable_variants or () if key in kept)
+    if hidden:
+        siblings = [SimpleNamespace(rfilename = f.path, size = f.size) for f in model.others]
+        for name in sorted(hidden):
+            key = name.lower()
+            plan = build_gguf_variant_plans(siblings, model.repo_id, only = key).get(key)
+            if not plan or not plan.main_filenames:
+                continue
+            primary = min(plan.main_filenames)
+            variant = replace(model.variant, key = name, primary = primary, files = plan.expected_files)
+            ready = audio_cpp_files.is_downloaded(replace(model, variant = variant))
+            rest.append(
+                GgufVariantDetail(
+                    filename = primary,
+                    quant = name,
+                    size_bytes = plan.main_size_bytes,
+                    download_size_bytes = plan.download_size_bytes,
+                    downloaded = ready,
+                )
+            )
+            if ready:
+                loadable.append(name)
     response = listed.response.model_copy(
         update = {
             "variants": [*audio.response.variants, *rest],
             "default_variant": audio.response.default_variant,
             "audio_tool_variants": audio.response.audio_tool_variants,
-            "loadable_variants": loadable or listed.response.loadable_variants,
+            "loadable_variants": loadable,
+            "loadable": bool(loadable),
         }
     )
     return listed._replace(response = response)
@@ -2247,10 +2257,12 @@ async def get_gguf_variants_answer(
         if not generic.says_audio_cpp:
             return generic
     audio = await _audio_cpp_variants_answer(repo_id, hf_token, offline)
-    if audio is not None and not audio.other_engines:
+    if audio is not None and audio.mixed_model is None:
         return audio
     generic = generic or await _listed_variants_answer(*request)
-    return generic if audio is None else _beside_audio_rows(generic, audio)
+    return (
+        generic if audio is None else await listing_thread(True, _beside_audio_rows, generic, audio)
+    )
 
 
 async def _listed_variants_answer(

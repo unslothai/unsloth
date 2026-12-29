@@ -3667,11 +3667,15 @@ def _other_engines(
     if any(not v.primary or v.facts.get("spec_packaged") for v in variants):
         return ()
     ours = {*found, *(f.path for v in variants for f in v.files)}
-    return tuple(
+    from hub.utils.gguf_plan import is_companion_gguf_path
+
+    others = tuple(
         f
         for f in ggufs
-        if f.path not in ours and not any(w in f.path.lower() for w in ("mmproj", "imatrix"))
+        if "imatrix" not in f.path.lower()
+        and (f.path not in ours or is_companion_gguf_path(f.path))
     )
+    return others if any(not is_companion_gguf_path(f.path) for f in others) else ()
 
 
 def _local_variant(
