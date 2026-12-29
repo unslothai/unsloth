@@ -23,13 +23,18 @@ import {
   useLibraryPreviewUrl,
   useLibraryThumbnail,
 } from "@/features/library/hooks";
+import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
 import { useGalleryKeys } from "@/hooks/use-gallery-keys";
 import { neighbour } from "@/lib/strip-selection";
 import { cn } from "@/lib/utils";
 
 import { StopRing } from "./composer";
 import { type SingleKind, useCreateView } from "./create-store";
-import { type ExampleUse, type WallExample, exampleKey } from "./example-viewer";
+import {
+  type ExampleUse,
+  type WallExample,
+  exampleKey,
+} from "./example-viewer";
 import type { WallPending } from "./media-wall";
 import { thumbClass, useNearThumbnail } from "./picture-thumbs";
 import { previewBlur } from "./run-viewer";
@@ -59,7 +64,10 @@ export function besideTheGone(
 ): string | null {
   if (!last || isThere(entries, last.id)) return null;
   const at = last.line.indexOf(last.id);
-  const nearest = [...last.line.slice(at + 1), ...last.line.slice(0, at).reverse()];
+  const nearest = [
+    ...last.line.slice(at + 1),
+    ...last.line.slice(0, at).reverse(),
+  ];
   return nearest.find((id) => isThere(entries, id)) ?? null;
 }
 
@@ -71,7 +79,8 @@ export function singleSubject(
   const { pending, stacks, examples } = entries;
   if (pending.length > 0) return pending[0].id;
   const newest = stacks.reduce<LibraryItem | null>(
-    (best, { item }) => (best && best.createdAt >= item.createdAt ? best : item),
+    (best, { item }) =>
+      best && best.createdAt >= item.createdAt ? best : item,
     null,
   );
   return newest?.id ?? (examples[0] ? exampleKey(examples[0]) : null);
@@ -97,7 +106,8 @@ export function SingleMedia({ item }: { item: LibraryItem }) {
     item,
     media === "audio" ? null : media,
   );
-  if (media === "audio") return <ClipArt item={item} size="fill" plain={true} />;
+  if (media === "audio")
+    return <ClipArt item={item} size="fill" plain={true} />;
   if (media === "video" && url)
     return (
       <video
@@ -190,6 +200,9 @@ function StripItem({
 
 const PAGE = 40;
 
+const STRIP_BUTTON =
+  "flex shrink-0 cursor-pointer items-center justify-center rounded-md text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring";
+
 function Strip({
   entries: { pending, stacks, examples },
   subject,
@@ -216,11 +229,15 @@ function Strip({
     const box = ref.current;
     const now = box?.querySelector<HTMLElement>("[data-current]");
     now?.scrollIntoView({ block: "nearest", inline: "nearest" });
-    if (box?.contains(document.activeElement)) now?.focus({ preventScroll: true });
+    if (box?.contains(document.activeElement))
+      now?.focus({ preventScroll: true });
   }, [subject, asked]);
   const label = `Show all ${noun}`;
+  const hidden = useCreateView((s) => s.stripHidden);
+  const setHidden = useCreateView((s) => s.setStripHidden);
+  const toggle = hidden ? `Show other ${noun}` : `Hide other ${noun}`;
   return (
-    <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-height,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
+    <div className="create-rail-clear pointer-events-none absolute right-[max(var(--create-edge),calc(50%-60rem*var(--ui-space-scale,1)))] top-(--create-top) z-20 flex items-center py-2 under:inset-x-4 under:bottom-[calc(var(--create-dock-top,180px)+0.5rem)]! under:top-auto under:justify-center under:p-0">
       <div
         ref={ref}
         role="toolbar"
@@ -239,7 +256,7 @@ function Strip({
               type="button"
               aria-label={label}
               onClick={onLeave}
-              className="flex aspect-square shrink-0 cursor-pointer items-center justify-center rounded-md bg-wash-8 text-muted-foreground outline-none transition-colors hover:bg-wash-10 hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              className={cn(STRIP_BUTTON, "aspect-square bg-wash-8")}
             >
               <HugeiconsIcon
                 icon={GridViewIcon}
@@ -250,70 +267,102 @@ function Strip({
           </TooltipTrigger>
           <TooltipContent>{label}</TooltipContent>
         </Tooltip>
-        {pending.map((tile) => (
-          <StripButton
-            key={tile.id}
-            id={tile.id}
-            name={tile.label}
-            current={tile.id === subject}
-            onPick={onPick}
-          >
-            <span className="create-develop absolute inset-0" />
-            {tile.preview && (
-              <img
-                src={tile.preview}
-                alt=""
-                style={previewBlur(tile.progress, 3)}
-                className="absolute inset-0 size-full object-cover"
-              />
-            )}
-            <span className="absolute inset-0 grid place-items-center">
-              <StopRing progress={tile.progress} square={false} />
-            </span>
-          </StripButton>
-        ))}
-        {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) =>
-          index === at && stack.versions.length > 1 ? (
-            <fieldset
-              key={stack.item.id}
-              aria-label="Versions of this one"
-              className="-mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row"
+        <Tooltip key={toggle}>
+          <TooltipTrigger asChild={true}>
+            <button
+              type="button"
+              aria-label={toggle}
+              aria-expanded={!hidden}
+              onClick={() => setHidden(!hidden)}
+              className={cn(
+                STRIP_BUTTON,
+                "-my-1 h-6 under:mx-0 under:my-0 under:h-auto under:w-6",
+              )}
             >
-              {stack.versions.map((version) => (
+              <HugeiconsIcon
+                icon={ChevronDownStandardIcon}
+                strokeWidth={1.75}
+                className={cn(
+                  "size-4",
+                  hidden ? "under:-rotate-90" : "rotate-180 under:rotate-90",
+                )}
+              />
+            </button>
+          </TooltipTrigger>
+          <TooltipContent>{toggle}</TooltipContent>
+        </Tooltip>
+        {!hidden && (
+          <>
+            {pending.map((tile) => (
+              <StripButton
+                key={tile.id}
+                id={tile.id}
+                name={tile.label}
+                current={tile.id === subject}
+                onPick={onPick}
+              >
+                <span className="create-develop absolute inset-0" />
+                {tile.preview && (
+                  <img
+                    src={tile.preview}
+                    alt=""
+                    style={previewBlur(tile.progress, 3)}
+                    className="absolute inset-0 size-full object-cover"
+                  />
+                )}
+                <span className="absolute inset-0 grid place-items-center">
+                  <StopRing progress={tile.progress} square={false} />
+                </span>
+              </StripButton>
+            ))}
+            {stacks.slice(0, Math.max(shown, at + 1)).map((stack, index) =>
+              index === at && stack.versions.length > 1 ? (
+                <fieldset
+                  key={stack.item.id}
+                  aria-label="Versions of this one"
+                  className="-mx-1 flex min-w-0 shrink-0 flex-col gap-2 rounded-xl bg-muted p-1 under:-my-1 under:mx-0 under:flex-row"
+                >
+                  {stack.versions.map((version) => (
+                    <StripItem
+                      key={version.id}
+                      item={version}
+                      current={version.id === subject}
+                      onPick={onPick}
+                    />
+                  ))}
+                </fieldset>
+              ) : (
                 <StripItem
-                  key={version.id}
-                  item={version}
-                  current={version.id === subject}
+                  key={stack.item.id}
+                  item={stack.item}
+                  current={index === at}
                   onPick={onPick}
                 />
-              ))}
-            </fieldset>
-          ) : (
-            <StripItem
-              key={stack.item.id}
-              item={stack.item}
-              current={index === at}
-              onPick={onPick}
-            />
-          ),
+              ),
+            )}
+            {examples.map((example) => (
+              <ExampleStripTile
+                key={example.id}
+                example={example}
+                onUse={onExample}
+              >
+                <StripButton
+                  id={exampleKey(example)}
+                  name={example.name}
+                  current={exampleKey(example) === subject}
+                  onPick={onPick}
+                >
+                  <img
+                    src={example.src}
+                    alt=""
+                    draggable={false}
+                    className="size-full object-cover"
+                  />
+                </StripButton>
+              </ExampleStripTile>
+            ))}
+          </>
         )}
-        {examples.map((example) => (
-          <ExampleStripTile key={example.id} example={example} onUse={onExample}>
-            <StripButton
-              id={exampleKey(example)}
-              name={example.name}
-              current={exampleKey(example) === subject}
-              onPick={onPick}
-            >
-              <img
-                src={example.src}
-                alt=""
-                draggable={false}
-                className="size-full object-cover"
-              />
-            </StripButton>
-          </ExampleStripTile>
-        ))}
       </div>
     </div>
   );
@@ -371,7 +420,7 @@ export function SingleStage({
       data-testid="single-stage"
       className="flex min-h-0 flex-1 px-[var(--tool-strip,0px)] pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)] under:pb-[calc(var(--create-dock-height,180px)+5rem*var(--ui-space-scale,1))]"
     >
-      <div className="relative flex min-w-0 flex-1 px-6 py-4 under:px-4 low:py-1">
+      <div className="relative flex min-w-0 flex-1 px-6 pt-2 pb-4 under:px-4 low:py-1">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
           <div
             key={subject}
@@ -406,7 +455,7 @@ export function SingleWaiting() {
       aria-hidden={true}
       className="flex min-h-0 flex-1 px-[var(--tool-strip,0px)] pt-(--create-top) pb-[calc(var(--create-dock-height,180px)+0.25rem)]"
     >
-      <div className="flex min-w-0 flex-1 px-6 py-4">
+      <div className="flex min-w-0 flex-1 px-6 pt-2 pb-4">
         <div className="flex min-w-0 flex-1 items-center justify-center [container-type:size]">
           <div className="create-wait aspect-square w-[min(100cqw,100cqh)] rounded-[14px] bg-muted" />
         </div>

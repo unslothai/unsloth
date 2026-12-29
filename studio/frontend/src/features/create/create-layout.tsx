@@ -73,6 +73,7 @@ import { carryFavorites,
   type SingleKind,
   TILE_HEIGHT,
   type ToolMenu,
+  panelShown,
   useCreateView, useOnlyFavorites } from "./create-store";
 import type { ToolList } from "./create-tools";
 import { useLoadedExampleMarks } from "./example-marks";
@@ -302,6 +303,7 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "hover", label: "Expand on hover" },
   { value: "open", label: "Always expanded" },
   { value: "closed", label: "Always collapsed" },
+  { value: "hidden", label: "Hidden" },
 ];
 
 export function ToolMenuChoice({
@@ -435,7 +437,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
 }
 
 function SettingsButton() {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const setOpen = useCreateView((s) => s.setPanelOpen);
   const label = open ? "Hide settings" : "Show settings";
   return (
@@ -481,7 +483,7 @@ export function WallControls({
   settings?: boolean;
   menu?: (className: string) => ReactNode;
 }) {
-  const open = useCreateView((s) => s.panelOpen);
+  const open = useCreateView(panelShown);
   const mixed = useOnlyFavorites();
   return (
     <>
@@ -707,12 +709,22 @@ export function CreateDock({
     const dock = ref.current;
     const stage = dock?.parentElement;
     if (!dock || !stage) return;
-    const paint = () =>
-      stage.style.setProperty("--create-dock-height", `${dock.offsetHeight}px`);
+    const paint = () => {
+      // The page keeps room for one line of prompt; a longer one lies over it.
+      const box = dock.querySelector<HTMLElement>("[data-prompt-size] textarea");
+      const grown = box
+        ? box.offsetHeight - Number.parseFloat(getComputedStyle(box).minHeight)
+        : 0;
+      stage.style.setProperty(
+        "--create-dock-height",
+        `${dock.offsetHeight - Math.max(0, grown || 0)}px`,
+      );
+      // Thumbnails right above the prompt move up with it, or it would cut them in half.
+      stage.style.setProperty("--create-dock-top", `${dock.offsetHeight}px`);
+    };
     paint();
     const observer = new ResizeObserver(paint);
-    observer.observe(dock);
-    return () => observer.disconnect();
+    observer.observe(dock, { box: "border-box" });    return () => observer.disconnect();
   }, []);
   const uiSpaceScale = useUiSpaceScale();
   useEffect(
@@ -727,7 +739,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 in-data-single:pb-3 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
           covered && "invisible opacity-0",
           className,
           none && "hidden",
@@ -821,6 +833,7 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 
 const MAIN_MIN = 440;
 const OVER_REM = 56;
+const WIDE_REM = 80;
 
 export function CreatePanel({
   kind,
@@ -839,35 +852,32 @@ export function CreatePanel({
 }) {
   const t = useT();
   const mixed = useOnlyFavorites();
-  const open = useCreateView((s) => s.panelOpen) && !(empty || mixed);
+  const open = useCreateView(panelShown) && !(empty || mixed);
   const setOpen = useCreateView((s) => s.setPanelOpen);
+  const setRoom = useCreateView((s) => s.setPanelRoom);
   const rail = useMediaRailWidth(kind);
   const ref = useRef<HTMLElement>(null);
   const [cap, setCap] = useState(rail.max);
-  const [over, setOver] = useState(false);
-  const measured = useRef(false);
+  const over = useCreateView((s) => s.panelRoom === "over");
   useLayoutEffect(() => {
     const row = ref.current?.parentElement;
     if (!row) return;
     const update = () => {
+      if (row.clientWidth === 0) return;
       setCap(
         Math.max(MEDIA_RAIL_WIDTH_MIN, row.clientWidth / rail.scale - MAIN_MIN),
       );
       const rem = Number.parseFloat(
         getComputedStyle(document.documentElement).fontSize,
       );
-      const covers = row.clientWidth < OVER_REM * rem;
-      setOver(covers);
-      if (!measured.current && row.clientWidth > 0) {
-        measured.current = true;
-        if (covers) setOpen(false);
-      }
+      const wide = kind !== "audio" && row.clientWidth >= WIDE_REM * rem;
+      setRoom(row.clientWidth < OVER_REM * rem ? "over" : wide ? "wide" : "beside");
     };
     update();
     const observer = new ResizeObserver(update);
     observer.observe(row);
     return () => observer.disconnect();
-  }, [rail.scale, setOpen]);
+  }, [rail.scale, kind, setRoom]);
   const max = Math.min(rail.max, cap);
   const width = Math.min(rail.width, max);
   useLayoutEffect(() => {

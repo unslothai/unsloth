@@ -209,6 +209,7 @@ import {
   type WallPending,
   readPicture,
   showComposer,
+  panelShown,
   useCreateView,
   usePromptHistory,
   useOverPictures,
@@ -2023,7 +2024,7 @@ export function ImagesPage({
   const [controlType, setControlType] = useState<string>("passthrough");
   const [controlStrength, setControlStrength] = useState(0.7);
   const [availableControlNets, setAvailableControlNets] = useState<DiffusionControlNetInfo[]>([]);
-  const advancedOpen = useCreateView((s) => s.panelOpen && s.advancedOpen);
+  const advancedOpen = useCreateView((s) => panelShown(s) && s.advancedOpen);
   const [allowOversized, setAllowOversized] = usePersistedToggle(
     "unsloth_images_allow_oversized",
   );

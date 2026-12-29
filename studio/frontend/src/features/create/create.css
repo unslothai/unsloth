@@ -92,11 +92,37 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
     var(--create-edge)
   );
   --wide: min(
-    820px * var(--ui-space-scale, 1),
+    960px * var(--ui-space-scale, 1),
     100% - var(--from) - var(--create-edge)
   );
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--create-edge) - var(--wide)) / 2);
+}
+[data-single] .create-dock {
+  --wide: min(
+    960px * var(--ui-space-scale, 1),
+    100% - 2 * max(var(--tool-strip, 0px), var(--create-edge))
+  );
+}
+/* Two lines at rest, four while writing, then it scrolls; the last pixels fade a line that is cut. */
+.create-prompt {
+  --lines: 2;
+  max-height: min(
+    calc(var(--lines) * 1lh + 16px * var(--ui-space-scale, 1)),
+    34dvh
+  );
+  mask-image: linear-gradient(
+    to top,
+    transparent 3px,
+    #000 calc(11px * var(--ui-space-scale, 1))
+  );
+}
+[data-prompt-size="writing"] .create-prompt {
+  --lines: 4;
+}
+[data-prompt-size="tall"] .create-prompt {
+  height: min(30rem, 55dvh);
+  max-height: none;
 }
 .dark :is(.create-dock, .create-select-bar) {
   --composer-shadow: 0 0 0 1px

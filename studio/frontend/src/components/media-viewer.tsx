@@ -16,7 +16,7 @@ import {
 import { Folder01Icon } from "@/lib/folder-icons";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
-import { type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useEffect, useRef, useState } from "react";
+import { type CSSProperties, type ComponentProps, type KeyboardEventHandler, type ReactNode, Suspense, lazy, useContext, useEffect, useRef, useState } from "react";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import {
@@ -44,6 +44,7 @@ import { cn } from "@/lib/utils";
 import { type MediaInset, type MediaZoom, MediaZoomStage } from "./media-zoom";
 import { MediaRail, type MediaRailItem } from "./media-rail";
 import { MediaTitle } from "./media-title";
+import { MediaViewerPlaceContext } from "./media-viewer-place";
 import { type MediaNoun, useProjectSubmenu } from "./project-submenu";
 import "@/features/create/create.css";
 
@@ -176,11 +177,13 @@ function GalleryArrow({
   icon,
   onClick,
   className,
+  style,
 }: {
   label: string;
   icon: IconSvgElement;
   onClick?: () => void;
-  className: string;
+  className?: string;
+  style?: CSSProperties;
 }) {
   return (
     <button
@@ -189,6 +192,7 @@ function GalleryArrow({
       title={label}
       disabled={!onClick}
       onClick={onClick}
+      style={style}
       className={cn(
         "absolute top-1/2 z-10 flex size-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full outline-none transition-[background-color,opacity] focus-visible:ring-2 focus-visible:ring-ring disabled:cursor-default disabled:opacity-35",
         FLOATING,
@@ -309,6 +313,11 @@ export function MediaViewer({
   const returnFocus = useRef<{ element: HTMLElement; ring: boolean } | null>(null);
   const project = useProjectSubmenu({ noun, onAddToProject: actions.onAddToProject });
   const lightbox = variant === "lightbox";
+  const asked = useContext(MediaViewerPlaceContext);
+  const place = lightbox ? asked : null;
+  const barStyle: CSSProperties | undefined = place
+    ? { ...place.bar, right: "auto", maxWidth: "none", margin: 0, padding: 0 }
+    : undefined;
   const iconButton = lightbox
     ? cn(
         "flex size-10 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
@@ -506,7 +515,8 @@ export function MediaViewer({
                     label={t("imageViewer.previous")}
                     icon={ArrowLeft02Icon}
                     onClick={gallery.onPrevious}
-                    className={rail ? "left-3 sm:left-23" : "left-3"}
+                    className={place ? undefined : rail ? "left-3 sm:left-23" : "left-3"}
+                    style={place ? { left: place.pageLeft + 12 } : undefined}
                   />
                 ) : null}
                 {gallery.onNext ? (
@@ -514,7 +524,8 @@ export function MediaViewer({
                     label={t("imageViewer.next")}
                     icon={ArrowRight02Icon}
                     onClick={gallery.onNext}
-                    className="right-3"
+                    className={place ? undefined : "right-3"}
+                    style={place ? { right: place.rail + (rail ? 80 : 0) } : undefined}
                   />
                 ) : null}
               </>
@@ -612,7 +623,10 @@ export function MediaViewer({
                 <MediaZoomStage
                   zoom={shrink < 1 && fitScale !== null ? fitScale * shrink : zoom}
                   onFitScale={setFitScale}
-                  inset={lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer))}
+                  inset={{
+                    ...lightboxInset(rail !== undefined || keepRailRoom, editing !== undefined || Boolean(footer)),
+                    ...(place && { left: place.left, right: place.right }),
+                  }}
                 >
                   {editing && fitScale !== null && (
                     <span aria-hidden="true" className="transparency-checker absolute inset-px -z-10" />
@@ -635,6 +649,7 @@ export function MediaViewer({
                 current={itemKey}
                 onPick={gallery.onPick}
                 onMore={gallery.onMore}
+                fromRight={place?.rail}
               />
             )}
             {galleryArrows}
@@ -645,6 +660,7 @@ export function MediaViewer({
                   title={title}
                   editor={editing}
                   onOpenEditor={actions.onEdit}
+                  style={barStyle}
                   className={
                     rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4"
                   }
@@ -653,6 +669,7 @@ export function MediaViewer({
             )}
             {footer && (
               <div
+                style={barStyle}
                 className={cn(
                   "pointer-events-none absolute inset-x-0 z-20 mx-auto max-w-172 px-3",
                   rail ? "bottom-4 max-sm:bottom-24 sm:left-12 sm:max-lg:pl-14" : "bottom-4",
