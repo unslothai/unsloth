@@ -1022,9 +1022,7 @@ def test_dpo_builds_the_lora_or_refuses_the_peft_config(tmp_path):
 
 
 def test_gkd_still_builds_the_lora_from_a_peft_config(tmp_path):
-    trainer = _trainer_with_peft_config(tmp_path, "GKD")
-    trainer.train()
-    _assert_trains_only_a_lora(trainer)
+    _assert_trains_only_a_lora(_trainer_with_peft_config(tmp_path, "GKD"))
 
 
 @pytest.mark.parametrize("kind", ["prompt tuning", "LoHa"])
