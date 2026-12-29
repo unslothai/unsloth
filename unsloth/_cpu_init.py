@@ -155,6 +155,11 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
 
+from .import_fixes import fix_peft_seq2seq_generation_hook
+
+fix_peft_seq2seq_generation_hook()
+del fix_peft_seq2seq_generation_hook
+
 from .import_fixes import fix_transformers_torchao_buffer_init
 
 fix_transformers_torchao_buffer_init()
