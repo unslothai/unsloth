@@ -17843,6 +17843,17 @@ def _host_first_picks(
     return sorted(picks)
 
 
+def _embeddings_or_none(model, getter):
+    """transformers 5 defines the getter on every PreTrainedModel but the base may raise, so hasattr is not enough."""
+    fn = getattr(model, getter, None)
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception:
+        return None
+
+
 _TRAINING_SIDE = "_unsloth_training_padding_side"
 
 

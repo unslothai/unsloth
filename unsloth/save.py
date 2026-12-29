@@ -1209,8 +1209,13 @@ def _never_generates(model):
 def _left_padding_side(tokenizer, model = None):
     # Restore even when the write raises: a caught save error must not leave training left-padded.
     source_tokenizer = getattr(tokenizer, "tokenizer", tokenizer)
+    from transformers.feature_extraction_utils import FeatureExtractionMixin
+
     # Left padding is for generate(). A BERT classifier reads the first token, and BART positions are absolute.
-    if getattr(source_tokenizer, "_unsloth_keep_padding_side", False) or (
+    if (
+        getattr(source_tokenizer, "_unsloth_keep_padding_side", False)
+        or isinstance(source_tokenizer, FeatureExtractionMixin)  # audio, not text
+    ) or (
         model is not None
         and (
             getattr(getattr(model, "config", None), "is_encoder_decoder", False)
