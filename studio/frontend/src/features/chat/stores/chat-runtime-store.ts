@@ -83,6 +83,7 @@ import {
   type RecommendedSamplingKey,
   RECOMMENDED_SAMPLING_KEYS,
   type PresetOwnedParams,
+  editedSamplingKey,
   getPresetOwnedParams,
   isSamePresetConfig,
   isRecommendedSamplingKey,
@@ -3023,16 +3024,17 @@ function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
     const defaults = chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
-    const changed = [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const].filter(
-      (key) => before[key] !== now[key] || sent.activePreset !== live.activePreset ||
-        (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key]),
-    );
-    return {
-      ...live.params,
-      ...(paramsUnderChatValues?.checkpoint === checkpoint ? { ...paramsUnderChatValues, maxTokens: live.params.maxTokens } : {}),
-      ...Object.fromEntries(changed.map((key) => [key, own[key]])),
-      ...defaults,
-    };
+    const base = paramsUnderChatValues?.checkpoint === checkpoint ? paramsUnderChatValues : live.params;
+    const params = { ...base, maxTokens: live.params.maxTokens };
+    for (const key of [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const]) {
+      const slider = editedSamplingKey(key);
+      const held = slider && (sent.activePresetSource === "custom" || sent.presetEditedKeys.includes(slider));
+      if (held || before[key] !== now[key] || sent.activePreset !== live.activePreset ||
+          (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key])) {
+        setInferenceParam(params, key, own[key]);
+      }
+    }
+    return { ...params, ...defaults };
   };
 }
 

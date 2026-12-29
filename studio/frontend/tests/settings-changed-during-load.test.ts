@@ -715,6 +715,14 @@ for (const [known, end] of [[true, "arrives"], [false, "arrives"], [true, "fails
   });
 }
 
+test("opening a saved chat cannot supply sliders for a waiting question on a new model", async () => {
+  loaded(A);
+  change(OF_A);
+  const sent = await askThen(B, () => open("other", TYPED));
+  assert.deepEqual(sent, [OF_A, OF_A, OF_A]);
+  assert.equal(live().params.temperature, TYPED.temperature);
+});
+
 test("later global edits do not change waiting questions with per-model memory off", async () => {
   live().setRememberParamsPerModel(false);
   loaded(A);
