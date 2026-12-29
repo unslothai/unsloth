@@ -10128,6 +10128,7 @@ export const pl = {
   chatExtras: {
     edits: {
       note: "Na podstawie wywołań edycji w czacie, nie odczytane z dysku",
+      scopeNote: "Pliki edytowane przez ten czat. Pliki zmienione tylko przez polecenia nie są wymienione.",
       filesOne: "1 plik",
       files: "Pliki: {count}",
       added: "Utworzony przez ten czat",
@@ -10153,6 +10154,7 @@ export const pl = {
       filter: "Filtruj pliki",
       noMatch: "Brak pasujących plików",
       binary: "Plik binarny, brak tekstu do porównania",
+      noLines: "Tej zmiany nie można pokazać wiersz po wierszu",
       loadFailed: "Nie udało się wczytać tej zmiany",
       firstFiles: "Wyświetlane pliki: pierwsze {count}",
       onlyRenamed: "Zmieniono tylko nazwę",

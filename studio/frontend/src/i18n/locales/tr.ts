@@ -10065,6 +10065,7 @@ export const tr = {
   chatExtras: {
     edits: {
       note: "Sohbetin düzenleme çağrılarından, diskten okunmadı",
+      scopeNote: "Bu sohbetin düzenlediği dosyalar. Yalnızca komutlarla değişen dosyalar listelenmez.",
       filesOne: "1 dosya",
       files: "{count} dosya",
       added: "Bu sohbet oluşturdu",
@@ -10090,6 +10091,7 @@ export const tr = {
       filter: "Dosyaları filtrele",
       noMatch: "Eşleşen dosya yok",
       binary: "İkili dosya, karşılaştırılacak metin yok",
+      noLines: "Bu değişiklik satır satır gösterilemiyor",
       loadFailed: "Bu değişiklik yüklenemedi",
       firstFiles: "İlk {count} dosya gösteriliyor",
       onlyRenamed: "Yeniden adlandırıldı, başka değişiklik yok",

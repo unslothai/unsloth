@@ -9784,6 +9784,7 @@ export const fr = {
   chatExtras: {
     edits: {
       note: "D'après les appels de modification de la discussion, pas lu depuis le disque",
+      scopeNote: "Fichiers modifiés par cette discussion. Les fichiers modifiés uniquement par des commandes ne sont pas listés.",
       filesOne: "1 fichier",
       files: "{count} fichiers",
       added: "Créé par cette discussion",
@@ -9809,6 +9810,7 @@ export const fr = {
       filter: "Filtrer les fichiers",
       noMatch: "Aucun fichier ne correspond",
       binary: "Fichier binaire, aucun texte à comparer",
+      noLines: "Cette modification ne peut pas être affichée ligne par ligne",
       loadFailed: "Impossible de charger cette modification",
       firstFiles: "Affichage des {count} premiers fichiers",
       onlyRenamed: "Renommé, rien d'autre n'a changé",

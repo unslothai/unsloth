@@ -9502,6 +9502,7 @@ export const zhCN = {
   chatExtras: {
     edits: {
       note: "来自对话的编辑调用，而非从磁盘读取",
+      scopeNote: "此对话编辑过的文件。仅由命令更改的文件不会列出。",
       filesOne: "1 个文件",
       files: "{count} 个文件",
       added: "由此对话创建",
@@ -9527,6 +9528,7 @@ export const zhCN = {
       filter: "筛选文件",
       noMatch: "没有匹配的文件",
       binary: "二进制文件，没有可比较的文本",
+      noLines: "无法逐行显示此更改",
       loadFailed: "无法加载此更改",
       firstFiles: "显示前 {count} 个文件",
       onlyRenamed: "仅重命名，没有其他更改",

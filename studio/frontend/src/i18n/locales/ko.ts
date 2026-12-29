@@ -9605,6 +9605,7 @@ export const ko = {
   chatExtras: {
     edits: {
       note: "디스크에서 읽은 것이 아니라 채팅의 편집 호출 기준",
+      scopeNote: "이 채팅이 편집한 파일입니다. 명령으로만 변경된 파일은 표시되지 않습니다.",
       filesOne: "파일 1개",
       files: "파일 {count}개",
       added: "이 채팅에서 생성함",
@@ -9630,6 +9631,7 @@ export const ko = {
       filter: "파일 필터링",
       noMatch: "일치하는 파일 없음",
       binary: "바이너리 파일이라 비교할 텍스트가 없습니다",
+      noLines: "이 변경 사항은 줄 단위로 표시할 수 없습니다",
       loadFailed: "이 변경 사항을 불러올 수 없습니다",
       firstFiles: "처음 {count}개 파일 표시 중",
       onlyRenamed: "이름만 변경되고 다른 변경 사항은 없음",

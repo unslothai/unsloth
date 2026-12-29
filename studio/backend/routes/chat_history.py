@@ -89,6 +89,7 @@ from storage.studio_db import (
     chat_revision_span,
     chat_settings_in_conn,
     chat_thread_has_messages,
+    chat_turn_had_another_reply,
     get_chat_history_revisions,
     get_chat_thread,
     get_chat_pins,
@@ -3238,6 +3239,73 @@ def rewind_thread_files(
         from core import library
         library.invalidate_listing()
     return report.as_dict()
+
+
+class ChatEditRef(BaseModel):
+    turn_id: str = Field(max_length = 256)
+    path: str = Field(min_length = 1, max_length = 4096)
+
+
+class ChatReplyRef(BaseModel):
+    turn_id: str = Field(max_length = 256)
+    ids: list[str] = Field(max_length = 5000)
+
+
+class ChatNetChangesRequest(BaseModel):
+    edits: list[ChatEditRef] = Field(max_length = 5000)
+    latest_reply: Optional[ChatReplyRef] = None
+
+
+class ChatNetChange(BaseModel):
+    path: str
+    status: Literal["added", "modified", "deleted", "unchanged"]
+    added: int = 0
+    removed: int = 0
+    diff: Optional[str] = ""
+    truncated: bool = False
+
+
+_NET_DIFFS_MAX = 8 * 1024 * 1024
+
+
+class ChatNetChanges(BaseModel):
+    files: list[ChatNetChange]
+    latest: list[ChatNetChange]
+
+
+@router.post("/threads/{thread_id}/net-changes", response_model = ChatNetChanges)
+def get_thread_net_changes(
+    thread_id: str,
+    payload: ChatNetChangesRequest,
+    current_subject: str = Depends(get_current_subject),
+):
+    from core.inference import file_history
+    from core.project_files import net_file_diff
+
+    if get_chat_thread(thread_id) is None:
+        raise HTTPException(status_code = 404, detail = f"Thread {thread_id} not found")
+    edits = [(edit.turn_id, edit.path) for edit in payload.edits]
+
+    def changes(edits: list, turn_id: Optional[str] = None) -> list[dict]:
+        listed, size = [], 0
+        for contents in file_history.store().net_changes(thread_id, edits, turn_id):
+            change = net_file_diff(*contents)
+            if change is None:
+                continue
+            length = len(change.get("diff") or "")
+            if size + length > _NET_DIFFS_MAX:
+                change["diff"] = None
+            else:
+                size += length
+            listed.append(change)
+        return listed
+
+    reply = payload.latest_reply
+    latest: list[dict] = []
+    # The history does not tell the replies to one prompt apart.
+    if reply and not chat_turn_had_another_reply(thread_id, reply.turn_id, reply.ids):
+        latest = changes([edit for edit in edits if edit[0] == reply.turn_id], reply.turn_id)
+    return {"files": changes(edits), "latest": latest}
 
 
 @router.post("/threads/{thread_id}/fork", response_model = ChatForkResponse)

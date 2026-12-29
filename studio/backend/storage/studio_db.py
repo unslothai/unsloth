@@ -3151,6 +3151,26 @@ def get_chat_thread(id: str) -> Optional[dict]:
         conn.close()
 
 
+def chat_turn_had_another_reply(thread_id: str, turn_id: str, reply_ids: list[str]) -> bool:
+    """Whether a reply to ``turn_id`` besides ``reply_ids`` exists, deleted ones too.
+    A reply can span messages, each a child of the last."""
+    conn = get_connection()
+    try:
+        found = conn.execute(
+            "WITH RECURSIVE replies(id, parent_id) AS ("
+            " SELECT id, parent_id FROM chat_messages WHERE thread_id = ?1 AND role = 'assistant'"
+            " UNION SELECT message_id, parent_id FROM chat_message_tombstones"
+            " WHERE thread_id = ?1 AND role = 'assistant'),"
+            " answer(id) AS (SELECT id FROM replies WHERE parent_id = ?2"
+            " UNION SELECT replies.id FROM answer JOIN replies ON replies.parent_id = answer.id)"
+            " SELECT 1 FROM answer WHERE id NOT IN (SELECT value FROM json_each(?3)) LIMIT 1",
+            (thread_id, turn_id, json.dumps(reply_ids)),
+        ).fetchone()
+        return found is not None
+    finally:
+        conn.close()
+
+
 def get_chat_thread_with_row(id: str) -> tuple[Optional[dict], Optional[dict]]:
     """get_chat_thread plus the raw stored columns, from one read; (None, None) if absent."""
     conn = get_connection()

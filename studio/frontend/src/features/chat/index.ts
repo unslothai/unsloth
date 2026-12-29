@@ -210,6 +210,7 @@ export {
   type ForkBoundaryState,
 } from "./stores/fork-boundary-store";
 export { rewindChatThread } from "./api/rewind-api";
+export { rereadProject } from "./stores/files-project-store";
 export {
   type RewindDialogRequest,
   useRewindDialogStore,

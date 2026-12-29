@@ -10069,6 +10069,7 @@ export const vi = {
   chatExtras: {
     edits: {
       note: "Từ các lệnh gọi chỉnh sửa của cuộc trò chuyện, không đọc từ ổ đĩa",
+      scopeNote: "Các tệp mà cuộc trò chuyện này đã chỉnh sửa. Tệp chỉ bị lệnh thay đổi không được liệt kê.",
       filesOne: "1 tệp",
       files: "{count} tệp",
       added: "Do cuộc trò chuyện này tạo",
@@ -10094,6 +10095,7 @@ export const vi = {
       filter: "Lọc tệp",
       noMatch: "Không có tệp nào khớp",
       binary: "Tệp nhị phân, không có văn bản để so sánh",
+      noLines: "Không thể hiển thị thay đổi này theo từng dòng",
       loadFailed: "Không thể tải thay đổi này",
       firstFiles: "Đang hiển thị {count} tệp đầu tiên",
       onlyRenamed: "Đã đổi tên, không có thay đổi nào khác",

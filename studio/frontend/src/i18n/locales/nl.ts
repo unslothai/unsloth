@@ -10144,6 +10144,7 @@ export const nl = {
   chatExtras: {
     edits: {
       note: "Uit de bewerkingsaanroepen van de chat, niet van schijf gelezen",
+      scopeNote: "Bestanden die deze chat heeft bewerkt. Bestanden die alleen door opdrachten zijn gewijzigd, staan er niet bij.",
       filesOne: "1 bestand",
       files: "{count} bestanden",
       added: "Gemaakt door deze chat",
@@ -10169,6 +10170,7 @@ export const nl = {
       filter: "Bestanden filteren",
       noMatch: "Geen overeenkomende bestanden",
       binary: "Binair bestand, geen tekst om te vergelijken",
+      noLines: "Deze wijziging kan niet regel voor regel worden getoond",
       loadFailed: "Kan deze wijziging niet laden",
       firstFiles: "De eerste {count} bestanden worden getoond",
       onlyRenamed: "Hernoemd, verder niets gewijzigd",

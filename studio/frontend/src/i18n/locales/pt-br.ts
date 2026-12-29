@@ -9713,6 +9713,7 @@ export const ptBR = {
   chatExtras: {
     edits: {
       note: "Das chamadas de edição do chat, não lido do disco",
+      scopeNote: "Arquivos que este chat editou. Arquivos alterados apenas por comandos não aparecem.",
       filesOne: "1 arquivo",
       files: "{count} arquivos",
       added: "Criado por este chat",
@@ -9738,6 +9739,7 @@ export const ptBR = {
       filter: "Filtrar arquivos",
       noMatch: "Nenhum arquivo corresponde",
       binary: "Arquivo binário, sem texto para comparar",
+      noLines: "Esta alteração não pode ser mostrada linha por linha",
       loadFailed: "Não foi possível carregar esta alteração",
       firstFiles: "Mostrando os primeiros {count} arquivos",
       onlyRenamed: "Renomeado, nada mais mudou",

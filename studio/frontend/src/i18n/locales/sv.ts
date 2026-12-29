@@ -9916,6 +9916,7 @@ export const sv = {
   chatExtras: {
     edits: {
       note: "Från chattens redigeringsanrop, inte läst från disk",
+      scopeNote: "Filer som chatten har redigerat. Filer som bara ändrats av kommandon visas inte.",
       filesOne: "1 fil",
       files: "{count} filer",
       added: "Skapad av den här chatten",
@@ -9941,6 +9942,7 @@ export const sv = {
       filter: "Filtrera filer",
       noMatch: "Inga matchande filer",
       binary: "Binär fil, ingen text att jämföra",
+      noLines: "Den här ändringen kan inte visas rad för rad",
       loadFailed: "Det gick inte att läsa in ändringen",
       firstFiles: "Visar de första {count} filerna",
       onlyRenamed: "Omdöpt, inget annat ändrat",

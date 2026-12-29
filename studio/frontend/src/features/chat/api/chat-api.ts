@@ -32,6 +32,7 @@ import {
   withModelLoadNotice,
 } from "@/lib/model-lifecycle-events";
 import { takeSseFrame } from "@/lib/sse-framing";
+import type { EditedFile, NetChange } from "../lib/chat-edits";
 import type { AgentsMdRecord } from "../utils/agents-md";
 import { showLoadWarning } from "../utils/load-warning-toast";
 import { readAdvertisedPatchGuards } from "../utils/openapi-support";
@@ -1599,6 +1600,7 @@ export async function readProjectFile(
   if (!response.ok) {
     throw new Error(
       response.status === 413 ? "The file is too large to open here." : `Could not open ${path}`,
+      { cause: response.status },
     );
   }
   return response.blob();
@@ -1647,6 +1649,25 @@ export async function getProjectFileDiff(
 ): Promise<ProjectFileDiff> {
   const response = await authFetch(changesUrl(projectId, scope, path), { signal });
   return parseJsonOrThrow<ProjectFileDiff>(response);
+}
+
+export async function getNetChanges(
+  threadId: string,
+  files: readonly EditedFile[],
+  latestReply: { turn_id: string; ids: string[] },
+): Promise<{ files: NetChange[]; latest: NetChange[] }> {
+  const edits = files.flatMap(({ path, edits }) =>
+    edits.map((edit) => ({ turn_id: edit.turnId, path })),
+  );
+  const response = await authFetch(
+    `/api/chat/threads/${encodeURIComponent(threadId)}/net-changes`,
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ edits, latest_reply: latestReply }),
+    },
+  );
+  return parseJsonOrThrow(response);
 }
 
 export type SaveChatProjectOptions = {

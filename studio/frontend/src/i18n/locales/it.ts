@@ -9759,6 +9759,7 @@ export const it = {
   chatExtras: {
     edits: {
       note: "Dalle chiamate di modifica della chat, non letto dal disco",
+      scopeNote: "File modificati da questa chat. I file cambiati solo da comandi non sono elencati.",
       filesOne: "1 file",
       files: "{count} file",
       added: "Creato da questa chat",
@@ -9784,6 +9785,7 @@ export const it = {
       filter: "Filtra i file",
       noMatch: "Nessun file corrispondente",
       binary: "File binario, nessun testo da confrontare",
+      noLines: "Questa modifica non può essere mostrata riga per riga",
       loadFailed: "Impossibile caricare questa modifica",
       firstFiles: "Vengono mostrati i primi {count} file",
       onlyRenamed: "Rinominato, nient'altro è cambiato",
