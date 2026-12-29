@@ -843,6 +843,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
