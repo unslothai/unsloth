@@ -36,7 +36,6 @@ async function writeStoredThread(
   return updateStoredChatThread(threadId, patch);
 }
 
-/** Every chat switch moves the epoch, so a later New chat gets another id. */
 export const unsentChatId = (activeThreadEpoch: number) => `unsent:${activeThreadEpoch}`;
 
 export function createChatModelSelectionPersistence(
@@ -54,7 +53,6 @@ export function createChatModelSelectionPersistence(
     threadId: string,
     intent: number,
   ) => { modelId: string; modelGgufVariant: string | null } | null;
-  /** A pick in New chat, which has no row to save it to. */
   noteUnsent: (activeThreadEpoch: number, modelId: string) => void;
   isPending: (threadId: string) => boolean;
   whenSettled: (threadId: string) => Promise<void>;

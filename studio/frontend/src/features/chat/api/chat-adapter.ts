@@ -3073,7 +3073,6 @@ function waitForModelReady(abortSignal?: AbortSignal): Promise<void> {
   });
 }
 
-// Retry reuses the user message, but New chat can restore its connected default.
 const refusedMessageIntents = new Map<string, number>();
 
 function refuseToSend(chatIds: (string | null | undefined)[], pick: LocalPick | null): never {
