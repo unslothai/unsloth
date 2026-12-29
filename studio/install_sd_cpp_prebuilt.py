@@ -1307,8 +1307,13 @@ def probe_module_loads(module: Path, *, timeout: float = 30.0) -> Optional[str]:
         "try:\n"
         "    ctypes.CDLL(sys.argv[1], **({'winmode': 8} if sys.platform == 'win32' else {}))\n"
         "except OSError as e:\n"
-        # An x64 Python on Windows ARM64 cannot map an ARM64 module (193): sd-cli, which started, can.
-        "    sys.exit(0) if getattr(e, 'winerror', 0) == 193 else (print(e), sys.exit(3))\n"
+        # An x64 Python on Windows ARM64 cannot map an ARM64 module: sd-cli, which started, can.
+        # 193 alone proves nothing, a damaged x64 module gives it too.
+        "    if getattr(e, 'winerror', 0) == 193:\n"
+        "        with open(sys.argv[1], 'rb') as f: head = f.read(4096)\n"
+        "        pe = int.from_bytes(head[60:64], 'little')\n"
+        "        if head[pe:pe + 6] == b'PE\\0\\0\\x64\\xaa': sys.exit(0)\n"
+        "    print(e); sys.exit(3)\n"
     )
     try:
         with _windows_error_mode_suppressed():

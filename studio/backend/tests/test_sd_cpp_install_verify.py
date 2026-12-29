@@ -646,15 +646,33 @@ def test_a_vulkan_module_that_loads_installs(tmp_path, monkeypatch):
     assert sdmod.read_install_record(root).get("accelerator") == "vulkan"
 
 
-@pytest.mark.parametrize("winerror, refused", [(193, False), (126, True)])
+def _pe(machine: int) -> bytes:
+    return (
+        b"MZ".ljust(60, b"\0")
+        + (64).to_bytes(4, "little")
+        + b"PE\0\0"
+        + machine.to_bytes(2, "little")
+    )
+
+
+@pytest.mark.parametrize(
+    "winerror, module, refused",
+    [
+        (193, _pe(0xAA64), False),
+        (193, _pe(0x8664), True),
+        (193, b"MZ cut short", True),
+        (126, _pe(0xAA64), True),
+    ],
+)
 def test_the_module_probe_does_not_judge_another_architecture(
-    tmp_path, monkeypatch, winerror, refused
+    tmp_path, monkeypatch, winerror, module, refused
 ):
     # Windows ARM64 with an x64 Python: its loader answers 193 for the ARM64 module sd-cli loads fine.
     fake = tmp_path / "ctypes.py"
     fake.write_text(
         f"def CDLL(*a, **k):\n    e = OSError('refused'); e.winerror = {winerror}; raise e\n"
     )
+    (tmp_path / _VK_MODULE).write_bytes(module)
     real = subprocess.run
 
     def run(cmd, **kw):
