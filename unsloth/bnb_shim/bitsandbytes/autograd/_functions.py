@@ -398,10 +398,13 @@ def _radeon_rows(A, B, quant_state, bias):
         B.is_contiguous() or B.t().is_contiguous()
     ):
         return None
-    result = H.nf4_linear(
-        A.reshape(-1, K), B, quant_state, None if bias is None else bias.to(A.dtype)
-    )
-    return None if result is None else result.reshape(*A.shape[:-1], N)
+    X, own_bias = A.reshape(-1, K), None if bias is None else bias.to(A.dtype)
+    result = H.nf4_linear(X, B, quant_state, own_bias)
+    if result is None:
+        return None
+    if own_bias is bias and getattr(U, "_SHIM_AGAIN", False) and not torch.is_grad_enabled():
+        U._shim_remember(X, B, quant_state, bias)
+    return result.reshape(*A.shape[:-1], N)
 
 
 def _decode_rows(A, B, quant_state, bias):
@@ -432,6 +435,8 @@ def _decode_rows(A, B, quant_state, bias):
     )
     if result is not None:
         return result.reshape(*A.shape[:-1], N)
+    if rows > 16:
+        return None
     if rows == 1:
         compiling = torch.compiler.is_compiling()
         if (

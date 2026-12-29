@@ -443,7 +443,35 @@ def _case_eval_mid_accumulation(
     return {"once": once, "kept": kept, "twice": grads()}
 
 
+def _case_one_rank_cannot_select(rank, world, tmp):
+    import peft
+    from torch.distributed.device_mesh import init_device_mesh
+
+    mesh = init_device_mesh("cpu", (2, 2), mesh_dim_names = ("pp", "tp"))
+    model = build(*ALL_ARCHS["llama"])
+    pp = ppn.apply_pipeline_parallel(model, mesh["pp"], n_microbatches = 2)
+    tpn.apply_tensor_parallel(model, mesh["tp"])
+    first, again = os.path.join(tmp, "first"), os.path.join(tmp, "again")
+    pp.save_adapter(first)
+    select = peft.get_peft_model_state_dict
+
+    def broken(*args, **kwargs):
+        raise MemoryError("no room")
+
+    if rank == 3:
+        peft.get_peft_model_state_dict = broken
+    refused = _raised(lambda: pp.save_adapter(os.path.join(tmp, "failed")))
+    peft.get_peft_model_state_dict = select
+    pp.save_adapter(again)
+    torch.distributed.barrier()
+    files = [
+        open(os.path.join(d, "adapter_model.safetensors"), "rb").read() for d in (first, again)
+    ]
+    return refused is not None, files[0] == files[1]
+
+
 CASES = {
+    "one_rank_cannot_select": _case_one_rank_cannot_select,
     "compose": _case_compose,
     "scaler": _case_scaler,
     "order": _case_order_refusals,
@@ -664,6 +692,10 @@ def test_pp2_x_tp2_matches_one_process(arch):
 def test_pp2_x_size_one_dp_or_tp_matches_one_process(other):
     dims = {"pp": 2, other: 1}
     _check(_spawn("compose", world = 2, arch = "llama", dims = dims), dims)
+
+
+def test_pp2_x_tp2_a_rank_that_cannot_save_stops_every_rank():
+    assert _spawn("one_rank_cannot_select", 4) == [(True, True)] * 4
 
 
 def test_pp2_x_dp2_x_tp2_matches_one_process():

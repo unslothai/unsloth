@@ -7,7 +7,8 @@ import {
   GoForward10SecIcon,
 } from "@hugeicons/core-free-icons";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
-import { useEffect, useState } from "react";
+import { type CSSProperties, useLayoutEffect, useState } from "react";
+import { flushSync } from "react-dom";
 
 import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { useCreateView } from "@/features/create/create-store";
@@ -24,64 +25,83 @@ import {
   usePlayback,
 } from "@/features/library/audio-playback";
 import { useLibraryStore } from "@/features/library/store";
+import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
 import { formatSeconds } from "../components/waveform-peaks";
-import { useClock } from "./clock";
+import { useClock, useGoneAfterEnd } from "./clock";
 import { useRecord } from "./use-record";
 import { ClipArt } from "../simple/clip-list";
-import { PlayMark, SmallButton, Voice } from "../simple/look";
+import { PlayMark, SmallButton, Voice, scaled } from "../simple/look";
 import { useTrackSound } from "../simple/player";
 import { Wave } from "../simple/wave";
 import "./now-playing.css";
 
 const SIZE = 60;
 const EDGE = 20;
+const REST = EDGE + 4;
 const OPEN = 400;
-const AFTER_END_MS = 6000;
+const LIFT = 8;
+const ARRIVE_MS = 1000;
+const BARS = ".create-dock > *, .aui-composer-root, [data-bottom-bar]";
+const HAS_BAR = /^\/(chat|images|video)(\/|$)/;
+
+const bringsBar = (node: Node) =>
+  node instanceof Element && (node.matches(BARS) || node.querySelector(BARS) !== null);
 
 function useSpot(path: string) {
-  const [spot, setSpot] = useState({ left: EDGE, bottom: EDGE, up: false });
-  // biome-ignore lint/correctness/useExhaustiveDependencies: another page has another prompt bar
-  useEffect(() => {
+  const scale = useUiSpaceScale();
+  const [spot, setSpot] = useState({
+    edge: EDGE,
+    left: EDGE,
+    bottom: REST,
+    up: false,
+    lift: LIFT,
+  });
+  useLayoutEffect(() => {
+    const size = SIZE * scale;
     const seen = new Set<Element>();
+    let arriving = HAS_BAR.test(path);
     const measure = () => {
       const main = document.querySelector<HTMLElement>(
         "[data-slot=sidebar-inset]",
       );
       const edge = (main?.getBoundingClientRect().left ?? 0) + EDGE;
-      const bars = [
-        ...document.querySelectorAll<HTMLElement>(
-          ".create-dock > *, .aui-composer-root, [data-bottom-bar]",
-        ),
-      ]
+      const shown = [...document.querySelectorAll<HTMLElement>(BARS)]
         .map((bar) => ({ bar, box: bar.getBoundingClientRect() }))
-        .filter(
-          ({ bar, box }) =>
-            box.height > 0 &&
-            (!bar.matches(".aui-composer-root") ||
-              box.bottom > window.innerHeight - 160),
-        );
-      for (const { bar } of bars)
+        .filter(({ box }) => box.height > 0);
+      if (shown.length > 0) arriving = false;
+      const bars = shown.filter(
+        ({ bar, box }) =>
+          !bar.matches(".aui-composer-root") ||
+          box.bottom > window.innerHeight - 160,
+      );
+      for (const { bar } of shown)
         if (!seen.has(bar)) {
           seen.add(bar);
           observer.observe(bar);
         }
       const from = (left: number) => {
-        const topWithin = (width: number) =>
-          Math.min(
-            ...bars.map(({ box }) =>
-              box.left < left + width ? box.top : Number.POSITIVE_INFINITY,
-            ),
+        const beside = (width: number, bottom: number) => {
+          const near = bars.filter(
+            ({ box }) => box.left < left + width && box.right > left,
           );
-        const top = topWithin(SIZE + EDGE);
-        const near = topWithin(OPEN);
-        const up = Number.isFinite(near) && !Number.isFinite(top);
-        const bottom = Number.isFinite(top)
-          ? window.innerHeight - top + 12
-          : up
-            ?
-              Math.max(EDGE + 4, window.innerHeight - near - SIZE)
-            : EDGE + 4;
-        return { left, bottom, up };
+          const floor = window.innerHeight - bottom;
+          return near.some(
+            ({ box }) => box.top < floor && box.bottom > floor - size,
+          )
+            ? window.innerHeight - Math.min(...near.map(({ box }) => box.top)) + 12
+            : null;
+        };
+        const bottom = beside(size + EDGE, REST) ?? REST;
+        const over = beside(OPEN * scale, bottom);
+        const room = window.innerHeight - bottom - 2 * size - EDGE;
+        const lift = over === null ? LIFT : over - bottom - size;
+        return {
+          edge,
+          left,
+          bottom,
+          up: over !== null,
+          lift: Math.max(LIFT, Math.min(lift, room)),
+        };
       };
       let next = from(edge);
       const menu = document
@@ -90,49 +110,64 @@ function useSpot(path: string) {
       if (
         menu &&
         menu.height > 0 &&
-        menu.left < edge + SIZE &&
-        menu.bottom > window.innerHeight - next.bottom - SIZE
+        menu.left < edge + size &&
+        menu.bottom > window.innerHeight - next.bottom - size
       )
         next = from(menu.right + 12);
-      setSpot((was) =>
-        was.left === next.left && was.bottom === next.bottom && was.up === next.up
+      setSpot((was) => {
+        const to = arriving
+          ? { ...was, edge, left: was.left + edge - was.edge }
+          : next;
+        return was.edge === to.edge &&
+          was.left === to.left &&
+          was.bottom === to.bottom &&
+          was.up === to.up &&
+          was.lift === to.lift
           ? was
-          : next,
-      );
+          : to;
+      });
     };
-    const observer = new ResizeObserver(measure);
+    const now = () => flushSync(measure);
+    const observer = new ResizeObserver(now);
     observer.observe(document.documentElement);
     const main = document.querySelector("[data-slot=sidebar-inset]");
     if (main) observer.observe(main);
     let due: ReturnType<typeof setTimeout> | undefined;
-    const changes = new MutationObserver(() => {
+    const soon = () => {
       due ??= setTimeout(() => {
         due = undefined;
-        measure();
+        now();
       }, 200);
-    });
-    changes.observe(main ?? document.body, { childList: true, subtree: true });
+    };
+    const changes = new MutationObserver((records) =>
+      records.some(({ addedNodes }) => [...addedNodes].some(bringsBar))
+        ? now()
+        : soon(),
+    );
+    const page = main ?? document.body;
+    changes.observe(page, { childList: true, subtree: true });
+    page.addEventListener("transitionend", soon);
+    const arrived = setTimeout(() => {
+      arriving = false;
+      now();
+    }, ARRIVE_MS);
     measure();
     return () => {
       observer.disconnect();
       changes.disconnect();
+      page.removeEventListener("transitionend", soon);
       clearTimeout(due);
+      clearTimeout(arrived);
     };
-  }, [path]);
+  }, [path, scale]);
   return spot;
 }
 
 export default function NowPlaying() {
-  const { track, ended } = usePlayback();
+  const { track } = usePlayback();
   const items = useLibraryStore((s) => s.items);
   const path = useRouterState({ select: (state) => state.location.pathname });
-  const [gone, setGone] = useState(false);
-  useEffect(() => {
-    setGone(false);
-    if (!ended) return;
-    const timer = setTimeout(() => setGone(true), AFTER_END_MS);
-    return () => clearTimeout(timer);
-  }, [ended, track?.id]);
+  const gone = useGoneAfterEnd();
   if (!track || gone || path === "/audio") return null;
   const item = items.find(({ id }) => id === track.item?.id) ?? track.item;
   return item ? (
@@ -208,7 +243,14 @@ function Bar({
       aria-label="Now playing"
       data-up={spot.up || undefined}
       className="now-playing fixed z-40 flex items-center rounded-[24px] p-2"
-      style={{ left: spot.left, bottom: spot.bottom }}
+      style={
+        {
+          left: spot.left,
+          bottom: spot.bottom,
+          height: scaled(SIZE),
+          "--now-playing-lift": `${spot.lift}px`,
+        } as CSSProperties
+      }
     >
       <ClearCornerCards of=".now-playing" />
       <Ring share={length ? now / length : 0} />

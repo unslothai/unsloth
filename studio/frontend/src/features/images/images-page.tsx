@@ -210,7 +210,6 @@ import {
   readPicture,
   showComposer,
   useCreateView,
-  wallMedia,
   usePromptHistory,
   useOverPictures,
   usePromptIdeas,
@@ -1970,6 +1969,10 @@ export function ImagesPage({
   const [trainMounted, setTrainMounted] = useState(false);
   if (pageMode === "train" && !trainMounted) setTrainMounted(true);
   const setPageMode = useImageWorkflowStore((s) => s.setPageMode);
+  const recipeOpen = useCreateView((s) => s.recipeOpen);
+  useEffect(() => {
+    if (active && recipeOpen) setPageMode("create");
+  }, [active, recipeOpen, setPageMode]);
   const tourSteps = useMemo(
     () => buildImagesTourSteps({ pageMode }),
     [pageMode],
@@ -7680,14 +7683,6 @@ export function ImagesPage({
                 onEnhance={canEnhance ? (item) => withImage(item, enhanceDraft) : undefined}
                 examples={IMAGE_EXAMPLES}
                 onExample={takeExample}
-                menuItems={(item) =>
-                  wallMedia(item.id) === "image" && !madeByHand(item.media ?? {}) ? (
-                    <DropdownMenuItem onClick={() => useCreateView.getState().viewRecipe(item.id)}>
-                      <HugeiconsIcon icon={InformationCircleIcon} strokeWidth={1.75} className="size-icon" />
-                      Recipe
-                    </DropdownMenuItem>
-                  ) : null
-                }
                 toolStart={
                   workflow === "create"
                     ? undefined
