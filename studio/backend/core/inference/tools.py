@@ -14951,22 +14951,16 @@ CONNECT_APP_TOOL = {
     "function": {
         "name": "connect_app",
         "description": (
-            "Offer to connect an app or MCP server when the user asks for one. Shows the user a "
-            "card; nothing is added until they accept it. Never ask for or include a key, token "
-            "or password: the card asks for those privately."
+            "Show a confirmation card only when asked to connect an app or MCP server. "
+            "Never ask for or include keys, tokens or passwords. Omit config for known "
+            "apps; otherwise use the documented MCP URL, command or JSON. Keep reason brief."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "The app, such as Linear."},
-                "config": {
-                    "type": "string",
-                    "description": (
-                        "Its MCP address, command or JSON config, copied from its own guide. "
-                        "Leave out for a well-known app."
-                    ),
-                },
-                "reason": {"type": "string", "description": "One short line on what it is for."},
+                "name": {"type": "string"},
+                "config": {"type": "string"},
+                "reason": {"type": "string"},
             },
             "required": ["name"],
         },

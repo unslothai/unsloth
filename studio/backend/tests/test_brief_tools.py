@@ -85,10 +85,12 @@ def test_every_short_text_belongs_to_a_tool_and_is_shorter():
         assert len(text) < len(" ".join(_descriptions(tools[name])))
 
 
-def test_connect_app_is_short_in_a_small_window():
-    fitted = {tool["function"]["name"]: tool for tool in fit_tool_descriptions(EVERY_TOOL, 4096)}
-    text = fitted["connect_app"]["function"]["description"]
-    assert text == SHORT["connect_app"] and "only when they ask" in text
+def test_connect_app_keeps_its_confirmation_and_privacy_rules_in_small_windows():
+    tool = studio_tools.CONNECT_APP_TOOL
+    assert tool in fit_tool_descriptions(EVERY_TOOL, 4096)
+    text = tool["function"]["description"]
+    assert "confirmation card only when asked" in text
+    assert "Never ask for or include keys, tokens or passwords" in text
 
 
 def test_a_short_web_search_says_at_its_fields_what_they_take():
