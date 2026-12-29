@@ -144,7 +144,9 @@ def test_a_label_without_an_end_tag_stays_in_its_place(html):
 @pytest.mark.parametrize("rest", ["<table><tr><th>Size<tr><td>M", '<a href="/m">M'])
 def test_a_price_stays_out_of_what_is_open_at_the_end_of_the_page(rest):
     page = f'<div aria-label="Now £49.99">{_drawn("£49.99")}'
-    assert "M Now" not in html_to_markdown(page + rest) and "£49.99" in html_to_markdown(page + rest)
+    assert "M Now" not in html_to_markdown(page + rest) and "£49.99" in html_to_markdown(
+        page + rest
+    )
 
 
 @pytest.mark.parametrize(
