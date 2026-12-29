@@ -14021,7 +14021,6 @@ class _AutoCheckpointSkip:
         self,
         model,
         layers,
-        probe,
         quiet = False,
     ):
         self.model = model
@@ -14036,7 +14035,6 @@ class _AutoCheckpointSkip:
         self.forwards_seen = -1
         self.forward_count = None
         self.layers = layers
-        self.probe = probe
         self.handles = []
         self.started = None
         self.no_grad_forward = False
@@ -14134,7 +14132,7 @@ class _AutoCheckpointSkip:
             return None
         import functools, weakref
 
-        self = cls(model, layers, layers[eligible[-1]], quiet = quiet)
+        self = cls(model, layers, quiet = quiet)
         if cls.LIVE is None:
             cls.LIVE = weakref.WeakSet()
         cls.LIVE.add(self)
