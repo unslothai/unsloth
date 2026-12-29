@@ -270,7 +270,7 @@ export function CharacterEditorPage({
               title={t("characters.assistants.defaults")} memory={{ scope: sectionScope, id: "defaults" }}
               defaultOpen={true}
             >
-              <AssistantDefaultsEditor assistant={assistant} onChange={(next) => set("assistant", next)} />
+              <AssistantDefaultsEditor assistant={assistant} name={draft.name} onChange={(next) => set("assistant", next)} />
             </EditorSection>
           ) : null}
 
