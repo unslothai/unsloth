@@ -13719,7 +13719,6 @@ def _audio_cpp_switch_target(requested_model: Optional[str]) -> Optional[tuple]:
 
 
 def _audio_cpp_variant_base(active: str, requested: str) -> Optional[str]:
-    """The requested id without its variant, or None unless both names are audio.cpp models."""
     from core.inference.audio_cpp_models import (
         looks_like_audio_cpp,
         parse_identifier,
@@ -13757,12 +13756,11 @@ def _audio_cpp_other_variant(requested: str, backend) -> bool:
         return False
     try:
         model = resolve(requested, network = False)
-    except Exception:  # noqa: BLE001 - unresolvable: cannot match the loaded variant
+    except Exception:  # noqa: BLE001
         return True
     if model is None or model.unsupported:
         return True
-    # Keys depend on the files listed: the Hub's sr-48k/F16 is F16 in a partly downloaded folder.
-    # A file downloaded since can match that key too, so only the loaded file counts.
+    # Keys depend on the files listed, so a file downloaded since must not match the loaded key.
     file = entry.get("gguf_file")
     variants = [v for v in model.variants if not file or v.main_file == file]
     resident = match_variant(variants, loaded, model.folder)

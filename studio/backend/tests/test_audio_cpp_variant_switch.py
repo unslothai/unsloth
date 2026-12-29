@@ -90,7 +90,6 @@ def test_switching_back_and_forth_loads_each_file(resident):
 
 
 def test_a_partly_downloaded_folder_keeps_the_resident_the_hub_named(resident, hub):  # noqa: F811
-    # The cache lists F16 and F32; the worker recorded the Hub's sr-48k/F16.
     for name in ("mossformer2-ss-16k-f16.gguf", "mossformer2-ss-16k-f32.gguf"):
         next(hub.rglob(name)).unlink()
     acm.forget()
@@ -107,7 +106,6 @@ def test_a_partly_downloaded_folder_keeps_the_resident_the_hub_named(resident, h
 
 
 def test_a_file_downloaded_later_is_not_the_resident_that_shares_its_quant(resident, hub):  # noqa: F811
-    # Loaded while it was the only F16 file in the cache, so the worker recorded it as F16.
     backend = orchestrator.get_inference_backend()
     backend.models[FOLDER].update(
         gguf_variant = "F16", gguf_file = "MossFormer2-GGUF/mossformer2-ss-16k-f16.gguf"

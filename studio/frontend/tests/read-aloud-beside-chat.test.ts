@@ -38,7 +38,6 @@ test("a speech load from Audio keeps the chat model loaded", () => {
   assert.match(slotHook, /lastTtsLoadVariant\.current,\s*\),\s*\};/);
   assert.match(slotHook, /lastTtsLoadVariant\.current = res\.gguf_variant \?\? ggufVariant \?\? null;/);
   assert.match(slotHook, /selectedSpeaker\.current =\s*res\.is_audio && res\.gguf_variant \? `\$\{loadedId\}:\$\{res\.gguf_variant\}` : loadedId;/);
-  // Queued picks and finished downloads replay the variant too.
   assert.equal(slotHook.match(/^\s*(?:pending|queued)\.ggufVariant,$/gm)?.length, 3);
   assert.equal(slotHook.match(/^\s*ggufVariant(?:: meta\.ggufVariant)?,$/gm)?.length, 6);
   assert.equal(slotHook.match(/^\s*meta\.ggufVariant,$/gm)?.length, 2);

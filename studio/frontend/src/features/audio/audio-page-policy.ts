@@ -677,7 +677,7 @@ export async function describeAudioSlot(
   let dedicated: AudioSlot | null = primary.is_audio ? active : null;
   let speakingChat: AudioSlot | null = chatModelReadsAloud(primary) ? active : null;
   const primaryId = primary.model_identifier || primary.active_model;
-  // A load names an audio.cpp file folder:variant; status names the bare folder while only one is loaded.
+  // Loads name folder:variant; status names the bare folder while only one file is loaded.
   const isSelected = (status: InferenceStatusResponse, id?: string | null) =>
     Boolean(selectedSpeaker) &&
     [
@@ -751,7 +751,6 @@ export function audioModelToReplace(
     : null;
 }
 
-/** Status names an audio.cpp model folder:variant when another file of its folder is loaded too. */
 export function audioEjectId(status: InferenceStatusResponse): string | null {
   return AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "") && status.model_identifier
     ? status.model_identifier
@@ -770,7 +769,6 @@ export function audioRestoreRequest(
 ): LoadModelRequest {
   const variant = status.gguf_variant;
   const audioCpp = AUDIO_CPP_AUDIO_TYPES.has(status.audio_type ?? "");
-  // Status may name an audio.cpp model folder:variant; /load takes the two as separate fields.
   const barePath =
     audioCpp && variant && modelPath.endsWith(`:${variant}`)
       ? modelPath.slice(0, -variant.length - 1)
