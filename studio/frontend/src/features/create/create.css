@@ -98,7 +98,6 @@ html:not(.dark) :is([data-media-rail-root], .create-popover) {
   width: var(--wide);
   left: calc((var(--from) + 100% - var(--create-edge) - var(--wide)) / 2);
 }
-/* Two lines at rest, four while writing, then it scrolls; the last pixels fade a line that is cut. */
 .create-prompt {
   --lines: 2;
   max-height: min(

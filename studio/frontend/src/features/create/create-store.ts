@@ -15,7 +15,6 @@ export const TILE_HEIGHT = { min: 140, max: 440, initial: 260 } as const;
 
 export type ToolMenu = "hover" | "open" | "closed" | "hidden";
 
-/** Where the settings go: over a narrow page, beside it, or beside one wide enough to show them unasked. */
 export type PanelRoom = "over" | "beside" | "wide";
 
 export type SingleKind = Exclude<WallMedia, "audio">;
@@ -23,9 +22,7 @@ export type SingleKind = Exclude<WallMedia, "audio">;
 interface CreateView {
   tileHeight: number;
   setTileHeight: (tileHeight: number) => void;
-  /** What was chosen where the panel sits beside the page; null until it was. */
   panelOpen: boolean | null;
-  /** Over a narrow page the panel starts shut on each visit, and says nothing about a wide one. */
   panelOver: boolean;
   setPanelOpen: (open: boolean) => void;
   panelRoom: PanelRoom;
@@ -83,7 +80,6 @@ export function migrateCreateView(stored: unknown, version: number) {
     ...kept,
     // Every visit stored the size, so an old one was not chosen.
     ...(version >= 3 && tileHeight !== undefined && { tileHeight }),
-    // Only "open" and "one picture" were choices; "shut" and "the wall" were how the page came.
     ...(panelOpen && { panelOpen }),
   } as CreateView;
 }

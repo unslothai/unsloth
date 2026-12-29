@@ -5,14 +5,11 @@ import type { MediaViewerPlace } from "../../components/media-viewer-place.ts";
 
 type Box = Pick<DOMRect, "left" | "right" | "bottom" | "width">;
 
-/** Under this width the strip lies below the picture, so the viewer keeps its own places. */
 const BESIDE = 704;
-/** An arrow beside the picture, with the air on both sides of it. */
 const ARROW = 68;
 /** From the page's edge to the viewer's thumbnails, whose own padding is narrower than the strip's. */
 const RAIL_EDGE = 18;
 const RAIL_WIDTH = 80;
-/** The one-line prompt for edits and the air above it. */
 const BAR_HEIGHT = 64;
 
 export function viewerPlace(

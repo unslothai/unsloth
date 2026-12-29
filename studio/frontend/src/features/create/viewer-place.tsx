@@ -15,7 +15,6 @@ import { viewerPlace } from "./viewer-place-math";
 const same = (a: MediaViewerPlace | null, b: MediaViewerPlace | null) =>
   JSON.stringify(a) === JSON.stringify(b);
 
-/** An opened picture keeps the page's places: its thumbnails lie where the strip is, its prompt where the page's is. */
 export function ViewerPlace({
   open,
   children,

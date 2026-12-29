@@ -161,7 +161,6 @@ export function ComposerPrompt({
   const text = save?.text ?? "";
   const typed = Boolean(text.trim());
   const frame = useRef<HTMLDivElement>(null);
-  // "rest" shows two lines, "writing" four; "tall" is asked for. All of them lie over the page.
   const [size, setSize] = useState<"rest" | "writing" | "tall">("rest");
   const [long, setLong] = useState(false);
   const tall = size === "tall";

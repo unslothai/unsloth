@@ -85,7 +85,6 @@ export function MediaRail({
   current: string | undefined;
   onPick: (id: string) => void;
   onMore?: () => void;
-  /** Stands on the right instead, in pixels from the window's edges. */
   place?: { right: number; bottom: number };
 }) {
   const scroller = useRef<HTMLDivElement>(null);

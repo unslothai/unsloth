@@ -34,7 +34,6 @@ export type MediaInset = {
   right: number;
   bottom: number;
   left: number;
-  /** Where the picture's middle belongs while it fits there, from the left; else the middle of the room. */
   middle?: number;
 };
 
@@ -100,7 +99,6 @@ export function MediaZoomStage({
       : null;
   useEffect(() => onFitScale(fit), [fit, onFitScale]);
 
-  // For a picture that is not measured yet: the room around the middle it will get.
   const half =
     stage && inset.middle !== undefined
       ? Math.min(

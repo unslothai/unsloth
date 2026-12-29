@@ -868,7 +868,6 @@ export function MediaWall({
   useEffect(() => (active ? () => setWatched(null) : undefined), [active]);
 
   const [settling, setSettling] = useState<readonly WallPending[]>([]);
-  // With nothing made yet the wall shows what can be made.
   const made = useMemo(
     () => status !== "ready" || all.some(({ id }) => wallMedia(id) === kind),
     [all, status, kind],
