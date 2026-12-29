@@ -840,13 +840,19 @@ def _names_go_on(tokens, index: int, ends) -> bool:
     return False
 
 
+def _listing_actions(command: str, args):
+    if command == "rg" and "--files" in args:
+        return _NAME_LISTERS["fd"]
+    return _NAME_LISTERS.get(command)
+
+
 def _reads_whole_tree(command: str, args, names_go_on) -> bool:
     if command not in _TREE_SWITCHES:
         return False
     switches = _TREE_SWITCHES[command]
     if switches and not any(map(switches.fullmatch, args)):
         return False
-    acts = _NAME_LISTERS.get("fd" if command == "rg" and "--files" in args else command)
+    acts = _listing_actions(command, args)
     return acts is None or any(map(acts.fullmatch, args)) or names_go_on()
 
 
@@ -2872,8 +2878,8 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
         if words:
             command = ["cd", "/", ";"] + words if at_root or root_cwds else words
             operands.extend(_terminal_path_operands(command))
-            bases = list(map(_token_command_base, words))
-            if not _NAME_LISTERS.keys().isdisjoint(bases):
+            bases = set(map(_token_command_base, words))
+            if any(_listing_actions(base, words) for base in bases):
                 if ("/**", False) in _terminal_path_operands(command, passed_on = True):
                     prints.append(call)
             opened.extend(argv)

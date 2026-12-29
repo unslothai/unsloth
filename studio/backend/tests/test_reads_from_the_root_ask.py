@@ -247,6 +247,17 @@ def test_python_that_looks_at_the_root_stays_quiet(code):
     assert _reaches_host_paths("python", code) is False
 
 
+def test_ripgrep_listing_only_asks_when_python_opens_results():
+    listing = (
+        "import subprocess\n"
+        "paths = subprocess.run(['rg', '--files', '/'], capture_output=True, text=True).stdout\n"
+    )
+    assert not _reaches_host_paths("python", listing + "print(paths)")
+    assert _reaches_host_paths(
+        "python", listing + "for p in paths.splitlines(): print(open(p).read())"
+    )
+
+
 @pytest.mark.parametrize("command", ["sort", "wc"])
 def test_filter_reads_names_or_file_contents(command):
     code = (
