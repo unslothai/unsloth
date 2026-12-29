@@ -94,7 +94,6 @@ def owning_detection_epoch(epoch: Optional[int]):
         _OWNING_EPOCH.value = previous
 
 
-# True while the verdict rests on torch's files; the next read after its import asks torch itself.
 _VERDICT_FROM_TORCH_FILES = False
 # detect_hardware(), a forced pass, always asks torch itself.
 _TORCH_FILES_MAY_ANSWER = False
@@ -1904,12 +1903,10 @@ def get_device() -> DeviceType:
 
 
 def torch_was_asked() -> bool:
-    """For polled routes: may they ask torch more without being the ones that import it?"""
     return DETECTION_COMPLETE.is_set() and not _VERDICT_FROM_TORCH_FILES
 
 
 def confirm_torch() -> None:
-    """For Train, Export and Video: a torch whose files look usable may still fail to import."""
     ensure_hardware_detected()
     if _VERDICT_FROM_TORCH_FILES:
         _has_torch()
@@ -1917,7 +1914,7 @@ def confirm_torch() -> None:
 
 
 def confirming_torch() -> bool:
-    """Read this before the verdict: once it is False, the verdict read next is torch's own."""
+    """Read before the verdict: once a started confirm has finished, the verdict read next is torch's own."""
     return _confirm_thread is not None and _confirm_thread.is_alive()
 
 

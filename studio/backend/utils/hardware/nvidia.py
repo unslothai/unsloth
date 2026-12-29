@@ -886,7 +886,6 @@ _cuda_driver_major: Optional[int] = None
 
 
 def cuda_driver_major() -> Optional[int]:
-    """The newest CUDA major the driver runs, as get_cuda_device_info() last read it."""
     return _cuda_driver_major
 
 

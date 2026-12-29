@@ -23,7 +23,7 @@ on_first_use = False
 
 
 def skip_optional_native_parts(platform: str = sys.platform, sac: bool | None = None) -> None:
-    """Call before the first of them is imported. A full install keeps them unless Windows checks them."""
+    """Call before the first of them is imported."""
     global on_first_use
     if platform != "win32":
         return

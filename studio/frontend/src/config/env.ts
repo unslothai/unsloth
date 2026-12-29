@@ -163,7 +163,6 @@ function readAuthToken(): string | null {
 export async function fetchDeviceType(options?: {
   force?: boolean;
   detectHardware?: boolean;
-  /** Also import PyTorch, which detection on its own avoids where it can. */
   confirmTorch?: boolean;
 }): Promise<DeviceType> {
   const { fetched } = usePlatformStore.getState();

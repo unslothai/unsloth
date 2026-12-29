@@ -2752,7 +2752,6 @@ class TestLinuxPublishedAttemptsNvidiaCpuGate:
     def test_an_unloaded_torch_is_read_from_its_version_file(
         self, monkeypatch, tmp_path, driver, line
     ):
-        """An older driver leaves it to torch, which cannot be imported here."""
         (tmp_path / "torch").mkdir()
         (tmp_path / "torch" / "__init__.py").write_text("raise ImportError('imported')")
         (tmp_path / "torch" / "version.py").write_text("cuda: Optional[str] = '13.0'\n")

@@ -2042,7 +2042,6 @@ class CudaRuntimePreference:
 
 
 def _cuda_version_of_unloaded_torch(host: Any, gpu_hidden_by_mask: bool) -> str | None:
-    """From torch/version.py when the driver runs it: importing torch loads its native files."""
     try:
         spec = None if "torch" in sys.modules else importlib.util.find_spec("torch")
         text = Path(spec.origin).with_name("version.py").read_text("utf-8") if spec else ""

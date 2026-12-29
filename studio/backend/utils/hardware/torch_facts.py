@@ -1,10 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""What a CUDA or CPU build of torch would say about the cards, read while nothing has imported it.
-
-A GGUF load asks no more, and importing torch for it loads dozens of native files. ROCm, Intel and
-Apple builds always answer themselves.
-"""
+"""What a CUDA or CPU build of torch would say about the cards, read without loading torch's native files."""
 
 from __future__ import annotations
 
@@ -16,8 +12,6 @@ from typing import Any, Optional
 
 
 class _Facts:
-    """Whatever is not known from outside comes from the real module, which is imported for it."""
-
     def __init__(self, module: str, **known: Any) -> None:
         self.__dict__.update(known, _module = module)
 
@@ -67,7 +61,6 @@ def unloaded_torch() -> Optional[Any]:
 
 
 def torch_facts() -> Any:
-    """`import torch` for code that only asks for its build and its cards; raises like the import."""
     facts = unloaded_torch()
     if facts is None:
         import torch
