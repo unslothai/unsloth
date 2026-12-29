@@ -24512,7 +24512,6 @@ class LlamaCppBackend:
         self._dspark_sidecar_absent: bool = False
         self._dflash_sidecar_absent: bool = False
         self._mtp_absence_unproven: bool = False
-        # MTP was picked by hand, and this Mac has no room for the head.
         self._mtp_head_no_room: bool = False
         self._dflash_retry_needed: bool = False
         # Studio update replaces the binary in place; this lets a stand-down spot a real update.
