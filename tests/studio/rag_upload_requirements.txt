@@ -44,6 +44,7 @@ pytest==9.1.1
 python-docx==1.2.0
 python-multipart==0.0.32
 pyyaml==6.0.3
+regex==2026.7.19
 requests==2.34.2
 rich==15.0.0
 ruff==0.6.9
