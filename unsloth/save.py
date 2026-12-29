@@ -8686,6 +8686,40 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
+def _subfolder_merge_base(model, token = None):
+    """`subfolder` names one of several checkpoints in a repo; the merge itself would read the one at the root."""
+    subfolder = getattr(model, "_unsloth_hub_subfolder", None)
+    if not subfolder:
+        return None
+    name = model.config._name_or_path
+    root = getattr(model, "_unsloth_modelscope_snapshot", None) or name
+    if not os.path.isdir(root):
+        if _merge_base_model_name(name, load_in_4bit = False) != name:
+            return None  # another repo has the 16-bit weights
+        from huggingface_hub import snapshot_download
+
+        # The load left these files in the cache; only what is missing is downloaded.
+        root = snapshot_download(
+            name,
+            revision = getattr(model.config, "_commit_hash", None),
+            cache_dir = getattr(model, "_unsloth_hub_cache_dir", None),
+            token = token,
+            allow_patterns = [
+                f"{subfolder.strip('/')}/*{end}"
+                for end in (".json", ".safetensors", ".model", ".txt")
+            ],
+        )
+    folder = os.path.join(root, subfolder)
+    from unsloth_zoo.saving_utils import _local_snapshot_is_complete
+
+    if not _local_snapshot_is_complete(folder):
+        raise RuntimeError(
+            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but the safetensors files of that "
+            "checkpoint are not all there, so the LoRA cannot be merged into it. Nothing was written."
+        )
+    return lambda *args, **kwargs: folder
+
+
 def _prewarm_base_model_hub_cache(
     model,
     save_method = "merged_16bit",
@@ -9770,6 +9804,8 @@ def unsloth_generic_save(
                 )
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
+            if _gguf_resolver is None and _converted_base is None and not in_place:
+                _converted_base = _subfolder_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
