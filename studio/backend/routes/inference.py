@@ -62064,15 +62064,23 @@ def _estimate_audio_rows(rows: list[dict]) -> None:
         task: gpu_estimate_applies(audio_type_for_task(task))
         for task in {row.get("task") for row in rows}
     }
+    from core.inference.audio_cpp_moe import MOE_FAMILIES
+
     for row in rows:
         if not applies[row.get("task")]:
             continue
+        # Automatic keeps as many expert layers in CPU RAM as the card needs, so size the least.
+        moe = MOE_FAMILIES.get(row.get("family") or "")
         for size_key, estimate_key in (
             ("size_bytes", "estimated_resident_gb"),
             ("smallest_size_bytes", "smallest_estimated_resident_gb"),
         ):
             if row.get(size_key):
-                row[estimate_key] = audio_cpp_resident_gb(row[size_key], row.get("family"))
+                row[estimate_key] = audio_cpp_resident_gb(
+                    row[size_key],
+                    row.get("family"),
+                    cpu_expert_layers = moe.layers if moe else None,
+                )
 
 
 @studio_router.get("/audio/search", response_model = AudioSearchResponse)
