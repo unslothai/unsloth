@@ -939,6 +939,7 @@ def _handle_load(backend, config: dict, resp_queue: Any) -> None:
                         "gguf_variant",
                         "precision_folder",
                         "audio_workflows",
+                        "audio_tools",
                         "counts_prompts",
                         "truncates_past_window",
                         "audio_reference_text",

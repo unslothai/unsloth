@@ -934,7 +934,7 @@ def test_cached_path_of_a_folder_skips_a_newer_snapshot_missing_voice_files(hub)
 def test_a_package_repo_row_lists_its_packages(hub, tmp_path, monkeypatch, local_path, packaged):
     from hub.services.models import gguf_variants
 
-    sentinel = object()
+    sentinel = gguf_variants.VariantsAnswer(None, None)
     seen = []
 
     async def packages(repo_id, hf_token, offline):

@@ -1210,6 +1210,7 @@ class TestLoadHubDownloadExclusion:
             "audio_family",
             "audio_options",
             "audio_workflows",
+            "audio_tools",
             "audio_reference_text",
             "audio_required_inputs",
             "audio_request_inputs",
