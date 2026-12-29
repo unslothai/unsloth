@@ -108,7 +108,7 @@ def _trainer_class(name, module):
     ],
 )
 def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, module, method_name):
-    from unsloth.models.rl import _wrap_unpatched_trl_scoring
+    from unsloth.models._rl_scoring_length import wrap_unpatched_trl_scoring
 
     model = _model()
     seen = []
@@ -119,7 +119,7 @@ def test_scoring_forward_keeps_rows_longer_than_max_seq_length(trainer_name, mod
         raise _Scored
 
     trainer_class = _trainer_class(trainer_name, module)
-    _wrap_unpatched_trl_scoring(trainer_class)
+    wrap_unpatched_trl_scoring(trainer_class)
 
     class _Probe(trainer_class):
         __getattr__ = score_and_stop
