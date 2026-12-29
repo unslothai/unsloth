@@ -3847,9 +3847,10 @@ def rl_trainer_row_tools_prompts(function_name, function):
         r"_unsloth_grpo_chat_template(self, prompts, len(prompt_ids))(\1conversation=[prompt],",
         function,
     )
+    # TRL 1.21 renders [prompts] as its only group on every Transformers version we support.
     return re.sub(
-        r"self\.processing_class\.apply_chat_template\((\s*)conversation=prompts,",
-        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=prompts,",
+        r"self\.processing_class\.apply_chat_template\((\s*)conversation=(prompts|prompt_group),",
+        r"_unsloth_grpo_chat_template(self, prompts)(\1conversation=\2,",
         function,
     )
 

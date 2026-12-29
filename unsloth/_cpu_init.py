@@ -5,6 +5,7 @@
 
 import contextlib
 import functools
+import inspect
 import os
 import sys
 import threading
@@ -1740,13 +1741,20 @@ def _install_cpu_single_bos_prompts(cls):
     if original is None or getattr(original, "_unsloth_single_bos", False):
         return
     tokenize_prompts = _load_by_file("_cpu_single_bos", "utils", "single_bos.py").tokenize_prompts
+    # TRL 1.21 no longer passes multimodal_fields on.
+    turn = getattr(cls, "_generate_single_turn", None)
+    rest = (
+        (None, {})
+        if turn is None or "multimodal_fields" in inspect.signature(turn).parameters
+        else (None,)
+    )
 
     @functools.wraps(original)
     def _tokenize_prompts(self, prompts):
         if not prompts or not isinstance(prompts[0], str):
             return original(self, prompts)
         ids = tokenize_prompts(self.processing_class, prompts, return_tensors = None, padding = False)
-        return ids["input_ids"], None, {}
+        return (ids["input_ids"], *rest)
 
     _tokenize_prompts._unsloth_single_bos = True
     cls._tokenize_prompts = _tokenize_prompts
