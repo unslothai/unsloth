@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""generate(adapter_names = [...]) answers with one call per adapter: same rows, and nothing left behind."""
+
+import types
+
+import unsloth  # noqa: F401
+import pytest
+import torch
+import transformers
+from peft import LoraConfig, get_peft_model
+from unsloth.models import _mixed_adapters
+
+TARGETS = ["q_proj", "v_proj", "o_proj", "down_proj"]
+EOS = [2, *range(3, 12)]  # several, so that rows end at different steps
+PROMPT = 9
+
+
+@pytest.fixture(scope = "module")
+def model():
+    torch.manual_seed(0)
+    config = transformers.LlamaConfig(
+        vocab_size = 96, hidden_size = 64, intermediate_size = 96, num_hidden_layers = 2, num_attention_heads = 4,
+        num_key_value_heads = 2, max_position_embeddings = 128, pad_token_id = 0, bos_token_id = 1, eos_token_id = 2,
+    )  # fmt: skip
+    model = transformers.LlamaForCausalLM(config).float()
+    lora = dict(target_modules = TARGETS, task_type = "CAUSAL_LM")
+    model = get_peft_model(model, LoraConfig(r = 8, **lora))
+    for name in ("second", "third"):
+        model.add_adapter(name, LoraConfig(r = 4, **lora))
+    for name, weight in model.named_parameters():
+        if "lora_" in name:
+            torch.nn.init.normal_(weight, std = 0.35)
+    return model
+
+
+most_adapters = _mixed_adapters._most_adapters
+
+
+@pytest.fixture(autouse = True)
+def split(model, monkeypatch):
+    # The rule for the speed looks at the device, and these tests run on the CPU.
+    monkeypatch.setattr(_mixed_adapters, "_most_adapters", lambda *args: 4)
+    model.set_adapter("default")
+    model.eval()
+    before = dict(_mixed_adapters.STATS)
+    return lambda: {name: n - before[name] for name, n in _mixed_adapters.STATS.items()}
+
+
+def batch(rows):
+    torch.manual_seed(rows)
+    ids, mask = torch.randint(12, 96, (rows, PROMPT)), torch.ones(rows, PROMPT, dtype = torch.long)
+    for row in range(rows):  # left padding
+        ids[row, : row % 5], mask[row, : row % 5] = 0, 0
+    return dict(input_ids = ids, attention_mask = mask)
+
+
+def settings(**kwargs):
+    return dict(max_new_tokens = 24, do_sample = False, eos_token_id = EOS, pad_token_id = 0) | kwargs
+
+
+def one_call_each(model, names, inputs, **kwargs):
+    answers, per_row = [None] * len(names), kwargs.get("num_return_sequences", 1)
+    for adapter in dict.fromkeys(names):
+        rows = [row for row, name in enumerate(names) if name == adapter]
+        mine = {key: value[rows] for key, value in inputs.items()}
+        if adapter == "__base__":
+            with model.disable_adapter():
+                out = model.generate(**mine, **kwargs)
+        else:
+            model.set_adapter(adapter)
+            out = model.generate(**mine, **kwargs)
+        for row, answer in zip(rows, out.split(per_row)):
+            answers[row] = answer
+    model.set_adapter("default")
+    return [tuple(line) for answer in answers for line in answer.tolist()]
+
+
+def state(model):
+    layers = [m for m in model.modules() if hasattr(m, "_active_adapter")]
+    return (
+        [weight.requires_grad for weight in model.parameters()],
+        [(str(m._active_adapter), m._disable_adapters) for m in layers],
+        (model.active_adapter, str(model.base_model.active_adapter), model.training),
+    )
+
+
+NAMES = {
+    "2 adapters": ["default", "second"] * 3,
+    "3 uneven": ["second", "default", "second", "third", "second", "second", "default"],
+    "with the base": ["__base__", "second", "default", "__base__", "second"],
+    "one adapter": ["second"] * 4,
+    "only the base": ["__base__"] * 3,
+}
+
+
+@pytest.mark.parametrize("kwargs", [{}, dict(num_beams = 2), dict(num_beams = 3, num_return_sequences = 2)],
+    ids = ["greedy", "beams", "2 answers"])  # fmt: skip
+@pytest.mark.parametrize("names", NAMES.values(), ids = NAMES)
+def test_every_row_is_the_answer_of_its_adapter(model, split, monkeypatch, names, kwargs):
+    inputs, kwargs = batch(len(names)), settings(**kwargs)
+    before = state(model)
+    out = model.generate(**inputs, adapter_names = names, **kwargs)
+    assert state(model) == before
+    assert split() == {"split": 1, "mixed": 0}
+    own = one_call_each(model, names, inputs, **kwargs)
+    assert len(out) == len(own)
+    # Behind the end of a row there is only filler, as long as the longest row.
+    assert all(tuple(row[: len(o)]) == o for row, o in zip(out.tolist(), own))
+    assert out.shape[1] == max(map(len, own))
+    if "num_return_sequences" not in kwargs:  # PEFT's mixed batch cannot do these
+        monkeypatch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+        assert torch.equal(out, model.generate(**inputs, adapter_names = names, **kwargs))
+        assert split() == {"split": 1, "mixed": 1}
+
+
+def test_the_filler_is_what_the_mixed_batch_writes(model, split, monkeypatch):
+    names, inputs = NAMES["3 uneven"], batch(7)
+    config = transformers.GenerationConfig(**settings(pad_token_id = 5))
+    kinds = [settings(pad_token_id = 7), dict(generation_config = config)]
+    kinds.append({k: v for k, v in settings().items() if k != "pad_token_id"})
+    for kwargs in kinds:
+        out = model.generate(**inputs, adapter_names = names, **kwargs)
+        with monkeypatch.context() as patch:
+            patch.setenv("UNSLOTH_SPLIT_ADAPTER_ROWS", "0")
+            assert torch.equal(out, model.generate(**inputs, adapter_names = names, **kwargs))
+    assert split() == {"split": 3, "mixed": 3}
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        dict(return_dict_in_generate = True, output_scores = True),
+        dict(max_time = 100.0),
+        dict(stopping_criteria = [lambda ids, scores, **kwargs: torch.zeros(len(ids), dtype = bool)]),
+        dict(logits_processor = [lambda ids, scores: scores]),
+        dict(past_key_values = transformers.DynamicCache()),
+        dict(position_ids = torch.arange(PROMPT)[None].repeat(4, 1)),
+    ],
+    ids = lambda kwargs: next(iter(kwargs)),
+)
+def test_a_call_that_looks_at_the_whole_batch_stays_mixed(model, split, kwargs):
+    names = ["default", "second", "default", "third"]
+    model.generate(**batch(4), adapter_names = names, **settings(max_new_tokens = 3, **kwargs))
+    assert split() == {"split": 0, "mixed": 1}
+
+
+def test_an_error_leaves_the_adapters_as_they_were(model, split, monkeypatch):
+    model.base_model.set_adapter(["default", "second"])
+    before, forward, calls = state(model), model.base_model.model.forward, []
+
+    def failing(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 5:
+            raise RuntimeError("no memory")
+        return forward(*args, **kwargs)
+
+    monkeypatch.setattr(model.base_model.model, "forward", failing)
+    with pytest.raises(RuntimeError, match = "no memory"):
+        model.generate(
+            **batch(3),
+            adapter_names = ["third", "third", "__base__"],
+            **settings(max_new_tokens = 3, eos_token_id = 1),
+        )
+    assert split() == {"split": 1, "mixed": 0} and state(model) == before
+
+
+def test_peft_still_refuses_a_wrong_call(model, split):
+    for names in (["nope"] * 4, ["default"] * 2):
+        with pytest.raises(ValueError):
+            model.generate(**batch(4), adapter_names = names, **settings())
+    model.train()
+    with pytest.raises(ValueError, match = "training mode"):
+        model.generate(**batch(4), adapter_names = ["second"] * 4, **settings())
+    assert split() == {"split": 0, "mixed": 3}
+
+
+def test_split_only_where_it_is_faster(model):
+    class Linear8bitLt(torch.nn.Linear):
+        pass
+
+    card, ids = torch.nn.Linear(1, 1), batch(3)["input_ids"]
+    on_card = types.SimpleNamespace(device = torch.device("cuda"), shape = (3, 9))
+    card.parameters = lambda recurse: iter([on_card])
+
+    def most(
+        layer,
+        ids,
+        tokens = 32,
+    ):
+        return most_adapters(model, [layer], ids, (), dict(max_new_tokens = tokens))
+
+    assert most(card, on_card) == 8
+    assert most(card, on_card, tokens = 7) == 1
+    assert most(card, ids) == 1
+    assert most(torch.nn.Linear(1, 1), on_card) == 1  # a layer kept in host memory
+    assert most(Linear8bitLt(1, 1), on_card) == 0

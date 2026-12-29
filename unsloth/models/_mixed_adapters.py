@@ -12,7 +12,7 @@ import torch
 __all__ = ["patch_peft_mixed_batches"]
 
 # A mixed decode step costs PEFT's per-row routing in every LoRA layer, a split one a fast step per adapter.
-MAX_SPLIT = 4
+MAX_SPLIT, MIN_NEW_TOKENS = 8, 8
 STATS = {"split": 0, "mixed": 0}
 _ROW_INPUTS = ("input_ids", "inputs", "attention_mask", "token_type_ids")
 _OTHER_INPUTS = ("generation_config", "tokenizer", "logits_to_keep", "num_logits_to_keep")
@@ -76,6 +76,24 @@ def _settings(kwargs, model, name):
     return [kwargs.get(name), *(getattr(config, name, None) for config in configs)]
 
 
+def _most_adapters(model, layers, ids, args, kwargs):
+    """How many calls are still faster than one mixed batch, measured with 1 to 8 adapters."""
+    from ._decode_promote import _live_swap
+    from ._lora_fold_generate import requested_new_tokens
+
+    weights = [next(base.parameters(recurse = False), None) for base in layers]
+    if any(type(base).__name__ == "Linear8bitLt" for base in layers):
+        return 0  # an LLM.int8 step costs more than the routing
+    if (
+        ids.device.type != "cuda"
+        or _live_swap(model) is not None  # each call would bring the layers in again
+        or any(weight is not None and weight.device.type != "cuda" for weight in weights)
+        or requested_new_tokens(model, args, kwargs) < MIN_NEW_TOKENS
+    ):
+        return 1
+    return MAX_SPLIT
+
+
 def _rows_per_adapter(model, args, kwargs):
     """{adapter: its rows} if one generate() per adapter gives what the mixed batch would, else None."""
     from peft import PeftModel
@@ -120,15 +138,14 @@ def _rows_per_adapter(model, args, kwargs):
             config, "alora_invocation_tokens", None
         ):
             return None
-    bnb_int8 = False
+    layers = []
     for module in model.modules():
         if isinstance(module, BaseTunerLayer):
             # Merged or disabled layers: PEFT decides what such a call means.
             if not isinstance(module, LoraLayer) or module.merged or module.disable_adapters:
                 return None
-            bnb_int8 |= type(module.get_base_layer()).__name__ == "Linear8bitLt"
-    # bitsandbytes LLM.int8 has no fast step, and its own time per call outweighs the routing.
-    return rows if len(rows) <= (1 if bnb_int8 else MAX_SPLIT) else None
+            layers.append(module.get_base_layer())
+    return rows if len(rows) <= _most_adapters(model, layers, ids, args, kwargs) else None
 
 
 @contextlib.contextmanager
