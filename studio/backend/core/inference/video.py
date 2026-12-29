@@ -9805,7 +9805,6 @@ class VideoBackend:
         if fam.name == "ltx-2.5":
             from .video_ltx25 import ltx25_te_quant_scheme
             ltx25_te_quant_scheme(text_encoder_quant)
-        # The page plans a download each time it opens; only a load needs the 45 native files.
         if not (planning and is_installed("av")):
             _ensure_mp4_encoder_available()
         return fam

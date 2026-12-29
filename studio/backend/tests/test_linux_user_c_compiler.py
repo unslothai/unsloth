@@ -401,7 +401,6 @@ def test_installer_respects_kill_switch_and_existing_install(ips, monkeypatch):
 
 def test_installer_step_runs_after_triton_kernels_on_linux_only():
     src = _INSTALL_SCRIPT.read_text(encoding = "utf-8")
-    # Both are for PyTorch's kernels, so an install without it needs neither.
     block = src[src.index("    if not IS_WINDOWS and not IS_MACOS and not NO_TORCH:\n") :]
     assert block.splitlines()[1:3] == [
         "        _triton_kernels_step()",

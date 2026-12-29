@@ -78,7 +78,6 @@ def test_activate_injects_once(monkeypatch):
 
 
 def test_activation_loads_no_http_client_and_still_covers_all_of_them():
-    """requests brings native files that Smart App Control can refuse at every start."""
     code = """
 import ssl, sys, threading, http.server, datetime, tempfile, os, urllib.request
 plain = ssl.SSLContext

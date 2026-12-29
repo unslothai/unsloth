@@ -15,7 +15,6 @@ from core.inference.lookup_tables import is_per_layer_embedding
 
 logger = logging.getLogger(__name__)
 
-# GGUF value type -> struct code; 8 is a string, 9 an array.
 _SCALAR_CODES = {
     0: "B",
     1: "b",
@@ -151,8 +150,6 @@ class _HeaderTensor(NamedTuple):
 
 
 class _HeaderReader:
-    """The parts of gguf.GGUFReader that a layout needs, without numpy. Raises ValueError on a damaged or cut-off file."""
-
     def __init__(self, path: str):
         from utils.models.gguf_metadata import (
             iter_gguf_kv,

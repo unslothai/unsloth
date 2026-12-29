@@ -6647,7 +6647,6 @@ def _windows_arm64_skip_packages(req: "Path | None" = None) -> set[str]:
     return keep_skipping
 
 
-# Lowercase, matched as prefixes of the requirement lines. The full install brings them back.
 # librosa is skipped without torch: its numba chain fails (#5046).
 NO_TORCH_SKIP_PACKAGES = {
     "torchaudio",
@@ -6655,7 +6654,6 @@ NO_TORCH_SKIP_PACKAGES = {
     "torchcodec",
     "openai-whisper",
     "librosa",
-    # Speech codecs and text tools of the PyTorch voices; argbind and randomname are built from source.
     "descript-audio",
     "snac",
     "julius",
@@ -6665,10 +6663,8 @@ NO_TORCH_SKIP_PACKAGES = {
     "einx",
     "uroman",
     "mecab",
-    # Upscaler checkpoints and training logs.
     "spandrel",
     "tensorboard",
-    # Dataset audio, WebDataset rows, text cleaning (wcwidth) and an SDK (jiter): native files nothing else loads.
     "soxr",
     "msgpack",
     "ftfy",
@@ -10795,7 +10791,7 @@ def install_python_stack() -> int:
     if IS_WINDOWS:
         base_total += 1
     if IS_MACOS or (NO_TORCH and not IS_WINDOWS):
-        base_total -= 1  # no Triton kernels
+        base_total -= 1
     if not IS_MACOS and not NO_TORCH:
         base_total += 1
         base_total += 1  # flash-attn, Linux and Windows

@@ -933,7 +933,6 @@ def test_reading_the_layout_steps_over_the_vocabulary_without_numpy(tmp_path):
     )
     backend = Path(__file__).resolve().parents[1]
     subprocess.run([sys.executable, "-c", code, str(path)], cwd = backend, check = True)
-    # A download that stopped in the tensor data is no layout to plan with.
     path.write_bytes(path.read_bytes()[:-64])
     assert not layout_from_gguf(str(path)).complete
 

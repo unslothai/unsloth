@@ -282,7 +282,6 @@ class TestRealRequirementsFiltering:
             "openai",
         ):
             assert not any(l.startswith(pkg) for l in left), f"{pkg} runs only with PyTorch"
-        # Dictation and audio attachments run without it.
         for pkg in ("av", "soundfile"):
             assert any(l.startswith(pkg) for l in left), f"{pkg} is needed without PyTorch"
 
@@ -300,7 +299,6 @@ class TestRealRequirementsFiltering:
 
     @pytest.mark.parametrize("platform", ["win32", "linux", "darwin"])
     def test_the_runtime_file_agrees(self, platform):
-        """install.sh and install.ps1 hand this file to uv as it is."""
         from packaging.requirements import Requirement
 
         text = (REQ_ROOT / "no-torch-runtime.txt").read_text(encoding = "utf-8")

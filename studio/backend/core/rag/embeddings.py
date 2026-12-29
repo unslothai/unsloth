@@ -1068,7 +1068,7 @@ def sentence_transformers_runtime_available() -> bool:
         _load_device()
         # Not under _lock: _get holds it across a whole model download.
         _install_torchao_stub_once()
-        import torch  # noqa: F401  without it, stop before transformers loads its native files
+        import torch  # noqa: F401
         from sentence_transformers import SentenceTransformer
 
         return callable(SentenceTransformer)
