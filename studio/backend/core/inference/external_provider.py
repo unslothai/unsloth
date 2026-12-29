@@ -1075,8 +1075,9 @@ _OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
         "glimmer",
     }
 )
-# A remote server sends the template, so no pattern here may backtrack over long input.
+# A remote server sends the template, so nothing here may take more than linear time.
 _GO_SYSTEM = r"[$.](?=\w*system)\w+"
+_MAX_GO_BLOCKS = 100
 _GO_STRING_RE = re.compile(r'"((?:[^"\\]|\\.)*)"?')
 _GO_NO_SYSTEM_RE = re.compile(rf'\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_SYSTEM}\s+""', re.IGNORECASE)
 
@@ -1090,7 +1091,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
 
     blocks: list[str] = []
     end = 0
-    while (start := template.find("{{", end)) >= 0:
+    while (start := template.find("{{", end)) >= 0 and len(blocks) <= _MAX_GO_BLOCKS:
         close = template.find("}}", start + 2)
         if close < 0:
             break

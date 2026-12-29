@@ -31,6 +31,9 @@ class FakeExternalClient:
     async def served_context_window(self, model):
         return None
 
+    async def listed_context_window(self, model):
+        return None
+
     async def served_engine(self, model):
         return None, None
 
@@ -321,6 +324,35 @@ def test_full_access_on_ollama_keeps_the_date_the_nudge_costs_nothing_to_carry(m
     assert seen["messages"][0]["role"] == "system"
     assert seen["messages"][0]["content"].startswith("The current date is 2026-08-15.\n\n")
     assert "sandbox" in seen["messages"][0]["content"], "the Full access nudge is still delivered"
+
+
+@pytest.mark.parametrize("system", [None, "Be terse."])
+def test_a_server_that_gets_no_live_page_guide_keeps_the_tool_that_makes_pages(monkeypatch, system):
+    """vLLM does not show its template, so without a system prompt the guide could displace its own."""
+    inf = _install(monkeypatch, "vllm")
+    seen = {}
+
+    def _capture(*_args, **kwargs):
+        seen.update(kwargs)
+        raise LoopEntered(kwargs.get("policy"))
+
+    monkeypatch.setattr(inf, "stream_with_studio_tools", _capture)
+    turns = [{"role": "system", "content": system}] if system else []
+    with pytest.raises(LoopEntered):
+        _run(
+            inf,
+            _payload(
+                messages = [*turns, {"role": "user", "content": "draw a clock"}],
+                enable_tools = True,
+                enabled_tools = ["python", "render_html"],
+                run_tools_locally = True,
+                live_replies = True,
+                live_pages = "offline",
+            ),
+        )
+    guided = "```html live" in str(seen["run"].messages)
+    assert guided is bool(system)
+    assert ("render_html" in inf._catalog_names(seen["policy"].tools)) is not guided
 
 
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):

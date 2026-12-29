@@ -146,8 +146,9 @@ def test_an_ollama_template_says_if_the_model_has_its_own_prompt(template, own):
         '{{ "' + '\\"' * 50_000 + " }}",
         "{{ if ." + "system" * 20_000 + "! }}",
         "{{ if eq ." + "system" * 20_000 + " x }}",
+        "{{ if .Tools }}" * 80_000,
     ],
-    ids = ["spaces", "opens", "quotes", "name", "compare"],
+    ids = ["spaces", "opens", "quotes", "name", "compare", "nested"],
 )
 def test_a_servers_malformed_template_is_read_without_a_stall(template):
     started = time.process_time()
@@ -169,3 +170,25 @@ def test_a_model_that_is_taught_no_pages_keeps_the_tool_that_makes_them(monkeypa
             inference._select_request_tools(payload, tools_on = True, mcp_allowed = False)
         )
         assert ("render_html" in inference._catalog_names(tools)) is has_tool
+
+
+@pytest.mark.parametrize(
+    "template, system, has_tool",
+    [(_CHATML, None, False), (_REFUSES_SYSTEM, None, True), (_REFUSES_SYSTEM, "Be terse.", False)],
+)
+def test_a_local_model_that_gets_no_guide_keeps_the_tool_that_makes_pages(
+    monkeypatch, local, template, system, has_tool
+):
+    monkeypatch.setattr(inference, "_enabled_agent_skills", lambda: [])
+    local.chat_template = template
+    turns = [{"role": "system", "content": system}] if system else []
+    payload = ChatCompletionRequest(
+        messages = [*turns, _HELLO],
+        enabled_tools = ["python", "render_html"],
+        live_replies = True,
+        live_pages = "offline",
+    )
+    tools = asyncio.run(
+        inference._select_request_tools(payload, tools_on = True, mcp_allowed = False, engine = local)
+    )
+    assert ("render_html" in inference._catalog_names(tools)) is has_tool

@@ -426,6 +426,8 @@ function livePage({ data, close, network }: PageSetup) {
   let gapBefore = 0;
   let steps = 0;
   let sentBefore = 0;
+  let behindPicture = false;
+  let followed = false;
 
   const send = (height: number) => {
     sent = height;
@@ -468,7 +470,18 @@ function livePage({ data, close, network }: PageSetup) {
   const measure = () => {
     if (filled || pausing || innerHeight === 0 || loadedAt > performance.now()) return;
     const height = contentHeight();
-    if (height === null) return fill();
+    if (height === null) {
+      if (followed) return fill();
+      behindPicture = true;
+      if (sent !== 400) send(400);
+      return;
+    }
+    if (behindPicture) {
+      if (height <= Math.max(innerHeight, 400)) return;
+      // Once: what grows past the picture is shown, but a picture that grows with the frame ends it.
+      followed = true;
+      behindPicture = false;
+    }
     if (height === 0) {
       // Not for good: the page may still be waiting for what it shows.
       if (sent !== 400 && performance.now() - loadedAt > 1000) send(400);

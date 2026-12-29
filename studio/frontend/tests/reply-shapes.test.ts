@@ -107,6 +107,8 @@ test("a table without a column of numbers in one unit has no chart", () => {
     column("Code", "0012", "0340"),
     column("User ID", "17", "42"),
     column("Due", "5 Mar", "12 Mar"),
+    column("発売", "3月", "12月"),
+    column("출시", "3월", "12월"),
     [["Rank", "Name"], ["10", "a"], ["20", "b"]],
   ]) {
     assert.equal(chart(rows), null, rows.join(" "));
@@ -114,4 +116,5 @@ test("a table without a column of numbers in one unit has no chart", () => {
   assert.ok(chart(column("Seats", "2024", "350")));
   assert.ok(chart(column("Paid", "17", "42")));
   assert.ok(chart(column("Sold", "5 M", "12 M")));
+  assert.ok(chart(column("期間", "5日", "12日")));
 });

@@ -7488,6 +7488,17 @@ def _with_create_image_note(
     return out
 
 
+def _asks_for_live_pages(payload: Any) -> bool:
+    return bool(getattr(payload, "live_replies", None) and getattr(payload, "live_pages", None))
+
+
+def _local_model_takes_guide(payload: Any) -> bool:
+    if _has_system_turn(payload.messages):
+        return True
+    today, controls = _request_local_date(None), _template_controls(payload)
+    return _local_own_prompt(today, tools = True, controls = controls, kept = False).state == "ready"
+
+
 async def _select_request_tools(
     payload: ChatCompletionRequest,
     *,
@@ -7500,8 +7511,11 @@ async def _select_request_tools(
     encoder: "Optional[str | Callable[[], str]]" = None,
     recall_only: bool = False,
     window: Optional[int] = None,
+    guide_known: bool = True,
 ) -> list[dict]:
-    """Empty result skips the loop, so a built-in call cannot ride an empty allow-list."""
+    """Empty result skips the loop, so a built-in call cannot ride an empty allow-list.
+
+    ``guide_known``: False where the live replies guide may still be left out, so render_html stays."""
     from core.inference.tools import (
         ALL_TOOLS,
         apply_full_access_tool_descriptions,
@@ -7563,7 +7577,11 @@ async def _select_request_tools(
         if TASK_LIST_NAME in payload.enabled_tools:
             tools.append(TASK_LIST_TOOL)
     left_out = {"read_skill", "create_skill"}
-    if getattr(payload, "live_replies", None) and getattr(payload, "live_pages", None):
+    if (
+        _asks_for_live_pages(payload)
+        and guide_known
+        and (engine is None or await asyncio.to_thread(_local_model_takes_guide, payload))
+    ):
         left_out.add("render_html")
     tools = [
         tool
@@ -8063,7 +8081,7 @@ def _python_saves_live_pages(payload: Any, request: Any, tools: Any) -> bool:
     """Whether the live replies guide sends the model to Python for a page. Only to Studio's own, and
     not for an API key: the file would stay on this machine, where the reader can't load it."""
     return (
-        bool(getattr(payload, "live_replies", None) and getattr(payload, "live_pages", None))
+        _asks_for_live_pages(payload)
         and "python" in _catalog_names(tools)
         and not _request_used_api_key(request)
     )
@@ -36318,6 +36336,7 @@ async def _proxy_to_external_provider(
             tools_on = _effective_enable_tools(payload) is True,
             mcp_allowed = bool(payload.mcp_enabled),
             ui_events = _ui_events,
+            guide_known = _has_system_turn(payload.messages),
         )
         if managed is None and provider_type not in _MEMORY_SELF_HOSTED_PROVIDERS:
             # It costs a second request, which a hosted model bills; only small open models were seen to need it.
@@ -36341,11 +36360,17 @@ async def _proxy_to_external_provider(
         _reject_confirm_gate_without_channel(
             payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
         )
+    # The guide replaces render_html, but some servers get no guide. Never an empty list: it allows every tool.
+    _tools_beside_guide = external_studio_tools
+    if _asks_for_live_pages(payload):
+        _tools_beside_guide = [
+            t for t in external_studio_tools if t["function"]["name"] != "render_html"
+        ] or external_studio_tools
     # Build before the date: a nudge displaces the server prompt, voiding its exemption.
     _external_nudge = ""
     if run_studio_tool_loop:
         _external_nudge = _build_tool_action_nudge(
-            tools = external_studio_tools,
+            tools = _tools_beside_guide,
             model_name = model,
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
@@ -36377,6 +36402,8 @@ async def _proxy_to_external_provider(
             _fitted_guide = ""
         if provider_type in ("llama_cpp", "vllm"):
             payload._served_template = _served_template
+    if _live_guide and run_studio_tool_loop:
+        external_studio_tools = _external_fit_tools = _tools_beside_guide
     _date_asks_server = (
         not _live_guide
         and _date_provider_type in ("llama_cpp", "custom")
