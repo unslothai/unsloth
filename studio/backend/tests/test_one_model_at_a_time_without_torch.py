@@ -336,6 +336,11 @@ def test_weights_parked_in_ram_reserve_the_headroom_and_free_nothing_when_replac
     assert free_for_the_next_one() == 24_000
     image._state.offload_flags, image.weights_read = (), True
     assert free_for_the_next_one() == 24_000 + need - 8192
+    # The usual plan of a Radeon: only the text encoder waits in RAM.
+    image._state.offload_flags = ("--params-backend", "te=cpu")
+    image._state.files = SimpleNamespace(diffusion_model = "dit", vae = "vae")
+    assert free_for_the_next_one() == 24_000 + 2 * 2048
+    assert gpu_residency.media_owner_held_mib("diffusion") == 2 * 2048
 
 
 @pytest.mark.parametrize(
