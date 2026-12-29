@@ -27,7 +27,6 @@ from utils.hardware import hardware
 from ._sparse_file import extend_sparse
 
 BINARY = "/x/llama-server"
-# The default enhancer with its context and buffers, as measured on an RTX 3060.
 ENHANCER_MIB = 5690 + 270
 
 
@@ -50,7 +49,6 @@ def _file(folder, name, mib):
 
 @pytest.fixture
 def host(monkeypatch, tmp_path):
-    """A computer without PyTorch; ``cards`` are (total, free) MiB, total 0 for a chip that shares the RAM."""
     monkeypatch.setitem(sys.modules, "torch", None)
     for name in ("LLAMA_ARG_DEVICE", "LLAMA_ARG_MAIN_GPU", "GGML_VK_VISIBLE_DEVICES"):
         monkeypatch.delenv(name, raising = False)
@@ -136,7 +134,6 @@ def host(monkeypatch, tmp_path):
 
 
 def _enhance(host, side = 1024):
-    """As a picture does: (layers on the card, or None where it is skipped; still loaded when the picture starts)."""
     token = pup._GENERATE_NEEDS_FULL_OFFLOAD.set(True)
     try:
         host.sidecar._launch(BINARY, host.model, None)
@@ -153,16 +150,13 @@ def _enhance(host, side = 1024):
 @pytest.mark.parametrize(
     "total, free, layers, stays, warm",
     [
-        # 8 GB: it writes the prompt, then leaves.
         (8, 7, 99, False, "tight"),
-        # 8 GB with other programs on it: one layer runs on the processor.
         (8, 6, 31, False, "tight"),
         (12, 10, 99, False, "tight"),
         (12, 11, 99, True, "tight"),
         (16, 15, 99, True, "started"),
         (24, 23, 99, True, "started"),
         (32, 31, 99, True, "started"),
-        # Most of it would run on the processor, which takes minutes.
         (24, 4, None, False, "tight"),
     ],
 )
@@ -177,17 +171,14 @@ def test_a_larger_picture_model_needs_more_room(host, tmp_path):
     host.cards = [(20 * 1024, 18 * 1024)]
     host.media.files.diffusion_model = _file(tmp_path, "h3.gguf", 12132)
     assert _enhance(host) == (99, False)
-    # The text encoder takes its turn on the card, or stays on the processor.
     host.media.files.diffusion_model = _file(tmp_path, "small.gguf", 1000)
     host.media.files.llm = _file(tmp_path, "large.gguf", 15000)
     assert _enhance(host) == (99, False)
     host.media.offload_flags = ("--offload-to-cpu", "--clip-on-cpu")
     assert _enhance(host) == (99, True)
-    # Its weights are on the card already: only the drawing itself still needs room.
     host.media.files.diffusion_model = str(tmp_path / "h3.gguf")
     host.media.offload_flags = ()
     assert _enhance(host) == (99, True)
-    # Not read yet: the first picture brings all of them.
     host.media.server.weights_read = False
     host.sidecar.unload()
     assert _enhance(host) == (99, False)
@@ -212,7 +203,6 @@ def test_the_processor_keeps_the_server(host):
     host.cpu_build = True
     assert host.warm() == "memory"
     assert _enhance(host) == (0, True)
-    # A graphics build of llama.cpp on a computer without a card.
     host.cpu_build, host.inventory = False, False
     host.sidecar.unload()
     assert _enhance(host) == (0, True)
@@ -223,7 +213,6 @@ def test_a_chip_that_shares_the_ram(host):
     assert _enhance(host) == (99, False)
     host.cards = [(0, 40 * 1024)]
     assert host.warm() == "started" and _enhance(host) == (99, True)
-    # llama-server leaves the chip alone beside a real card.
     host.sidecar.unload()
     host.cards = [(0, 40 * 1024), (12 * 1024, 10 * 1024)]
     assert _enhance(host) == (99, False)
@@ -248,14 +237,12 @@ def test_mac(host, ram, free, stays, warm):
 
 @pytest.mark.parametrize("total", [0, 16 * 1024], ids = ["ryzen", "card"])
 def test_windows_counts_what_other_programs_hold_on_a_radeon(host, monkeypatch, total):
-    # Vulkan reports a free card there, whatever the other processes hold.
     host.vulkan, host.cards = True, [(total, 15 * 1024)]
     held, asked = 12 * 1024**3, []
     monkeypatch.setattr(
         llama_cpp, "_windows_amd_others_bytes", lambda card = None: asked.append(card) or held
     )
     assert _enhance(host) == (None, False)
-    # A shared chip has no dedicated memory to compare: all that is committed counts.
     assert set(asked) == {total << 20 or None}
 
 
@@ -272,7 +259,6 @@ def test_with_pytorch_nothing_is_asked(host, monkeypatch):
 
 
 def _start_caption(host, monkeypatch):
-    """Another run's caption, written until the returned event is set."""
     writing, done = threading.Event(), threading.Event()
 
     def _post(*_a, **_k):
@@ -296,7 +282,6 @@ def _start_caption(host, monkeypatch):
 def test_a_picture_waits_for_the_caption_of_another_run(host, monkeypatch):
     host.cards = [(8 * 1024, 7 * 1024)]
     other, done = _start_caption(host, monkeypatch)
-    # The run's own release leaves the server to the other caption.
     host.sidecar.release_if_tight(1024 * 1024)
     assert host.sidecar.loaded
     render = threading.Thread(
@@ -331,7 +316,6 @@ def test_with_room_a_picture_is_drawn_beside_another_caption(host, monkeypatch):
     other, done = _start_caption(host, monkeypatch)
     pup.make_room_for_render(1024 * 1024, threading.Event())
     assert other.is_alive() and host.sidecar.loaded
-    # A reading a moment old serves a picture of the same size, not a larger one.
     asked = []
     monkeypatch.setattr(pup, "_cards_without_torch", lambda: asked.append(1) or [(20000, 24576)])
     pup.make_room_for_render(1024 * 1024, threading.Event())

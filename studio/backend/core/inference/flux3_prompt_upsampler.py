@@ -285,7 +285,6 @@ def _overhead_mib(context_tokens: Optional[int] = None) -> float:
 
 
 _MIN_GPU_LAYERS = 4
-# Without PyTorch a caption also runs with a few layers on the processor, as on a card of 8 GB.
 _MOST_GPU_LAYERS = 24
 # Unload after a call unless this much accelerator memory stays free, before the DiT denoises.
 _TIGHT_FREE_MIB = 6144
@@ -302,7 +301,6 @@ _GENERATE_NEEDS_FULL_OFFLOAD: contextvars.ContextVar[bool] = contextvars.Context
 
 
 def _caption_too_slow(layers: Optional[int]) -> bool:
-    """A generate skips the upsampler rather than wait for a caption that runs mostly on the processor."""
     if not _GENERATE_NEEDS_FULL_OFFLOAD.get() or _partial_offload_allowed():
         return False
     return not (torch_free.torch_absent() and (layers or 0) >= _MOST_GPU_LAYERS)
@@ -1236,8 +1234,6 @@ _LARGE_PICTURE_MIB = 12000
 
 
 def _picture_need_mib(pixels: Optional[int] = None) -> Optional[int]:
-    """What sd.cpp still puts on the card for a picture: its weights wait in RAM or on disk until then.
-    None with PyTorch, or when the loaded files are unknown."""
     if not torch_free.torch_absent():
         return None
     try:
@@ -1257,10 +1253,9 @@ def _picture_need_mib(pixels: Optional[int] = None) -> Optional[int]:
         place = _weights_place(DIFFUSION)
         # From RAM the parts take turns on the card.
         waiting = {"card": 0, "ram": max(model, encoder)}.get(place, model + encoder + vae)
-        # RTX 3060, FLUX.3 klein: a 1024x1024 picture took 350 MiB above the model, which the margin covers.
         beyond = min(1.0, max(0.0, (pixels or 0) / 1024**2 - 1) / 3)
         return waiting + int(beyond * _LARGE_PICTURE_MIB) + FIT_MARGIN_MIB
-    except Exception:  # noqa: BLE001 -- the floor of vram_is_tight decides
+    except Exception:  # noqa: BLE001
         return None
 
 
@@ -1361,7 +1356,6 @@ class PromptUpsamplerSidecar:
         # None = the 16k default.
         self._context_tokens: Optional[int] = None
         self._warming = False
-        # Without PyTorch: (server generation, pixels, time) of the last reading that left room for a picture.
         self._roomy: Optional[tuple[int, int, float]] = None
 
     @property
@@ -1762,7 +1756,6 @@ class PromptUpsamplerSidecar:
             except Exception:  # noqa: BLE001
                 cards = None
             need_mib = _picture_need_mib(pixels)
-            # The picture may be drawn on any of them, and an unreadable card counts as full.
             free_mib, total_mib = min(cards or [(None, None)], key = lambda card: card[0] or 0)
             if cards is not None and not any(vram_is_tight(*card, need_mib) for card in cards):
                 self._roomy = (self._generation, pixels or 0, time.monotonic())
@@ -1780,7 +1773,6 @@ class PromptUpsamplerSidecar:
         return True
 
     def make_room_for_render(self, pixels: int, cancel: threading.Event) -> None:
-        """Called with the render slot held, so no new server can start; another run's caption ends first."""
         roomy = self._roomy
         if (
             roomy is not None
@@ -1990,7 +1982,6 @@ def _cuda_device_count() -> int:
 
 
 def make_room_for_render(pixels: int, cancel: threading.Event) -> None:
-    """Without PyTorch: no picture is drawn beside an enhancer that leaves too little of the card."""
     if _sidecar is None or not torch_free.torch_absent():
         return
     try:
