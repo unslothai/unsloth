@@ -18,6 +18,7 @@ import weakref
 from collections import OrderedDict
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from typing import NamedTuple, Optional
 
 from fastapi import HTTPException
@@ -93,9 +94,11 @@ from hub.utils.gguf_plan import (
     is_main_gguf_variant_path,
     plan_from_expected_files,
     precision_folder_plans,
+    preferred_mtp_sibling,
     separate_drafter_kinds,
     sibling_sha256,
 )
+from utils.gguf_names import drafter_path_kind
 from utils.paths.path_utils import file_contents_available_locally, is_appledouble_metadata
 
 logger = get_logger(__name__)
@@ -2892,6 +2895,56 @@ async def get_gguf_variants_answer(
                     return missing[0]
             return None
 
+        listed_sizes = {
+            str(s.rfilename).replace("\\", "/").lower(): max(0, int(getattr(s, "size", 0) or 0))
+            for s in siblings or ()
+            if getattr(s, "rfilename", None)
+        }
+
+        def _snapshot_has_its_own_mtp(by_filename: dict[str, int]) -> bool:
+            """The MTP head this snapshot's own files plan, whole: the loader opens it, nothing inline."""
+            picked = preferred_mtp_sibling(
+                [SimpleNamespace(rfilename = name) for name in by_filename]
+            )
+            name = getattr(picked, "rfilename", None)
+            if name is None:
+                return False
+            from hub.utils.gguf_lookup_tables import shard_names
+
+            # Every shard, against its listed size: a head the repo no longer lists has none to trust.
+            return all(
+                listed_sizes.get(shard, 0) > 0
+                and _filenames_cached_in_snapshot(
+                    by_filename, frozenset({shard}), listed_sizes[shard]
+                )
+                for shard in shard_names(name)
+            )
+
+        def _main_with_superseded_mtp(
+            requirement: _GgufVariantRequirement, quant: str, size_bytes: int
+        ) -> bool:
+            """Main cached beside a whole MTP head the repo has since replaced: an update, not a partial."""
+            for by_filename, by_quant in cached_snapshots:
+                missing = [
+                    file
+                    for file in _non_mmproj_companions(requirement)
+                    if not _snapshot_has_companions(by_filename, (file,))
+                ]
+                if (
+                    missing
+                    and all(drafter_path_kind(file.path) == "mtp" for file in missing)
+                    # Bytes too: a re-sharded quant keeps its old shard names here.
+                    and (
+                        _filenames_cached_in_snapshot(
+                            by_filename, requirement.main_filenames, requirement.main_size_bytes
+                        )
+                        or (size_bytes > 0 and by_quant.get(quant, 0) >= size_bytes * 0.99)
+                    )
+                    and _snapshot_has_its_own_mtp(by_filename)
+                ):
+                    return True
+            return False
+
         def _is_fully_downloaded(variant) -> bool:
             quant = variant.quant.lower()
             requirement = requirements_by_quant.get(quant)
@@ -2900,6 +2953,15 @@ async def get_gguf_variants_answer(
             if (
                 requirement is not None
                 and _main_and_companions_ready(requirement)
+                and (
+                    not requirement.mmproj_filenames
+                    or _any_mmproj_cached(requirement.mmproj_filenames)
+                )
+            ):
+                return True
+            if (
+                requirement is not None
+                and _main_with_superseded_mtp(requirement, quant, variant.size_bytes)
                 and (
                     not requirement.mmproj_filenames
                     or _any_mmproj_cached(requirement.mmproj_filenames)

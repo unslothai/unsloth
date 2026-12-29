@@ -5439,6 +5439,111 @@ def test_an_older_copy_is_judged_by_its_own_revision(monkeypatch, tmp_path, cach
         assert row.pending_drafter_filename == mtp_name
 
 
+@pytest.mark.parametrize(
+    "cache_case",
+    [
+        "same-snapshot",
+        "resharded-main",
+        "split-drafter",
+        "other-snapshot",
+        "undersized-drafter",
+        "unlisted-drafter",
+        "split-drafter-short-shard",
+    ],
+)
+def test_a_repo_that_switches_mtp_drafter_offers_an_update_not_a_partial(
+    monkeypatch, tmp_path, cache_case
+):
+    """A quant whose snapshot holds the drafter its revision planned is an update when the repo moves to another."""
+    with gguf_variants._VARIANT_HASH_LOCK:
+        gguf_variants._VARIANT_REQUIREMENT_CACHE.clear()
+
+    async def _run_inline(fn, *args, **kwargs):
+        return fn(*args, **kwargs)
+
+    repo_id = "unsloth/Qwen3.8-Flash-Next-GGUF"
+    snapshots_dir = tmp_path / "cache" / "models--unsloth--Qwen3.8-Flash-Next-GGUF" / "snapshots"
+    snapshot = snapshots_dir / "rev0"
+    snapshot.mkdir(parents = True)
+    main_name = "UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS.gguf"
+    old_mtp = "MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M.gguf"
+    new_mtp = "mtp-Qwen3.8-Flash-Next-Q8_0.gguf"
+    (snapshot / main_name).parent.mkdir(parents = True)
+    cached_main = (
+        "UD-IQ4_XS/Qwen3.8-Flash-Next-UD-IQ4_XS-00001-of-00002.gguf"
+        if cache_case == "resharded-main"
+        else main_name
+    )
+    (snapshot / cached_main).write_bytes(b"m" * 100)
+    drafter_home = snapshot if cache_case != "other-snapshot" else snapshots_dir / "rev1"
+    (drafter_home / "MTP").mkdir(parents = True)
+    old_drafter = {old_mtp: 15 if cache_case == "undersized-drafter" else 30}
+    if cache_case.startswith("split-drafter"):
+        split = "MTP/mtp-Qwen3.8-Flash-Next-Q4_K_M-{:05d}-of-00002.gguf"
+        old_drafter = {
+            split.format(1): 15,
+            split.format(2): 5 if cache_case.endswith("shard") else 15,
+        }
+    for name, size in old_drafter.items():
+        (drafter_home / name).write_bytes(b"d" * size)
+    listed_drafter = (
+        []
+        if cache_case == "unlisted-drafter"
+        else [_sibling(name, 15 if "-of-" in name else 30, "old-mtp") for name in old_drafter]
+    )
+    siblings = [
+        _sibling(main_name, 100, "main"),
+        *listed_drafter,
+        _sibling("MTP/mtp-Qwen3.8-Flash-Next-Q8_0.gguf", 40, "nested-q8"),
+        _sibling(new_mtp, 40, "root-q8"),
+    ]
+    monkeypatch.setattr(
+        gguf_variants,
+        "_local_main_gguf_blobs_by_quant",
+        lambda *_args: {"ud-iq4_xs": {main_name: {"main"}, old_mtp: {"old-mtp"}}},
+    )
+    monkeypatch.setattr(state_dir, "cache_root", lambda: tmp_path / "state")
+    monkeypatch.setattr(gguf_variants.asyncio, "to_thread", _run_inline)
+    monkeypatch.setattr(
+        gguf_variants,
+        "list_gguf_variants",
+        lambda *_args, **_kwargs: (
+            [
+                SimpleNamespace(
+                    filename = main_name, quant = "UD-IQ4_XS", display_label = None, size_bytes = 100
+                )
+            ],
+            False,
+            siblings,
+        ),
+    )
+    monkeypatch.setattr(
+        gguf_variants,
+        "iter_hf_cache_snapshots",
+        lambda _repo_id, root = None: sorted(snapshots_dir.iterdir()),
+    )
+    monkeypatch.setattr(
+        gguf_variants.download_registry, "incomplete_blob_hashes", lambda *_a, **_k: set()
+    )
+
+    variant = asyncio.run(gguf_variants.get_gguf_variants_response(repo_id)).variants[0]
+    # The drafter is named as the transfer only when it is all that changed.
+    if cache_case == "resharded-main":
+        assert variant.pending_drafter_filename is None
+    else:
+        assert variant.pending_drafter_filename == new_mtp
+        assert variant.pending_drafter_size_bytes == 40
+    if cache_case in {"same-snapshot", "resharded-main", "split-drafter"}:
+        assert variant.downloaded is True
+        assert variant.partial is False
+        assert variant.update_available is True
+    else:
+        # No drafter here proven whole (truncated, unlisted, elsewhere): it must still go through the manager.
+        assert variant.downloaded is False
+        assert variant.partial is True
+        assert variant.update_available is False
+
+
 def test_a_cached_quant_missing_only_its_projector_stays_listed(monkeypatch, tmp_path):
     """Keep cached weights visible when their required projector is missing."""
     with gguf_variants._VARIANT_HASH_LOCK:
