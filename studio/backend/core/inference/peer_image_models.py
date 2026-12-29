@@ -102,6 +102,6 @@ def in_use(load_token: str, queue: Any = None) -> Optional[str]:
         return MAKING_VIDEO
     if "loading" in (image, video) or chat_load_active() or other_load_preparing(load_token):
         return LOADING
-    if active_generations.count():
+    if active_generations.count(include_external = False):
         return ANSWERING
     return None
