@@ -3,7 +3,7 @@
 
 import { create } from "zustand";
 
-import { mirrorPins, onPinsRestored } from "../../../lib/pins-mirror.ts";
+import { onPinsRestored, savePins } from "../../../lib/pins-mirror.ts";
 
 export const EMBEDDING_PINS_STORAGE_KEY = "unsloth_embedding_pins";
 
@@ -22,26 +22,16 @@ function readPins(): string[] {
   }
 }
 
-function writePins(before: readonly string[], pinned: string[]): void {
-  mirrorPins("embedding", before, pinned);
-  try {
-    localStorage.setItem(EMBEDDING_PINS_STORAGE_KEY, JSON.stringify(pinned));
-  } catch {
-    // No storage.
-  }
-}
-
 export const useEmbeddingPinsStore = create<EmbeddingPinsState>()((set, get) => ({
   pinned: readPins(),
   togglePin: (model) => {
     const id = model.trim();
     if (!id) return;
     const current = get().pinned;
-    const pinned = current.includes(id)
+    const next = current.includes(id)
       ? current.filter((pin) => pin !== id)
       : [...current, id];
-    writePins(current, pinned);
-    set({ pinned });
+    set({ pinned: savePins("embedding", current, next) });
   },
 }));
 

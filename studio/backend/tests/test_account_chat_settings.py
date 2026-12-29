@@ -644,9 +644,6 @@ def test_queued_pin_edits_end_in_the_browsers_order():
             order.insert(target, pin)
             edits.append(settings.PinnedModelEdit(id = "x", kind = "move", pin = pin))
         assert settings._apply_pin_edits(pins, order, edits) == order, queue
-        # A browser sends every pin between the first and the last that changed.
-        everything = [settings.PinnedModelEdit(id = "x", kind = "move", pin = pin) for pin in pins]
-        assert settings._apply_pin_edits(pins, order, everything) == order, queue
 
 
 def test_applied_pin_edits_are_bounded(client):

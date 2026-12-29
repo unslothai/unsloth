@@ -10,7 +10,7 @@ import {
 } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-installLocalStorageFake();
+const { store: storage } = installLocalStorageFake();
 
 const { pinDropAnchor, usePinnedModelsStore } = await import(
   "../src/features/model-picker/components/model-selector/pinned-models.ts"
@@ -19,6 +19,7 @@ const { pinDropAnchor, usePinnedModelsStore } = await import(
 type Edge = "top" | "bottom";
 
 function drop(pinned: string[], from: string, target: string, edge: Edge) {
+  storage.set("unsloth_pinned_models", JSON.stringify(pinned));
   usePinnedModelsStore.setState({ pinned });
   const store = usePinnedModelsStore.getState();
   const anchor = pinDropAnchor(store.pinned, from, target, edge);
