@@ -172,6 +172,8 @@ test("a website the user wrote out needs no question, a lookalike still does", (
     "fetch https://www.iana.org/ for me",
     "get IANA.org.",
     "open (iana.org)",
+    "请阅读 https://iana.org/ 的内容",
+    "fetch https://iana。org/",
     "iana.org",
   ]) {
     assert.equal(userNamedHost("www.iana.org", text), true, text);
@@ -182,6 +184,9 @@ test("a website the user wrote out needs no question, a lookalike still does", (
     "fetch https://iana.org.evil.test/",
     "fetch https://notiana.org/",
     "fetch https://data.iana.org/",
+    "fetch https://éiana.org/",
+    "fetch https://data。iana.org/",
+    "fetch https://iana.org．test/",
     "",
   ]) {
     assert.equal(userNamedHost("iana.org", text), false, text);

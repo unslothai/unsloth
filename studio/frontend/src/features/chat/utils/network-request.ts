@@ -33,7 +33,8 @@ export function parseNetworkRequest(raw: unknown): NetworkRequest | null | undef
 export function userNamedHost(host: string, text: string): boolean {
   const bare = host.toLowerCase().replace(/^www\./, "");
   const escaped = bare.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`(^|[^a-z0-9.-])(www\\.)?${escaped}($|[^a-z0-9.-]|\\.(?![a-z0-9-]))`).test(
-    text.toLowerCase(),
-  );
+  return new RegExp(
+    String.raw`(?:^|https?://|[\s<("'‘“\x60\[{,;:，、：])(?:www\.)?${escaped}` +
+      String.raw`(?=\.?(?:$|[\s/>#?!"')’”\x60\]},;:，、：！？]))`,
+  ).test(text.toLowerCase().replace(/[。．｡]/g, "."));
 }

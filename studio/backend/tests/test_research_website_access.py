@@ -198,6 +198,16 @@ def test_a_link_in_another_script_is_read(web, monkeypatch):
     assert web.opened == ["www.xn--bcher-kva.example"]
 
 
+def test_a_redirect_from_an_international_name_needs_its_own_approval(web, monkeypatch):
+    link = "https://éexample.org/survey"
+    web.redirects["éexample.org".encode("idna").decode()] = LINKED
+    _say(f"Read {link}")
+    _start(f"Read {link}")
+    done = _work(monkeypatch, FOUND)
+    assert web.opened == []
+    assert done["report"].endswith(NOTE.format("`example.org`"))
+
+
 def test_a_link_in_an_earlier_message_counts_only_in_the_same_branch(web, monkeypatch):
     _say(f"Look at {OTHER}", "first")
     _say("Done.", "reply", "first", "assistant")
@@ -422,6 +432,11 @@ def test_a_run_remembers_that_a_script_started_it(web, script, retried):
         ("fetch https://iana.org.evil.test/", False),
         ("fetch https://notiana.org/", False),
         ("fetch https://data.iana.org/", False),
+        ("fetch https://éiana.org/", False),
+        ("fetch https://data。iana.org/", False),
+        ("fetch https://iana.org．test/", False),
+        ("请阅读 https://iana.org/ 的内容", True),
+        ("fetch https://iana。org/", True),
         ("", False),
     ],
 )

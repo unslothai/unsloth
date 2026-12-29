@@ -20,9 +20,13 @@ def user_named_host(host: str, text: str) -> bool:
         written = bare.encode("ascii").decode("idna")
     except UnicodeError:
         written = bare
-    names = "|".join(map(re.escape, {bare, written}))
+    names = "|".join(map(re.escape, dict.fromkeys((bare, written))))
     return bool(
-        re.search(rf"(^|[^a-z0-9.-])(www\.)?({names})($|[^a-z0-9.-]|\.(?![a-z0-9-]))", text.lower())
+        re.search(
+            rf"""(?:^|https?://|[\s<("'‘“\x60\[{{,;:，、：])(?:www\.)?(?:{names})"""
+            r"""(?=\.?(?:$|[\s/>#?!"')’”\x60\]},;:，、：！？]))""",
+            re.sub("[。．｡]", ".", text.lower()),
+        )
     )
 
 
