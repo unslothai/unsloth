@@ -27,6 +27,7 @@ from .fused_label_smoothing import output_head_not_fusable
 from ._utils import _tensor_parallel_for_inference, _tensor_parallel_for_training
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import set_processor_padding_side
 from ._utils import trainer_source_namespace
 from ._generation_blas import with_generation_blas
 from ._decode_promote import (
@@ -132,6 +133,7 @@ from ..utils.packing import (
     mask_packed_boundary_labels,
     mask_packed_sequence_boundaries,
 )
+from ..utils.packing import allow_overlength as _allow_overlength
 from ..utils.attention_dispatch import (
     AttentionConfig,
     AttentionContext,
@@ -1721,8 +1723,8 @@ def LlamaModel_fast_forward(
         and longest_known_row(kwargs, seq_length) > self.max_seq_length
     ):
         logger.warning_once(
-            f"Unsloth: scoring rows longer than max_seq_length = {self.max_seq_length}. "
-            "They are scored whole, which takes more GPU memory than rows that fit. "
+            f"Unsloth: some rows are longer than max_seq_length = {self.max_seq_length}. "
+            "They are read whole, which takes more GPU memory than rows that fit. "
             "If it runs out, lower the completion length or shorten the prompts."
         )
     if hasattr(self, "max_seq_length") and not allow_overlength:
@@ -3589,7 +3591,8 @@ def unsloth_fast_generate(self, *args, **kwargs):
     )
 
     # Decided once per call so the prefill and every decode step agree.
-    with _decode_graphs.generate_scope():
+    # Prompts over max_seq_length are read whole: truncating them breaks the cache lengths.
+    with _decode_graphs.generate_scope(), _allow_overlength(self):
         graphs = _decode_graphs.enabled()
         plan, token = "graph", None
         if graphs and not _decode_graphs.default_covers(self):
@@ -6574,6 +6577,7 @@ class FastLlamaModel:
         restore_fp8_lora_for_inference(model, keep_if_short = True)
         # Training's NF4 dequant cache (kernels/dequant_cache.py) would hold memory generation may need.
         from ..kernels.dequant_cache import clear_dequant_cache
+        from .vision import _generation_padding_side
 
         clear_dequant_cache()
         invalidate_lora_casts()
@@ -6585,6 +6589,9 @@ class FastLlamaModel:
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "left"
+                set_processor_padding_side(
+                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
+                )
             m._flag_for_generation = True
 
         m = model
@@ -6638,6 +6645,7 @@ class FastLlamaModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 m._saved_temp_tokenizer.padding_side = "right"
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.

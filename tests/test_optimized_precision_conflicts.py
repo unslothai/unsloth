@@ -173,9 +173,10 @@ def _gguf_load_module(path):
 
 
 def _stdlib_sibling_names(node, models_dir):
-    if not (isinstance(node, ast.ImportFrom) and node.level == 1 and node.module):
+    if not (isinstance(node, ast.ImportFrom) and node.level in (1, 2) and node.module):
         return {}
-    base = models_dir / node.module.replace(".", "/")
+    folder = models_dir if node.level == 1 else models_dir.parent
+    base = folder / node.module.replace(".", "/")
     source = next((p for p in (base.with_suffix(".py"), base / "__init__.py") if p.exists()), None)
     if source is None:
         return {}
@@ -388,6 +389,16 @@ class _RelativeImports(ast.NodeTransformer):
             ),
             node,
         )
+
+
+def test_an_import_inside_a_copied_function_finds_a_helper_one_folder_up():
+    path = Path(__file__).resolve().parents[1] / "unsloth/models/loader.py"
+    source = "def f():\n    from ..nccl_env import default_group_made_here\n    return default_group_made_here"
+    function = ast.parse(source).body[0]
+    env = _Names(path)
+    _RelativeImports(env, path.parent).visit(function)
+    env._run(function)
+    assert env["f"]().__name__ == "default_group_made_here"
 
 
 @pytest.mark.parametrize(

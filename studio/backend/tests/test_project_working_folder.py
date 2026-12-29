@@ -837,6 +837,87 @@ def _keep_sandbox(env, on = True):
     return chat_history.patch_project("p1", patch, current_subject = "u")
 
 
+def test_the_full_path_of_a_file_in_the_chosen_folder_asks_as_its_relative_path(env, monkeypatch):
+    from auth import policy
+    from core.inference import tool_path_approval
+    from state.tool_policy import needs_tool_confirmation
+
+    _use_repo(env)
+    (env.repo / ".ssh").mkdir()
+    (env.repo.parent / "notes.txt").write_text("private")
+    # With slashes: a POSIX shell reads backslashes differently, so those ask on Windows.
+    repo = env.repo.as_posix()
+    inside, outside = f"{repo}/main.py", (env.repo.parent / "notes.txt").as_posix()
+
+    def asks(
+        kind,
+        text,
+        session = "project-p1",
+    ):
+        return needs_tool_confirmation(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "auto",
+            name = kind,
+            arguments = {"code" if kind == "python" else "command": text},
+            session_id = session,
+        )
+
+    reads = [("terminal", "cat {}"), ("python", "print(open({!r}).read())")]
+    writes = [("terminal", "echo a > {}"), ("python", "open({!r}, 'w').write('a')")]
+    for kind, call in reads + writes:
+        assert not asks(kind, call.format(inside)), call
+        assert asks(kind, call.format(outside)), call
+        assert asks(kind, call.format(f"{repo}/.ssh/id_rsa")), call
+        assert asks(kind, call.format(inside), "project-other"), call
+    assert not asks("terminal", f"cd {repo} && cat main.py")
+    assert asks("terminal", f"rm {inside}") and asks("terminal", "rm main.py")
+    if sys.platform != "win32":
+        (env.repo / "link").symlink_to(outside)
+        assert asks("terminal", f"cat {repo}/link")
+    # As on a drive under /run/media, where only a folder the user named runs unasked.
+    with monkeypatch.context() as drive:
+        mount = (os.path.normcase(str(env.repo.parent)),)
+        drive.setattr(tool_path_approval, "_USER_STORAGE_MOUNTS", mount)
+        drive.setattr(tool_path_approval, "_WRITABLE_RUNTIME_SUBTREES", mount)
+        for kind, call in reads + writes:
+            assert not asks(kind, call.format(inside)), call
+            assert asks(kind, call.format(outside)), call
+    lookups = []
+    find = env.tools._user_folder
+    monkeypatch.setattr(env.tools, "_user_folder", lambda sid: lookups.append(sid) or find(sid))
+    assert not asks("python", f"open({inside!r}).read()\n" * 20)
+    assert lookups == ["project-p1"]
+    assert env.tools.classified_user_folder() is None
+    monkeypatch.setattr(policy, "api_full_access_refused", lambda: True)
+    assert asks("terminal", f"cat {inside}")
+
+
+@pytest.mark.parametrize("isolated", [True, False, None])
+def test_an_unasked_full_path_is_not_refused_where_nothing_isolates(env, monkeypatch, isolated):
+    from core.inference import os_sandbox
+    from state import tool_policy
+
+    _use_repo(env)
+    monkeypatch.setattr(os_sandbox, "cached_tool_isolation", lambda _tool: isolated)
+
+    def decide(command):
+        call = dict(
+            confirm_tool_calls = True,
+            bypass_permissions = False,
+            permission_mode = "off",
+            name = "terminal",
+            arguments = {"command": command},
+            session_id = "project-p1",
+        )
+        asks = tool_policy.needs_tool_confirmation(**call)
+        return asks, tool_policy.requires_os_isolation(**call, prompted = asks)
+
+    path = env.repo.as_posix()
+    assert decide(f"cat {path}/main.py") == (False, isolated is True)
+    assert decide(f"rm {path}/main.py") == (isolated is not True, isolated is True)
+
+
 def _needs_isolation(kind):
     from core.inference import os_sandbox
     capability = os_sandbox.capability_snapshot(
