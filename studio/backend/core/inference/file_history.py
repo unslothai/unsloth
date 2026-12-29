@@ -176,7 +176,12 @@ def _key(snap_value) -> tuple:
     return (snap_value[0], snap_value[1], snap_value[2] if len(snap_value) > 2 else None)
 
 
-def _probe(workdir: str, rels: "Iterable[str]") -> dict:
+def _probe(
+    workdir: str,
+    rels: "Iterable[str]",
+    *,
+    strict: bool = False,
+) -> dict:
     """A file behind a linked folder counts as gone."""
     root = os.path.realpath(workdir)
     found = {}
@@ -194,6 +199,8 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
                 continue
             info = os.lstat(path)
         except OSError:
+            if strict:
+                raise
             continue
         if stat_mod.S_ISREG(info.st_mode):
             found[rel] = (info.st_mtime_ns, info.st_size, None)
@@ -201,7 +208,13 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
 
 
 def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
-    key = _probe(workdir, [rel]).get(rel)
+    try:
+        key = _probe(workdir, [rel], strict = True).get(rel)
+    except (FileNotFoundError, NotADirectoryError):
+        # A deleted subfolder undoes a creation; a missing project proves nothing.
+        return data is None and os.path.isdir(workdir)
+    except OSError:
+        return False
     if key is None or data is None:
         return key is None and data is None
     if key[1] != len(data):
