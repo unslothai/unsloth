@@ -2383,7 +2383,9 @@ SET_UP_FOR_CUT_ATTR = "_unsloth_set_up_for_cut"
 
 # Kept whole on one card, measured on two RTX 3060; other models stay cut until a pair has run them.
 _WHOLE_FIRST_DENOISERS = (
+    "Flux2Transformer2DModel",
     "Flux3Transformer2DModel",
+    "MOSSImageTransformer",
     "QwenImage21Transformer2DModel",
     "ZImageTransformer2DModel",
 )

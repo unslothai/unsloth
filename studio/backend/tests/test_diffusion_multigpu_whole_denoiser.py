@@ -30,6 +30,22 @@ KLEIN3 = {
     "vae": (160, "other"),
 }
 
+MOSS = {
+    "transformer": (4932, "dit"),
+    "text_encoder": (10950, "text_encoder"),
+    "vae": (287, "other"),
+}
+KLEIN2 = {
+    "transformer": (3883, "dit"),
+    "text_encoder": (3968, "text_encoder"),
+    "vae": (191, "other"),
+}
+KLEIN2_9B = {
+    "transformer": (8997, "dit"),
+    "text_encoder": (8133, "text_encoder"),
+    "vae": (191, "other"),
+}
+
 QWEN21 = {
     "transformer": (6922, "dit"),
     "text_encoder": (8917, "text_encoder"),
@@ -54,6 +70,14 @@ class MOSSImageTransformer(torch.nn.Linear):
 
 
 class Flux2Transformer2DModel(torch.nn.Linear):
+    pass
+
+
+class Krea2Transformer2DModel(torch.nn.Linear):
+    pass
+
+
+class LongCatImageTransformer2DModel(torch.nn.Linear):
     pass
 
 
@@ -206,11 +230,85 @@ def test_the_encoder_leaves_the_card_that_the_copy_would_nearly_fill(monkeypatch
 
 
 @pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
-@pytest.mark.parametrize("model", [MOSSImageTransformer, Flux2Transformer2DModel])
+@pytest.mark.parametrize("model", [Krea2Transformer2DModel, LongCatImageTransformer2DModel])
 def test_a_model_no_pair_has_run_whole_keeps_its_placement(monkeypatch, model, policy):
     one, two, decision = _place(monkeypatch, _pair(12288), policy = policy, model = model)
     assert one.resident_transformer_mib == Z_IMAGE["transformer"][0]
     assert two.layer_split is not None and decision.chosen == "layer_split"
+
+
+SMALL_PAIRS = pytest.mark.parametrize(
+    "cards",
+    [
+        _pair(10240, name = "NVIDIA GeForce RTX 3080"),
+        _pair(12288),
+        _pair(12288, used0 = 1000),
+        _pair(12282, name = "NVIDIA GeForce RTX 5070", cap = (12, 0)),
+    ],
+    ids = ["2x10GB", "2x12GB", "display-on-card-0", "2x5070"],
+)
+NEW_MODELS = pytest.mark.parametrize(
+    "model, sizes, peak",
+    [(MOSSImageTransformer, MOSS, 2560), (Flux2Transformer2DModel, KLEIN2, 3072)],
+    ids = ["moss-image", "flux.2-klein-4b"],
+)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+@pytest.mark.parametrize("lora_mib", [0, 300], ids = ["plain", "lora"])
+@SMALL_PAIRS
+@NEW_MODELS
+def test_moss_image_and_flux2_klein_4b_stay_whole(
+    monkeypatch, model, sizes, peak, cards, lora_mib, policy
+):
+    one, two, decision = _place(monkeypatch, cards, sizes, policy, lora_mib, model = model, peak = peak)
+    assert one.resident_transformer_mib == sizes["transformer"][0]
+    assert two.layer_split is None and two.resident_transformer_mib == one.resident_transformer_mib
+    assert decision.chosen == "offload"
+    assert any(r.kind == "layer_split" and "whole denoiser" in r.reason for r in decision.rejected)
+
+
+def _note_guided(monkeypatch):
+    monkeypatch.setattr(
+        mg,
+        "default_request",
+        lambda _pipe: mg.DefaultRequest(guided = True, steps = 25, tokens = 4096, why = "guidance 4"),
+    )
+    monkeypatch.setattr(mg, "replica_need_mib", lambda *a, **k: 5900)
+
+
+@pytest.mark.parametrize("policy", [dm.OFFLOAD_GROUP, dm.OFFLOAD_STREAMING])
+def test_moss_image_gets_a_copy_for_its_second_guidance_pass(monkeypatch, policy):
+    _note_guided(monkeypatch)
+    _, two, decision = _place(
+        monkeypatch, _pair(12288), MOSS, policy, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == "cfg_replica" and "cuda:1" in decision.summary
+    assert two.layer_split is None and two.offload_policy == dm.OFFLOAD_GROUP
+
+
+def test_a_second_card_that_a_chat_model_fills_gives_moss_image_the_one_card_plan(monkeypatch):
+    _note_guided(monkeypatch)
+    cards = [_card(0, 12288), _card(1, 12288, 8000)]
+    one, two, decision = _place(
+        monkeypatch, cards, MOSS, dm.OFFLOAD_STREAMING, model = MOSSImageTransformer, peak = 3584
+    )
+    assert decision.chosen == "offload"
+    assert two is one
+
+
+def test_flux2_klein_9b_that_one_card_cannot_hold_is_not_held_whole(monkeypatch):
+    one, two, _ = _place(
+        monkeypatch, _pair(12288), KLEIN2_9B, dm.OFFLOAD_STREAMING, model = Flux2Transformer2DModel
+    )
+    assert one.resident_transformer_mib < KLEIN2_9B["transformer"][0]
+    assert mg._whole_denoiser_plan(_flux2_pipe(), one, KLEIN2_9B) is None
+
+
+def _flux2_pipe():
+    pipe = _Pipe()
+    pipe.transformer = Flux2Transformer2DModel(2, 2)
+    return pipe
 
 
 def test_cards_the_user_picked_are_not_cut_either(monkeypatch):
