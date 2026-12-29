@@ -1120,6 +1120,16 @@ async def lifespan(app: FastAPI):
         except Exception as exc:
             _lifespan_log.warning("reconcile_orphaned_ingestion_jobs failed at startup: %s", exc)
 
+    def _free_deleted_models() -> None:
+        from utils.deferred_delete import sweep_leftovers
+        for account in _reconcile_accounts:
+            try:
+                _run_as(account, sweep_leftovers)
+            except Exception as exc:
+                _lifespan_log.warning("could not free deleted models at startup: %s", exc)
+
+    threading.Thread(target = _free_deleted_models, name = "deleted-models", daemon = True).start()
+
     try:
         from hub.services.models.local_inventory import register_launch_scan_folders
         _run_as(_owner_account, register_launch_scan_folders)
@@ -2491,6 +2501,11 @@ async def _await_hardware_detection(budget: float) -> bool:
     return True
 
 
+def _light_install() -> bool:
+    from core.inference.torch_free import torch_absent
+    return torch_absent() and _hw_module._installed_without_torch()
+
+
 def _hardware_snapshot() -> Optional[tuple[bool, Optional[str], Optional[str], bool]]:
     """(chat_only, reason, detail, is MLX); seqlock read: config/env.ts caches first reply."""
     for _ in range(3):
@@ -2731,6 +2746,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2743,6 +2759,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
@@ -2783,6 +2801,9 @@ async def health_check(request: Request, detect_hardware: bool = False):
             authed["device_type"] = device_type
             authed["apple_silicon"] = is_apple_silicon()
             authed["file_manager"] = file_manager_kind()
+            # Off a Mac this is all detection could say, so the first click on Train already gets the upgrade.
+            if sys.platform != "darwin" and _light_install():
+                authed["chat_only_reason"] = "no_torch"
     return authed
 
 

@@ -243,6 +243,8 @@ from ._utils import (
     _trusted_remote_code_commit,
     _cast_text_only_prequantized_params,
     _select_moe_detection_targets,
+    explain_router_option_error,
+    move_router_options_onto_config,
     set_task_config_attr,
     _unsloth_freeze_norm_running_stats,
     arm_gradient_checkpointing,
@@ -6336,6 +6338,7 @@ class FastBaseModel:
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
                         set_task_config_attr(model_config, _cfg_key, _cfg_val)
+                move_router_options_onto_config(model_config, kwargs)
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
@@ -6382,6 +6385,11 @@ class FastBaseModel:
                                 )
                             except RuntimeError as error:
                                 explained = explain_weight_conversion_error(error)
+                                if explained is None:
+                                    raise
+                                raise explained from error
+                            except TypeError as error:
+                                explained = explain_router_option_error(error, model_config)
                                 if explained is None:
                                     raise
                                 raise explained from error
@@ -7547,7 +7555,14 @@ class FastBaseModel:
         # Only a regex generated here may be widened to expert submodules below.
         _target_modules_auto_regex = False
         _target_modules_from_explicit_list = False
-        if target_modules is None or target_modules == "all-linear":
+        # Whisper and Speech2Text fc1 / fc2 have no MLP parent, so get_peft_regex misses them.
+        _peft_expands = (
+            target_modules == "all-linear"
+            and getattr(model.config, "model_type", None) in ("whisper", "speech_to_text")
+            and _is_speech_forward(model)
+            and model.get_output_embeddings() is not None
+        )
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
             target_modules = get_peft_regex(
                 model,
                 finetune_vision_layers = finetune_vision_layers,

@@ -265,6 +265,7 @@ type RecorderListener = ((event: RecordedDataEvent) => void) &
   ((event: Event) => void);
 
 let mediaRecorderRefusedStart = false;
+let pcmRefused = false;
 
 /** Without uritranscodebin, WebKitGTK may offer Opus but refuse start() (#11939). */
 class StartFallbackRecorder implements SegmentRecorder {
@@ -329,9 +330,18 @@ class StartFallbackRecorder implements SegmentRecorder {
 export function createAudioRecorder(
   stream: MediaStream,
   mimeType?: string,
+  preferWav = false,
 ): SegmentRecorder {
   if (mediaRecorderRefusedStart || !mediaRecorderCanEncodeAudio()) {
     return new PcmRecorder(stream);
+  }
+  if (preferWav && !pcmRefused) {
+    try {
+      return new PcmRecorder(stream);
+    } catch {
+      // Firefox: no 16 kHz graph for a microphone with another rate.
+      pcmRefused = true;
+    }
   }
   return new StartFallbackRecorder(stream, mimeType);
 }

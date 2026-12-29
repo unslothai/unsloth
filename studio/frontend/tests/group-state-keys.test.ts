@@ -39,7 +39,7 @@ test("the plugin runs on CSS after Tailwind in the shipped config", () => {
   assert.equal(hook.handler(".x{}"), null);
   assert.equal(hook.handler(".x:is(:where(.group):hover *){}")?.code, ".x:is(.group:hover *){}");
   const vite = readFileSync(new URL("../vite.config.ts", import.meta.url), "utf8");
-  assert.match(vite, /tailwindcss\(\), childSelectorOrder\(\), hasAnchorOrder\(\), viewportMediaGate\(\), groupStateKeys\(\),/);
+  assert.match(vite, /tailwindcss\(\), childSelectorOrder\(\), hasAnchorOrder\(\), indexedSelectors\(\), viewportMediaGate\(\), hasSelectorsApart\(\), groupStateKeys\(\),/);
 });
 
 test("a disabled number field keeps its stepper hidden against the group hover / focus-within reveal", () => {

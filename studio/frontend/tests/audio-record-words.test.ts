@@ -21,6 +21,11 @@ test("while a clip is read, only the paragraph of the word is drawn again, and e
   });
   let seconds = 0;
   const drawn: Props[] = [];
+  const player = {
+    react,
+    "@/features/library/audio-playback": { playbackSeconds: () => seconds },
+    "@/features/settings": { prefersReducedMotion: () => true },
+  };
   const { RecordWords } = loadWithStubs<{ RecordWords: (props: Props) => unknown }>(
     new URL("../src/features/audio/records/record-words.tsx", import.meta.url),
     {
@@ -42,8 +47,7 @@ test("while a clip is read, only the paragraph of the word is drawn again, and e
         },
       },
       "react/jsx-runtime": jsxRuntime,
-      "@/features/library/audio-playback": { playbackSeconds: () => seconds },
-      "@/features/settings": { prefersReducedMotion: () => true },
+      "./follow-words": loadWithStubs(new URL("../src/features/audio/records/follow-words.ts", import.meta.url), player),
       "@/lib/utils": { cn: (...parts: unknown[]) => parts.filter(Boolean).join(" ") },
       "./record-name": { lyricLines: () => [] },
       "./colours": { speakerColour: () => "" },
