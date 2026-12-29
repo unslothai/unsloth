@@ -5,25 +5,39 @@ import { createElement, memo, type ReactNode } from "react";
 
 const COLUMN_BORDER = /[|─-╿]/;
 
+function lineWidth(line: string) {
+  const width = /[\u{10000}-\u{10ffff}]/u.test(line) ? [...line].length : line.length;
+  return line.endsWith("\r") ? width - 1 : width;
+}
+
 export const ToolOutputText = memo(({ text }: { text: string }) => {
+  if (!text.includes("\n") || !(text.includes("  ") || COLUMN_BORDER.test(text))) {
+    return text;
+  }
   const lines = text.split("\n");
-  const widths = lines.map((line) => [...line].length);
-  const gaps = lines.map(
-    (line) => line.trimStart().includes("  ") || COLUMN_BORDER.test(line),
-  );
-  const inTable = (i: number) =>
-    [i - 1, i + 1].some((j) => widths[j] === widths[i] && (gaps[i] || gaps[j]));
+  const inTable = new Uint8Array(lines.length);
+  let previousWidth = -1;
+  let previousGap = false;
+  for (const [i, line] of lines.entries()) {
+    const width = lineWidth(line);
+    const gap = line.trimStart().includes("  ") || COLUMN_BORDER.test(line);
+    if (width === previousWidth && (gap || previousGap)) {
+      inTable[i - 1] = inTable[i] = 1;
+    }
+    previousWidth = width;
+    previousGap = gap;
+  }
 
   const parts: ReactNode[] = [];
   let start = 0;
   for (let end = 1; end <= lines.length; end++) {
     const last = end === lines.length;
-    if (!last && inTable(end) === inTable(start)) {
+    if (!last && inTable[end] === inTable[start]) {
       continue;
     }
     const part = lines.slice(start, end).join("\n") + (last ? "" : "\n");
     parts.push(
-      inTable(start)
+      inTable[start]
         ? createElement("span", { key: start, className: "whitespace-pre" }, part)
         : part,
     );

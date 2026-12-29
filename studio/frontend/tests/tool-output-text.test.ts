@@ -31,6 +31,8 @@ test("a printed table keeps its lines and the text around it wraps", () => {
   const table = RAIN.join("\n");
   assert.deepEqual(shown(`${SENTENCE}\n${table}\n\n[3 rows x 12 columns]\n${SENTENCE}`), [`${table}\n`]);
   assert.deepEqual(shown(table), [table]);
+  const windows = RAIN.join("\r\n");
+  assert.deepEqual(shown(windows), [windows]);
 });
 
 test("every kind of table counts, one with an emoji or a single column too", () => {
