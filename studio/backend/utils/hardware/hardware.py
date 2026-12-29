@@ -3116,7 +3116,13 @@ def rocm_windows_free_is_untrusted() -> bool:
 _WDDM_OTHERS_COVERED_BYTES = 1536 * 1024 * 1024
 
 
-def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes: int) -> int:
+def _without_other_programs(
+    mod: Any,
+    device: Any,
+    free_bytes: int,
+    total_bytes: int,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> int:
     """WDDM CUDA only: free_bytes less what other processes hold beyond the covered part."""
     if IS_ROCM or getattr(mod, "__name__", "torch.cuda") != "torch.cuda":
         return free_bytes
@@ -3132,7 +3138,7 @@ def _without_other_programs(mod: Any, device: Any, free_bytes: int, total_bytes:
         return free_bytes
     if whole_card is None:
         return free_bytes
-    return min(free_bytes, whole_card + _WDDM_OTHERS_COVERED_BYTES)
+    return min(free_bytes, whole_card + covered_bytes)
 
 
 def other_programs_bytes(device: Any = None) -> int:
@@ -3157,8 +3163,13 @@ def linux_staying_bytes(loaded_servers: Callable[[], Collection[int]]) -> Option
     return staying_bytes(props, rocm = IS_ROCM, loaded_servers = loaded_servers())
 
 
-def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int, int]:
-    """Caps ROCm free over-report; blind to other processes on Windows ROCm."""
+def trusted_mem_get_info(
+    device: Any = None,
+    *,
+    module: Any = None,
+    covered_bytes: int = _WDDM_OTHERS_COVERED_BYTES,
+) -> tuple[int, int]:
+    """Caps ROCm free over-report; blind to other processes on Windows ROCm. ``covered_bytes=0``: no planner reserve."""
     import torch
 
     mod = module if module is not None else torch.cuda
@@ -3168,7 +3179,10 @@ def trusted_mem_get_info(device: Any = None, *, module: Any = None) -> tuple[int
     if kernel_free_mib is not None:
         free_bytes = min(free_bytes, kernel_free_mib * 1024 * 1024)
     if not rocm_windows_free_is_untrusted():
-        return _without_other_programs(mod, device, free_bytes, total_bytes), total_bytes
+        return (
+            _without_other_programs(mod, device, free_bytes, total_bytes, covered_bytes),
+            total_bytes,
+        )
     try:
         reserved = int(mod.memory_reserved() if device is None else mod.memory_reserved(device))
     except Exception as e:

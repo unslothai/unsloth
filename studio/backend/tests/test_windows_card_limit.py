@@ -41,7 +41,9 @@ class _Card:
         monkeypatch.setattr(host_pinning, "device_integrated_status", lambda _device = None: False)
         monkeypatch.setattr(video_stream_residency, "oversubscribing_host", lambda: True)
         monkeypatch.setattr(
-            hardware, "trusted_mem_get_info", lambda index: (self.free * MIB, self.total * MIB)
+            hardware,
+            "trusted_mem_get_info",
+            lambda index, covered_bytes: (self.free * MIB, self.total * MIB),
         )
         monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
         monkeypatch.setattr(torch.cuda, "empty_cache", self._empty)
@@ -129,6 +131,19 @@ def test_memory_that_other_programs_take_lowers_the_limit_of_the_next_picture(ca
     assert W.hold(STATE) == first - 2_000 * MIB
     card.others -= 2_000
     assert W.hold(STATE) == first
+
+
+def test_the_limit_counts_no_reserve_of_the_load_plans(monkeypatch):
+    from utils.hardware import nvidia
+
+    for name in ("rocm_linux_kernel_free_mib", "rocm_windows_free_is_untrusted"):
+        monkeypatch.setattr(hardware.hardware, name, lambda *_a, **_k: None)
+    monkeypatch.setattr(hardware.hardware, "IS_ROCM", False)
+    monkeypatch.setattr(nvidia, "wddm_free_bytes", lambda _uuid, _total: 5_000 * MIB)
+    monkeypatch.setattr(torch.cuda, "mem_get_info", lambda _index: (9_000 * MIB, 16_303 * MIB))
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda _index: SimpleNamespace())
+    assert hardware.trusted_mem_get_info(0)[0] == 6_536 * MIB
+    assert hardware.trusted_mem_get_info(0, covered_bytes = 0)[0] == 5_000 * MIB
 
 
 def test_the_limit_never_goes_below_what_pytorch_uses(card):
@@ -307,3 +322,22 @@ def test_load_picture_and_unload_set_and_lift_it(fake_runtime, tmp_path, monkeyp
     assert seen == ["hold"]
     backend.unload()
     assert seen == ["hold", "lift"]
+
+
+def test_a_large_source_image_does_not_name_a_small_one(fake_runtime, tmp_path, monkeypatch):
+    import base64
+    import io
+
+    from PIL import Image
+
+    def source(side):
+        out = io.BytesIO()
+        Image.new("RGB", (side, side)).save(out, "PNG")
+        return base64.b64encode(out.getvalue()).decode()
+
+    kinds = []
+    backend = _load_zimage_backend(tmp_path)
+    monkeypatch.setattr(W, "hold", lambda _state, _logger, kind = None: kinds.append(kind))
+    for side in (1024, 512, 1024):
+        backend.generate(prompt = "p", seed = 7, steps = 4, init_image = source(side))
+    assert kinds[0] == kinds[2] != kinds[1]

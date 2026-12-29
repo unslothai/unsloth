@@ -21521,13 +21521,6 @@ class DiffusionBackend:
                 self._state_device_target(state)
                 apply_cpu_render_threads(state.device)
                 numpy_huge_pages.refresh()
-                picture_kind = (
-                    width,
-                    height,
-                    init_image is not None,
-                    len(reference_images or ()),
-                )
-                windows_card_limit.hold(state, logger, picture_kind)
                 prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
                 if prebuild is not None:
                     prebuild.yield_to_render("image", logger)
@@ -22153,7 +22146,7 @@ class DiffusionBackend:
                                 logger = logger,
                             ),
                         )
-                guard_width = guard_height = guard_target = None
+                guard_width = guard_height = guard_target = picture_kind = None
                 guard_release_mib, guard_capture_gen = 0, None
                 te_residency_need = None
                 guard_batch = 1
@@ -22171,6 +22164,14 @@ class DiffusionBackend:
                     )
                     if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
                         guard_width, guard_height = _kontext_guard_size(guard_width, guard_height)
+                    picture_kind = (
+                        guard_width,
+                        guard_height,
+                        workflow,
+                        ref_resolution,
+                        len(ref_extra),
+                    )
+                    windows_card_limit.hold(state, logger, picture_kind)
                     if _hires_pass is not None and _hires_pass.refine:
                         size_is_fixed = True
                     else:

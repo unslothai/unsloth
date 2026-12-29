@@ -74,7 +74,7 @@ def hold(
         from utils.hardware import trusted_mem_get_info
 
         def share() -> int:
-            free, total = trusted_mem_get_info(index)
+            free, total = trusted_mem_get_info(index, covered_bytes = 0)
             held = int(torch.cuda.memory_reserved(index)) + _mapped(index)
             return min(int(total), held + int(free)) - MARGIN_BYTES
 
