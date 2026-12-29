@@ -429,7 +429,7 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
                 stopped = True
                 control.should_training_stop = True
 
-    original = _trainer(tmp_path)
+    original = _trainer(tmp_path, save_steps = 1)
     callback = attach_early_stopping(original, 2, user_stopped = lambda: stopped)
     original.add_callback(StopAfterSecondSave())
     original.train()
@@ -445,10 +445,13 @@ def test_manual_checkpoint_resume_keeps_patience_and_restores_best_weights(
         (checkpoint / es._EARLY_STOPPING_DIR / filename).rename(checkpoint / filename)
     assert original.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 2))
 
-    resumed = _trainer(tmp_path)
+    # Trainer rotates checkpoint-2 before on_save. The best weights from step 1 must survive.
+    resumed = _trainer(tmp_path, save_strategy = "steps", save_steps = 1, save_total_limit = 1)
     restored = attach_early_stopping(resumed, 2, resume_from_checkpoint = checkpoint)
     resumed.train(resume_from_checkpoint = str(checkpoint))
     assert resumed.state.global_step == 3
+    assert not checkpoint.exists()
+    assert not list(tmp_path.glob(".studio-early-stopping-*"))
     assert restored.best_step == 1
     assert resumed.model.w.item() == pytest.approx(_w_after_steps(tmp_path, 1))
 
