@@ -3577,21 +3577,18 @@ export function ImagesPage({
     [],
   );
 
-  const refreshStatus = useCallback(async () => {
+  const refreshStatus = useCallback(async function read(): Promise<void> {
     // A read during teardown can still see the resident and supersede the unload response.
     if (pendingUnload.current) await pendingUnload.current;
     const ticket = ++statusTicket.current;
-    const read = async () => {
-      try {
-        setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
-      } catch {
-        // No error toast. Asked again until answered: Studio may be restarting, and then no model is loaded.
-        setTimeout(() => {
-          if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
-        }, STATUS_RETRY_MS);
-      }
-    };
-    await read();
+    try {
+      setStatusIfNewest(ticket, ownDiffusionStatus(await getDiffusionStatus()));
+    } catch {
+      // No error toast. Asked again until answered: Studio may be restarting, and then no model is loaded.
+      setTimeout(() => {
+        if (isMounted.current && pageActive.current && ticket === statusTicket.current) void read();
+      }, STATUS_RETRY_MS);
+    }
   }, [setStatusIfNewest]);
 
   const leftForTrain = useRef(false);
