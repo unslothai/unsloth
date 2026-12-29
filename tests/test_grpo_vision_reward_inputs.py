@@ -1,13 +1,15 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""GRPO reward rewrite: TRL VLM tool-image branch (no prompts_text) and TRL 1.15 (no completions_text)."""
+"""GRPO reward rewrite: tool images, TRL 1.15 (no completions_text) and TRL 1.21 (no prompts_text)."""
 
 from __future__ import annotations
 
 import ast
 import os
 import textwrap
+
+import pytest
 
 REPO_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), os.pardir))
 SOURCE = os.path.join(REPO_ROOT, "unsloth", "models", "rl_replacements.py")
@@ -64,11 +66,181 @@ def test_vision_prompts_get_text_trl_115_without_completions_text():
     assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["img"]]) == (["p"], ["decoded:7"])
 
 
+def test_vision_prompts_get_text_trl_121_without_prompts_text():
+    f = _run("prompt_ids = [3]\n")
+    out = f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["img"]])
+    assert out == (["decoded:3"], ["decoded:7"])
+
+
 def test_tool_image_branch_keeps_messages():
     f = _run("pass\n")
-    assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], [["tool_img"]]) == (["msgs"], ["cmsgs"])
+    trainer = _Self()
+    trainer.tools = [len]
+    assert f(trainer, [], ["msgs"], ["cmsgs"], [7], [[7]], [["tool_img"]]) == (["msgs"], ["cmsgs"])
 
 
 def test_text_only_keeps_messages():
     f = _run("prompts_text = ['p']\n")
     assert f(_Self(), [], ["msgs"], ["cmsgs"], [7], [[7]], None) == (["msgs"], ["cmsgs"])
+
+
+def _real_trainer(reward_funcs):
+    """TRL's `_calculate_rewards` with our edit, on a trainer that has only what it reads."""
+    import contextlib
+    import inspect
+    import types
+
+    import torch
+    from trl.trainer import grpo_trainer as trl_grpo
+    from unsloth.models import rl_replacements
+
+    method = inspect.unwrap(trl_grpo.GRPOTrainer._calculate_rewards)
+    source = textwrap.dedent(inspect.getsource(method))
+    if (
+        "_unsloth_reward_completions" not in source
+    ):  # importing unsloth may have patched the trainer
+        source = rl_replacements.grpo_trainer_trl_rewards_read_messages(
+            "_calculate_rewards", source
+        )
+    ns = {
+        **method.__globals__,
+        "torch": torch,
+        "_unsloth_reward_completions": rl_replacements._unsloth_reward_completions,
+        "gather": lambda x: x,
+        "_unsloth_rollout_share": lambda trainer, x: x,
+        "profiling_context": lambda *a: contextlib.nullcontext(),
+        "profiling_decorator": lambda f: f,
+        "__class__": trl_grpo.GRPOTrainer,
+    }
+    exec(source, ns)
+    trainer = types.SimpleNamespace(
+        accelerator = types.SimpleNamespace(device = torch.device("cpu"), is_main_process = False),
+        processing_class = _Proc(),
+        reward_funcs = reward_funcs,
+        reward_processing_classes = [None] * len(reward_funcs),
+        reward_func_names = [f.__name__ for f in reward_funcs],
+        state = None,
+        environments = None,
+        _log_completion_extra = None,
+        _log_metric = None,
+    )
+    trainer._calculate_rewards = types.MethodType(ns["_calculate_rewards"], trainer)
+    return trainer
+
+
+@pytest.fixture
+def think_format_reward():
+    trl = pytest.importorskip("trl")
+    from packaging.version import Version
+    from trl.rewards import think_format_reward
+
+    if Version(trl.__version__) < Version("0.24.0"):
+        pytest.skip(reason = "GRPO hands messages to every reward before TRL 0.24")
+    return think_format_reward
+
+
+MESSAGES = [[{"role": "assistant", "content": c}] for c in ("<think>a</think>b", "b")]
+
+
+def _score(trainer, images = (["img"], ["img"])):
+    prompts = [[{"role": "user", "content": "q"}]] * 2
+    f = _run("prompts_text = ['p', 'p']\ncompletions_text = ['cc', 'ccc']\n")
+    inputs = [{"prompt": p} for p in prompts]
+    return f(trainer, inputs, prompts, MESSAGES, [[1], [2]], [[1], [2]], images)
+
+
+def _recorder(seen):
+    def text_reward(prompts, completions, **kwargs):
+        seen.append(completions)
+        return [float(len(c)) for c in completions]
+
+    return text_reward
+
+
+@pytest.mark.parametrize("trl_first", [None, True, False])
+def test_trl_rewards_read_messages_and_user_rewards_read_text(think_format_reward, trl_first):
+    seen = []
+    text_reward = _recorder(seen)
+    rewards = [think_format_reward]
+    if trl_first is not None:
+        rewards.insert(int(trl_first), text_reward)
+    trainer = _real_trainer(rewards)
+    scores = _score(trainer)
+    assert scores[:, rewards.index(think_format_reward)].tolist() == [1.0, 0.0]
+    if trl_first is not None:
+        assert scores[:, rewards.index(text_reward)].tolist() == [2.0, 3.0]
+        assert seen == [["cc", "ccc"]]
+    assert trainer._unsloth_reward_messages is None
+
+
+def test_similar_module_name_reads_text(think_format_reward):
+    seen = []
+    own = _recorder(seen)
+    own.__module__ = "trl.rewards_of_mine"
+    _score(_real_trainer([think_format_reward, own]))
+    assert seen == [["cc", "ccc"]]
+
+
+def test_text_only_rewards_all_read_messages(think_format_reward):
+    seen = []
+    trainer = _real_trainer([think_format_reward, _recorder(seen)])
+    assert _score(trainer, images = None)[:, 0].tolist() == [1.0, 0.0]
+    assert seen == [MESSAGES]
+    assert not hasattr(trainer, "_unsloth_reward_messages")
+
+
+def test_async_rewards(think_format_reward):
+    import asyncio
+    import functools
+    import threading
+
+    import trl
+    from packaging.version import Version
+
+    if Version(trl.__version__) < Version("0.27.0"):
+        pytest.skip(reason = "TRL has async rewards from 0.27")
+    seen = []
+    text_reward = _recorder(seen)
+
+    @functools.wraps(think_format_reward)
+    async def trl_async(**kwargs):
+        return think_format_reward(**kwargs)
+
+    async def own_async(**kwargs):
+        return text_reward(**kwargs)
+
+    trainer = _real_trainer([own_async, trl_async, think_format_reward])
+    trainer.async_loop = trainer.async_reward_loop = (
+        asyncio.new_event_loop()
+    )  # 0.27 has the second name
+    thread = threading.Thread(target = trainer.async_loop.run_forever, daemon = True)
+    thread.start()
+    try:
+        scores = _score(trainer)
+    finally:
+        trainer.async_loop.call_soon_threadsafe(trainer.async_loop.stop)
+        thread.join()
+        trainer.async_loop.close()
+    assert scores.tolist() == [[2.0, 1.0, 1.0], [3.0, 0.0, 0.0]]
+    assert seen == [["cc", "ccc"]]
+
+
+def test_overridden_calculate_rewards_with_trl_signature(think_format_reward):
+    trainer = _real_trainer([think_format_reward])
+    patched = trainer._calculate_rewards
+
+    def override(inputs, prompts, completions, completion_ids_list):
+        return patched(inputs, prompts, completions, completion_ids_list)
+
+    trainer._calculate_rewards = override
+    assert _score(trainer)[:, 0].tolist() == [1.0, 0.0]
+
+
+def test_messages_are_dropped_when_a_reward_raises(think_format_reward):
+    def broken(**kwargs):
+        raise RuntimeError("broken")
+
+    trainer = _real_trainer([think_format_reward, broken])
+    with pytest.raises(RuntimeError, match = "broken"):
+        _score(trainer)
+    assert trainer._unsloth_reward_messages is None

@@ -105,6 +105,7 @@ def set_weights(pipe: Any, weights: dict) -> bool:
     if not state:
         return False
     from . import diffusion_gguf_dense_cache
+    from .diffusion_prequant_cache import before_host_weights_change
 
     root = pipe.transformer
     out = []
@@ -118,6 +119,8 @@ def set_weights(pipe: Any, weights: dict) -> bool:
             if name in changes
         ]
         out.append((param, shared._changed(name, original, terms)))
+    # A first load's cache may still be written from these weights.
+    before_host_weights_change(logger)
     write = shared.every_copy(root)
     with torch.inference_mode():
         for param, value in out:
