@@ -273,7 +273,7 @@ _GROUP_SEPARATOR = _re.compile(_GROUP_SPACE)
 # Match the entire run so a malformed group cannot leave a valid-looking suffix.
 _SPACED_INTEGER = _re.compile(
     rf"(?<![\d.])(?<!\d\\,)(?<!\d{_UNICODE_GROUP_SPACE})"
-    rf"\d{{1,3}}(?:{_GROUP_SPACE}\d{{3}})+(?!\d|{_GROUP_SPACE}\d)"
+    rf"\d{{1,3}}(?:{_GROUP_SPACE}(\d{{3}}))+(?!\d|{_GROUP_SPACE}\d)"
 )
 _BASE_DIGITS = r"(?:\d[\d,]*(?:\.\d+)?|\.\d+)"
 _BASE_INNER = rf"\s*[+−-]?{_BASE_DIGITS}\s*"
@@ -448,10 +448,7 @@ def _fraction_value(match) -> tuple[int, Optional[Fraction]]:
         and 0 < value < 1
         and not _inside_expression(match.string, match.start("whole"), _MIXED_EXPRESSION)
     ):
-        try:
-            value += abs(int(whole.replace(",", "")))
-        except ValueError:
-            return match.start(), None
+        value += abs(int(whole.replace(",", "")))
         start, sign = match.start("whole"), whole[0]
     return start, -value if sign == "-" else value
 
@@ -476,22 +473,31 @@ def _power_of_ten_value(match) -> tuple[int, Optional[float]]:
         return start, None
 
 
+def _expand_fractions(text: str) -> str:
+    return _FRAC_SHORTHAND.sub(
+        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
+    )
+
+
 def _join_digit_groups(text: str) -> str:
     text = _LATEX_GROUP_COMMA.sub(",", text)
     if not _GROUP_SEPARATOR.search(text):
         return text
-    # A group can end at the numerator of a mixed number, as in 1,234\,100/200.
+    if "frac" in text:
+        text = _expand_fractions(text)
+    # Protect the start of a proper numerator, even in 2\,100,000/200,000.
     mixed = set()
     if "/" in text:
         for fraction in _FRACTION.finditer(text):
-            if (
-                fraction["whole"]
-                and fraction[2]
-                and _fraction_value(fraction)[0] == fraction.start("whole")
-            ):
-                mixed.add(fraction.end(2))
+            if not fraction["whole"] or not fraction[2]:
+                continue
+            try:
+                if 0 < int(fraction[2].replace(",", "")) < int(fraction[3].replace(",", "")):
+                    mixed.add(fraction.start(2))
+            except ValueError:
+                mixed.add(fraction.start(2))
     return _SPACED_INTEGER.sub(
-        lambda m: m[0] if m.end() in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
+        lambda m: m[0] if m.start(1) in mixed else _GROUP_SEPARATOR.sub(",", m[0]), text
     )
 
 
@@ -500,9 +506,7 @@ def _plain_math(text: str) -> str:
     text = _join_digit_groups(text)
     if "_" in text:
         text = _BASE_SUBSCRIPT.sub(r"\1", text)
-    return _FRAC_SHORTHAND.sub(
-        lambda frac: f"{frac[1]}{{{frac[2] or frac[3]}}}{{{frac[4] or frac[5]}}}", text
-    )
+    return _expand_fractions(text)
 
 
 def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
