@@ -20808,7 +20808,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, html_to_markdown
+    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20829,15 +20829,28 @@ def _render_page(
         summary = _youtube_page_summary(url, body)
         if summary:
             return _truncate_page_text(summary, max_chars, start)
+    footer = footer_contact(body, url) if text.strip() else ""
+
+    def fits(shown: str) -> bool:
+        return (
+            not start
+            and bool(shown)
+            and len(shown) <= max_chars
+            and len(shown) <= _dense_char_limit(shown, max_chars)
+        )
+
     # a page that fits keeps same-site links so the model can follow them.
-    if (
-        not start
-        and text
-        and len(text) <= max_chars
-        and len(text) <= _dense_char_limit(text, max_chars)
-    ):
-        return text
-    return _truncate_page_text(site_links.strip(text), max_chars, start)
+    if not fits(text):
+        text = site_links.strip(text)
+        if not footer or not fits(text):
+            return _truncate_page_text(text + footer, max_chars, start)
+    if footer:
+        room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
+        if room < len(footer):
+            footer = footer[: footer.rfind("\n", 0, room + 1)]
+        if footer.strip("\n-"):
+            text += footer
+    return text
 
 
 def _is_ddgs_servfail(exc: BaseException) -> bool:
