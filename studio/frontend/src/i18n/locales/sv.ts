@@ -1355,6 +1355,7 @@ export const sv = {
     cancel: "Avbryt",
     close: "Stäng",
     delete: "Ta bort",
+    discard: "Kassera",
     done: "Klar",
     error: "Fel",
     export: "Exportera",
@@ -4997,7 +4998,7 @@ export const sv = {
         sectionTitle: "Säkerhetskopiering och återställning",
         make: "Säkerhetskopiera nu",
         makeDescription: "Sparar chattar, uppladdade filer, dokumentsökning, ditt bibliotek och inställningar i en fil.",
-        makeHint: "Modeller, träningsutdata, projektmappar, lösenord och inloggningar ingår inte.",
+        makeHint: "Modeller, träningsutdata, projektmappar, länkade färdigheter, installerade paket, lösenord och inloggningar ingår inte.",
         makeAction: "Säkerhetskopiera",
         running: "Säkerhetskopierar… {percent}%",
         checking: "Kontrollerar… {percent}%",
@@ -5019,7 +5020,7 @@ export const sv = {
         automatic: "Automatisk",
         restore: "Återställ",
         restoreTitle: "Återställa den här säkerhetskopian?",
-        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är.",
+        restoreDescription: "Den ersätter dina chattar, filer och inställningar nästa gång Unsloth startar. Filer återställs till standardmapparna. Filer i egna lagringsmappar ligger kvar där de är. Strängare gränser på den här datorn, till exempel för godkännanden och webbplatser, ligger kvar.",
         pending: "Starta om Unsloth för att återställa {name}.",
         cancelRestore: "Avbryt återställning",
         restored: "{name} har återställts. Dina tidigare data finns i {folder}. Filer i egna lagringsmappar ligger kvar där.",
@@ -5155,6 +5156,11 @@ export const sv = {
         label: "Kör aldrig verktyg på den här datorn",
         description:
           "Om fjärr-Unsloth inte kan köra ett verktyg skickas inte ditt meddelande.",
+      },
+      holdMcpTools: {
+        label: "Behåll MCP-verktygslistan oförändrad",
+        description:
+          "Lägger till nya matchande MCP-verktyg efter ditt meddelande, så att servern inte läser om hela chatten. Stäng av om modellen missar verktyg eller anropar fel verktyg.",
       },
       firstTokenWait: {
         useSettings: "Gräns från inställningar",
@@ -8557,6 +8563,7 @@ export const sv = {
         "Endast textuppmaningar och färdiga bilagor kan köas medan ett svar pågår eller uppmaningskön är aktiv.",
       modelLoading: "En modell läses in",
       modelLoadingDescription: "Vänta tills den är klar eller avbryt den först.",
+      changesKept: "Dina ändringar för {model} finns kvar och kommer tillbaka när du läser in den.",
       finishDictatingBeforeList: "Avsluta dikteringen innan du kör en lista",
       waitForTranscriptionBeforeList: "Vänta tills transkriberingen är klar innan du kör en lista",
       removeAttachmentBeforeList: "Ta bort den förberedda bilagan innan du kör en lista",
@@ -8611,6 +8618,9 @@ export const sv = {
       retrySend: "Försök skicka igen.",
       waitingForResponse: "Väntar på att det aktuella svaret ska bli klart",
       waitingForImages: "Väntar på släppta bilder",
+      waitingForPhoto: "Bilden förbereds…",
+      editedPhotoNotKept:
+        "Den här webbläsaren kan inte behålla din redigerade bild. Skicka meddelandet innan du laddar om sidan, eller bifoga bilden igen senare.",
       waitingForAudio: "Väntar på släppt ljud",
       waitingForVideo: "Väntar på släppt video",
       waitingForSettings: "Läser in chattens inställningar",
@@ -9919,6 +9929,7 @@ export const sv = {
     },
     edits: {
       note: "Från chattens redigeringsanrop, inte läst från disk",
+      scopeNote: "Filer som chatten har redigerat. Filer som bara ändrats av kommandon visas inte.",
       filesOne: "1 fil",
       files: "{count} filer",
       added: "Skapad av den här chatten",
@@ -9944,6 +9955,7 @@ export const sv = {
       filter: "Filtrera filer",
       noMatch: "Inga matchande filer",
       binary: "Binär fil, ingen text att jämföra",
+      noLines: "Den här ändringen kan inte visas rad för rad",
       loadFailed: "Det gick inte att läsa in ändringen",
       firstFiles: "Visar de första {count} filerna",
       onlyRenamed: "Omdöpt, inget annat ändrat",
@@ -10207,6 +10219,7 @@ export const sv = {
         saved: "Sparad för den här modellen",
         unsaved: "Osparade ändringar",
         willForget: "Sparade inställningar kommer att glömmas",
+        afterLoad: "Sparas när modellen har lästs in",
       },
     },
     browserUse: {

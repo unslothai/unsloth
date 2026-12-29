@@ -294,7 +294,7 @@ function storage(patchThread: (patch: Patch) => object) {
       },
     },
     "../db": { DEXIE_DB_NAME: "unsloth-chat", db: { threads: none, messages: none } },
-    "./chat-thread-tombstones": { isChatThreadDeleted: () => false },
+    "./chat-thread-tombstones": { isChatThreadDeleted: () => false, noteThreadsListed: () => {} },
     "./incognito-threads": { isThreadIncognito: () => false },
     "./thread-record-write-coordinator": loadWithStubs(
       util("thread-record-write-coordinator"),

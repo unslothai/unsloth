@@ -1991,6 +1991,9 @@ def test_status_fields_of_a_loaded_model():
     schema = acm.option_schema(acm.FAMILIES["kokoro_tts"], KOKORO_SPEC, None)
     fields = audio_cpp_backend.model_info_fields(_speech_model("kokoro_tts", options = schema))
     assert fields["audio_family"] == "kokoro_tts" and fields["gguf_variant"] == "Q8_0"
+    assert fields["gguf_file"].endswith(".gguf")
+    local = _speech_model("kokoro_tts", repo_id = None, primary = "/models/voice.gguf")
+    assert audio_cpp_backend.model_info_fields(local)["gguf_file"] is None
     assert [o["name"] for o in fields["audio_options"]] == [
         "voice",
         "speed",

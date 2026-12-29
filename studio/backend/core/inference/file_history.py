@@ -21,7 +21,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import PurePath, PurePosixPath
-from typing import Iterable, Optional
+from typing import Iterable, Iterator, Optional
 
 logger = logging.getLogger(__name__)
 
@@ -198,6 +198,23 @@ def _probe(workdir: str, rels: "Iterable[str]") -> dict:
         if stat_mod.S_ISREG(info.st_mode):
             found[rel] = (info.st_mtime_ns, info.st_size, None)
     return found
+
+
+def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
+    key = _probe(workdir, [rel]).get(rel)
+    if key is None or data is None:
+        return key is None and data is None
+    if key[1] != len(data):
+        return False
+    try:
+        fd = os.open(
+            os.path.join(workdir, rel),
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            return fh.read(len(data) + 1) == data
+    except OSError:
+        return False
 
 
 class FileHistory:
@@ -1239,6 +1256,66 @@ class FileHistory:
         except OSError:
             return None
         return Counter(line for line in text.splitlines() if line.strip())
+
+    def net_changes(
+        self,
+        chat_id,
+        edits,
+        turn_id = None,
+    ) -> "Iterator[tuple[str, Optional[bytes], Optional[bytes]]]":
+        """(rel, before, after) per file in ``edits`` that the chat, or its turn ``turn_id`` alone, changed;
+        None for no file. Files whose part cannot be told are left out; one at a time, to bound memory."""
+        shown: dict = {}
+        for turn, rel in edits:
+            shown.setdefault(rel, Counter())[turn] += 1
+        with self._lock:
+            trimmed = {
+                rel
+                for (rel,) in self._db.execute(
+                    "SELECT rel_path FROM trimmed_writes WHERE chat_id=?"
+                    " UNION SELECT rel_path FROM trimmed_changes WHERE chat_id=?",
+                    (chat_id, chat_id),
+                )
+            }
+        for rel, counts in shown.items():
+            if rel in trimmed:
+                continue
+            with self._lock:
+                own = [
+                    (workdir, turn, unsure, tuple(versions[:2]), tuple(versions[2:]))
+                    for workdir, turn, unsure, *versions in self._db.execute(
+                        "SELECT c.workdir, c.turn_id, c.ambiguous,"
+                        " fv.before_kind, fv.before_blob, fv.after_kind, fv.after_blob"
+                        " FROM checkpoints c JOIN file_versions fv"
+                        " ON fv.checkpoint_id=c.id AND fv.rel_path=?"
+                        " WHERE c.chat_id=? AND c.turn_id IS COALESCE(?, c.turn_id) ORDER BY c.id",
+                        (rel, chat_id, turn_id),
+                    )
+                ]
+            recorded = Counter(step[1] for step in own)
+            if len({step[0] for step in own}) != 1 or any(
+                recorded[turn] < count for turn, count in counts.items()
+            ):
+                continue
+            first, last = own[0][3], own[-1][4]
+            if "untracked" in (first[0], last[0]):
+                continue
+            try:
+                before, after = (
+                    None if kind == "absent" else self._get_blob(blob)
+                    for kind, blob in (first, last)
+                )
+            except OSError:
+                continue
+            if _holds(own[0][0], rel, before):
+                after = before
+            elif any(step[2] for step in own) or any(
+                # Untracked versions all look alike, so a step after one cannot be matched.
+                one[4] != two[3] or one[4][0] == "untracked"
+                for one, two in zip(own, own[1:])
+            ):
+                continue
+            yield rel, before, after
 
     def _trim_chat(self, chat_id) -> None:
         with self._lock:

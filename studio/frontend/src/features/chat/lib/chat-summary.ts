@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import type { EditedFile } from "./chat-edits";
 import type { ChatFile } from "./chat-files";
 
 export type SummarySource =
@@ -131,6 +132,24 @@ export function threadSources(messages: readonly MessageLike[]): SummarySource[]
 
 export function isAttachmentCopy(file: ChatFile): boolean {
   return Boolean(file.sandbox?.name.startsWith(ATTACHMENTS_DIR));
+}
+
+export function withNetEdits(
+  files: ChatFile[],
+  edited: readonly EditedFile[],
+  sessionOf: (madeIn?: number) => string,
+): ChatFile[] {
+  const nets = new Map(
+    edited.map(({ path, madeIn, net }) => [`${sessionOf(madeIn)}\0${path}`, net]),
+  );
+  return files.map((file) => {
+    const net =
+      file.edits &&
+      file.sandbox &&
+      nets.get(`${file.sandbox.sessionId}\0${file.sandbox.name}`);
+    // An empty diff still marks the file as edited.
+    return net ? { ...file, edits: net.status === "unchanged" ? [] : [net.diff ?? ""] } : file;
+  });
 }
 
 export function withoutFolderFiles(

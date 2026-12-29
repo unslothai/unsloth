@@ -60,6 +60,22 @@ def plans(tmp_path_factory):
         "mtp_2": {**seen, "spec": "mtp", "n_parallel": 2},
         "mtp_4": {**seen, "spec": "mtp", "n_parallel": 4},
     }
+    card24 = {**seen, "cuda_card": ("NVIDIA GeForce RTX 4090", "8.9"), "free_mib": 23900}
+    card24_3090 = {**card24, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6")}
+    l4 = {"cuda_card": ("NVIDIA L4", "8.9"), "total_mib": 23034, "free_mib": 22564}
+    cards24 = {
+        "4090_auto2": {**card24, "n_parallel": 2},
+        "4090_auto4": {**card24, "n_parallel": 4},
+        "4090_q8_4": {**card24, "spec": "dflash", "kv": "q8_0", "n_parallel": 4},
+        # Empty, as nvidia-smi shows it: the projector stays on the card.
+        "4090_auto2_empty": {**card24, "n_parallel": 2, "free_mib": 24163},
+        "4090_auto2_q8": {**card24, "n_parallel": 2, "kv": "q8_0"},
+        "l4_auto2": {**card24, **l4, "n_parallel": 2},
+        "l4_auto4": {**card24, **l4, "n_parallel": 4},
+        "l4_q8_4": {**card24, **l4, "spec": "dflash", "kv": "q8_0", "n_parallel": 4},
+        "3090_auto2": {**card24_3090, "n_parallel": 2},
+        "3090_auto4": {**card24_3090, "n_parallel": 4},
+    }
     small = {**big, "cuda_card": ("NVIDIA GeForce RTX 3090", "8.6"), "free_mib": 24126}
     profiles = {
         "pick": big,
@@ -67,18 +83,24 @@ def plans(tmp_path_factory):
         "ub": {**big, "n_ubatch": 512},
         "mtp4": {**big, "spec": "mtp", "n_parallel": 4},
         **several,
+        **cards24,
         "small": small,
         "auto": {"bigub_lib": True},
     }
     cell = "cuda-{}|{}|v{}|g4|r128|{}"
     q4, iq3 = "qwen4_35b_a3b_q4kxl", "qwen4_35b_a3b_iq3xxs"
     ids = {
-        k: cell.format("linux", q4, 32, k) for k in profiles if k not in ("small", "auto", *several)
+        k: cell.format("linux", q4, 32, k)
+        for k in profiles
+        if k not in ("small", "auto", *several, *cards24)
     }
     ids["win"] = cell.format("win", q4, 32, "pick")
     ids.update({k: cell.format("win", q4, 32, k) for k in several})
     for k in ("auto2", "auto4", "auto4_q8", "mtp_2", "mtp_4", "q8_4", "q8_2", "f16_4", "auto4_wsl"):
         ids["linux_" + k] = cell.format("linux", q4, 32, k)
+    ids.update({k: cell.format("linux", iq3, 24, k) for k in cards24})
+    ids["4090_q4kxl"] = cell.format("linux", q4, 24, "4090_auto4")
+    ids["4090_win"] = cell.format("win", iq3, 24, "4090_auto4")
     ids["iq3"] = cell.format("linux", iq3, 32, "pick")
     ids["iq3_auto4"] = cell.format("win", iq3, 32, "auto4")
     ids["iq3_24"] = cell.format("linux", iq3, 24, "small")
@@ -123,6 +145,10 @@ def test_prompts_get_the_larger_micro_batch_beside_four_slots(plans, cell):
         ("linux_mtp_2", 192000),
         ("linux_mtp_4", 182784),
         ("linux_q8_4", 312064),
+        ("4090_auto2", 214016),
+        ("4090_auto2_empty", 182272),
+        ("4090_auto4", 164352),
+        ("4090_q8_4", 272384),
     ],
 )
 def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
@@ -159,6 +185,15 @@ def test_several_chats_get_it_at_the_same_context(plans, cell, ctx):
         *("q8_auto3", "q8_auto8", "q8_5", "q5_auto2", "q5_auto4", "q5_4", "q5_free"),
         *("auto4_np3", "auto4_np8", "auto3_np4"),
         *("auto4_fit", "auto4_fa"),
+        *(
+            "4090_auto2_q8",
+            "l4_auto2",
+            "l4_auto4",
+            "l4_q8_4",
+            "3090_auto2",
+            "3090_auto4",
+            "4090_win",
+        ),
     ],
 )
 def test_several_chats_that_nobody_measured_keep_theirs(plans, cell):
@@ -199,3 +234,20 @@ def test_what_the_user_set_stays(plans):
 def test_other_models_and_auto_do_not_move(plans, cell):
     new, old, _ = plans[cell]
     assert new[2] == old[2] and new[0]["env_added"] == old[0]["env_added"]
+
+
+def test_the_limit_switched_off_reaches_every_qwen4_launch(tmp_path):
+    name = "LLAMA_QSA_ALLFIT_MAX_TOKENS"
+    cells = [
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r32|auto",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v24|g4|r16|auto",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v16|g4|r16|auto",
+        "cuda-linux|qwen4_35b_a3b_iq3xxs|v24|g4|r32|i22854",
+        "cuda-linux|qwen4_35b_a3b_q4kxl|v12|g4|r64|rtx3080ti",
+    ]
+    on, off = H.plan_variants(tmp_path, [(cells, env, RELEASE) for env in ({}, NO_LIMIT)])
+    for cell in cells:
+        new, old = on[cell], off[cell]
+        assert new[0]["env_added"].get(name) == (None if "|v12|" in cell else "64"), cell
+        assert old[0]["env_added"] == {**new[0]["env_added"], name: "0"}, cell
+        assert old[2] == new[2], cell

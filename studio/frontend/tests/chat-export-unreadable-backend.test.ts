@@ -80,6 +80,7 @@ function loadStorage(buildBackendChatExport: () => Promise<unknown>) {
         isChatThreadDeleted: () => false,
         markChatThreadDeleted: () => {},
         markChatThreadsDeleted: () => {},
+        noteThreadsListed: () => {},
       },
       "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {

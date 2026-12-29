@@ -334,12 +334,7 @@ def canonical_request(
     request_payload: dict[str, Any],
     roleplay: Optional[dict[str, Any]] = None,
 ) -> tuple[str, str]:
-    request_json = json.dumps(
-        request_payload,
-        sort_keys = True,
-        separators = (",", ":"),
-        ensure_ascii = False,
-    )
+    request_json = json.dumps(request_payload, separators = (",", ":"), ensure_ascii = False)
     identity = {
         "threadId": thread_id,
         "userMessageId": user_message_id,

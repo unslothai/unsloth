@@ -42,8 +42,8 @@ import type {
 } from "../types";
 import {
   isChatThreadDeleted,
-  markChatThreadDeleted,
   markChatThreadsDeleted,
+  noteThreadsListed,
 } from "./chat-thread-tombstones";
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
 import { isThreadIncognito } from "./incognito-threads";
@@ -639,7 +639,8 @@ export async function getStoredChatThreadReadResult(
   if (isThreadIncognito(threadId)) {
     return { thread: undefined, cacheable: true };
   }
-  if (isChatThreadDeleted(threadId)) {
+  const askedAt = Date.now();
+  if (isChatThreadDeleted(threadId, askedAt)) {
     return { thread: undefined, cacheable: true };
   }
   if (isPendingNewThread(threadId)) {
@@ -664,6 +665,7 @@ export async function getStoredChatThreadReadResult(
     }
     throw error;
   }
+  if (backendThread) noteThreadsListed([threadId], askedAt);
   if (backendThread && !isChatThreadDeleted(backendThread.id)) {
     return {
       thread: await backfillLegacyThreadFields(backendThread, legacyThread),
@@ -929,6 +931,7 @@ export async function listStoredChatThreads(
   args: ThreadListArgs = {},
 ): Promise<ThreadRecord[]> {
   const importGenerationBeforeRead = legacyChatImportGeneration;
+  const askedAt = Date.now();
   const [legacyThreads, backendResult] = await Promise.all([
     listLegacyThreads(args),
     listChatThreads(args).then(
@@ -948,6 +951,7 @@ export async function listStoredChatThreads(
     if (legacyChatImportGeneration !== importGenerationBeforeRead) {
       backendThreads = await listChatThreads(args).catch(() => backendThreads);
     }
+    noteThreadsListed((backendThreads ?? []).map(({ id }) => id), askedAt);
   }
   const includeLegacyOnly =
     !backendThreads ||
@@ -1138,7 +1142,7 @@ export function clearServerOwnedChatMessages(): void {
 }
 
 function forgetChatThread(threadId: string): void {
-  markChatThreadDeleted(threadId);
+  markChatThreadsDeleted([threadId]);
   clearServerOwnedChatMessages();
 }
 
@@ -1430,7 +1434,9 @@ export async function buildStoredChatExport(
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
+  const askedAt = Date.now();
   const backend = await buildBackendChatExport(archived);
+  noteThreadsListed(backend.threads.map(({ id }) => id), askedAt);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

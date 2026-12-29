@@ -1397,6 +1397,7 @@ export const tr = {
     cancel: "İptal",
     close: "Kapat",
     delete: "Sil",
+    discard: "At",
     done: "Bitti",
     error: "Hata",
     export: "Dışa aktar",
@@ -5090,7 +5091,7 @@ export const tr = {
         sectionTitle: "Yedekle ve geri yükle",
         make: "Şimdi yedekle",
         makeDescription: "Sohbetleri, yüklenen dosyaları, belge aramasını, Kitaplığınızı ve ayarları tek bir dosyada saklar.",
-        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, parolalar ve oturum açma bilgileri dahil değildir.",
+        makeHint: "Modeller, eğitim çıktıları, proje klasörleri, bağlantı olan beceriler, kurulu paketler, parolalar ve oturum açma bilgileri dahil değildir.",
         makeAction: "Yedekle",
         running: "Yedekleniyor… %{percent}",
         checking: "Denetleniyor… %{percent}",
@@ -5112,7 +5113,7 @@ export const tr = {
         automatic: "Otomatik",
         restore: "Geri yükle",
         restoreTitle: "Bu yedek geri yüklensin mi?",
-        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır.",
+        restoreDescription: "Unsloth bir sonraki açılışında sohbetlerinizin, dosyalarınızın ve ayarlarınızın yerini alır. Dosyalar varsayılan klasörlere geri yüklenir. Özel depolama klasörlerindeki dosyalar yerlerinde kalır. Bu bilgisayardaki daha sıkı sınırlar, örneğin onaylar ve web siteleri için olanlar, korunur.",
         pending: "{name} yedeğini geri yüklemek için Unsloth'u yeniden başlatın.",
         cancelRestore: "Geri yüklemeyi iptal et",
         restored: "{name} geri yüklendi. Önceki verileriniz {folder} içinde. Özel depolama klasörlerindeki dosyalar hâlâ yerlerinde.",
@@ -5160,6 +5161,11 @@ export const tr = {
         label: "Araçları bu bilgisayarda asla çalıştırma",
         description:
           "Uzak Unsloth bir aracı çalıştıramazsa mesajınız gönderilmez.",
+      },
+      holdMcpTools: {
+        label: "MCP araç listesini sabit tut",
+        description:
+          "Yeni eşleşen MCP araçlarını mesajınızdan sonra ekler, böylece sunucu tüm sohbeti yeniden okumaz. Model araçları atlıyor veya yanlış aracı çağırıyorsa bunu kapatın.",
       },
       firstTokenWait: {
         useSettings: "Ayarlar sınırı",
@@ -8712,6 +8718,7 @@ export const tr = {
         "Bir yanıt üretilirken veya istem sırası etkinken yalnızca metin istemleri ve hazır ekler sıraya alınabilir.",
       modelLoading: "Bir model yükleniyor",
       modelLoadingDescription: "Bitmesini bekleyin veya önce iptal edin.",
+      changesKept: "{model} için yaptığınız değişiklikler korunuyor ve modeli yüklediğinizde geri gelir.",
       finishDictatingBeforeList: "Liste çalıştırmadan önce dikteyi bitirin",
       waitForTranscriptionBeforeList:
         "Liste çalıştırmadan önce metne dönüştürmenin bitmesini bekleyin",
@@ -8765,6 +8772,9 @@ export const tr = {
       retrySend: "Lütfen yeniden göndermeyi deneyin.",
       waitingForResponse: "Mevcut yanıtın bitmesi bekleniyor",
       waitingForImages: "Bırakılan görseller bekleniyor",
+      waitingForPhoto: "Fotoğrafınız hazırlanıyor…",
+      editedPhotoNotKept:
+        "Bu tarayıcı düzenlenen fotoğrafınızı saklayamıyor. Sayfayı yeniden yüklemeden önce mesajı gönderin veya fotoğrafı daha sonra yeniden ekleyin.",
       waitingForAudio: "Bırakılan ses bekleniyor",
       waitingForVideo: "Bırakılan video bekleniyor",
       waitingForSettings: "Bu sohbetin ayarları yükleniyor",
@@ -10068,6 +10078,7 @@ export const tr = {
     },
     edits: {
       note: "Sohbetin düzenleme çağrılarından, diskten okunmadı",
+      scopeNote: "Bu sohbetin düzenlediği dosyalar. Yalnızca komutlarla değişen dosyalar listelenmez.",
       filesOne: "1 dosya",
       files: "{count} dosya",
       added: "Bu sohbet oluşturdu",
@@ -10093,6 +10104,7 @@ export const tr = {
       filter: "Dosyaları filtrele",
       noMatch: "Eşleşen dosya yok",
       binary: "İkili dosya, karşılaştırılacak metin yok",
+      noLines: "Bu değişiklik satır satır gösterilemiyor",
       loadFailed: "Bu değişiklik yüklenemedi",
       firstFiles: "İlk {count} dosya gösteriliyor",
       onlyRenamed: "Yeniden adlandırıldı, başka değişiklik yok",
@@ -10356,6 +10368,7 @@ export const tr = {
         saved: "Bu model için kaydedildi",
         unsaved: "Kaydedilmemiş değişiklikler",
         willForget: "Kaydedilen ayarlar unutulacak",
+        afterLoad: "Model yüklenince kaydedilecek",
       },
     },
     browserUse: {

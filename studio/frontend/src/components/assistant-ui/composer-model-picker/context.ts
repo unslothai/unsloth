@@ -42,10 +42,10 @@ export interface ComposerModelPickerSource {
   listsAudioChat?: boolean;
   hiddenIds?: ReadonlySet<string>;
   connections?: boolean;
-  /** Outside Chat: Eject needs `loaded`, reasoning needs `reasoningPane`. */
   selection?: {
     id: string;
     reasoningPane?: ComparePaneKey;
+    pairId?: string;
     ggufVariant: string | null;
     loaded?: boolean;
     ejectsAny?: boolean;
