@@ -112,6 +112,16 @@ def test_other_pcs_answer_from_the_adapter_list_alone(pc, monkeypatch, host):
     assert asked == []
 
 
+def test_a_failed_reading_keeps_the_plan(pc, monkeypatch):
+    pc()
+
+    def fails(_backend):
+        raise OSError("no driver")
+
+    monkeypatch.setattr(router, "image_install_accelerator", fails)
+    assert dm.small_windows_radeon_pc() is False
+
+
 def test_a_pytorch_that_is_not_imported_yet_keeps_the_plan(pc, monkeypatch):
     pc()
     monkeypatch.delitem(sys.modules, "torch")

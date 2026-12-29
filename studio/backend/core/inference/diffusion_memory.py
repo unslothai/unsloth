@@ -1703,8 +1703,7 @@ def vulkan_radeon_chip_dedicated_mib() -> Optional[int]:
         if image_install_accelerator("cpu") != "vulkan":
             return None
         return int(chip.get("dedicated_memory_bytes") or 0) >> 20
-    except Exception as exc:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
-        logger.debug("diffusion.memory: Vulkan Radeon unreadable: %s", exc)
+    except Exception:  # noqa: BLE001 -- an unread PC keeps the plan of a larger one
         return None
 
 
