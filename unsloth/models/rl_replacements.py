@@ -3474,7 +3474,6 @@ def _unsloth_grpo_video_batch(
     prompts,
     images = None,
 ):
-    """One decode per rollout: generation and scoring share it."""
     trainer.__dict__.pop("_unsloth_video_prompts", None)
     held = trainer.__dict__.pop("_unsloth_video_batch", None)
     if held is not None and held[0] is prompts and images is None:
@@ -3483,7 +3482,6 @@ def _unsloth_grpo_video_batch(
 
 
 def _unsloth_grpo_generate_videos(trainer, input_ids):
-    """TRL 1.21 generates from token ids and images only; add the videos of the prompts."""
     prompts = getattr(trainer, "_unsloth_video_prompts", None)
     if prompts is None:
         return {}
@@ -3657,8 +3655,7 @@ def grpo_trainer__prepare_inputs(function_name, function):
             "batch is being shuffled by sample index without its tiles.",
         )
     elif trl_version >= Version("1.21.0"):
-        # Images are a list per row there; videos are still tensors of the whole batch.
-        # The shuffle keeps its own line: later patches look for it.
+        # Images are a list per row there, videos are still whole-batch tensors; later patches match the shuffle line.
         _shuffle = re.compile(
             r"^([ \t]+)(?=generation_batch = shuffle_sequence_dict\(generation_batch\)\n)",
             re.MULTILINE,
@@ -4620,7 +4617,6 @@ def grpo_trainer__generate_and_score_completions(function_name, function):
             1,
         )
     elif trl_version >= Version("1.21.0"):
-        # Only the images reach generation and scoring there.
         _cleaned = "        prompts = _unsloth_grpo_clean_video_prompts(prompts, self)\n"
         function = function.replace(
             _cleaned,

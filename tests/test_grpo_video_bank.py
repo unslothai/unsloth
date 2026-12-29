@@ -106,7 +106,6 @@ def test_buffer_split_shuffle_unsplit_bit_identical(case, seed, monkeypatch):
         _unsloth_grpo_unsplit_vision,
     )
 
-    # TRL 1.21 splits no picture tensors.
     split_pictures = getattr(trl_utils, "split_pixel_values_by_grid", dict)
     unsplit_pictures = getattr(trl_utils, "unsplit_pixel_values_by_grid", dict)
     prompts = [_prompt(pid, n) for pid, n in CASES[case]]

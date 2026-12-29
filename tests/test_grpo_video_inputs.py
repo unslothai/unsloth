@@ -208,7 +208,6 @@ def test_video_rows_survive_the_shuffle_and_the_slice():
         _unsloth_grpo_unsplit_vision,
     )
 
-    # TRL 1.21 splits no picture tensors.
     unsplit_pictures = getattr(trl_utils, "unsplit_pixel_values_by_grid", dict)
     # sample 0: one 4 row video, sample 1: 4 + 8 rows, sample 2: one 4 row video
     grid = torch.tensor([[1, 2, 2], [1, 2, 2], [1, 2, 4], [1, 2, 2]])
@@ -255,7 +254,7 @@ def test_the_trl_trainer_gets_the_videos_merged_into_its_forward_kwargs():
         if isinstance(n, ast.FunctionDef) and n.name == "_generate_and_score_completions"
     )
     source = "    " + ast.get_source_segment(module_source, node)
-    listed = 'output["images"] = images' in source  # TRL 1.21
+    listed = 'output["images"] = images' in source
     if "forward_kwargs = {}" not in source and not listed:
         pytest.skip("this TRL has no forward_kwargs (< 0.24.0)")
     patched = grpo_trainer__generate_and_score_completions(

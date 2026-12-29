@@ -188,7 +188,6 @@ def test_generation_gets_the_videos_of_every_row_and_scoring_the_same_ones():
     scored = R._unsloth_grpo_video_batch(trainer, prompts)
     assert scored["num_videos"] == [1] * 4 and trainer.processing_class.calls == 1
     assert not [name for name in vars(trainer) if name.startswith("_unsloth_video")]
-    # Another rollout is decoded again, also when scoring never read the last one.
     R._unsloth_grpo_video_batch(trainer, prompts)
     trainer._unsloth_video_batch = (prompts, scored)
     assert R._unsloth_grpo_video_batch(trainer, _video_prompts("cc"))["num_videos"] == [1, 1]
