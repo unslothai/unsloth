@@ -1,0 +1,127 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import asyncio
+import time
+
+import pytest
+
+from core.inference import ensure_model, media_switch_backends
+from core.inference.load_policy import LoadPolicy
+from studio_mcp import loading, model_downloads
+from studio_mcp.outputs import DownloadRef, LoadResult
+from utils import hardware
+from utils.account_context import OWNER
+
+from . import test_studio_tools_chat as chat_tools
+from .test_one_model_at_a_time_without_torch import MACHINES, ON_A_GPU, PICKS
+from .test_one_model_at_a_time_without_torch import studio as pc  # noqa: F401  (fixture)
+from .test_studio_tools_chat import (  # noqa: F401  (fixtures)
+    isolated_auth,
+    server_loop,
+    studio_home,
+)
+
+H3 = ("unsloth/MiniMax-H3-GGUF", "minimax_h3_fl2va-Q4_K_M.gguf")
+pytestmark = pytest.mark.usefixtures("isolated_auth", "studio_home", "server_loop")
+
+
+@pytest.fixture
+def ask(monkeypatch):
+    """Asks through both chat tools; answers (what the chat reads, which downloads began)."""
+    began = []
+
+    async def download(*_a, model, kind, **_k):
+        began.append(model)
+        return DownloadRef(kind = kind, model = model, status = "completed")
+
+    async def load(*_a, kind, model, **_k):
+        return LoadResult(kind = kind, model = model, loaded = True)
+
+    monkeypatch.setattr(model_downloads, "start", download)
+    monkeypatch.setattr(loading, "load_media", load)
+    monkeypatch.setattr(ensure_model, "current_load_policy", lambda: LoadPolicy.BESIDE_ONLY)
+    models = [{"id": repo, "kind": kind} for kind, (repo, _name) in [*PICKS.items(), ("video", H3)]]
+    routes = {**chat_tools.CATALOG, ("GET", "/api/inference/media/catalog"): {"models": models}}
+    chat_tools.studio(monkeypatch, routes)
+
+    def call(kind):
+        picked = {"model": PICKS[kind][0]}
+        said = [chat_tools.bridge(OWNER, tool, picked) for tool in ("load_model", "download_model")]
+        return " ".join(said), began
+
+    return call
+
+
+@pytest.mark.parametrize("kind", PICKS)
+@pytest.mark.parametrize("name", MACHINES)
+def test_off_is_answered_before_the_download_as_the_load_answers_after_it(pc, ask, name, kind):
+    pc.machine(name)
+    pc.mode("off")
+    assert pc.load("chat").status_code == 200
+    said, began = ask(kind)
+    after = pc.load(kind)
+    if name in ON_A_GPU:
+        assert began == [] and said.count("set it to When they fit") == 2, said
+        assert after.status_code == 403 and pc.loaded() == {"chat"}
+    else:
+        assert began == [PICKS[kind][0]] * 2, said
+        assert after.status_code == 200 and pc.loaded() == {"chat", kind}
+
+
+@pytest.mark.parametrize("kind", PICKS)
+@pytest.mark.parametrize("mode, chat", [("off", False), ("fit", True)])
+def test_nothing_to_unload_or_when_they_fit_still_downloads(pc, ask, kind, mode, chat):
+    pc.machine("windows-cuda")
+    pc.memory(60_000)
+    pc.mode(mode)
+    if chat:
+        assert pc.load("chat").status_code == 200
+    assert ask(kind)[1] == [PICKS[kind][0]] * 2
+    assert pc.load(kind).status_code == 200
+
+
+@pytest.mark.parametrize("mode", ["off", "fit", "always"])
+@pytest.mark.parametrize("chat", [True, False])
+@pytest.mark.parametrize("name", ["windows-cuda", "linux-vulkan", "mac-metal", "windows-cpu"])
+def test_a_video_model_without_a_size_is_refused_before_its_download(
+    pc, ask, monkeypatch, name, chat, mode
+):
+    monkeypatch.setitem(PICKS, "video", H3)
+    pc.machine(name)
+    pc.memory(200_000)
+    pc.mode(mode)
+    if chat:
+        assert pc.load("chat").status_code == 200
+    said, began = ask("video")
+    after = pc.load("video")
+    if chat and name in ON_A_GPU:
+        assert began == [] and said.count("load it on the Video page") == 2, said
+        assert "When they fit" not in said
+        assert after.status_code in (403, 409) and pc.loaded() == {"chat"}
+    else:
+        assert began == [H3[0]] * 2, said
+        assert after.status_code == 200, after.text
+
+
+def test_with_two_cards_the_load_decides(pc, ask, monkeypatch):
+    monkeypatch.setitem(PICKS, "video", H3)
+    monkeypatch.setattr(hardware, "get_visible_gpu_count", lambda: 2)
+    pc.machine("windows-cuda")
+    pc.memory(200_000)
+    pc.mode("fit")
+    assert pc.load("chat").status_code == 200
+    assert ask("video")[1] == [H3[0]] * 2
+
+
+@pytest.mark.parametrize("name", MACHINES)
+def test_an_automatic_switch_waits_for_the_chat_answer_on_the_chip(pc, monkeypatch, name):
+    pc.machine(name)
+    monkeypatch.setattr(media_switch_backends, "chat_busy", lambda *_a: True)
+    now = time.monotonic()
+    ready = asyncio.run(
+        media_switch_backends.drain(
+            "diffusion", pc.media["image"], now, probe_deadline = now + 60, kind = "image"
+        )
+    )
+    assert ready is (name not in ON_A_GPU)

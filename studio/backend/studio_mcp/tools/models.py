@@ -404,13 +404,29 @@ async def _chat_may_load(
             )
 
 
+def _unsized_beside_chat(owner: str, model: str) -> bool:
+    """A MiniMax-H3 GGUF has no size to compare, so on one GPU no setting loads it beside a chat model."""
+    from core.inference import gpu_arbiter
+    from core.inference.media_switch_backends import load_takes_the_gpu
+    from core.inference.video_families import detect_video_family
+    from core.inference.video_minimax_h3 import is_h3_native
+    from utils.hardware import get_visible_gpu_count
+
+    repo = model.partition(":")[0]
+    if owner != gpu_arbiter.VIDEO or not placement.is_gguf(repo, None):
+        return False
+    if not is_h3_native(detect_video_family(repo), "gguf") or get_visible_gpu_count() > 1:
+        return False
+    return load_takes_the_gpu() and gpu_arbiter.would_evict(owner)
+
+
 async def _refuse_certain_chat_unload(
     kind: str,
     model: str,
     *,
     download: bool = False,
 ) -> None:
-    """Before a download, refuse a load the route would refuse with keep-multiple Off."""
+    """Before a download, refuse a load the route is certain to refuse beside this chat's model."""
     if kind not in loading.MEDIA_ROUTES:
         return
     from core.inference.ensure_model import (
@@ -423,12 +439,18 @@ async def _refuse_certain_chat_unload(
 
     owner = DIFFUSION if kind == "image" else VIDEO
     try:
+        unsized = await asyncio.to_thread(_unsized_beside_chat, owner, model)
         mode = await asyncio.to_thread(get_multi_model_mode)
-        keeps = mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        keeps = not unsized and (
+            mode != "off" or await asyncio.to_thread(media_load_keeps_chat, owner)
+        )
     except Exception:  # noqa: BLE001 - unread: the route decides
         return
     if keeps:
         return
+    if unsized:
+        # No setting helps: say what does, also with Off.
+        raise ToolError(chat_kept_refusal(kind, model, None, priced = False).detail)
     if download:
         raise ToolError(
             f"This chat does not download '{model}': {MULTI_MODEL_SETTING} is Off, so it could not load it "
