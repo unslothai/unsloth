@@ -117,7 +117,7 @@ def _text(value):
 
 
 def _chat_gguf(path):
-    tokens = [f"token{i}" for i in range(100_000)]
+    count = 100_000
     path.parent.mkdir(parents = True, exist_ok = True)
     path.write_bytes(
         b"GGUF"
@@ -126,8 +126,8 @@ def _chat_gguf(path):
         + struct.pack("<I", 8)
         + _text("qwen3")
         + _text("tokenizer.ggml.tokens")
-        + struct.pack("<IIQ", 9, 8, len(tokens))
-        + b"".join(map(_text, tokens))
+        + struct.pack("<IIQ", 9, 8, count)
+        + _text("chat-token") * count
         + _text("token_embd.weight")
         + struct.pack("<I2QIQ", 2, 64, 32, 1, 0)
     )
@@ -184,7 +184,6 @@ def test_opening_the_picker_reads_no_tokenizer(client, tmp_path, monkeypatch, by
         _cached(hub, "org/Chat-GGUF", "Chat-Q4_K_M.gguf", _chat_gguf)
     else:
         _chat_gguf(tmp_path / "models" / "Chat-GGUF" / "Chat-Q4_K_M.gguf")
-    # Gives the cached list an audio.cpp model in another repo to find.
     voice = "Kokoro-82M-GGUF/kokoro-82m-q8_0.gguf"
     _cached(hub, "audio-cpp/audio.cpp-gguf", voice, lambda path: _gguf(path, "audiocpp"))
     audio_cpp_models.forget()

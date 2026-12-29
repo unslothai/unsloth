@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import io
 import json
@@ -40,6 +39,7 @@ from core.inference.audio_cpp_voices import (
     voices_for,
 )
 from loggers import get_logger
+from utils.gguf_archs import llama_cpp_architectures
 from utils.utils import hf_env_offline
 
 logger = get_logger(__name__)
@@ -1510,7 +1510,7 @@ class AudioCppHeader:
         if not architecture or not family:
             return False
         return architecture == family or (
-            architecture not in _llama_cpp_architectures()
+            architecture not in llama_cpp_architectures()
             and (family in FAMILIES or runtime_knows_family(family) is True)
         )
 
@@ -1520,12 +1520,6 @@ class AudioCppHeader:
         if family == "gigaam_asr" and "vad" in (self.config or {}):
             return "gigaam_vad"
         return family if family and _FAMILY_NAME_RE.fullmatch(family) else None
-
-
-@functools.lru_cache(maxsize = 1)
-def _llama_cpp_architectures() -> frozenset[str]:
-    from gguf.constants import MODEL_ARCH_NAMES
-    return frozenset(name.lower() for name in MODEL_ARCH_NAMES.values())
 
 
 def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
@@ -1547,7 +1541,7 @@ def parse_header(stream: BinaryIO) -> Optional[AudioCppHeader]:
                 _read_embedded(stream, key.rpartition(".")[2], embedded)
             elif key.startswith("tokenizer."):
                 architecture = found.get("general.architecture", "").strip().lower()
-                if architecture and architecture not in (AUDIO_CPP_ARCHITECTURE, *FAMILIES):
+                if architecture not in FAMILIES and architecture in llama_cpp_architectures():
                     break
             if len(found) == len(_WANTED_KEYS) and len(embedded) == len(_EMBEDDED_KEYS):
                 break
