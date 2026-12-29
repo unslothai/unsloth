@@ -1005,7 +1005,9 @@ def _notes(
         item = _neutralise(typed)
         # With Python on, the composer puts a path note immediately before the paste.
         if (
-            not typed and attachment and attachment[0].startswith("[")
+            not typed
+            and attachment
+            and attachment[0].startswith("[")
             and ": its text is below," in attachment[0]
         ):
             note = _ATTACHED.match(text, attachment.start())
