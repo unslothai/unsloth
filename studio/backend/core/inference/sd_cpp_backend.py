@@ -5149,7 +5149,10 @@ class SdCppDiffusionBackend:
 
             def _masked_primary() -> Optional[int]:
                 plan = _replica_plan()
-                return plan.primary if plan is not None and plan.drop_split else None
+                if plan is None:
+                    return None
+                # Equal cards leave the ordinal unset; sd.cpp then picks the emptiest card, which the second server gets.
+                return plan.primary if plan.drop_split or _ordinal() is None else None
 
             def _split() -> Any:
                 if _masked_primary() is not None:
