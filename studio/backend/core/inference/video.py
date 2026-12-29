@@ -248,6 +248,7 @@ from .rocm_card_room import (
     ask_again,
     give_up as give_up_card_room,
     lift_for_decode,
+    new_kernels_ahead,
     render_room,
 )
 from .diffusion_fp16_guard import fp16_promotes_to_fp32
@@ -17861,6 +17862,7 @@ class VideoBackend:
                 _reprice_clips(state, weights)
             setattr(pipe, video_lora.SIDE_BRANCH_SOURCE_ATTR, source)
             video_lora.mark_baked(pipe, tuple(e[:3] for e in baked), specs)
+            new_kernels_ahead(pipe)
             self._commit_changed_loras(state, token)
         logger.info(
             "video.lora_swap: %d adapter(s) on %d layer(s) took the place of the held ones in %.2f s",
