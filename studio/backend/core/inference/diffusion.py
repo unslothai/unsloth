@@ -498,6 +498,7 @@ from .diffusion_bnb_host_load import host_bnb_load, match_prompt_dtype
 from .diffusion_block_graph import compile_below_hooks_enabled, compile_pipe_below_offload_hooks
 from . import diffusion_render_thread as render_thread
 from . import rocm_card_room
+from . import windows_card_limit
 from .diffusion_postprocess import install as install_device_postprocess
 from .diffusion_reference_cache import install as install_reference_vae_cache
 from .diffusion_batched import (
@@ -10158,6 +10159,7 @@ class DiffusionBackend:
     def _publish_state_locked(self, state: Any) -> None:
         """Caller holds ``_load_cancel_lock``."""
         self._state = state
+        windows_card_limit.hold(state, logger)
         load_tail.published(self)
         _audit_digest_gates()
         if self._loading is not None:
@@ -22233,7 +22235,7 @@ class DiffusionBackend:
                                 logger = logger,
                             ),
                         )
-                guard_width = guard_height = guard_target = None
+                guard_width = guard_height = guard_target = picture_kind = None
                 guard_release_mib, guard_capture_gen = 0, None
                 te_residency_need = None
                 guard_batch = 1
@@ -22251,6 +22253,14 @@ class DiffusionBackend:
                     )
                     if init_pil is not None and fam.pipeline_class == "FluxKontextPipeline":
                         guard_width, guard_height = _kontext_guard_size(guard_width, guard_height)
+                    picture_kind = (
+                        guard_width,
+                        guard_height,
+                        workflow,
+                        ref_resolution,
+                        len(ref_extra),
+                    )
+                    windows_card_limit.hold(state, logger, picture_kind)
                     if _hires_pass is not None and _hires_pass.refine:
                         size_is_fixed = True
                     else:
@@ -23500,6 +23510,31 @@ class DiffusionBackend:
                                 logger.warning(
                                     "diffusion.generate: single image hit OOM with CUDA graphs or whole blocks held; dropped them and "
                                     "retrying once"
+                                )
+                                continue
+                            if (
+                                oom
+                                and len(chunk) < 2
+                                and not cancel.is_set()
+                                and windows_card_limit.give_up(state, picture_kind)
+                            ):
+                                from .image_request_batching import _drop_tracebacks
+
+                                _drop_tracebacks(exc)
+                                empty_cache = getattr(
+                                    getattr(torch, "cuda", None), "empty_cache", None
+                                )
+                                if callable(empty_cache):
+                                    empty_cache()
+                                pending[:0] = [chunk]
+                                peak_probe = None
+                                gen.total_steps += max(0, gen.step - steps_done[0])
+                                steps_done[0] = max(steps_done[0], gen.step)
+                                note_rows = 0
+                                logger.warning(
+                                    "diffusion.card_limit: out of memory; once more with system memory beside the card, "
+                                    "slower (%s)",
+                                    str(exc)[:200],
                                 )
                                 continue
                             if len(chunk) < 2 or not oom:
@@ -24812,6 +24847,7 @@ class DiffusionBackend:
         # Restores process-wide backend flags so the next `off` load is bit-identical.
         restore_backend_flags(state.backend_flags_before)
         _release_streamed_expandable()
+        windows_card_limit.lift()
         _release_rocm_tunableop(state.pipe)
         prebuild = sys.modules.get(f"{__package__}.diffusion_vae_prebuild")
         if prebuild is not None:
