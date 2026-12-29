@@ -217,6 +217,33 @@ def test_plain_unsloth_vision_collator_honours_assistant_only_loss(tmp_path, rep
     assert _first_batch(trainer)["labels"].tolist() == _reference_labels(repo, rows).tolist()
 
 
+def test_assistant_only_loss_does_not_change_another_vision_trainer(tmp_path):
+    from trl import SFTTrainer
+    from unsloth.trainer import UnslothVisionDataCollator
+
+    model, processor = _load(VLMS[2])
+    collator = UnslothVisionDataCollator(model, processor)
+    rows = _vision_rows()
+
+    def trainer(only):
+        return SFTTrainer(
+            model = model,
+            processing_class = processor,
+            args = _config(tmp_path, only),
+            data_collator = collator,
+            train_dataset = rows,
+        )
+
+    full = trainer(False)
+    before = _first_batch(full)["labels"].tolist()
+    replies = trainer(True)
+    kept = _kept(processor, _first_batch(replies))
+    assert "It is red." in kept and "What color is it?" not in kept
+    assert _first_batch(full)["labels"].tolist() == before
+    assert _first_batch(trainer(False))["labels"].tolist() == before
+    assert collator.train_on_responses_only is None
+
+
 def test_a_masking_collator_is_not_masked_twice_and_args_can_be_reused(tmp_path):
     from trl import SFTTrainer
     from unsloth.trainer import UnslothVisionDataCollator

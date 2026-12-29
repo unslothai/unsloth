@@ -913,9 +913,11 @@ def _route_vision_assistant_only_loss(
                 "instruction_part = ..., response_part = ...) as data_collator."
             )
             return user_collator
-        data_collator = user_collator
-        if data_collator is None:
+        # The caller may share the collator with another trainer that trains on the full chat.
+        if user_collator is None:
             data_collator = UnslothVisionDataCollator(model, processing_class)
+        else:
+            data_collator = copy.copy(user_collator)
         data_collator.train_on_responses_only = masker
         print(
             "Unsloth: assistant_only_loss = True -> using Unsloth's train_on_responses_only "
