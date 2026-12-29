@@ -1079,6 +1079,14 @@ def test_radar_export_with_too_few_tasks_is_a_400_that_says_why(monkeypatch):
     assert "at least 3" in refused.value.detail
 
 
+def test_a_chart_never_takes_another_metrics_score():
+    from core.benchmark.graph import _raw_score
+
+    run = {"metrics": [{"name": "acc_norm,none", "score": 0.4}, {"name": "f1,none", "score": 0.5}]}
+    assert _raw_score(run, "acc") is None and _raw_score(run, "acc,none") is None
+    assert _raw_score(run, "ACC_norm") == 0.4 and _raw_score(run, "f1,none") == 0.5
+
+
 def test_a_chart_shows_percent_only_for_ratios():
     from core.benchmark import graph
 
