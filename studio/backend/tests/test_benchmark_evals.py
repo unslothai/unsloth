@@ -1065,7 +1065,11 @@ def test_a_chart_shows_percent_only_for_ratios():
     from core.benchmark import graph
 
     def run(score, task = "t"):
-        return {"task": task, "model": "m", "metrics": [{"name": "word_perplexity,none", "score": score}]}
+        return {
+            "task": task,
+            "model": "m",
+            "metrics": [{"name": "word_perplexity,none", "score": score}],
+        }
 
     def drawn(chart, runs):
         _, ax = chart(runs, "word_perplexity,none", 4, 3, "dark")

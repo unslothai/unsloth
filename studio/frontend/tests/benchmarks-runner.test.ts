@@ -257,6 +257,9 @@ test("a run on Vulkan records the card that held the model", async () => {
   assert.deepEqual((await recorded({ "0": 200, "1": 973 }))[0], `${small.name} + ${big.name}`);
   system = { inference_gpu: { available: true, devices: [big, { ...big, index: 2 }] } };
   assert.deepEqual(await recorded({ "1": 500, "2": 500 }), [`2× ${big.name}`, 15.96]);
+  // The card list failed to load: no name beats the wrong one.
+  system = {};
+  assert.deepEqual(await recorded({ "1": 973 }), [null, null]);
   // Off Vulkan nothing says which card, so torch's name stays.
   assert.deepEqual(await recorded(null), [small.name, 3.98]);
 });
