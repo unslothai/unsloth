@@ -1,13 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One trainer config used for several trainers: what one trainer fills in for its model stays with that trainer.
-
-The first trainer keeps the caller's own object, so `trainer.args is args` holds. A later trainer that is given a
-config with values from an earlier one gets a shallow copy with the caller's values back, unless its model would lead
-to the same values again. Packing, padding_free, the batch shape and ddp_find_unused_parameters have their own reset
-where they are set. UNSLOTH_KEEP_TRAINER_CONFIG_VALUES=1 keeps the values of the first trainer.
-"""
+"""One config for several trainers: each trainer's fills stay with it. Packing, padding_free, batch shape and ddp_find_unused_parameters are handled where they are set."""
 
 import contextlib
 import copy
@@ -16,7 +10,6 @@ import weakref
 
 __all__ = ["config_for_trainer", "config_values", "noting_config_changes", "set_by_caller"]
 
-# What the generated trainers set from the model (or the device), and from the dataset or the trainer's own class.
 _FROM_MODEL = frozenset(
     (
         "max_length",
@@ -42,7 +35,7 @@ _FIELDS = (
     "dataset_kwargs",
     "generation_kwargs",
 )
-# Read from the train rows of the trainer that set them.
+# Resolved from each trainer's train rows, so a copied config drops them.
 _FROM_ROWS = ("_unsloth_completion_only_loss", "_unsloth_resolved_completion_only")
 # id(config) -> (weak reference, {field: (caller's value, filled value)}, what the model decides).
 # Kept off the config, which is saved in training_args.bin and sent to worker processes.
@@ -75,7 +68,6 @@ def _what_the_model_decides(model):
 
 
 def set_by_caller(config, name, value):
-    """`__setattr__` of the patched configs: a value set after a trainer is the caller's, also when it is equal."""
     object.__setattr__(config, name, value)
     if id(config) in _FILLED:
         _FILLED[id(config)][1].pop(name, None)
@@ -91,9 +83,6 @@ def _callers_values(args, record):
 
 
 def config_for_trainer(args, model = None):
-    """`args`, or a copy with the caller's values where an earlier trainer replaced them.
-
-    A model with the limit and precision of the last one would get the same values again, so it keeps `args`."""
     _, record, decided_by = _FILLED.get(id(args), (None, None, None))
     if not record or os.environ.get("UNSLOTH_KEEP_TRAINER_CONFIG_VALUES", "0") == "1":
         return args

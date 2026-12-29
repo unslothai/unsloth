@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""One DPOConfig / SFTConfig for two trainers: the second model must not keep the limits of the first."""
-
 import gc
 import importlib.util
 import json
@@ -39,7 +37,6 @@ def _trainer(
     limit,
     fails = False,
 ):
-    """What a generated trainer does with the config of a model with this limit."""
     model = SimpleNamespace(max_seq_length = limit)
     args = reuse.config_for_trainer(args, model)
     given = reuse.config_values(args)
@@ -136,11 +133,11 @@ def test_a_longer_model_gets_its_whole_rows(trainers, kind):
     got = trainers[kind]
     short, long, fresh = got["rows"]
     assert got["limits"] == [64, 512, 512]
-    # TRL 0.24 cuts preference rows in the forward pass instead, by the same limit.
+    # TRL 0.24 cuts preference rows in the forward pass, so only SFT rows must show the limit.
     assert fresh > 100 and (short == 64 or kind != "SFT")
     assert long == fresh
     assert got["first_is_mine"] and got["first_keeps_its_limit"]
-    # KTO also changes what is not up to the model in TRL 0.24, so it starts from the callers values again.
+    # KTO also fills fields the model does not decide (TRL 0.24), so a repeat build gets a copy.
     assert got["same_model_is_mine"] or kind == "KTO"
     assert got["edited"] == 100
 

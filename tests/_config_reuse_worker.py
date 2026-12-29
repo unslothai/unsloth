@@ -118,7 +118,6 @@ for kind in ("SFT", "DPO", "KTO"):
         same_model_is_mine = again.args is args,
         first_keeps_its_limit = (short.args.max_length, short.args.max_seq_length) == before,
     )
-    # A limit the caller sets in between is the caller's.
     args.max_length = 100
     edited = build(kind, args, 512).args
     out[kind]["edited"] = edited.max_length or edited.max_seq_length
