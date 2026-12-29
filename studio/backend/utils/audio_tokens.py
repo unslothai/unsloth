@@ -97,7 +97,6 @@ def declares_audio_token(tok_config: dict) -> bool:
 
 
 def names_whisper_without_tokens(tok_config: dict) -> bool:
-    """OpenAI .en checkpoints and Transformers 5 saves omit added_tokens_decoder."""
     return (
         not tok_config.get("added_tokens_decoder")
         and tok_config.get("processor_class") == "WhisperProcessor"
