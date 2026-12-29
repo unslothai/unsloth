@@ -1118,3 +1118,38 @@ def test_the_encode_runs_without_the_speed_profiles_fp16_accumulation(fp16_gemm,
     finally:
         matmul.allow_fp16_accumulation = before
     assert seen and not any(seen)
+
+
+@pytest.mark.parametrize("times, checked", [(1, True), (2, False)])
+def test_a_deadlock_in_tritons_imports_is_asked_again_once(monkeypatch, times, checked):
+    from importlib._bootstrap import _DeadlockError
+
+    from core.inference import diffusion_te_fused as fused
+
+    calls = []
+
+    def check(config, device):
+        calls.append(1)
+        if len(calls) <= times:
+            raise _DeadlockError("deadlock detected")
+        return True
+
+    monkeypatch.setattr(fused, "check", check)
+    state = types.SimpleNamespace(logger = None, checked = False, worker = None)
+    fused.prepare(None, state, "cpu")
+    assert fused.ready(state) is checked and len(calls) == 2
+
+
+def test_a_check_that_fails_otherwise_is_not_asked_again(monkeypatch):
+    from core.inference import diffusion_te_fused as fused
+
+    calls = []
+
+    def check(config, device):
+        calls.append(1)
+        raise RuntimeError("no kernel")
+
+    monkeypatch.setattr(fused, "check", check)
+    state = types.SimpleNamespace(logger = None, checked = False, worker = None)
+    fused.prepare(None, state, "cpu")
+    assert fused.ready(state) is False and len(calls) == 1
