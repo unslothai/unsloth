@@ -619,6 +619,61 @@ def _case_save_in_parts(rank, world, tmp):
     return same, len(sent), max(sent) <= 1100, told, saved_whole(again)
 
 
+def _case_ram_group(rank, world, tmp, broken):
+    import time
+
+    import torch.distributed as dist
+    from torch.distributed.device_mesh import init_device_mesh
+
+    model = build(ARCHS["llama"])
+    pp = ppn.apply_pipeline_parallel(
+        model, init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"], n_microbatches = 2
+    )
+
+    def save(name):
+        pp.save_adapter(os.path.join(tmp, name))
+        dist.barrier()
+        with open(os.path.join(tmp, name, "adapter_model.safetensors"), "rb") as file:
+            return file.read()
+
+    want = save("gloo")
+    # The stages' own group as on a GPU: only the cards can talk.
+    backend, new_group, gather, made, used = (
+        dist.get_backend,
+        dist.new_group,
+        dist.gather_object,
+        [],
+        [],
+    )
+    dist.get_backend = lambda group = None: "nccl" if group is pp.group else backend(group)
+
+    def counted(*args, **kwargs):
+        made.append(kwargs["backend"])
+        return new_group(*args, **kwargs)
+
+    def seen(
+        *args,
+        group = None,
+        **kwargs,
+    ):
+        used.append(group is not pp.group)
+        return gather(*args, group = group, **kwargs)
+
+    dist.new_group, dist.gather_object = counted, seen
+    if rank in broken:
+        os.environ["GLOO_SOCKET_IFNAME"] = "nosuch0"
+    start = time.monotonic()
+    same = save("first") == want and save("second") == want
+    return same, made, set(used), time.monotonic() - start < 60
+
+
+@pytest.mark.parametrize("broken", [(), (1,), (0, 1)], ids = ["ram", "one_stage", "no_stage"])
+def test_pp2_saves_through_ram_or_over_the_cards(broken):
+    """The group over RAM is made once; when a stage cannot open it, no other stage waits for it."""
+    want = (True, [], {False}, True) if broken else (True, ["gloo"], {True}, True)
+    assert _spawn("ram_group", 2, broken = broken) == [want] * 2
+
+
 def test_pp2_the_lora_of_a_stage_is_sent_in_small_parts():
     first, second = _spawn("save_in_parts", 2)
     assert first == second
@@ -634,6 +689,7 @@ def test_pp2_fast_pissa_on_later_stage_records_its_algorithm():
 CASES = {
     "pissa_save": _case_pissa_save,
     "save_in_parts": _case_save_in_parts,
+    "ram_group": _case_ram_group,
     "guards": _case_guards,
     "parity": _case_parity,
     "ga": _case_ga,

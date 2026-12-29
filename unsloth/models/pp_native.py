@@ -2799,6 +2799,27 @@ def _restore_grads(kept):
 _GATHER_BYTES = 32 * 2**20
 
 
+class _LoraNotSaved(RuntimeError):
+    """Raised by every stage of a pp group at once, with no collective left open."""
+
+
+def _gloo_opens():
+    """Asked before the group is made: one stage without gloo would leave the others waiting in new_group."""
+    import torch.distributed as dist
+
+    if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() == "0":
+        return False
+    try:
+        for name in os.environ.get("GLOO_SOCKET_IFNAME", "").split(","):
+            if name:
+                dist.ProcessGroupGloo.create_device(interface = name)
+            else:
+                dist.ProcessGroupGloo.create_default_device()
+        return True
+    except Exception:
+        return False
+
+
 class PipelineParallel:
     """This rank's pipeline stage of a model split by apply_pipeline_parallel."""
 
@@ -3741,18 +3762,19 @@ class PipelineParallel:
             return self.group
         if "_unsloth_ram_group" not in self.__dict__:
             group = None
-            if os.environ.get("UNSLOTH_PP_SAVE_THROUGH_RAM", "1").strip() != "0":
+            if self._every_stage(_gloo_opens()):
                 try:
+                    # Below NCCL's 10 minutes, or its watchdog ends the run before the vote.
                     group = dist.new_group(
                         list(self._global_ranks),
                         backend = "gloo",
-                        timeout = datetime.timedelta(minutes = 10),
+                        timeout = datetime.timedelta(minutes = 5),
                         use_local_synchronization = True,
                     )
                 except Exception:
                     pass
-            if not self._every_stage(group is not None):
-                group = None
+                if not self._every_stage(group is not None):
+                    group = None
             self.__dict__["_unsloth_ram_group"] = group
         return self.__dict__["_unsloth_ram_group"]
 
@@ -3786,10 +3808,9 @@ class PipelineParallel:
                 most = max(most, size)
         plans = [None] * self.num_stages
         dist.all_gather_object(plans, (len(parts), most, failed), group = self.group)
-        # Every stage stops before the first part, so that none waits for another and the model can be saved again.
         failed = [f"stage {k}: {why}" for k, (_, _, why) in enumerate(plans) if why is not None]
         if failed:
-            raise RuntimeError(
+            raise _LoraNotSaved(
                 f"Unsloth: the LoRA was not saved ({'; '.join(failed)}). The trained model is unchanged: "
                 "save it again once this is solved."
             )
@@ -3803,7 +3824,7 @@ class PipelineParallel:
             except torch.OutOfMemoryError:
                 room = False
             if not self._every_stage(room):
-                raise RuntimeError(
+                raise _LoraNotSaved(
                     f"Unsloth: the LoRA was not saved: a card has less than {need / 2**20:.0f} MiB free to collect "
                     "it. The trained model is unchanged: free some memory (del trainer; gc.collect(); "
                     "torch.cuda.empty_cache()) and save it again."
@@ -3852,7 +3873,7 @@ class PipelineParallel:
                 v = back.get(id(v), v)
                 return _full(v, v, layouts.get(id(v)))
 
-        try:
+        def select():
             with torch.no_grad(), experts:
                 for adapter in self._adapters(kwargs):
                     selected = get_peft_model_state_dict(
@@ -3862,14 +3883,27 @@ class PipelineParallel:
                         save_embedding_layers = kwargs.get("save_embedding_layers", "auto"),
                     )
                     local[adapter] = {
-                        k: (gather(v) if gather is not None else v).detach().to("cpu", copy = True)
+                        k: v if gather is not None else v.detach().to("cpu", copy = True)
                         for k, v in selected.items()
                         if not k.startswith(self._foreign_prefixes)
                     }
-        except Exception as error:
-            if self.num_stages == 1:
-                raise
-            failed = f"{type(error).__name__}: {error}"
+
+        if gather is not None:
+            from .tp_native import _agree_write
+
+            # The gathers below run over tp / dp too: a rank that fails must stop those peers as well.
+            _agree_write(select, None if self.composed else self.group)
+            with torch.no_grad():
+                for state in local.values():
+                    for k in state:
+                        state[k] = gather(state[k]).detach().to("cpu", copy = True)
+        else:
+            try:
+                select()
+            except Exception as error:
+                if self.num_stages == 1:
+                    raise
+                failed = f"{type(error).__name__}: {error}"
         if self.num_stages == 1:
             if self.composed and dist.get_rank() != 0:
                 return None
@@ -4007,8 +4041,8 @@ class PipelineParallel:
         merged = failed = None
         try:
             merged = self.adapter_state_dict(**kwargs)
-        except Exception as error:
-            failed = error  # raised in write(), which tells every rank
+        except _LoraNotSaved as error:
+            failed = error  # raised in write(), which tells the other pp groups
 
         def write():
             nonlocal merged
