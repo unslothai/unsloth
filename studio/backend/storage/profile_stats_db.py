@@ -254,16 +254,21 @@ def _usage_role(role: str) -> str:
     return role if role in ("user", "assistant", "system", "tool") else "other"
 
 
-def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, tuple[str, bool]]:
+def _fork_clones(
+    conn,
+    deleting: Optional[set[str]] = None,
+    pruned: Optional[set[str]] = None,
+):
     clones = {}
+    sources = {}
     keepers = {}
     children = {}
     copied = set()
-    for mid, thread, source, stamp, role, original, archived in conn.execute(
+    for mid, thread, source, stamp, role, prior, original, archived in conn.execute(
         """
         WITH copies AS (
             SELECT m.id, m.thread_id, COALESCE(c.owner_id, t.forked_from_thread_id) AS source,
-                   m.created_at, m.role
+                   m.created_at, m.role, c.usage_id
             FROM chat_threads t JOIN chat_messages m ON m.thread_id = t.id
             LEFT JOIN chat_usage_origins c ON c.thread_id = t.id
                 AND c.created_at = m.created_at AND c.role = m.role
@@ -283,26 +288,31 @@ def _fork_clones(conn, deleting: Optional[set[str]] = None) -> dict[str, tuple[s
             owner, usage_id = source, original or archived
         else:
             owner, usage_id = keepers.setdefault(key, (thread, mid))
+            if owner == thread and prior:
+                sources[mid] = prior
         if owner != thread:
             clones[mid] = (usage_id, bool(archived))
             if deleting:
-                children.setdefault((owner, stamp, role), []).append(thread)
+                children.setdefault((owner, stamp, role), []).append((thread, usage_id))
                 copied.add((thread, stamp, role))
     # A later prune of an intermediate fork must not turn a grandchild into a new original.
-    pending = [(key, key[0]) for key in children if key[0] in deleting and key not in copied]
+    pending = [(key, key[0], None) for key in children if key[0] in deleting and key not in copied]
     inherited = []
     while pending:
-        key, owner = pending.pop()
-        for thread in children.pop(key, ()):
+        key, owner, origin = pending.pop()
+        for thread, mid in children.pop(key, ()):
+            if pruned is not None and origin is None and mid not in pruned:
+                continue
+            usage_id = origin or sources.get(mid, mid)
             child = (thread, key[1], key[2])
-            inherited.append((thread, key[1], _usage_role(key[2]), owner))
-            pending.append((child, owner))
+            inherited.append((thread, key[1], _usage_role(key[2]), owner, usage_id))
+            pending.append((child, owner, usage_id))
     if inherited:
         conn.executemany(
-            "INSERT OR REPLACE INTO chat_usage_origins (thread_id, created_at, role, owner_id) VALUES (?, ?, ?, ?)",
+            "INSERT OR REPLACE INTO chat_usage_origins (thread_id, created_at, role, owner_id, usage_id) VALUES (?, ?, ?, ?, ?)",
             inherited,
         )
-    return clones
+    return clones, sources
 
 
 _USAGE_FIELDS = {
@@ -357,7 +367,8 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
 def archive_chat_usage(conn, thread_ids: set[str]) -> None:
     if not thread_ids:
         return
-    clones = _fork_clones(conn, thread_ids)
+    clones, sources = _fork_clones(conn, thread_ids)
+    kept = set(sources.values())
     # Only a live thread supersedes its archive; retrying a delete of an absent id must not.
     conn.executemany(
         "DELETE FROM chat_usage_history WHERE thread_id = ? AND EXISTS "
@@ -381,12 +392,12 @@ def archive_chat_usage(conn, thread_ids: set[str]) -> None:
                     inherited |= clones[mid][1]
                     continue
                 source = _usage_source(raw)
-                if source and source != mid and _has_original(conn, source):
+                if source and source != mid and (source in kept or _has_original(conn, source)):
                     continue
                 counted = True
                 usage = _usage_json(raw) if role == "assistant" else None
                 yield (
-                    source or mid,
+                    source or sources.get(mid, mid),
                     tid,
                     pair,
                     _usage_role(role),
@@ -411,35 +422,35 @@ def _fold_messages(
     on_usage: Optional[UsageSink] = None,
 ) -> _MessageFold:
     fold = _MessageFold()
-    clones = _fork_clones(conn)
+    clones, sources = _fork_clones(conn)
     attachments = chat_attachment_counts(conn)
-    restored = {}
-    archived_usage = {}
+    seen = set(sources.values())
+    duplicates = set()
     for mid, raw in conn.execute(
         """SELECT id, metadata_json FROM chat_messages
            WHERE instr(metadata_json, '"usageSourceId"') > 0 ORDER BY thread_id, id"""
     ):
-        if mid in clones or not (source := _usage_source(raw)) or source in restored:
+        if mid in clones or not (source := _usage_source(raw)) or source == mid:
             continue
-        if _has_original(conn, source):
-            restored[source] = source
-            continue
-        restored[source] = mid
-        # A backup taken mid-stream may lack the original's final counters.
-        saved = conn.execute(
-            """SELECT usage_json FROM chat_usage_history WHERE usage_id = ?
-               AND thread_id NOT IN (SELECT id FROM chat_threads)""",
-            (source,),
-        ).fetchone()
-        if saved and saved[0]:
-            archived_usage[mid] = saved[0]
+        # Keep a partially restored conversation on its original timeline.
+        if (
+            source in seen
+            or _has_original(conn, source)
+            or conn.execute(
+                """SELECT 1 FROM chat_usage_history WHERE usage_id = ?
+                   AND thread_id NOT IN (SELECT id FROM chat_threads)""",
+                (source,),
+            ).fetchone()
+        ):
+            duplicates.add(mid)
+        seen.add(source)
     rows = conn.execute(
         """
         SELECT m.id, m.thread_id, m.role, m.metadata_json, m.created_at,
-               t.title, t.pair_id, 0 AS attachments, NULL AS archived_id
+               t.title, t.pair_id, 0 AS attachments
         FROM chat_messages m LEFT JOIN chat_threads t ON t.id = m.thread_id
         UNION ALL
-        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments, usage_id
+        SELECT NULL, thread_id, role, usage_json, created_at, NULL, pair_id, attachments
         FROM chat_usage_history WHERE thread_id NOT IN (SELECT id FROM chat_threads)
           AND (usage_id IS NULL OR usage_id NOT IN (SELECT id FROM chat_messages))
         ORDER BY thread_id, created_at
@@ -456,7 +467,6 @@ def _fold_messages(
     def close_thread() -> None:
         if current_thread is None:
             return
-        fold.session_seconds += thread_seconds
         if not archived and thread_seconds > fold.longest_chat["seconds"]:
             fold.longest_chat = {
                 "threadId": current_thread,
@@ -466,10 +476,6 @@ def _fold_messages(
             }
 
     for row in rows:
-        if restored:
-            source = row["archived_id"] or _usage_source(row["metadata_json"]) or row["id"]
-            if source in restored and restored[source] != row["id"]:
-                continue
         thread_id = row["thread_id"]
         created_at = _as_int(row["created_at"])
         if thread_id != current_thread:
@@ -484,20 +490,25 @@ def _fold_messages(
         # Compare-mode panes share a pair_id and show as one conversation.
         conversation_id = row["pair_id"] or thread_id
 
-        # A fork counts toward the chat total as soon as it exists.
-        fold.threads.add(conversation_id)
+        duplicate = row["id"] in duplicates
+        if not duplicate:
+            fold.threads.add(conversation_id)
 
         if row["role"] is None or row["id"] in clones:
             continue
 
-        fold.messages += 1
         thread_messages += 1
 
         if previous_created is not None:
             gap = (created_at - previous_created) / 1000
             if 0 < gap <= SESSION_GAP_SECONDS:
                 thread_seconds += gap
+                if not duplicate:
+                    fold.session_seconds += gap
         previous_created = created_at
+        if duplicate:
+            continue
+        fold.messages += 1
 
         stamp = _local_stamp(created_at, zone)
         role = row["role"]
@@ -510,7 +521,7 @@ def _fold_messages(
         metadata: Any = None
         if role == "assistant":
             fold.assistant_messages += 1
-            raw_metadata = archived_usage.get(row["id"], row["metadata_json"])
+            raw_metadata = row["metadata_json"]
             if raw_metadata:
                 try:
                     metadata = json.loads(raw_metadata)

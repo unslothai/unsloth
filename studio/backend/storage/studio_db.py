@@ -696,6 +696,7 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
             created_at INTEGER NOT NULL,
             role TEXT NOT NULL,
             owner_id TEXT NOT NULL,
+            usage_id TEXT NOT NULL,
             PRIMARY KEY (thread_id, created_at, role)
         ) WITHOUT ROWID
         """
@@ -3713,23 +3714,23 @@ def build_chat_history_export(
         message_rows = conn.execute(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
-        clones = {}
+        clones = sources = {}
         if any(row["forked_from_thread_id"] for row in thread_rows):
             from storage.profile_stats_db import _fork_clones
-            clones = _fork_clones(conn)
+            clones, sources = _fork_clones(conn)
         conn.commit()
         messages = [_chat_message_from_row(row) for row in message_rows]
-        if clones:
+        if clones or sources:
             for message in messages:
                 source = message["id"]
-                if source not in clones:
+                if source not in clones and source not in sources:
                     continue
                 seen = set()
                 while source in clones and source not in seen:
                     seen.add(source)
                     source = clones[source][0]
                 metadata = message.get("metadata") or {}
-                metadata.setdefault("usageSourceId", source)
+                metadata.setdefault("usageSourceId", sources.get(source, source))
                 message["metadata"] = metadata
         return (
             [_chat_project_from_row(row) for row in project_rows],
@@ -5941,6 +5942,15 @@ def sync_chat_messages(
             )
         if prune_missing:
             missing_ids = sorted(pruned)
+            if (
+                pruned
+                and conn.execute(
+                    "SELECT 1 FROM chat_threads WHERE forked_from_thread_id = ? LIMIT 1",
+                    (thread_id,),
+                ).fetchone()
+            ):
+                from storage.profile_stats_db import _fork_clones
+                _fork_clones(conn, {thread_id}, pruned)
             if explicitly_deleted_ids:
                 shown_parents = _displayed_parent_ids(stored_rows)
                 conn.executemany(
@@ -6291,8 +6301,9 @@ def fork_chat_thread(
             fork_messages,
         )
         conn.execute(
-            """INSERT OR IGNORE INTO chat_usage_origins (thread_id, created_at, role, owner_id)
-               SELECT m.thread_id, m.created_at, m.role, COALESCE(c.owner_id, h.thread_id)
+            """INSERT OR IGNORE INTO chat_usage_origins (thread_id, created_at, role, owner_id, usage_id)
+               SELECT m.thread_id, m.created_at, m.role, COALESCE(c.owner_id, h.thread_id),
+                      COALESCE(c.usage_id, h.usage_id)
                FROM chat_messages m LEFT JOIN chat_usage_origins c
                  ON c.thread_id = ? AND c.created_at = m.created_at AND c.role = m.role
                LEFT JOIN chat_usage_history h

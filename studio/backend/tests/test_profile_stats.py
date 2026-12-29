@@ -2064,7 +2064,17 @@ def test_reimported_fork_counts_one_copy(stats_db, restored):
 
 
 @pytest.mark.parametrize(
-    "mode", ["clear", "original_live", "surviving_fork", "stale_live", "stale_archive", "twice"]
+    "mode",
+    [
+        "clear",
+        "original_live",
+        "surviving_fork",
+        "stale_live",
+        "stale_archive",
+        "twice",
+        "pruned",
+        "prefix",
+    ],
 )
 def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
     with closing(studio_db.get_connection()) as conn:
@@ -2079,11 +2089,29 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         )
         studio_db.delete_chat_threads(["original"])
     _, threads, messages = studio_db.build_chat_history_export()
-    if mode not in ("original_live", "stale_live"):
+    if mode == "prefix":
+        for message in messages:
+            studio_db.upsert_chat_message(
+                {
+                    **message,
+                    "id": "next-" + message["id"],
+                    "parentId": "next-original-u0"
+                    if message["role"] == "assistant"
+                    else "original-a0",
+                    "createdAt": message["createdAt"] + 20000,
+                }
+            )
+        before = _usage_view()
+        csv_before = profile_stats_db.export_usage_csv()
+    if mode not in ("original_live", "stale_live", "pruned"):
         studio_db.clear_chat_history()
-    if mode == "original_live":
+    if mode in ("original_live", "pruned"):
         studio_db.fork_chat_thread(
             "original", None, "fork", _ms(start) + 20000, iter("ab").__next__
+        )
+    if mode == "pruned":
+        studio_db.sync_chat_messages(
+            "original", [], prune_missing = True, deleted_message_ids = [m["id"] for m in messages]
         )
     if mode.startswith("stale"):
         messages[-1]["metadata"] = {"generationStatus": "running"}
@@ -2103,9 +2131,12 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
             copies[-1]["id"] = "earlier-id"
         studio_db.sync_chat_messages(tid, copies)
         current = _usage_view()
-        assert current["totals"]["totalTokens"] == 150
-        assert current["totals"]["messages"] == 2
+        assert current["totals"]["totalTokens"] == before["totals"]["totalTokens"]
+        assert current["totals"]["messages"] == before["totals"]["messages"]
         assert profile_stats_db.export_usage_csv() == csv_before
+        if mode == "prefix":
+            assert current == before
+            assert compute_profile_stats(days = 7)["longestChat"]["threadId"] == tid
         if mode == "twice":
             assert current == before
             if tid == "first":
