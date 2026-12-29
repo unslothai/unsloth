@@ -267,6 +267,8 @@ test("source numbers of an answer from files don't stick to the copied cells", (
     "paid [1, 2]": "paid",
     "paid [1], [2].": "paid.",
     "paid ([1]) (see [2])": "paid (see)",
+    "paid [1]-[2]": "paid",
+    "£950 [1]-£980 [2]": "£950-£980",
     "£950 [1]per month": "£950 per month",
     "٩٥٠ ريال [1]، نقدا": "٩٥٠ ريال، نقدا",
     "£45 [7]": "£45 [7]",
@@ -284,6 +286,9 @@ test("a source number with no text before it stays readable", () => {
     "[3]": "[3]",
     "[1, 2]": "[1][2]",
     "[1], [2]": "[1],[2]",
+    "[1]–[2]": "[1]–[2]",
+    "[1] and [2]": "[1] and[2]",
+    "[1] и [2]": "[1] и[2]",
     "([1])": "([1])",
     "[1] Quiet hours [2].": "[1] Quiet hours.",
   };

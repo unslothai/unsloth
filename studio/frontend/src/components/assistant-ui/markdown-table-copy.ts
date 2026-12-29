@@ -4,10 +4,12 @@
 import { formulaText } from "./formula-text.ts";
 
 const MARK = "\uFFFF";
-const MARKS = String.raw`${MARK}\[\d+\](?:[ \t,;،、，]*${MARK}\[\d+\])*`;
+const MARKS = String.raw`${MARK}\[\d+\](?:[ \t,;،、，&+/–-]*${MARK}\[\d+\])*`;
+// "[1] and [2]", in any language.
+const LABEL = String.raw`${MARKS}(?:[ \t]*\p{L}{1,3}[ \t]*${MARKS})*`;
 const MARKS_IN_CELL = new RegExp(
-  String.raw`(^[ \t]*\(?${MARKS})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
-  "gm",
+  String.raw`(^[ \t]*\(?${LABEL})|[ \t]*(?:\(${MARKS}\)|${MARKS})`,
+  "gmu",
 );
 const MARKS_IN_WORD = new RegExp(String.raw`(?<=\w)${MARKS}(?=\w)`, "g");
 
