@@ -2156,7 +2156,7 @@ def _empty_accelerator_cache(device: Any) -> None:
 
         try:
             mps_synchronize()
-        except Exception:  # noqa: BLE001 - it allocates, so it can run out of memory itself: still hand back
+        except Exception:  # noqa: BLE001 - the sync allocates and can OOM too: still empty the cache
             pass
         torch.mps.empty_cache()
         return

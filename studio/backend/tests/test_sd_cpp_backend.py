@@ -3628,7 +3628,6 @@ def test_a_lost_vulkan_device_moves_the_prompt_and_the_decode_off_the_card(monke
         (dict(total_steps = 4, step = 0), True),
         (dict(total_steps = 4, step = 2), False),
         (dict(total_steps = 4, step = 4), True),
-        # Two pictures in one request: the first one decodes, the second one draws, then decodes.
         (dict(total_steps = 8, step = 4, passes = (4, 4)), True),
         (dict(total_steps = 8, step = 6, passes = (4, 4), pass_index = 1, pass_offset = 4), False),
         (dict(total_steps = 8, step = 8, passes = (4, 4), pass_index = 1, pass_offset = 4), True),
