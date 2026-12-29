@@ -22796,8 +22796,9 @@ def _reject_unsupported_managed_kind(request, config) -> None:
 async def _managed_engine_options(request, config, hf_token) -> dict:
     """Metadata checks that must reject before the resident model is released."""
     from core.inference.managed_engine import validate_model
+
     try:
-        return await asyncio.to_thread(
+        options = await asyncio.to_thread(
             validate_model,
             config,
             hf_token,
@@ -22813,6 +22814,9 @@ async def _managed_engine_options(request, config, hf_token) -> dict:
         )
     except (ValueError, OSError) as exc:
         raise HTTPException(status_code = 400, detail = str(exc)) from exc
+    if request.engine == "strata" and getattr(request, "strata_local_only", False):
+        options["strata_local_only"] = True
+    return options
 
 
 def _npu_load_response(

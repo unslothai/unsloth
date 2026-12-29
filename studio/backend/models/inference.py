@@ -123,6 +123,9 @@ class LoadRequest(BaseModel):
     engine_mtp: Literal["auto", "on", "off"] = Field(
         "auto", description = "Strata's draft layer (strata launch --mtp)."
     )
+    strata_local_only: bool = Field(
+        False, description = "Use only local model weights for a Strata catalog load."
+    )
     engine_parallel_requests: Optional[int] = Field(
         None,
         ge = 1,

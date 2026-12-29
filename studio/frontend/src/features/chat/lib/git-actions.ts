@@ -104,6 +104,13 @@ export type Unticked = {
   paths: readonly string[];
 };
 
+export function untickedPlace(
+  projectId: string | null,
+  folder: string | null | undefined,
+): string {
+  return JSON.stringify([projectId, folder]);
+}
+
 const isListed = (files: readonly { path: string }[], path: string) =>
   files.some((file) => file.path === path);
 

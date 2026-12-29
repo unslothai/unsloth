@@ -6,12 +6,14 @@ deps are lazy so importing never fails on a missing one."""
 
 from __future__ import annotations
 
+import calendar
 import codecs
 import contextlib
 import functools
 import io
 import itertools
 import logging
+import math
 import os
 import posixpath
 import re
@@ -108,11 +110,18 @@ _HTML_BLOCK_TAGS = frozenset(
 )
 _HTML_PRE_TAGS = frozenset(("listing", "plaintext", "pre", "textarea", "xmp"))
 _HTML_BOX_TAGS = frozenset(("button", "img", "select"))
-# a browser shows any type not listed here, even an unknown one, as a text field
+# Firefox displays month and week as text, like unknown types.
 _HTML_OTHER_INPUT_TYPES = frozenset(
-    "button checkbox color date datetime-local file hidden image month number password radio"
-    " range reset submit time week".split()
+    "button color file hidden image password range reset submit".split()
 )
+_HTML_DATE = r"([0-9]{4,})-(0[1-9]|1[0-2])-([0-9]{2})"
+_HTML_TIME = r"(?:[01][0-9]|2[0-3]):[0-5][0-9](?::[0-5][0-9](?:\.[0-9]{1,3})?)?"
+_HTML_INPUT_FORMS = {
+    "number": re.compile(r"-?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?"),
+    "date": re.compile(_HTML_DATE),
+    "time": re.compile(_HTML_TIME),
+    "datetime-local": re.compile(f"{_HTML_DATE}[T ]{_HTML_TIME}"),
+}
 _HTML_ROW_GROUPS = frozenset(("thead", "tbody", "tfoot"))
 _HTML_RAW_TEXT = frozenset("iframe noembed noframes plaintext textarea title xmp".split())
 _HTML_LIST_TAGS = frozenset(("dir", "menu", "ol", "ul"))
@@ -200,6 +209,23 @@ class _HtmlTable:
         self.nested = nested
         self.row: list[list | None] | None = None
         self.spans: list[int] = []
+
+
+def _html_input_visible(kind: str, value: str) -> bool:
+    pattern = _HTML_INPUT_FORMS.get(kind)
+    if pattern is None:
+        return kind not in _HTML_OTHER_INPUT_TYPES
+    match = pattern.fullmatch(value)
+    if not match:
+        return False
+    if kind == "number":
+        return math.isfinite(float(value))
+    if kind == "time":
+        return True
+    year, month, day = match.groups()
+    # Leap years repeat every 400 years; don't parse an unbounded integer.
+    last_day = calendar.monthrange(int(year[-4:]), int(month))[1]
+    return bool(year.strip("0")) and 1 <= int(day) <= last_day
 
 
 def _html_int(value) -> int | None:
@@ -519,7 +545,7 @@ class _Stripper(HTMLParser):
             input_type = (input_attrs.get("type") or "text").lower()
             if input_type in ("checkbox", "radio"):
                 self.handle_data(" ☒ " if "checked" in input_attrs else " ☐ ")
-            elif input_type not in _HTML_OTHER_INPUT_TYPES and (value := input_attrs.get("value")):
+            elif (value := input_attrs.get("value")) and _html_input_visible(input_type, value):
                 value = value.replace("\r", "").replace("\n", "")
                 self.handle_data(f" {value} ")
             elif not self._pre:
