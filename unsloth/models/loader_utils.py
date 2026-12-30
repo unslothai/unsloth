@@ -6278,21 +6278,26 @@ def _offload_store(hook):
 
 
 def _read_packed_layers_in_their_own_dtype(model):
-    """Older transformers has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to garbage,
-    an NVFP4 scale to infinity in fp16."""
-    for module in model.modules():
+    """Transformers 5.0 to 5.12 has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to
+    garbage, an NVFP4 scale to infinity in fp16."""
+    for name, module in model.named_modules():
         hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
         if hook is None:
             continue
         store, prefix = _offload_store(hook)
         on_disk = getattr(store, "index", None) or {}
-        for name, tensor in (*module._parameters.items(), *module._buffers.items()):
-            entry = on_disk.get(prefix + name)
-            if tensor is not None and entry and "safetensors_file" in entry and "dtype" in entry:
-                on_disk[prefix + name] = {
-                    **entry,
-                    "dtype": str(tensor.dtype).removeprefix("torch."),
-                }
+        for key, tensor in (*module._parameters.items(), *module._buffers.items()):
+            entry = on_disk.get(prefix + key)
+            dtype = None if tensor is None else str(tensor.dtype).removeprefix("torch.")
+            if not entry or dtype is None or entry.get("dtype", dtype) == dtype:
+                continue
+            if "safetensors_file" not in entry:
+                raise RuntimeError(
+                    f"Unsloth: `{name}.{key}` of this quantized checkpoint is on disk as {entry['dtype']} instead of "
+                    f"{dtype}, so its values are lost. Load the model with more GPU or CPU memory, so that no layer "
+                    "goes to disk, or load the 16-bit model with `load_in_4bit = True`."
+                )
+            on_disk[prefix + key] = {**entry, "dtype": dtype}
 
 
 def _store_offloaded_tensors(module, hook, old_names):

@@ -283,3 +283,15 @@ def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, d
     _prepare_compressed_tensors_model(model)
     got = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map["weight"]
     assert want.abs().max() > 0 and torch.equal(got, want)
+
+
+def test_a_packed_layer_already_cast_on_disk_is_refused(tmp_path):
+    from accelerate.utils import OffloadedWeightsLoader
+
+    model = _load(_checkpoint(tmp_path, "nvfp4"), torch.bfloat16)
+    layer = model.model.layers[1].self_attn.q_proj
+    _offload_to_host_memory(layer)
+    cast = {"weight_global_scale": {"dtype": "bfloat16", "shape": [1]}}
+    layer._hf_hook.weights_map = OffloadedWeightsLoader(index = cast, save_folder = str(tmp_path))
+    with pytest.raises(RuntimeError, match = "its values are lost"):
+        _prepare_compressed_tensors_model(model)
