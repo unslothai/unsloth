@@ -94,6 +94,7 @@ import {
 } from "../utils/chat-history-storage";
 import { listChatProjects, notifyChatHistoryUpdated } from "../api/chat-api";
 import { zipEntryPaths } from "../utils/export-file-names";
+import { zipFiles } from "../utils/zip-files";
 import { resolveChatInstructions, toolResultModelText } from "../api/chat-adapter";
 import { toolCallReplayArguments } from "../tool-call-arguments";
 import { codexLocalToolRoundId, startsNewCodexToolRound } from "../codex-reasoning";
@@ -120,6 +121,7 @@ import {
   ndjsonBody,
   type ConversationJsonlLayout,
 } from "../utils/ndjson";
+import { runWithConcurrency } from "../utils/run-with-concurrency";
 import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import { liveThreadBranch } from "../utils/live-thread-head";
@@ -276,6 +278,7 @@ function contentBlocksToText(content: unknown): string {
 async function loadConversationMessages(
   threadId: string,
   options: {
+    stored?: StoredChat;
     emptyMessage?: string;
     includeSiblings?: boolean;
     includeInstructions?: boolean;
@@ -288,13 +291,16 @@ async function loadConversationMessages(
     emptyMessage = "No messages in this conversation to export.",
     includeSiblings = true,
     includeInstructions = true,
-    liveBranch = liveThreadBranch(threadId),
+    stored,
+    liveBranch = stored ? stored.liveBranch : liveThreadBranch(threadId),
     alternating = false,
   } = options;
-  const [raw, instructions] = await Promise.all([
-    listStoredChatMessages(threadId),
-    includeInstructions ? chatInstructionsTurn(threadId) : [],
-  ]);
+  const [raw, instructions] = stored
+    ? [stored.raw, stored.instructions]
+    : await Promise.all([
+        listStoredChatMessages(threadId),
+        includeInstructions ? chatInstructionsTurn(threadId) : [],
+      ]);
   if (raw.length === 0) {
     toast.info(emptyMessage);
     return null;
@@ -311,27 +317,72 @@ async function loadConversationMessages(
   return characterChatTranscript(ordered, alternating) ?? [...instructions, ...ordered];
 }
 
+type StoredChat = {
+  raw: MessageRecord[];
+  instructions: MessageRecord[];
+  thread: ThreadRecord | undefined;
+  liveBranch: string[] | null;
+};
+
+async function readStoredChat(threadId: string): Promise<StoredChat> {
+  const liveBranch = liveThreadBranch(threadId);
+  const [raw, { thread, turn }] = await Promise.all([
+    listStoredChatMessages(threadId),
+    chatInstructions(threadId),
+  ]);
+  return { raw, instructions: turn, thread, liveBranch };
+}
+
+const CHATS_READ_AHEAD = 5;
+
+/** Reads the next chats while one is written. Each is handed out on its turn, so files, toasts and errors keep their order. */
+function readAhead(threadIds: string[]): (threadId: string) => Promise<StoredChat> {
+  const reads = new Map<string, Promise<StoredChat>>();
+  let next = 0;
+  return (threadId) => {
+    while (next < threadIds.length && reads.size < CHATS_READ_AHEAD) {
+      const id = threadIds[next++];
+      const read = readStoredChat(id);
+      // A failed read counts when its chat is due, not before.
+      read.catch(() => undefined);
+      reads.set(id, read);
+    }
+    const read = reads.get(threadId) ?? readStoredChat(threadId);
+    reads.delete(threadId);
+    return read;
+  };
+}
+
 async function chatInstructionsTurn(threadId: string): Promise<MessageRecord[]> {
+  return (await chatInstructions(threadId)).turn;
+}
+
+async function chatInstructions(
+  threadId: string,
+): Promise<{ thread: ThreadRecord | undefined; turn: MessageRecord[] }> {
   // pending instruction edits are absent from storage even though the next reply already uses them
   await settleThreadScopedSettingsForCopy(threadId);
   const thread = await getStoredChatThread(threadId);
-  if (!thread) return [];
+  if (!thread) return { thread, turn: [] };
   const text = await resolveChatInstructions(
     threadId,
     thread.settings?.systemPrompt ?? threadScopedDefault("systemPrompt"),
     thread.settings?.systemVariables ?? threadScopedDefault("systemVariables"),
     async () => thread,
   );
-  if (!text) return [];
-  return [
-    {
-      id: `${threadId}-instructions`,
-      threadId,
-      role: "system",
-      content: [{ type: "text", text }],
-      createdAt: thread.createdAt,
-    },
-  ];
+  if (!text) return { thread, turn: [] };
+  return {
+    thread,
+    turn: [
+      {
+        id: `${threadId}-instructions`,
+        threadId,
+        role: "system",
+        content: [{ type: "text", text }],
+        createdAt: thread.createdAt,
+      },
+    ],
+  };
 }
 
 // use the visible stored turn because a generating reply is absent and the newest leaf may replace it
@@ -613,6 +664,7 @@ const loadDisplayedBranchMessages = (
     emptyMessage?: string;
     includeInstructions?: boolean;
     liveBranch?: string[] | null;
+    stored?: StoredChat;
   } = {},
 ) => loadConversationMessages(threadId, { ...options, includeSiblings: false });
 
@@ -621,6 +673,12 @@ export const buildConversationMarkdownForThread =
     loadMessages: loadDisplayedBranchMessages,
     renderMessage: messageToMarkdown,
   });
+
+const storedChatMarkdown = (threadId: string, stored?: StoredChat): Promise<string | null> =>
+  createConversationMarkdownBuilder<MessageRecord>({
+    loadMessages: (id) => loadDisplayedBranchMessages(id, { stored }),
+    renderMessage: messageToMarkdown,
+  })(threadId);
 
 export const exportConversationMarkdown = (
   threadId: string,
@@ -638,10 +696,13 @@ async function loadConversationForHtml(
   format: "html" | "pdf",
   title?: string,
   liveBranch?: string[] | null,
+  stored?: StoredChat,
 ): Promise<NamedConversationHtml | null> {
-  const messages = await loadDisplayedBranchMessages(threadId, { liveBranch });
+  const messages = await loadDisplayedBranchMessages(threadId, { liveBranch, stored });
   if (!messages) return null;
-  const thread = await getStoredChatThread(threadId).catch(() => undefined);
+  const thread = stored
+    ? stored.thread
+    : await getStoredChatThread(threadId).catch(() => undefined);
   const side = thread?.pairId ? threadId : undefined;
   const converted = await Promise.all(messages.map(async (msg) => {
       const images: string[] = [];
@@ -908,9 +969,13 @@ export const COMBINED_EXPORT_FORMATS_LIST = EXPORT_FORMATS_LIST.filter(
 async function buildThreadContent(
   threadId: string,
   format: ConvExportFormat,
+  stored?: StoredChat,
 ): Promise<string | null> {
+  if (format === "markdown") return storedChatMarkdown(threadId, stored);
+
   const messages = await loadConversationMessages(threadId, {
     includeSiblings: exportFormatIncludesSiblings(format),
+    stored,
   });
   if (!messages) return null;
 
@@ -934,10 +999,6 @@ async function buildThreadContent(
     return JSON.stringify({ conversations });
   }
 
-  if (format === "markdown") {
-    return await buildConversationMarkdownForThread(threadId);
-  }
-
   const rows = csvMessageRows(messages);
   return rows.length > 0 ? rows.join("\n") : null;
 }
@@ -952,12 +1013,18 @@ function csvMessageRows(messages: MessageRecord[]): string[] {
   return rows;
 }
 
-async function combinedConversationsCsv(threadIds: string[]): Promise<string | null> {
+async function combinedConversationsCsv(
+  threadIds: string[],
+  known?: ThreadRecord[],
+): Promise<string | null> {
   const rows: string[] = [];
   let chat = 0;
-  for (const { id, title } of await titledConversations(threadIds)) {
+  const conversations = await titledConversations(threadIds, known);
+  const read = readAhead(threadIds);
+  for (const { id, title } of conversations) {
     const messages = await loadConversationMessages(id, {
       includeSiblings: exportFormatIncludesSiblings("csv"),
+      stored: await read(id),
     });
     const messageRows = messages ? csvMessageRows(messages) : [];
     if (messageRows.length === 0) continue;
@@ -991,6 +1058,7 @@ export async function exportBulkConversationsMerged(
   threadIds: string[],
   format: ConvExportFormat,
   basename: string,
+  known?: ThreadRecord[],
 ): Promise<void> {
   if (threadIds.length === 0) { toast.info("No conversations to export."); return; }
   if (!canMergeConversationExport(format) && threadIds.length > 1) {
@@ -1000,8 +1068,10 @@ export async function exportBulkConversationsMerged(
 
   if (format === "html" || format === "pdf") {
     const conversations: NamedConversationHtml[] = [];
-    for (const { id, title } of await titledConversations(threadIds)) {
-      const conversation = await loadConversationForHtml(id, format, title);
+    const titled = await titledConversations(threadIds, known);
+    const read = readAhead(threadIds);
+    for (const { id, title } of titled) {
+      const conversation = await loadConversationForHtml(id, format, title, undefined, await read(id));
       if (conversation) conversations.push(conversation);
     }
     const body = buildConversationHtmlBody(conversations, format === "html");
@@ -1018,10 +1088,10 @@ export async function exportBulkConversationsMerged(
   }
 
   if (format === "markdown" && threadIds.length > 1) {
-    const conversations = await titledConversations(threadIds);
-    const body = await buildNamedConversationsMarkdown(
-      conversations,
-      buildConversationMarkdownForThread,
+    const conversations = await titledConversations(threadIds, known);
+    const read = readAhead(threadIds);
+    const body = await buildNamedConversationsMarkdown(conversations, async (id) =>
+      storedChatMarkdown(id, await read(id)),
     );
     if (!body) { toast.info("No exportable content."); return; }
     await downloadBlob(
@@ -1033,7 +1103,7 @@ export async function exportBulkConversationsMerged(
   }
 
   if (format === "csv" && threadIds.length > 1) {
-    const body = await combinedConversationsCsv(threadIds);
+    const body = await combinedConversationsCsv(threadIds, known);
     if (!body) { toast.info("No exportable content."); return; }
     await downloadBlob(body, `${basename}.csv`, CSV_MIME);
     return;
@@ -1041,9 +1111,10 @@ export async function exportBulkConversationsMerged(
 
   const parts: string[] = [];
   const header = csvHeader(format);
+  const read = readAhead(threadIds);
 
   for (const id of threadIds) {
-    const content = await buildThreadContent(id, format);
+    const content = await buildThreadContent(id, format, await read(id));
     if (content) parts.push(content);
   }
 
@@ -1065,12 +1136,23 @@ export async function exportBulkConversationsMerged(
 /** Thread titles, with compare halves named by model so the two can be told apart. */
 async function titledConversations(
   threadIds: string[],
-): Promise<Array<{ id: string; title: string }>> {
-  const conversations: Array<{ id: string; title: string }> = [];
+  known: ThreadRecord[] = [],
+): Promise<Array<{ id: string; title: string; projectId: string | null }>> {
+  const conversations: Array<{ id: string; title: string; projectId: string | null }> = [];
   const pairs = new Map<string, ThreadRecord[]>();
+  const threads = new Map<string, ThreadRecord | undefined>(known.map((t) => [t.id, t]));
+  await runWithConcurrency(
+    threadIds.filter((id) => !threads.has(id)),
+    CHATS_READ_AHEAD,
+    async (id) => void threads.set(id, await getStoredChatThread(id)),
+  );
   for (const id of threadIds) {
-    const thread = await getStoredChatThread(id);
-    conversations.push({ id, title: thread?.title?.trim() || id });
+    const thread = threads.get(id);
+    conversations.push({
+      id,
+      title: thread?.title?.trim() || id,
+      projectId: thread?.projectId ?? null,
+    });
     if (thread?.pairId) {
       const halves = pairs.get(thread.pairId) ?? [];
       halves.push(thread);
@@ -1092,13 +1174,13 @@ async function titledConversations(
   return conversations;
 }
 
-async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<string, string>> {
-  const conversations = await titledConversations(threadIds);
-  const projectOf = new Map<string, string | null>();
-  for (const { id } of conversations) {
-    projectOf.set(id, (await getStoredChatThread(id))?.projectId ?? null);
-  }
-  const places = new Set(projectOf.values());
+async function zipPathsByChat(
+  threadIds: string[],
+  ext: string,
+  known?: ThreadRecord[],
+): Promise<Map<string, string>> {
+  const conversations = await titledConversations(threadIds, known);
+  const places = new Set(conversations.map(({ projectId }) => projectId));
   const names = new Map<string, string>();
   if (places.size > 1) {
     for (const project of await listChatProjects({ includeArchived: true }).catch(() => [])) {
@@ -1106,14 +1188,11 @@ async function zipPathsByChat(threadIds: string[], ext: string): Promise<Map<str
     }
   }
   return zipEntryPaths(
-    conversations.map(({ id, title }) => {
-      const project = projectOf.get(id);
-      return {
-        id,
-        title,
-        folder: places.size > 1 && project ? (names.get(project) ?? project) : null,
-      };
-    }),
+    conversations.map(({ id, title, projectId }) => ({
+      id,
+      title,
+      folder: places.size > 1 && projectId ? (names.get(projectId) ?? projectId) : null,
+    })),
     ext,
   );
 }
@@ -1122,19 +1201,22 @@ export async function exportBulkConversationsSeparate(
   threadIds: string[],
   format: ConvExportFormat,
   basename: string,
+  known?: ThreadRecord[],
 ): Promise<void> {
   if (threadIds.length === 0) { toast.info("No conversations to export."); return; }
 
-  const { zipSync, strToU8 } = await import("fflate");
+  const { strToU8 } = await import("fflate");
   const ext = exportExt(format);
   const header = csvHeader(format);
   const files: Record<string, Uint8Array> = {};
-  const paths = await zipPathsByChat(threadIds, ext);
+  const paths = await zipPathsByChat(threadIds, ext, known);
+  const read = readAhead(threadIds);
 
   for (const id of threadIds) {
     const path = paths.get(id) ?? `${id}.${ext}`;
+    const stored = await read(id);
     if (format === "html" || format === "pdf") {
-      const conversation = await loadConversationForHtml(id, format);
+      const conversation = await loadConversationForHtml(id, format, undefined, undefined, stored);
       const body = conversation ? buildConversationHtmlBody([conversation], format === "html") : "";
       if (!conversation || !body) continue;
       files[path] =
@@ -1143,7 +1225,7 @@ export async function exportBulkConversationsSeparate(
           : await pdfBytes(conversation.title, body, conversation.model);
       continue;
     }
-    const content = await buildThreadContent(id, format);
+    const content = await buildThreadContent(id, format, stored);
     if (!content) continue;
     const body = header ? csvDocument([header, content]) : ndjsonBody([content]);
     files[path] = strToU8(body);
@@ -1151,7 +1233,7 @@ export async function exportBulkConversationsSeparate(
 
   if (Object.keys(files).length === 0) { toast.info("No exportable content."); return; }
 
-  const zipped = zipSync(files);
+  const zipped = await zipFiles(files);
   await downloadBlob(zipped, `${basename}.zip`, "application/zip");
 }
 
@@ -1183,9 +1265,9 @@ export async function bulkExportConversationsByScope(
     const ts = new Date().toISOString().slice(0, 10);
     const basename = `${SCOPE_BASENAMES[scope]}-${ts}`;
     if (merged) {
-      await exportBulkConversationsMerged(ids, format, basename);
+      await exportBulkConversationsMerged(ids, format, basename, threads);
     } else {
-      await exportBulkConversationsSeparate(ids, format, basename);
+      await exportBulkConversationsSeparate(ids, format, basename, threads);
     }
   } catch (error) {
     if (!isDownloadCancelled(error)) {
@@ -1361,12 +1443,9 @@ export async function buildFineTuneJsonl(
   let conversations = 0;
   let skipped = 0;
   let mediaOnlyExchanges = 0;
+  const read = readAhead(ids);
   for (const id of ids) {
-    const liveBranch = liveThreadBranch(id);
-    const [raw, instructions] = await Promise.all([
-      listStoredChatMessages(id),
-      chatInstructionsTurn(id),
-    ]);
+    const { raw, instructions, liveBranch } = await read(id);
     // A character chat's turns only make sense with its cards and hidden turns, which this format lacks.
     if (characterChatTranscript(raw)) {
       skipped += 1;
