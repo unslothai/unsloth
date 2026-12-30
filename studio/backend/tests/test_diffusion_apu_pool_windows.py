@@ -145,6 +145,18 @@ def test_128_gb_with_96_set_aside_for_the_gpu_decides_as_before(
             _load(monkeypatch, tmp_path, weights_gib - 9, 9)
 
 
+@pytest.mark.parametrize("commit, room", [(18, False), (40, True)])
+def test_a_small_page_file_counts_however_much_ram_is_free(monkeypatch, commit, room):
+    from core.inference import diffusion_fast_load as fast_load
+    from core.inference import safetensors_pread
+
+    monkeypatch.setattr(hw, "rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr("utils.hardware.rocm_windows_apu_own_free_bytes", lambda *_a: 47 << 30)
+    monkeypatch.setattr(fast_load, "_commit_room_mib", lambda: commit * GIB)
+    monkeypatch.setattr(safetensors_pread, "pressure_decision", lambda _n: (False, "RAM is free"))
+    assert fast_load._host_room_for(13 << 30)[0] is room
+
+
 def test_a_video_load_is_not_touched(monkeypatch):
     _windows_pc(monkeypatch)
     plan = types.SimpleNamespace(

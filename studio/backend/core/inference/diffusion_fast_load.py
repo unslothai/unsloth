@@ -907,7 +907,12 @@ def _host_room_for(nbytes: int, device: Any = None) -> tuple[bool, str]:
     own = rocm_windows_apu_own_free_bytes(device)
     if own is not None and nbytes <= own:
         commit = _commit_room_mib()
-        if commit is not None and commit - (nbytes >> 20) >= _RESERVE_MIB:
+        if commit is not None:
+            if commit - (nbytes >> 20) < _RESERVE_MIB:
+                return (
+                    False,
+                    f"Windows can promise {commit / 1024:.1f} GiB more, however much RAM is free",
+                )
             return True, f"{own / 1024**3:.1f} GiB of the GPU's own memory are free"
     pressure, reason = pressure_decision(nbytes)
     return not pressure, reason
