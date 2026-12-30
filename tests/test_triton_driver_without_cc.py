@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 """unsloth/_triton_driver_without_cc.py hands CUDA the same launches, byte for byte, as Triton's compiled helper of every
-version it stands in for: both run against a CUDA library that writes down what it gets.
+version it stands in for: both run against a CUDA library that writes down what it gets. Where Windows refuses new
+libraries, the Python one runs against Python callbacks and data/triton_driver_calls.json, what the compiled ones said.
 """
 
 import importlib.util
@@ -20,6 +21,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 FILE = os.path.join(ROOT, "unsloth", "_triton_driver_without_cc.py")
 WINDOWS = sys.platform == "win32"
 CC = shutil.which("gcc") or shutil.which("clang")
+CALLS = os.path.join(ROOT, "tests", "data", "triton_driver_calls.json")
 CUDA = "nvcuda.dll" if WINDOWS else "libcuda.so.1"
 _spec = importlib.util.spec_from_file_location("_without_cc", FILE)
 helper = importlib.util.module_from_spec(_spec)
@@ -74,13 +76,81 @@ CUresult cuLaunchKernelEx(const CUlaunchConfig *c, CUfunction f, void **p, void 
 }
 """
 
+CALLBACKS = r"""
+import ctypes, struct, types
+I, U, P, Q = ctypes.c_int, ctypes.c_uint, ctypes.c_void_p, ctypes.c_uint64
+class Log:
+    def __init__(self): self.value = b""
+    def __setitem__(self, i, x): self.value = b""
+log, sizes, count, fake, current = Log(), [0] * 64, types.SimpleNamespace(value = 0), types.SimpleNamespace(), []
+def say_(x): log.value += x.encode()
+def cu(*args):
+    def add(fn): setattr(fake, fn.__name__, ctypes.CFUNCTYPE(I, *args)(lambda *a: fn(*a) or 0)); return fn
+    return add
+def put(kind, at, *x): data = struct.pack("<" + kind, *x); ctypes.memmove(at, data, len(data))
+def take(kind, at): return struct.unpack("<" + kind, ctypes.string_at(at, struct.calcsize("<" + kind)))
+def config(c): return take("7I4xQQI", c)  # CUlaunchConfig as in cuda.h: grid, block, shared, stream, attributes, how many
+TEXTS = [ctypes.create_string_buffer(b"launch failure"), ctypes.create_string_buffer(b"invalid argument")]
+@cu(I, P)
+def cuGetErrorString(e, s): put("Q", s, ctypes.addressof(TEXTS[e == 1]))
+@cu(P, I)
+def cuDeviceGet(d, i): put("i", d, i)
+@cu(P, I, I)
+def cuDeviceGetAttribute(v, a, d): put("i", v, {75: 8, 76: 9, 97: 101376, 81: 102400}.get(a, 1000 + a))
+@cu(P)
+def cuCtxGetCurrent(c): put("Q", c, 7 if current else 0)
+@cu(P)
+def cuCtxSetCurrent(c): current.append(c)
+@cu(P, I)
+def cuDevicePrimaryCtxRetain(c, d): put("Q", c, 7)
+@cu(P)
+def cuCtxGetDevice(d): put("i", d, 3)
+@cu(P, P)
+def cuModuleLoadData(m, data): say_(f"load {ctypes.string_at(data).decode()};"); put("Q", m, 11)
+@cu(P, P, P)
+def cuModuleGetFunction(f, m, n): say_(f"get {ctypes.string_at(n).decode()};"); put("Q", f, 13)
+@cu(P)
+def cuModuleUnload(m): say_(f"unload {m};")
+@cu(P, I, P)
+def cuFuncGetAttribute(v, a, f): put("i", v, 40 + 4 * a)
+@cu(P, I, I)
+def cuFuncSetAttribute(f, a, v): say_(f"func {a}={v};"); return a == 17
+@cu(P, I)
+def cuFuncSetCacheConfig(f, c): say_(f"cache {c};")
+@cu(P, I, Q)
+def cuPointerGetAttribute(d, a, p):
+    if p == 666: return 1
+    put("Q", d, p + 1000)
+@cu(P, P)
+def cuStreamIsCapturing(s, c): put("i", c, s == 5)
+@cu(P, I)
+def cuCtxGetLimit(v, l): put("Q", v, 100)
+@cu(I, ctypes.c_size_t)
+def cuCtxSetLimit(l, v): say_(f"limit {l}={v};")
+@cu(P)
+def cuDriverGetVersion(v): put("i", v, 13000)
+@cu(P, P, P)
+def cuOccupancyMaxActiveClusters(n, f, c): g = config(c); say_(f"clusters {g[0]} {g[3]} {g[6]} {take('I', g[8] + 8)[0]};"); put("i", n, 9)
+@cu(P, I, U, P, P, P, P, P, I, I, I, I)
+def cuTensorMapEncodeTiled(m, t, r, a, s, st, b, e, i, w, l, f):
+    ctypes.memset(m, 0xff, 128); q = zip(take(f"{r}Q", s), take(f"{r}Q", st), take(f"{r}I", b), take(f"{r}I", e))
+    say_(f"map {t} {r} {a or 0} {w} {l} {f}" + "".join(" %d/%d/%d/%d" % k for k in q) + ";")
+@cu(P, P, P, P)
+def cuLaunchKernelEx(c, f, p, e):
+    *g, shared, stream, attributes, n = config(c)
+    for i in range(n): a = take("i4xi", attributes + 72 * i); say_(f"attr {a[0]}={a[1]};")
+    places = take(f"{count.value}Q", p); say_("launch %d %d %d %d | %d %d %d | %d %d |" % (f, *g, shared, stream))
+    say_("".join(" " + ctypes.string_at(at, n).hex() for at, n in zip(places, sizes)) + ";"); return 719 if f == 99 else 0
+"""
+
 DRIVE = r"""
 import ctypes, importlib.util, json, sys
-file, python = sys.argv[1], sys.argv[2] == "python"
-ctypes.CDLL(sys.argv[3])  # first, so that the name of the library means this one
+file, python = sys.argv[1], sys.argv[2] != "compiled"
+if sys.argv[2] != "callbacks": ctypes.CDLL(sys.argv[3])  # first, so that the name of the library means this one
 spec = importlib.util.spec_from_file_location("helper" if python else "cuda_utils", file); m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
 if python: m = m._module()
-lib = ctypes.CDLL(sys.argv[3]); log = (ctypes.c_char * 65536).in_dll(lib, "stub_log"); sizes = (ctypes.c_int * 64).in_dll(lib, "stub_sizes"); count = ctypes.c_int.in_dll(lib, "stub_count")
+if sys.argv[2] == "callbacks": ctypes.CDLL = lambda name: fake
+else: lib = ctypes.CDLL(sys.argv[3]); log = (ctypes.c_char * 65536).in_dll(lib, "stub_log"); sizes = (ctypes.c_int * 64).in_dll(lib, "stub_sizes"); count = ctypes.c_int.in_dll(lib, "stub_count")
 out = []
 def say(name, fn):
     log[0] = b"\0"
@@ -267,7 +337,8 @@ def tools(tmp_path_factory):
 
 
 def _answers(folder, file, kind):
-    (folder / "drive.py").write_text(DRIVE, encoding = "utf-8")
+    drive = CALLBACKS + DRIVE if kind == "callbacks" else DRIVE
+    (folder / "drive.py").write_text(drive, encoding = "utf-8")
     p = subprocess.run(
         [sys.executable, str(folder / "drive.py"), str(file), kind, str(folder / CUDA)],
         env = {**os.environ, "LD_LIBRARY_PATH": str(folder)},
@@ -289,6 +360,10 @@ def test_same_calls_as_the_compiled_helper(tools, tmp_path, key):
     # Older Triton versions have fewer functions than the Python helper.
     python = {a[0]: a for a in _answers(folder, FILE, "python")}
     assert len(compiled) > 30
+    with open(CALLS, encoding = "utf-8") as f:
+        assert list(python.values()) == json.load(
+            f
+        ), "data/triton_driver_calls.json is not what it says"
     if "func 17=" not in str(
         compiled
     ):  # Triton 3.7 never asks for more shared memory than a card has by default
@@ -300,6 +375,17 @@ def test_same_calls_as_the_compiled_helper(tools, tmp_path, key):
         compiled = [c for c in compiled if c[0] != "integers that wrap"]
     different = [(c, python.get(c[0])) for c in compiled if c != python.get(c[0])]
     assert not different, "\n".join(f"compiled {c}\npython   {p}" for c, p in different)
+
+
+def test_same_calls_without_any_compiled_library(tmp_path):
+    """Also with Smart App Control, which refuses both the compiled helper and the library that writes down."""
+    with open(CALLS, encoding = "utf-8") as f:
+        recorded = json.load(f)
+    got = _answers(tmp_path, FILE, "callbacks")
+    different = [(a, b) for a, b in zip(recorded, got) if a != b]
+    assert len(recorded) == len(got) > 30 and not different, "\n".join(
+        f"recorded {a}\npython   {b}" for a, b in different
+    )
 
 
 NO_COMPILER = r"""
