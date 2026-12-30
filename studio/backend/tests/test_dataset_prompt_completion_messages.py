@@ -216,7 +216,10 @@ def test_mixed_prompt_completion_keeps_sharegpt_turns(mapping, sharegpt_first):
     for i, (question, answer) in enumerate(expected):
         row = result["dataset"][i]
         turns = row["conversations"]
-        assert [(t["role"], t["content"]) for t in turns] == [("user", question), ("assistant", answer)]
+        assert [(t["role"], t["content"]) for t in turns] == [
+            ("user", question),
+            ("assistant", answer),
+        ]
         if mapping is None:
             assert row["prompt"] == turns[:1]
             assert row["completion"] == turns[1:]
