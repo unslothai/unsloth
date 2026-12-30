@@ -590,3 +590,30 @@ def test_rocm_double_failure_fp32_fallback_uses_the_row_major_weight(monkeypatch
     fn(x, w.t())
     fn(x, w.t())
     assert layouts == [True, True]
+
+
+@pytest.mark.parametrize("rows", [1, 8, 16, 17, 64])
+def test_a_compiled_graph_pads_short_inputs_and_leaves_the_others_alone(rows):
+    """torch._int_mm refuses 16 rows or fewer, and a compiled graph has no fallback."""
+    calls = []
+
+    def out_dtype(op, dtype, a, b):
+        calls.append((a, a.to(dtype) @ b.to(dtype)))
+        return calls[-1][1]
+
+    class OnCard(torch.Tensor):
+        device = types.SimpleNamespace(type = "cuda")
+
+    module = types.SimpleNamespace(out_dtype = out_dtype, dynamo_is_compiling = lambda: True)
+    fn = patches._make_safe_int_mm(module, lambda input, mat2: None)
+    codes = torch.randint(-128, 128, (rows, 64), dtype = torch.int8).as_subclass(OnCard)
+    weight = torch.randint(-128, 128, (64, 8), dtype = torch.int8)
+    got = fn(codes, weight)
+
+    plain = codes.as_subclass(torch.Tensor)
+    assert torch.equal(got.as_subclass(torch.Tensor), plain.int() @ weight.int())
+    [(seen, product)] = calls
+    if rows <= 16:
+        assert seen.shape[0] > 16
+    else:  # an extra slice would change every saved graph
+        assert seen is codes and got is product
