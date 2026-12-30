@@ -68,7 +68,7 @@ def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str]
 
 
 def _holds_replies(feature: Any) -> bool:
-    """`accepted` may also be a flag, a count or a date."""
+    """`accepted` can also be a flag, a vote count or a date; an unknown type goes by its name."""
     turn = (
         feature[0] if isinstance(feature, list) and feature else getattr(feature, "feature", None)
     )

@@ -1617,6 +1617,7 @@ def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
 
 
 def _prepare_for_training(dataset, settings):
+    """The step of the training worker: (what it hands to the trainer, warnings, errors)."""
     pref = _pref()
     method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
     namespace = {
