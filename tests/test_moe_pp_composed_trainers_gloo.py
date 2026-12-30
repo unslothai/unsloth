@@ -9,9 +9,8 @@ import torch
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from _cp_tp_rl_runs import close as _close  # noqa: E402
-from _cp_tp_rl_runs import reference  # noqa: E402,F401
 from _cp_tp_rl_runs import run_worker as _run  # noqa: E402
-from test_moe_pp_trainers_gloo import CLASSES  # noqa: E402
+from test_moe_pp_trainers_gloo import CLASSES, launch  # noqa: E402,F401
 
 pytestmark = pytest.mark.timeout(900)
 LAYOUTS = {"tp2_pp2": ("tp=2,pp=2", 1), "fsdp2_pp2": ("dp=2,pp=2,fsdp=1", 2)}
@@ -23,14 +22,22 @@ RUNS = {
 }
 
 
-@pytest.mark.parametrize("run", list(RUNS))
+def _cases():
+    """A warm process serves one layout and precision: one worker gets all runs of a pair."""
+    for layout in LAYOUTS:
+        for name, run in RUNS.items():
+            group = pytest.mark.xdist_group(f"moe_pp_composed_{layout}_{run['four']}")
+            yield pytest.param(layout, name, marks = group)
+
+
 @pytest.mark.parametrize("kind", ["sft", "dpo", "grpo"])
 @pytest.mark.parametrize(
     "arch", ["Qwen3Moe", "mm:qwen3_5_moe", "mm:qwen4_moe", "mm:qwen4_exp", "mm:gemma4_moe"]
 )
-@pytest.mark.parametrize("layout", list(LAYOUTS))
+@pytest.mark.parametrize("layout,run", _cases())
 def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
-    reference,  # noqa: F811
+    launch,  # noqa: F811
+    tmp_path,
     layout,
     arch,
     kind,
@@ -53,8 +60,8 @@ def test_pp2_shared_with_tp_or_fsdp2_matches_one_process(
     run = dict(RUNS[run], gc = "unsloth")
     # The router loss is not linear in the rows: one process takes each replica's rows as a micro-batch.
     alone = dict(run, args = dict(run["args"], gradient_accumulation_steps = replicas))
-    tmp, one = reference(kind, arch, 4, **alone)
-    ranks = _run(tmp, kind, 4, arch, 4, axes, **run)
+    (one,) = _run(tmp_path, kind, 4, arch, 1, None, launch, **alone)
+    ranks = _run(tmp_path, kind, 4, arch, 4, axes, launch, **run)
     whole = dict(ranks[-1], grads = {}, state = {})
     owned = {0: set(), 1: set()}
     for res in ranks:
