@@ -58,9 +58,7 @@ export interface PaintMemory {
 }
 
 export interface PaintedLayer {
-  /** Small, for the settings panel. */
   preview: string;
-  /** What is sent, at the picture's size. Encoded on the first call: it is slow on a large picture. */
   png: () => string;
 }
 
@@ -150,7 +148,7 @@ function drawStroke(
   ctx.restore();
 }
 
-/** The segments a stroke was painted in: one path in one go differs along its soft edges. */
+/** Segment by segment, as painted: one path would differ along soft edges. */
 function drawSegments(ctx: CanvasRenderingContext2D, op: Extract<Op, { kind: "stroke" }>): void {
   drawStroke(ctx, op, op.points.slice(0, 1));
   for (let i = 1; i < op.points.length; i++) drawStroke(ctx, op, op.points.slice(i - 1, i + 1));
@@ -279,7 +277,6 @@ export function PaintStage({
   const [loaded, setLoaded] = useState<{ mode: LocalizedEditMode; image: string } | null>(null);
   const ready = loaded?.mode === mode && loaded.image === image && size !== null;
   const shown = useRef<object | null>(null);
-  /** How many steps the last full redraw covered; those after it were painted segment by segment. */
   const whole = useRef(0);
 
   const publish = useCallback(() => {
@@ -298,10 +295,9 @@ export function PaintStage({
     let png: string | undefined;
     const encode = () => {
       const now = canvasRef.current;
-      // The canvas may hold a stroke still being painted, a later layer, or be gone.
       const same = now && shown.current === version && !live.current;
       const url = exportLayer(same ? now : drawLayer(width, height, done, redrawn), mode);
-      // What toDataURL gives instead of an error when the browser cannot encode the canvas.
+      // toDataURL returns "data:," (not an error) when the browser cannot encode.
       if (url === "data:,") throw new Error("Could not encode the layer");
       return url;
     };

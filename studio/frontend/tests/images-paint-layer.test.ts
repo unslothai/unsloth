@@ -14,7 +14,6 @@ type Layer = { preview: string; png: () => string } | null;
 type Point = readonly [number, number];
 const [WIDTH, HEIGHT] = [4096, 3072];
 
-/** Keeps what was drawn as a list, and "encodes" it as text. */
 class Canvas {
   static encoded: string[] = [];
   static scanned: string[] = [];
