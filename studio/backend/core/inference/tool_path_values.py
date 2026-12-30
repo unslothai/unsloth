@@ -27,6 +27,7 @@ _QUIET_BASES = frozenset({"", "object", "ABC", "Enum", "NamedTuple", "BaseModel"
 _COPIES = frozenset("list tuple set frozenset sorted reversed iter tqdm".split())
 _CHANGES = frozenset("append insert pop remove clear reverse __setitem__".split())
 _MAPS = frozenset({"map", "imap", "imap_unordered", "filter"})
+_TEXT_CHANGES = frozenset("strip lstrip rstrip removeprefix removesuffix lower upper".split())
 _YES_OR_NO = frozenset(
     "exists lexists isfile isdir islink ismount is_file is_dir is_symlink realpath".split()
 )
@@ -37,6 +38,12 @@ class _Spent(Exception):
 
 
 class _OneOf(tuple):
+    __slots__ = ()
+
+
+class _Named(_OneOf):
+    """Paths spelled where a branch or an index picks one: Allow opens each for writing."""
+
     __slots__ = ()
 
 
@@ -52,21 +59,14 @@ class _Items(NamedTuple):
 
 
 class _Obj:
-    """A frame, list, dict, class or object. What it holds is in `_Walk.state`, so branches differ."""
+    """A frame, list, dict, class or object. `_Walk.state` holds its contents, so branches differ."""
 
-    def __init__(
-        self,
-        kind,
-        outer = None,
-        cls = None,
-        bases = (),
-        asked = False,
-    ):
-        self.kind, self.outer, self.cls, self.bases = kind, outer, cls, bases
-        self.asked = (
-            asked  # A base class from elsewhere calls its methods, as `Thread` calls `run`.
-        )
-        self.shared: dict = {}
+    outer = cls = None
+    bases = fields = ()
+
+    def __init__(self, kind, **about):
+        self.kind, self.shared = kind, {}
+        self.__dict__.update(about)
 
 
 @dataclasses.dataclass(frozen = True)
@@ -170,6 +170,7 @@ class _Walk:
 
     def _begun(self):
         now = types.SimpleNamespace(guarded = False, skipping = False, leaving = False, loop = None)
+        now.handed = False
         now.ends, now.returns, now.yields = [], [], []
         return now
 
@@ -198,15 +199,15 @@ class _Walk:
                 unsure.append(ast.Call(ast.Name("open"), [_as_code(text)], []))
         return handed, unsure
 
-    # Decorated, `__enter__`-like, or a method that a base class from elsewhere calls.
+    # What a decorator, a base class from elsewhere or `getattr` may call.
     def _run_unasked(self) -> None:
         for node, func in list(self.made.items()):
-            owner = func.owner
-            asked = owner is not None and any(cls.asked for cls in _mro(owner))
-            if node in self.ran or not (node.decorator_list or node.name[:2] == "__" or asked):
+            if node in self.ran:
                 continue
-            selves = [o for o in self.objects if owner in _mro(o.cls)] if owner else [None]
-            for this in selves or [self._new("object", {}, cls = owner)]:
+            owner, outside = func.owner, node.decorator_list or node.name[:2] == "__"
+            outside = outside or owner and any(cls.asked for cls in _mro(owner))
+            selves = [o for o in self.objects if outside and owner and owner in _mro(o.cls)]
+            for this in selves or [owner and self._new("object", {}, cls = owner)]:
                 self._call(dataclasses.replace(func, bound = this), [], {}, True)
 
     # Values and what holds them.
@@ -216,12 +217,7 @@ class _Walk:
         self.state[made] = held
         return made
 
-    def _list(
-        self,
-        values,
-        ordered = True,
-        whole = True,
-    ) -> _Obj:
+    def _list(self, values, ordered, whole) -> _Obj:
         self.partial = self.partial or len(values) > _MAX_ITEMS
         return self._new("list", _Items(tuple(values)[:_MAX_ITEMS], ordered, whole))
 
@@ -310,12 +306,7 @@ class _Walk:
             return True if isinstance(value, (_Obj, _Func)) else bool(value)
         return bool(items.values) if items.whole else None
 
-    def _picked(
-        self,
-        value,
-        at,
-        default = _UNKNOWN,
-    ):
+    def _picked(self, value, at, default):
         """`value[at]`"""
         if isinstance(value, _OneOf) or isinstance(at, _OneOf):
             pairs = _rows((_options(value), _options(at)))
@@ -389,10 +380,10 @@ class _Walk:
         return func
 
     def _do_ClassDef(self, node) -> None:
-        bases = [(b, self._value(b)) for b in node.bases]
-        own = tuple(v for _b, v in bases if isinstance(v, _Obj) and v.kind == "class")
-        asked = any(v is _UNKNOWN and _name_of(b) not in _QUIET_BASES for b, v in bases)
-        made = self._new("class", {}, outer = self.frame, bases = own, asked = asked)
+        bases = [v for v in map(self._value, node.bases) if isinstance(v, _Obj)]
+        made = self._new("class", {}, outer = self.frame, bases = bases)
+        # `Thread` calls `run`.
+        made.asked = len(bases) < len({*map(_name_of, node.bases)} - _QUIET_BASES)
         made.fields = [_name_of(s.target) for s in node.body if isinstance(s, ast.AnnAssign)]
         self.frame = made
         try:
@@ -457,7 +448,7 @@ class _Walk:
             return [rest if i == star else self._one_of(*values) for i in range(len(targets))]
         if star is not None:
             end = max(star, len(values) - len(targets) + star + 1)
-            values = (*values[:star], self._list(values[star:end]), *values[end:])
+            values = (*values[:star], self._list(values[star:end], True, True), *values[end:])
         return [*values, *[_UNKNOWN] * len(targets)][: len(targets)]
 
     def _do_Return(self, node) -> None:
@@ -483,19 +474,14 @@ class _Walk:
 
     def _do_If(self, node) -> None:
         self._value(node.test)
-        self._branches([self.state], [node.body, node.orelse])
+        self._branches(self.state, [node.body, node.orelse], [])
 
     def _do_Match(self, node) -> None:
         self._value(node.subject)
-        self._branches([self.state], [*(case.body for case in node.cases), []])
+        self._branches(self.state, [*(case.body for case in node.cases), []], [])
 
-    def _branches(
-        self,
-        starts,
-        bodies,
-        ends = (),
-    ) -> None:
-        before, guarded, ends = self._joined(starts), self.now.guarded, [*ends]
+    def _branches(self, before, bodies, ends) -> None:
+        guarded = self.now.guarded
         self.now.guarded = True
         for body in bodies:
             self.state = dict(before)
@@ -504,6 +490,11 @@ class _Walk:
         # What follows a `continue` that may be taken is as uncertain as the branch itself.
         self.now.guarded = guarded or self.now.skipping
         self.state = self._joined(ends)
+        if self.state is not None and not self.now.handed:
+            names = self.state[self.frame]
+            new = {k: _Named(v) for k, v in names.items() if type(v) is _OneOf}
+            new = {k: v for k, v in new.items() if v != before[self.frame].get(k)}
+            self.state[self.frame] = {**names, **new}
 
     def _do_Try(self, node) -> None:
         outer = self.trying, self.raised
@@ -514,12 +505,12 @@ class _Walk:
         if self.state is not None:
             starts.append(dict(self.state))
             self._block(node.orelse)
-        starts = [self._joined(starts)]
-        self.raised += starts if self.trying else []
-        self._branches(starts, [handler.body for handler in node.handlers], [self.state])
+        start = self._joined(starts)
+        self.raised += [start] if self.trying else []
+        self._branches(start, [handler.body for handler in node.handlers], [self.state])
         if node.finalbody:
             # Errors, `return` and `break` pass through here too.
-            reached, self.state = self.state, dict(starts[0])
+            reached, self.state = self.state, dict(start)
             self._block(node.finalbody)
             self.state = reached
             self._block(node.finalbody)
@@ -530,10 +521,14 @@ class _Walk:
         for item in node.items:
             value = self._value(item.context_expr)
             enter = self._attribute(value, "__enter__")
-            value = self._call(enter, [], {}) if isinstance(enter, _Func) else value
+            value = self._call(enter, [], {}, False) if isinstance(enter, _Func) else value
             if item.optional_vars is not None:
                 self._bind(item.optional_vars, value)
-        self._block(node.body)
+        names = [_name_of(getattr(item.context_expr, "func", None)) for item in node.items]
+        if "suppress" in names or "raises" in names:
+            self._do_Try(ast.Try(node.body, [ast.ExceptHandler(None, None, [])], [], []))
+        else:
+            self._block(node.body)
 
     _do_AsyncWith = _do_With
 
@@ -551,13 +546,13 @@ class _Walk:
             self._bind(node.target, item)
             self._block(node.body)
 
-        self._repeat(items, turn)
+        self._repeat(items, turn, None)
         if self.state is not None:
             look()
             if changed:
                 # The loop changed its own list.
                 items = _Items((*changed,), False, False)
-                self._repeat(items, turn)
+                self._repeat(items, turn, None)
         if self.state is not None:
             self._block(node.orelse)
 
@@ -571,12 +566,7 @@ class _Walk:
         if self.state is not None:
             self._block(node.orelse)
 
-    def _repeat(
-        self,
-        items,
-        turn,
-        test = None,
-    ) -> None:
+    def _repeat(self, items, turn, test) -> None:
         outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
         self.now.loop, self.now.skipping, ends = ([], []), False, []
         room = max(2, min(_MAX_ROWS, self.room))
@@ -676,7 +666,7 @@ class _Walk:
             return value
         value = dataclasses.replace(value, bound = owner)
         is_property = value.marked("property") or value.marked("cached_property")
-        return self._call(value, [], {}) if is_property else value
+        return self._call(value, [], {}, False) if is_property else value
 
     def _on_Lambda(self, node):
         return self._function(node)
@@ -728,7 +718,9 @@ class _Walk:
 
     def _on_Subscript(self, node):
         value, at = self._value(node.value), self._value(node.slice)
-        return self._picked(value, at)
+        found = self._picked(value, at, _UNKNOWN)
+        named = at is _UNKNOWN and isinstance(found, _OneOf) and not self.now.handed
+        return _Named(found) if named else found
 
     def _on_Tuple(self, node):
         found: list = []
@@ -791,7 +783,7 @@ class _Walk:
             items = self._items(self._value(loop.iter))
             flags[0] = flags[0] and bool(items and items.whole and not loop.ifs)
             flags[1] = flags[1] and bool(items and items.ordered)
-            self._repeat(items, turn)
+            self._repeat(items, turn, None)
 
         try:
             level(node.generators)
@@ -838,7 +830,9 @@ class _Walk:
             whole = text and "\x00" not in text and "\x02" not in text
             whole = whole and len(text) <= _MAX_TEXT_CHARS
             found.append(text if whole else _UNKNOWN)
-        return self._one_of(*found)
+        text = self._one_of(*found)
+        named = isinstance(text, _OneOf) and all(type(v) is not _OneOf for v in pieces.values())
+        return _Named(text) if named else text
 
     # Calls.
 
@@ -853,7 +847,7 @@ class _Walk:
         if not own:
             self._record(node, [receiver if isinstance(receiver, (str, _OneOf)) else None, *given])
         elif self.now.guarded:
-            self.sent[node].add(tuple(tuple(self._plain(v)[0]) for v in given))
+            self.sent[node].add(tuple(tuple(self._plain(v, 3)[0]) for v in given))
             self.links = links | {node}
         self.maybe = maybe or len(_options(callee)) > 1 or len(ways) > 1
         try:
@@ -888,13 +882,7 @@ class _Walk:
             ways.append((args, named, opaque))
         return ways
 
-    def _invoke(
-        self,
-        callee,
-        args,
-        named,
-        opaque = False,
-    ):
+    def _invoke(self, callee, args, named, opaque):
         if isinstance(callee, _Func):
             return self._call(callee, args, named, opaque)
         made = self._new("object", {}, cls = callee)
@@ -907,13 +895,7 @@ class _Walk:
             self.state[made] = {**dict(zip(fields, args)), **named}
         return made
 
-    def _call(
-        self,
-        func,
-        args,
-        named,
-        opaque = False,
-    ):
+    def _call(self, func, args, named, opaque):
         node = func.node
         if self.active.count(node) > 1 or len(self.active) >= _MAX_CALLS:
             self.partial = self.partial or node not in self.active
@@ -924,6 +906,8 @@ class _Walk:
         held = self._parameters(func, args, named, opaque)
         frame, now = self.frame, self.now
         self.frame, self.now = self._new("frame", held, outer = func.frame), self._begun()
+        given = [self._plain(value, 3)[0] for value in held.values()]
+        self.now.handed = any(map(_names_a_path, itertools.chain(*given)))
         try:
             if isinstance(node, ast.Lambda):
                 return self._value(node.body)
@@ -931,7 +915,7 @@ class _Walk:
             self._block(node.body)
             self.state = self._joined([self.state, *self.now.ends]) or start
             if self.now.yields:
-                return self._list(self.now.yields, ordered = len(self.now.yields) < 2)
+                return self._list(self.now.yields, len(self.now.yields) < 2, True)
             return self._one_of(*self.now.returns)
         finally:
             self.active.pop()
@@ -964,7 +948,9 @@ class _Walk:
             for callee in filter(
                 self._is_callable, _options(args[0]) if rows and rows.values else ()
             ):
-                self._repeat(rows, lambda row: found.append(self._invoke(callee, [*row], {})))
+                self._repeat(
+                    rows, lambda row: found.append(self._invoke(callee, [*row], {}, False)), None
+                )
             return self._list(found, *rows[1:]) if name != "filter" and rows else _UNKNOWN
         ways = [(value, args[index + 1 :], named) for index, value in enumerate(args)]
         ways += [(value, [], {}) for key, value in named.items() if key != "target"]
@@ -975,9 +961,13 @@ class _Walk:
             ways.append((named["target"], items.values if items else (), options))
         for value, following, options in ways:
             for callee in filter(self._is_callable, _options(value)):
-                self._invoke(callee, following, options)
+                self._invoke(callee, following, options, False)
         if name in self.folds:
             return self._text(node)
+        if name in _TEXT_CHANGES and receiver is not _UNKNOWN:
+            known = all(isinstance(value, str) for value in (*_options(receiver), *args))
+            changed = (getattr(text, name)(*args) for text in _options(receiver)) if known else ()
+            return self._one_of(*changed)
         if name == "shuffle" and args and isinstance(args[0], _Obj):
             return self._method(args[0], name, [], {})
         return self._one_of(*(self._built(name, v, args, named) for v in _options([*args, ()][0])))
@@ -1022,7 +1012,7 @@ class _Walk:
         whole = all(column.whole for column in known)
         rows = [
             tuple(
-                self._picked(value, i) if column else _UNKNOWN
+                self._picked(value, i, _UNKNOWN) if column else _UNKNOWN
                 for value, column in zip(lists, columns)
             )
             for i in range(size)
@@ -1077,15 +1067,11 @@ class _Walk:
         elif name == "copy":
             return self._new("dict", self.state[held])
         views = {"items": pairs, "values": [v for _k, v in pairs], "keys": [k for k, _v in pairs]}
-        return self._list(views[name]) if name in views else _UNKNOWN
+        return self._list(views[name], True, True) if name in views else _UNKNOWN
 
     # What reached a call that may touch a file.
 
-    def _plain(
-        self,
-        value,
-        depth = 3,
-    ) -> "tuple[list, bool]":
+    def _plain(self, value, depth) -> "tuple[list, bool]":
         """The values as text, tuples and pairs, and whether their order is known."""
         if isinstance(value, _OneOf):
             parts = [self._plain(v, depth) for v in value]
@@ -1107,11 +1093,15 @@ class _Walk:
         return rows, exact and all(e for _f, e in parts)
 
     def _record(self, node, parts) -> None:
-        if _name_of(node.func) in _YES_OR_NO or _literal_call(node):
+        yes_or_no = _name_of(node.func) in _YES_OR_NO
+        if yes_or_no and (self.now.handed or self.now.loop) or _literal_call(node):
             return
-        parts = [self._plain(value) for value in parts]
+        named = sum(isinstance(value, _Named) for value in parts) == 1
+        ways = [1 if named and isinstance(v, _Named) else len(_options(v)) for v in parts]
+        parts = [self._plain(value, 3) for value in parts]
         rows = _rows([found for found, _exact in parts])
-        certain = not self.maybe and len(rows) == 1 and all(exact for _found, exact in parts)
+        certain = max(ways) == 1 and (named or len(rows) == 1)
+        certain = certain and not self.maybe and all(exact for _found, exact in parts)
         links = self.links | {node} if self.now.guarded else self.links
         for row in filter(_names_a_path, rows):
             self.sent[node].add(row)

@@ -84,13 +84,13 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
-    f"def read(path):\n    return open(path).read()\npath = '{_FILE}'\nprint(read('a.txt'))",
     f"import os\nFOLDER = '{_FOLDER}'\ndef main():\n    print(os.listdir(FOLDER))\nmain()",
     f"def main(folder = 'x'):\n    path = '{_FILE}'\n    print(open(path).read())\nmain()",
     f"path = '{_FILE}'\npath = path.strip()\nprint(open(path).read())",
 ]
 
 _QUIET = [
+    f"def read(path):\n    return open(path).read()\npath = '{_FILE}'\nprint(read('a.txt'))",
     _READ + "print(read('notes.txt'))",
     _READ + "print(read('/etc/os-release'), read('/proc/meminfo'))",
     _READ
