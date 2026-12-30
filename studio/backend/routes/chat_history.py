@@ -2524,6 +2524,25 @@ def get_thread_messages_changed(
 # Must match extractText in use-chat-search-index.ts.
 _SEARCH_PART_TYPES = frozenset(("text", "reasoning", "thinking", "tool-call", "source"))
 _PASTED_TEXT_PREFIX = "<pasted_text name="
+_ANNOTATIONS_PREFIX = '<document_annotations file="'
+
+
+def _annotation_requests(text: Any) -> Iterator[str]:
+    if not isinstance(text, str) or not text.startswith(_ANNOTATIONS_PREFIX):
+        return
+    start, end = text.find("\n["), text.rfind("]")
+    if start < 0 or end < start:
+        return
+    try:
+        items = json.loads(text[start + 1 : end + 1], parse_constant = _reject_json_constant)
+    except (ValueError, RecursionError):
+        return
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("selection"), str):
+            continue
+        request = item.get("request")
+        if isinstance(request, str) and request.strip():
+            yield request
 
 
 def _search_view_attachment_part(part: Any) -> bool:
@@ -2667,7 +2686,13 @@ def _search_view_message(message: dict) -> dict:
             if not isinstance(attachment, dict) or not isinstance(attachment.get("content"), list):
                 kept.append(attachment)
                 continue
-            parts = [part for part in attachment["content"] if _search_view_attachment_part(part)]
+            parts = []
+            for part in attachment["content"]:
+                if _search_view_attachment_part(part):
+                    parts.append(part)
+                elif part.get("type") == "text" and isinstance(out.get("content", []), list):
+                    for request in _annotation_requests(part.get("text")):
+                        out.setdefault("content", []).append({"type": "text", "text": request})
             if parts:
                 kept.append({"content": parts})
         attachments = kept
@@ -2782,6 +2807,8 @@ def _searchable_strings(content: Any, attachments: Any) -> Iterator[Any]:
                 text = part.get("text")
                 if isinstance(text, str) and text.startswith(_PASTED_TEXT_PREFIX):
                     yield text[max(text.find("\n"), 0) :].removesuffix(_PASTED_TEXT_CLOSING)
+                else:
+                    yield from _annotation_requests(text)
     for part in content if isinstance(content, list) else ():
         kind = part.get("type") if isinstance(part, dict) else None
         if kind in ("text", "reasoning"):
@@ -2817,7 +2844,7 @@ async def search_messages(
             find_terms_in_chats,
             payload.terms,
             _searchable_text,
-            _PASTED_TEXT_PREFIX,
+            (_PASTED_TEXT_PREFIX, _ANNOTATIONS_PREFIX),
             stop.is_set,
             payload.threadIds,
         )

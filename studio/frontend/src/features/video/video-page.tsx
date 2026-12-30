@@ -4414,13 +4414,14 @@ function VideoGenerator({
       }
     },
     tools: [
-      { id: "create", label: "Create", icon: FlimSlateIcon },
-      { id: "animate", label: "Animate", icon: ImageIcon },
-      { id: "continue", label: "Continue", icon: ArrowRight02Icon },
+      { id: "create", label: "Create", icon: FlimSlateIcon, hint: "Generate videos from prompts" },
+      { id: "animate", label: "Animate", icon: ImageIcon, hint: "Turn a picture into a video" },
+      { id: "continue", label: "Continue", icon: ArrowRight02Icon, hint: "Make the next part of a clip" },
       {
         id: "restyle",
         label: "Restyle",
         icon: MagicWand01Icon,
+        hint: "Redraw a clip in another style",
         needsPyTorch: nativeOnly,
         blocked: nativeOnly
           ? "Restyling a video needs the full install."
