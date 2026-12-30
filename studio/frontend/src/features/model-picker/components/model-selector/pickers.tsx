@@ -1049,8 +1049,8 @@ function ResidentText({
 
 function RowDownloadSize({ download }: { download: RowDownload | null }) {
   const className =
-    "min-w-[6.2em] shrink-0 whitespace-nowrap text-right text-ui-10 text-muted-foreground tabular-nums";
-  if (!download) return <span className={className} />;
+    "min-w-[5em] shrink-0 whitespace-nowrap text-right text-ui-10 text-muted-foreground tabular-nums min-[560px]:min-w-[6.2em]";
+  if (!download) return <span data-row-download={true} className={className} />;
   const onThisPc = download.bytes <= 0;
   return (
     <Tooltip delayDuration={0}>
@@ -1664,7 +1664,7 @@ const ModelRowView = memo(function ModelRowView({
               className={cn(
                 "flex shrink-0 items-center text-ui-10",
                 alignMeta === "hub"
-                  ? cn("justify-end", META_COLUMN.paramWide)
+                  ? cn("justify-end", META_COLUMN.paramWide, download !== undefined && "max-[559px]:hidden")
                   : cn("justify-start", META_COLUMN.param),
               )}
             >
