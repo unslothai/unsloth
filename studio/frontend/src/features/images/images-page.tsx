@@ -7272,9 +7272,7 @@ export function ImagesPage({
       },
     });
   };
-  // The newest claim that an earlier added picture may still follow.
   const addedLast = useRef(0);
-  /** `from` is the tool that was open when the picture was picked, `tool` the one it was dropped on. */
   const addSource = (
     dataUrl: string,
     galleryId: string | undefined,
@@ -7283,7 +7281,6 @@ export function ImagesPage({
     const leftTool = workflow === "create" && from !== "create";
     if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow))
       return setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
-    // A picture to work on that was picked later stays.
     if (![claimed, addedLast.current].includes(editRequest.current)) return;
     addedLast.current = ++editRequest.current;
     if (tool)
@@ -7302,8 +7299,7 @@ export function ImagesPage({
     do await (seen = sourceLanding.current);
     while (seen !== sourceLanding.current);
   };
-  /** Pictures added one after the other all land, in the order they were picked. */
-  const addPicture = (source: PictureSource, tool?: WorkflowId) => {
+  const addPicture =(source: PictureSource, tool?: WorkflowId) => {
     const claimed = editRequest.current;
     const before = addedLanding.current;
     addedLanding.current = arriving.pick(

@@ -119,7 +119,6 @@ test("the note names what is still arriving", () => {
   assert.equal(arrivingNote(["picture 1", "picture 2"]), "Reading 2 pictures…");
 });
 
-// The Images page: what the pickers call, with the page's own code.
 function imagesPage(opens: "reference" | "create", extras = 9) {
   const { view, answer } = arriving();
   const page = {

@@ -251,7 +251,6 @@ async function openImage(
   }
 }
 
-/** Without `current`, a newer call replaces this one. */
 export const openLibraryImage = (
   item: LibraryItem,
   use: (dataUrl: string) => void,

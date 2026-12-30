@@ -13,7 +13,6 @@ import { readPicture } from "./composer-pictures";
 
 export type PictureSource = File | LibraryItem;
 
-/** Most files are read in an instant: only a picture that takes longer is named. */
 export const ARRIVING_NOTE_MS = 400;
 
 export async function openPicture(
@@ -41,7 +40,7 @@ export function arrivingNote(slots: readonly string[]): string | null {
   return slots.length === 1 ? "Reading the picture…" : `Reading ${slots.length} pictures…`;
 }
 
-/** Pictures still being read, by slot: another Start replaces the first one, an End leaves it alone. Without a slot, none is replaced. `after` holds a picture back until an earlier one has landed. A dropped or replaced read settles at once: nothing waits for it. */
+/** A dropped or replaced read settles at once: nothing waits for it. */
 export function useArrivingPictures() {
   const [slots, setSlots] = useState<readonly string[]>([]);
   const [noted, setNoted] = useState(false);

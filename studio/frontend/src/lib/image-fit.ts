@@ -8,7 +8,6 @@ export const MAX_UPLOAD_DATA_URL_LENGTH = 32 * 1024 * 1024;
 
 export type ImageSideLimit = number | ((width: number, height: number) => number);
 
-/** A reference picture of a video may be larger than a start picture: only one that the server refuses is shrunk. */
 export const referenceUploadSide = (width: number, height: number): number =>
   Math.max(width, height) > 8192 || width * height > 32_000_000 ? MAX_UPLOAD_IMAGE_SIDE : Infinity;
 
@@ -34,7 +33,6 @@ export function fitOutputType(dataUrl: string): "image/jpeg" | "image/png" {
 // The server's Pillow opens neither; a browser that shows the picture can draw it.
 const needsDrawing = (dataUrl: string) => /^data:image\/(svg\+xml|hei[cf])[;,]/i.test(dataUrl);
 
-// The server refuses these too when the browser cannot decode them: the file is damaged.
 const mustDecode = (dataUrl: string) =>
   needsDrawing(dataUrl) || /^data:image\/(jpe?g|pjpeg|png|webp|gif)[;,]/i.test(dataUrl);
 
