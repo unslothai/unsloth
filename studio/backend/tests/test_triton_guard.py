@@ -379,6 +379,7 @@ _NAMES_A_PIPELINE_NEEDS = """
 from core import _triton_guard as guard
 from core.inference import diffusion
 verdict = guard.ensure_triton_builds()
+torch.cuda.is_available = lambda: CARD  # no driver: the imports below must not ask for the pretended card
 import transformers, diffusers
 failed = {}
 for home, name in ((transformers, "PreTrainedModel"), (diffusers, "ZImageTransformer2DModel"), (diffusers, "FluxPipeline"),
