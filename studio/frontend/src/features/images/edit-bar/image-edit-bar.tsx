@@ -81,6 +81,7 @@ import {
 } from "./edit-geometry";
 import { type EditDownload, type EditModelOffer, useEditDownload } from "./edit-download";
 import { type EditJob, fetchEditModel, keepCopy, setEditHost, startEdit, stopEdit, useEditJob } from "./edit-job";
+import type { ViewerEditDraft } from "@/components/media-viewer-place";
 import { type EditModel, type EditSource, editRequest, maxReferences, useEditModels } from "./edit-models";
 import { EditModelOffers } from "./edit-offer";
 import { type EditMode, useEditSession } from "./edit-session";
@@ -374,7 +375,7 @@ export default function ImageEditBar({
   itemKey,
   title,
   editor,
-  promptRef,
+  draftRef,
   onOpenEditor,
   className,
   style,
@@ -382,7 +383,7 @@ export default function ImageEditBar({
   itemKey: string;
   title: string;
   editor: ViewerEditor;
-  promptRef: RefObject<string | null>;
+  draftRef: RefObject<ViewerEditDraft | null>;
   onOpenEditor?: () => void;
   className?: string;
   style?: CSSProperties;
@@ -393,8 +394,11 @@ export default function ImageEditBar({
   const job = useEditJob((state) => state.job);
   const { models, model, known, pick } = useEditModels(job !== null);
   const [text, setText] = useState("");
-  useImperativeHandle(promptRef, () => text, [text]);
   const [references, setReferences] = useState<{ id: number; url: string }[]>([]);
+  useImperativeHandle(draftRef, () => ({
+    prompt: text,
+    references: references.map((reference) => reference.url),
+  }), [text, references]);
   const download = useEditDownload((state) => state.now);
   const [modelsOpen, setModelsOpen] = useState(false);
   const [waiting, setWaiting] = useState<{ needs: string; run: (model: EditModel) => void } | null>(null);
