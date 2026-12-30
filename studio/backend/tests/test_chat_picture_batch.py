@@ -351,7 +351,6 @@ def test_stop_of_one_picture_brings_chat_back(monkeypatch, studio, when):
 
 
 def _slow_tool_thread(monkeypatch):
-    """The swap gets far before the tool thread first looks at the stop, as on a busy computer."""
     wait = swap._wait_in_tool
     monkeypatch.setattr(swap, "_wait_in_tool", lambda *args: (time.sleep(0.5), wait(*args))[1])
 
