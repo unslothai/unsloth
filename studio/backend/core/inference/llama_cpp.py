@@ -6197,12 +6197,14 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
 
 def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
     """The checksum the Hub gave a cached file: its blob's name, else (no symlinks) the download record."""
+    from core.inference.diffusion_prequant_cache import _repo_blob_name
     from hub.utils.download_manifest import read_manifest
     from utils.models.model_config import _gguf_variant_key
 
-    target = path.resolve()
-    if target.parent == (snapshot.parent.parent / "blobs").resolve():
-        return target.name
+    blobs = snapshot.parent.parent / "blobs"
+    blob = _repo_blob_name(str(path), str(blobs))
+    if os.path.lexists(blobs / blob):
+        return blob
     repo = hf_cache_repo_id(str(snapshot))
     name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
     for label in filter(None, dict.fromkeys((variant, _gguf_variant_key(name)))):

@@ -64,7 +64,13 @@ def cache(tmp_path, monkeypatch):
             link = snapshot / name
             link.parent.mkdir(parents = True, exist_ok = True)
             if symlinks:
-                (blobs / digest).write_bytes(data)
+                blob = blobs / digest
+                if symlinks == "shared":
+                    # huggingface_hub >= 1.32: the blob links on to a store with its own names.
+                    blob = root / "xet" / hashlib.sha256(digest.encode()).hexdigest()
+                    blob.parent.mkdir(exist_ok = True)
+                    (blobs / digest).symlink_to(blob)
+                blob.write_bytes(data)
                 link.symlink_to(blobs / digest)
             else:
                 link.write_bytes(data)
@@ -140,7 +146,7 @@ def hashed(monkeypatch):
 SHARDS = tuple(f"Tiny-{VARIANT}-0000{i}-of-00002.gguf" for i in (1, 2))
 
 
-@pytest.mark.parametrize("symlinks", [True, False])
+@pytest.mark.parametrize("symlinks", [True, "shared", False])
 @pytest.mark.parametrize("damaged", [SHARDS[1], "mmproj-BF16.gguf", "dspark-Tiny.gguf"])
 def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks):
     names = (*SHARDS, "mmproj-BF16.gguf", "dspark-Tiny.gguf")
@@ -171,6 +177,15 @@ def test_a_load_by_path_uses_the_download_record(cache, backend, monkeypatch):
             lc._check_cached_files(paths, None, label, lambda: False)
     with pytest.raises(DamagedModelFile, match = MAIN):
         backend.load_model(lc.replace(intent, force_reload = True))
+
+
+def test_a_shared_store_name_is_not_a_checksum(cache):
+    snapshot = cache(MAIN, symlinks = "shared")
+    link = snapshot / MAIN
+    store = link.resolve()
+    link.unlink()
+    link.symlink_to(store)
+    lc._check_cached_files([str(link)], None, "Q2_K", lambda: False)
 
 
 def test_an_older_copy_is_checked_against_its_own_checksums(cache):
