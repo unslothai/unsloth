@@ -1083,6 +1083,107 @@ def assert_video_precision_available(
             checkpoint_repo = checkpoint_repo,
             base_repo = base_repo,
         )
+        if model_kind == "pipeline":
+            refusal = _pinned_quant_never_stays(
+                fam,
+                target,
+                pinned = pinned,
+                repo = checkpoint_repo,
+                memory_mode = memory_mode,
+                text_encoder_quant = text_encoder_quant,
+                speed_mode = speed_mode,
+                loras_active = loras_active,
+            )
+            if refusal is not None:
+                raise RuntimeError(refusal)
+
+
+def _moved_quant_refusal(pinned: str, placement: str) -> str:
+    """For a precision whose weights are torchao tensors, on a card that the denoiser does not stay on."""
+    return precision_refusal_message(
+        "transformer_quant",
+        pinned,
+        f"the {pinned.upper()} weights of this model have to stay on the graphics card, and beside a clip this "
+        f"card has no room for all of them ({placement})",
+        off_label = None,
+    )
+
+
+def _pinned_quant_never_stays(
+    fam: Any,
+    target: Any,
+    *,
+    pinned: Optional[str],
+    repo: Optional[str],
+    memory_mode: Optional[str],
+    text_encoder_quant: Optional[str],
+    speed_mode: Optional[str],
+    loras_active: bool,
+) -> Optional[str]:
+    """The load's refusal of a chosen precision, when not even the empty card and all the RAM can take it."""
+    if pinned in (None, TQ_AUTO) or not repo or getattr(fam, "modular_workflow", None):
+        return None
+    try:
+        import torch
+
+        from .diffusion_component_sizes import video_components_gb
+        from .diffusion_families import canonical_base
+        from .model_ids import hf_cache_repo_id
+
+        name = getattr(fam, "name", None)
+        if (
+            not dense_transformer_supported(target)
+            or native_quant_scheme(target, pinned, family = name, offload = True) is not None
+            # The plan of the load can use a second card.
+            or torch.cuda.device_count() > 1
+        ):
+            return None
+        if name in COSMOS3_FAMILIES:
+            own = canonical_base(hf_cache_repo_id(str(repo)) or str(repo)).lower()
+            if own != str(fam.base_repo).lower():
+                return None  # its weights can be FP8 already
+        memory = snapshot_device_memory(target)
+        if memory.memory_kind != "discrete_vram" or not memory.total_mib:
+            return None
+        components = video_components_gb(fam, repo, allow_hub = True)
+        factor = _QUANT_STEADY_FACTOR.get(pinned)
+        if not components or factor is None:
+            return None
+        te_quant, _ = video_te_quant_request(
+            fam, text_encoder_quant, base = repo, speed_mode = speed_mode
+        )
+        # The load prices a hosted file as measured, and a build of its own by the factor.
+        denoiser_gb = min(
+            components[0] * factor, video_family_prequant_resident_gb(fam, pinned) or float("inf")
+        )
+        plan = _video_seed_plan(
+            fam,
+            target = target,
+            scheme = pinned,
+            memory_mode = memory_mode,
+            text_encoder_quant = te_quant,
+            base_repo = repo,
+            device_memory_reader = lambda: dataclasses.replace(memory, free_mib = memory.total_mib),
+            denoiser_bytes = int(denoiser_gb * 1000**3),
+        )
+        if plan is None or plan_keeps_transformer_resident(plan):
+            return None
+        seeded = not loras_active and _video_auto_denoiser_scheme(
+            fam, target = target, requested = pinned, base_repo = repo, speed_mode = speed_mode
+        )
+        if seeded:
+            from .diffusion_small_host import host_ram_mib
+
+            total, available = host_ram_mib()
+            if total is None or available is None:
+                return None
+            in_use = max(0, total - available)
+            if _video_torchao_seed_placement(fam, seeded, target, plan, in_use) is not None:
+                return None
+        return _moved_quant_refusal(pinned, _video_plan_label(plan))
+    except Exception as exc:  # noqa: BLE001 -- unpriced: the load decides
+        logger.debug("video.transformer_quant: size check before the download skipped: %r", exc)
+        return None
 
 
 def _video_comfy_key_map(fam: Any) -> Any:
@@ -6641,6 +6742,171 @@ def _finish_resident_quant_write(pipe: Any) -> None:
         pass
 
 
+def _dense_denoiser_asked(transformer_quant: Optional[str], speed_mode: Optional[str]) -> bool:
+    return (
+        normalize_transformer_quant(video_transformer_quant_request(transformer_quant, speed_mode))
+        is None
+    )
+
+
+def _host_ram_advice(
+    fam: Any,
+    target: Any,
+    *,
+    base: Optional[str],
+    transformer_quant: Optional[str],
+    speed_mode: Optional[str],
+    loras_active: bool,
+) -> Optional[str]:
+    """What to change where the RAM cannot take the full-size denoiser: only what loads on this computer."""
+    from .video_denoiser_prequant import denoiser_prequant_sources
+
+    try:
+        int8_here = (
+            _video_native_hosted_scheme(fam, TQ_INT8, target) is not None
+            and denoiser_prequant_sources(fam, TQ_INT8, base) is not None
+        )
+    except Exception:  # noqa: BLE001 -- unanswerable: the general advice
+        int8_here = False
+    if int8_here:
+        controls = []
+        if _dense_denoiser_asked(transformer_quant, None):
+            controls.append("Precision (Advanced settings)")
+        if str(speed_mode or "").strip().lower() == SPEED_OFF:
+            controls.append("Speed")
+        change = f"set {' and '.join(controls)} to Auto" if controls else ""
+        if loras_active:
+            change = "load it without the LoRA" + (f" and {change}" if change else "")
+        if change:
+            return change[0].upper() + change[1:]
+    if getattr(fam, "gguf_repo", None):
+        return "Choose the GGUF instead"
+    return "Pick a smaller model"
+
+
+def _host_ram_never_holds(
+    fam: Any,
+    source: Any,
+    *,
+    base: Optional[str],
+    revision: Optional[str],
+    cache_dir: Optional[str],
+    transformer_quant: Optional[str],
+    speed_mode: Optional[str],
+    loras_active: bool,
+    gpu_ordinal: Optional[int],
+    skip: tuple = (),
+) -> Optional[str]:
+    """The load's refusal of a full pipeline whose 16-bit casts do not fit this computer even with all its RAM free."""
+    from .video_small_host import refusal_with_all_ram
+
+    if not loras_active and not _dense_denoiser_asked(transformer_quant, speed_mode):
+        # The load can build these in INT8 shard by shard, or read them from a hosted file.
+        skip = (*skip, *_planned_denoiser_components(fam, "pipeline"))
+    with diffusion_device_scope(gpu_ordinal):
+        target = (
+            resolve_diffusion_device_target()
+            if gpu_ordinal is None
+            else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+        )
+        if getattr(target, "device", None) != "cuda":
+            return None
+        import torch
+
+        dtype = target.dtype
+        if dtype is torch.float16 and fp16_promotes_to_fp32(fam):
+            return None  # float32: nothing is cast to 16 bits
+        request = _cast_request(
+            source,
+            torch_dtype = _pipe_torch_dtype(fam, dtype),
+            cache_dir = cache_dir,
+            revision = revision,
+            skip = tuple(skip),
+            base = base,
+            fit = True,
+        )
+        return refusal_with_all_ram(
+            request.cands,
+            others_mib = request.others_mib,
+            narrow = request.narrow,
+            card_mib = snapshot_device_memory(target).total_mib,
+            label = getattr(fam, "label", None) or "this model",
+            instead = _host_ram_advice(
+                fam,
+                target,
+                base = base,
+                transformer_quant = transformer_quant,
+                speed_mode = speed_mode,
+                loras_active = loras_active,
+            ),
+        )
+
+
+class _CastRequest(NamedTuple):
+    """What a load converts to 16 bits: through the cast cache, mapped from bf16, and (MiB) in RAM beside them."""
+
+    cands: list
+    narrow: list
+    others_mib: int
+
+
+def _pipe_torch_dtype(fam: Any, dtype: Any) -> Any:
+    if not getattr(fam, "vae_force_fp32", False):
+        return dtype
+    import torch
+
+    # VAE must stay fp32 (banding, black frames); a scalar torch_dtype casts it to bf16.
+    return {"vae": torch.float32, "default": dtype}
+
+
+def _cast_request(
+    source: Any,
+    *,
+    torch_dtype: Any,
+    cache_dir: Optional[str],
+    revision: Optional[str],
+    skip: tuple,
+    base: Optional[str],
+    fit: bool,
+) -> _CastRequest:
+    from .diffusion_cast_cache import cached_components, candidates, fit_beside
+    from .video_small_host import converted_others_mib, fit_enabled, loaded_mib
+
+    if source and os.path.isdir(str(source)):
+        cache_dir = None
+    cand_kwargs = dict(
+        torch_dtype = torch_dtype,
+        cache_dir = cache_dir,
+        revision = revision,
+        skip = skip,
+        base_repo = base,
+        logger = logger,
+    )
+    cands = candidates(source, **cand_kwargs)
+    if not fit:
+        return _CastRequest(cands, [], 0)
+    narrow: list = []
+    if fit_enabled():
+        narrow = fit_beside(candidates(source, narrow = True, **cand_kwargs), cands, logger)
+    if not cands and not narrow:
+        return _CastRequest([], [], 0)
+    # Components over the cache budget get no cast entry, so the load converts them in host RAM.
+    served = {c.component for c in cands}
+    over_budget = [
+        c for c in candidates(source, budget = False, **cand_kwargs) if c.component not in served
+    ]
+    # A cached narrow cast is mapped by stage_misses, never converted: not priced here.
+    others = converted_others_mib(
+        source,
+        cands + over_budget,
+        torch_dtype = torch_dtype,
+        cache_dir = cache_dir,
+        revision = revision,
+        skip = skip + tuple(cached_components(narrow)),
+    ) + sum(int(loaded_mib(c) or 0) for c in over_budget)
+    return _CastRequest(cands, narrow, others)
+
+
 def _read_cast_cache(
     pipe_kwargs: dict,
     *,
@@ -6650,56 +6916,27 @@ def _read_cast_cache(
     cancel_check: Any = None,
     device: Any = None,
     label: str = "this model",
+    instead: Optional[str] = None,
 ) -> list:
     """Injects cached fp16/bf16 casts into pipe_kwargs; returns unserved ones. Raises only HostRamRefusal."""
     from .video_small_host import HostRamRefusal
     try:
-        from .diffusion_cast_cache import candidates, read_all
+        from .diffusion_cast_cache import read_all
 
-        cand_kwargs = dict(
+        cands, narrow, others = _cast_request(
+            source,
             torch_dtype = pipe_kwargs.get("torch_dtype"),
-            cache_dir = None
-            if source and os.path.isdir(str(source))
-            else pipe_kwargs.get("cache_dir"),
+            cache_dir = pipe_kwargs.get("cache_dir"),
             revision = revision,
             skip = tuple(pipe_kwargs),
-            base_repo = base,
-            logger = logger,
+            base = base,
+            fit = device is not None,
         )
-        cands = candidates(source, **cand_kwargs)
-        narrow: list = []
-        # Components over the cache budget get no cast entry, so the load converts them in host RAM.
-        over_budget: list = []
-        if device is not None:
-            from .video_small_host import fit_enabled
-
-            if fit_enabled():
-                from .diffusion_cast_cache import fit_beside
-                narrow = fit_beside(candidates(source, narrow = True, **cand_kwargs), cands, logger)
-            served = {c.component for c in cands}
-            over_budget = [
-                c
-                for c in candidates(source, budget = False, **cand_kwargs)
-                if c.component not in served
-            ]
         if not cands and not narrow:
             return []
         mapped: list = []
         if device is not None:
-            from .diffusion_cast_cache import cached_components
-            from .video_small_host import converted_others_mib, loaded_mib, stage_misses
-
-            # A cached narrow cast is mapped by stage_misses, never converted: not priced here.
-            others = converted_others_mib(
-                source,
-                cands + over_budget,
-                torch_dtype = pipe_kwargs.get("torch_dtype"),
-                cache_dir = None
-                if source and os.path.isdir(str(source))
-                else pipe_kwargs.get("cache_dir"),
-                revision = revision,
-                skip = tuple(pipe_kwargs) + tuple(cached_components(narrow)),
-            ) + sum(int(loaded_mib(c) or 0) for c in over_budget)
+            from .video_small_host import stage_misses
             done = stage_misses(
                 cands,
                 device,
@@ -6708,6 +6945,7 @@ def _read_cast_cache(
                 others_mib = others,
                 narrow = narrow,
                 label = label,
+                instead = instead,
             )
             mapped = [c for c in narrow if c.component in set(done or ())]
         hits = read_all(cands + mapped, logger = logger, cancel_check = cancel_check)
@@ -13842,6 +14080,7 @@ class VideoBackend:
         kind = resolve_video_model_kind(gguf_filename, model_kind)
         loras = load_kwargs.pop("loras", None)
         baking_loras = video_lora.has_active(loras)
+        quant_asked = transformer_quant
         host_refusal: Optional[str] = None
         if baking_loras:
             # Adapters merge into the dense denoiser, never a hosted quantized one.
@@ -14005,6 +14244,7 @@ class VideoBackend:
         checkpoint_bytes = 0
         dq_repo = None
         base_files: list[tuple[str, int]] = []
+        base_source: Optional[tuple[str, Optional[str], dict[str, Optional[str]]]] = None
         planned: dict[str, set[str]] = {}
         located: dict[str, dict[str, tuple[Optional[str], int]]] = {}
         labels: dict[str, dict[str, Any]] = {}
@@ -14215,6 +14455,14 @@ class VideoBackend:
                     if cached is not None:
                         base_revision = cached[0]
                         base_files = [(name, size) for name, _key, size in cached[1]]
+                base_source = (
+                    fetch_base,
+                    base_revision,
+                    {
+                        s.rfilename: getattr(getattr(s, "lfs", None), "sha256", None)
+                        for s in (info.siblings or [])
+                    },
+                )
                 total += add(
                     fetch_base,
                     base_files,
@@ -14312,7 +14560,110 @@ class VideoBackend:
             if shortfall is not None:
                 result["incompatible_reason"] = shortfall
                 result["incompatible_code"] = UNIFIED_OVERSIZE_REFUSAL_CODE
+            elif not host_refusal and kind == "pipeline" and base_source is not None:
+                refusal = self._host_ram_refusal_before_download(
+                    fam,
+                    base_files,
+                    base_source,
+                    base = base,
+                    transformer_quant = quant_asked,
+                    speed_mode = load_kwargs.get("speed_mode"),
+                    loras_active = baking_loras,
+                    gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                    hf_token = hf_token,
+                )
+                if refusal is not None:
+                    result["incompatible_reason"] = refusal
         return result
+
+    @staticmethod
+    def _host_ram_refusal_before_download(
+        fam: Any,
+        files: list[tuple[str, int]],
+        source: tuple[str, Optional[str], dict[str, Optional[str]]],
+        *,
+        base: Optional[str],
+        hf_token: Optional[str],
+        **asked: Any,
+    ) -> Optional[str]:
+        """The answer of the load's own RAM check, on the headers of the planned files."""
+        if getattr(fam, "modular_workflow", None):
+            return None  # MiniMax-H3 is asked in assert_video_precision_available
+        from .diffusion_small_host import host_ram_mib, host_reserve_mib
+        from .planned_weights import PlannedFile, header_folder
+
+        try:
+            total, _available = host_ram_mib()
+            weights = sum(size for name, size in files if name.endswith(".safetensors"))
+            # A cast to 16 bits needs no more than the files hold, so a roomy computer reads no headers.
+            if not total or (weights >> 20) + host_reserve_mib(total) <= total:
+                return None
+            repo, revision, hashes = source
+            with header_folder(
+                repo,
+                revision,
+                [PlannedFile(name, size, hashes.get(name)) for name, size in files],
+                token = hf_token,
+                cache_dir = hub_cache_dir(),
+            ) as folder:
+                return _host_ram_never_holds(
+                    fam, folder, base = base, revision = None, cache_dir = None, **asked
+                )
+        except Exception as exc:  # noqa: BLE001 -- unpriced: the load decides
+            logger.debug("video.small_host: RAM check before the download skipped: %r", exc)
+            return None
+
+    def host_ram_refusal_before_unload(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str],
+        text_encoder_quant: Optional[str],
+        speed_mode: Optional[str],
+        loras: Any,
+        gpu_ordinal: Optional[int],
+        hf_token: Optional[str],
+        plan: Callable[[], dict],
+    ) -> Optional[str]:
+        """What load_pipeline would say about the RAM only after the loaded model is gone. ``plan``: for files not here."""
+        if (
+            kind != "pipeline"
+            or getattr(fam, "modular_workflow", None)
+            or resolve_diffusion_device_target().device != "cuda"
+        ):
+            return None
+        loras_active = video_lora.has_active(loras)
+        if not loras_active and not _dense_denoiser_asked(transformer_quant, speed_mode):
+            return None
+        from .diffusion_cast_cache import _read_json, _shards_of
+        from .diffusion_prequant_cache import _local_file
+
+        source = _video_fetch_repo(repo_id, hf_token) or repo_id
+        root = hub_cache_dir()
+        index = _read_json(_local_file(source, "model_index.json", root))
+        denoisers = _planned_denoiser_components(fam, kind)
+        if index is None or not all(
+            _shards_of(source, name, "diffusion_pytorch_model", root, None) for name in denoisers
+        ):
+            return plan().get("incompatible_reason")
+        te_planned, _ = video_te_quant_request(
+            fam, text_encoder_quant, base = repo_id, speed_mode = speed_mode
+        )
+        hosted = self._te_prequant_sources(fam, te_planned, gpu_ordinal, base = repo_id)
+        return _host_ram_never_holds(
+            fam,
+            source,
+            base = repo_id,
+            revision = None,
+            cache_dir = root,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            loras_active = loras_active,
+            gpu_ordinal = gpu_ordinal,
+            skip = tuple(hosted),
+        )
 
     def _modular_shortfall_before_download(
         self,
@@ -16247,13 +16598,10 @@ class VideoBackend:
             )
 
         pipe_kwargs: dict[str, Any] = {
-            "torch_dtype": dtype,
+            "torch_dtype": _pipe_torch_dtype(fam, dtype),
             "cache_dir": hub_cache_dir(),
             "local_files_only": local_files_only,
         }
-        if getattr(fam, "vae_force_fp32", False):
-            # VAE must stay fp32 (banding, black frames); a scalar torch_dtype casts it to bf16.
-            pipe_kwargs["torch_dtype"] = {"vae": torch.float32, "default": dtype}
         if hf_token:
             pipe_kwargs["token"] = hf_token
         # The pre-cast fp8 encoder skips the dense download; the re-cast is idempotent.
@@ -16599,6 +16947,14 @@ class VideoBackend:
                 cancel_check = lambda: self._raise_if_video_load_superseded(_load_token),
                 device = target.torch_device if target.device == "cuda" else None,
                 label = getattr(fam, "label", None) or "this model",
+                instead = _host_ram_advice(
+                    fam,
+                    target,
+                    base = base,
+                    transformer_quant = transformer_quant_requested,
+                    speed_mode = speed_mode,
+                    loras_active = bool(baked_loras),
+                ),
             )
             if fam.name in COSMOS3_FAMILIES:
                 from .video_cosmos3 import guardrail_access_refusal, guardrail_hub_token
@@ -17372,7 +17728,9 @@ class VideoBackend:
             del pipe
             clear_gpu_cache()
             raise RuntimeError(
-                precision_refusal_message(
+                _moved_quant_refusal(transformer_quant_pinned, _video_plan_label(plan))
+                if quant_skipped_for_offload
+                else precision_refusal_message(
                     "transformer_quant",
                     transformer_quant_pinned,
                     transformer_quant_decline

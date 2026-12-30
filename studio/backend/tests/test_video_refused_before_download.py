@@ -1,0 +1,423 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+"""A full video model that this computer can never load is refused before its download and before the unload."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import struct
+import types
+
+import pytest
+
+torch = pytest.importorskip("torch")
+pytest.importorskip("diffusers")
+pytest.importorskip("transformers")
+
+import core.inference.diffusion_component_sizes as sizes  # noqa: E402
+import core.inference.diffusion_device as device_module  # noqa: E402
+import core.inference.diffusion_memory as memory_module  # noqa: E402
+import core.inference.diffusion_prequant_cache as quant_cache  # noqa: E402
+import core.inference.gpu_arbiter as gpu_arbiter  # noqa: E402
+import core.inference.video as V  # noqa: E402
+from test_video_routes import _FakeBackend, client as video_client  # noqa: E402, F401
+
+A14B, WAN21 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers", "Wan-AI/Wan2.1-T2V-14B-Diffusers"
+COMMIT = "b" * 40
+GB = 1000**3
+RAM_REFUSAL = "Not enough system RAM"
+
+
+def _header(dtype, nbytes):
+    entry = {"dtype": dtype, "shape": [nbytes // 4], "data_offsets": [0, nbytes]}
+    raw = json.dumps({"blocks.0.weight": entry}).encode()
+    return struct.pack("<Q", len(raw)) + raw
+
+
+def _repo(experts):
+    """The released Wan layout: float32 denoisers of 28.6 billion bytes each once in 16 bits, a bf16 encoder."""
+    index = {
+        "_class_name": "WanPipeline",
+        "text_encoder": ["transformers", "UMT5EncoderModel"],
+        "vae": ["diffusers", "AutoencoderKLWan"],
+    }
+    files = {}
+    for name in experts:
+        index[name] = ["diffusers", "WanTransformer3DModel"]
+        files[f"{name}/config.json"] = b"{}"
+        files[f"{name}/diffusion_pytorch_model.safetensors"] = _header("F32", 57_154_000_000)
+    files["text_encoder/config.json"] = files["vae/config.json"] = b"{}"
+    files["text_encoder/model.safetensors"] = _header("BF16", 11_400_000_000)
+    files["vae/diffusion_pytorch_model.safetensors"] = _header("F32", 500_000_000)
+    files["model_index.json"] = json.dumps(index).encode()
+    return files
+
+
+def _bytes(name, raw):
+    if not name.endswith(".safetensors"):
+        return len(raw)
+    return len(raw) + json.loads(raw[8:])["blocks.0.weight"]["data_offsets"][1]
+
+
+def _sha(name):
+    return hashlib.sha256(name.encode()).hexdigest()
+
+
+class _Pc:
+    def __init__(self, monkeypatch):
+        self.monkeypatch = monkeypatch
+        self.card, self.card_free, self.ram, self.ram_free = 12, 11, 24, 20
+        self.dtype, self.schemes = torch.bfloat16, ("int8", "fp8")
+        self.cards = 1
+        self.read: list[str] = []
+
+    def install(self):
+        patch = self.monkeypatch.setattr
+        target = lambda *a, **k: device_module.DiffusionDeviceTarget(  # noqa: E731
+            "cuda", self.dtype, "cuda", "nvidia", True, True, True
+        )
+        memory = lambda *a, **k: memory_module.DeviceMemory(  # noqa: E731
+            "cuda", "cuda", "discrete_vram", min(self.card, self.card_free) * 1024, self.card * 1024
+        )
+        for module in (V, device_module):
+            patch(module, "resolve_diffusion_device_target", target)
+        for module in (V, memory_module):
+            for name in ("snapshot_device_memory", "settled_snapshot_device_memory"):
+                patch(module, name, memory, raising = False)
+        patch(memory_module, "_cgroup_memory_limit_mib", lambda: None)
+        patch(memory_module, "_host_ram_capacity_mib", lambda: self.ram * 1024)
+        patch(memory_module, "_available_system_memory_mib", lambda: self.ram_free * 1024)
+        patch(memory_module, "_windows_commit_headroom_mib", lambda: self.ram_free * 1024)
+        patch(memory_module, "torchao_scheme_streams", lambda *a, **k: True)
+        patch(torch.cuda, "device_count", lambda: self.cards)
+        patch(V, "refuse_card_without_torch_kernels", lambda *a, **k: None)
+        patch(V, "dense_transformer_supported", lambda t: self.dtype is torch.bfloat16)
+        patch(
+            V,
+            "select_transformer_quant_scheme",
+            lambda t, scheme, **k: scheme if scheme in self.schemes else None,
+        )
+        patch(
+            V,
+            "native_quant_scheme",
+            lambda t, scheme, family = None, offload = False: "int8"
+            if scheme == "int8" and offload
+            else None,
+        )
+
+
+@pytest.fixture
+def pc(monkeypatch, tmp_path):
+    for name in ("UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "UNSLOTH_VIDEO_SMALL_HOST"):
+        monkeypatch.delenv(name, raising = False)
+    monkeypatch.setenv(quant_cache.ENV_DIR, str(tmp_path / "casts"))
+    monkeypatch.setattr(V, "hub_cache_dir", lambda: str(tmp_path / "hub"))
+    computer = _Pc(monkeypatch)
+    computer.install()
+    return computer
+
+
+@pytest.fixture
+def hub(pc, monkeypatch):
+    """The Hub holds both models; only listings, small files and headers can be read from it."""
+    import huggingface_hub
+
+    repos = {A14B: _repo(["transformer", "transformer_2"]), WAN21: _repo(["transformer"])}
+
+    def model_info(api, repo_id, *a, **k):
+        return types.SimpleNamespace(
+            id = repo_id,
+            sha = COMMIT,
+            siblings = [
+                types.SimpleNamespace(
+                    rfilename = name,
+                    size = _bytes(name, raw),
+                    lfs = types.SimpleNamespace(sha256 = _sha(name))
+                    if name.endswith(".safetensors")
+                    else None,
+                )
+                for name, raw in repos[repo_id].items()
+            ],
+        )
+
+    def read(repo, name):
+        pc.read.append(name)
+        return repos[repo][name]
+
+    def text(session, url, *a, **k):
+        repo, rest = str(url).split("huggingface.co/")[-1].split("/resolve/")
+        return read(repo, rest.split("/", 1)[1]).decode()
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "model_info", model_info)
+    monkeypatch.setattr(sizes, "_fetch_capped_text", text)
+    monkeypatch.setattr(
+        sizes, "hub_header_bytes", lambda repo, name, *a: read(repo, name), raising = False
+    )
+    monkeypatch.setattr(V, "_video_listing_repo", lambda repo: repo)
+    monkeypatch.setattr(V, "_video_fetch_repo", lambda repo, *a, **k: repo)
+    if hasattr(V, "_host_ram_advice"):
+        from core.inference import planned_weights
+        planned_weights._READ.clear()
+    return repos
+
+
+def _plan(repo = A14B, **settings):
+    settings = {"transformer_quant": "none", "text_encoder_quant": "none", **settings}
+    return V.VideoBackend().download_plan(repo, model_kind = "pipeline", **settings)
+
+
+@pytest.fixture
+def int8_here(monkeypatch):
+    import core.inference.video_denoiser_prequant as prequant
+    monkeypatch.setattr(V, "_video_native_hosted_scheme", lambda *a: "int8")
+    monkeypatch.setattr(
+        prequant,
+        "denoiser_prequant_sources",
+        lambda fam, scheme, *a, **k: {"transformer": object()} if scheme == "int8" else None,
+    )
+
+
+def test_the_16_bit_pair_is_refused_with_its_reason_and_its_size(hub, int8_here):
+    plan = _plan()
+    reason = plan["incompatible_reason"]
+    assert RAM_REFUSAL in reason and "this computer has 24.0 GB" in reason
+    assert "Set Precision (Advanced settings) to Auto" in reason
+    assert "Close other applications" not in reason
+    assert plan["total_bytes"] == sum(_bytes(n, raw) for n, raw in hub[A14B].items())
+    assert "incompatible_code" not in plan  # no "load anyway": the load would refuse it again
+
+
+def test_the_advice_names_the_setting_that_asks_for_16_bits(hub, int8_here):
+    reason = _plan(transformer_quant = None, speed_mode = "off")["incompatible_reason"]
+    assert "Set Speed to Auto" in reason and "Precision" not in reason
+
+
+@pytest.mark.parametrize(
+    "repo, settings, ram, free",
+    [
+        (A14B, {}, 64, 60),
+        (A14B, {}, 32, 6),  # The programs that use it now can be closed during the download.
+        (WAN21, {}, 24, 20),  # One denoiser goes through the cast cache.
+        (A14B, {"transformer_quant": None}, 24, 20),
+        (A14B, {"transformer_quant": "int8"}, 24, 20),
+    ],
+)
+def test_what_can_load_is_offered(hub, pc, repo, settings, ram, free):
+    pc.ram, pc.ram_free = ram, free
+    plan = _plan(repo, **settings)
+    assert plan["total_bytes"] > 0 and "incompatible_reason" not in plan
+
+
+def test_a_roomy_computer_reads_no_header(hub, pc):
+    pc.ram = pc.ram_free = 192
+    assert "incompatible_reason" not in _plan()
+    assert not [name for name in pc.read if name.endswith(".safetensors")]
+
+
+def test_headers_are_read_once(hub, pc):
+    _plan()
+    first = len(pc.read)
+    assert _plan()["incompatible_reason"] and first
+    assert len([n for n in pc.read[first:] if n.endswith(".safetensors")]) == 0
+
+
+def test_a_header_that_cannot_be_read_leaves_it_to_the_load(hub, monkeypatch):
+    monkeypatch.setattr(sizes, "hub_header_bytes", lambda *a: None, raising = False)
+    assert "incompatible_reason" not in _plan()
+
+
+@pytest.mark.parametrize("name", ["UNSLOTH_DIFFUSION_HOST_RAM_CHECK", "UNSLOTH_VIDEO_SMALL_HOST"])
+def test_the_switches_of_the_load_count(hub, monkeypatch, name):
+    monkeypatch.setenv(name, "0")
+    assert "incompatible_reason" not in _plan()
+
+
+def _in_the_cache(root, repo, files):
+    folder = root / "hub" / f"models--{repo.replace('/', '--')}"
+    snapshot = folder / "snapshots" / COMMIT
+    (folder / "blobs").mkdir(parents = True)
+    for name, raw in files.items():
+        (snapshot / name).parent.mkdir(parents = True, exist_ok = True)
+        blob = folder / "blobs" / _sha(name)
+        blob.write_bytes(raw)
+        try:
+            (snapshot / name).symlink_to(blob)
+        except OSError:
+            pytest.skip("no symlinks here")
+    (folder / "refs").mkdir()
+    (folder / "refs" / "main").write_text(COMMIT)
+    return snapshot
+
+
+def test_the_load_says_the_same(hub, pc, int8_here, tmp_path):
+    from core.inference.video_small_host import HostRamRefusal
+
+    _in_the_cache(tmp_path, A14B, hub[A14B])
+    pc.ram_free = 24
+    fam = V.detect_video_family(A14B)
+    with pytest.raises(HostRamRefusal) as refused:
+        V._read_cast_cache(
+            {
+                "torch_dtype": {"vae": torch.float32, "default": torch.bfloat16},
+                "cache_dir": str(tmp_path / "hub"),
+            },
+            source = A14B,
+            revision = COMMIT,
+            base = A14B,
+            device = "cuda",
+            instead = V._host_ram_advice(
+                fam,
+                V.resolve_diffusion_device_target(),
+                base = A14B,
+                transformer_quant = "none",
+                speed_mode = None,
+                loras_active = False,
+            ),
+        )
+    assert str(refused.value) == _plan()["incompatible_reason"]
+
+
+def test_a_cast_that_outlived_its_weights_is_known_by_the_same_key(hub, tmp_path, monkeypatch):
+    from core.inference import diffusion_cast_cache as casts, video_small_host
+
+    snapshot = _in_the_cache(tmp_path, A14B, hub[A14B])
+    found = casts.candidates(
+        str(snapshot), torch_dtype = torch.bfloat16, base_repo = A14B, budget = False
+    )
+    expert = next(c for c in found if c.component == "transformer_2")
+    for path in snapshot.rglob("*.safetensors"):
+        path.unlink()
+    keys = {}
+    price = video_small_host.refusal_with_all_ram
+    monkeypatch.setattr(
+        video_small_host,
+        "refusal_with_all_ram",
+        lambda cands, **k: keys.update({c.component: c.key for c in cands}) or price(cands, **k),
+    )
+    monkeypatch.setenv(quant_cache.ENV_MAX_GB, "200")
+    assert "incompatible_reason" not in _plan()  # A limit with room for both casts.
+    assert keys["transformer_2"] == expert.key
+
+
+def _refusal(
+    repo,
+    precision,
+    family = None,
+    **settings,
+):
+    fam = V.detect_video_family(family or repo)
+    try:
+        V.assert_video_precision_available(
+            fam,
+            model_kind = "pipeline",
+            transformer_quant = precision,
+            checkpoint_repo = repo,
+            **settings,
+        )
+    except RuntimeError as exc:
+        return str(exc)
+    return None
+
+
+EVERY_MODEL = [
+    WAN21,
+    "Lightricks/LTX-2",
+    "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v",
+    "nvidia/Cosmos3-Nano",
+]
+
+
+@pytest.mark.parametrize("repo", EVERY_MODEL)
+def test_fp8_that_cannot_stay_on_the_card_is_refused_at_once(pc, repo):
+    pc.card = 8
+    pc.ram = pc.ram_free = 16
+    reason = _refusal(repo, "fp8")
+    assert "stay on the graphics card" in reason
+    assert "to Auto" in reason and "Off" not in reason
+    assert _refusal(repo, "int8") is None and _refusal(repo, None) is None
+
+
+@pytest.mark.parametrize("repo", EVERY_MODEL)
+def test_fp8_on_a_card_that_holds_it_is_not_refused_for_what_runs_there_now(pc, repo):
+    pc.card, pc.card_free = 48, 3
+    pc.ram, pc.ram_free = 64, 5
+    assert _refusal(repo, "fp8") is None
+
+
+def test_a_hosted_fp8_pair_streams_from_enough_ram(pc, monkeypatch):
+    monkeypatch.setattr(V, "_video_auto_denoiser_scheme", lambda *a, **k: "fp8")
+    pc.ram, pc.ram_free = 64, 8
+    assert _refusal(A14B, "fp8") is None
+    pc.ram, pc.ram_free = 24, 20
+    assert "stay on the graphics card" in _refusal(A14B, "fp8")
+    # A LoRA is merged into the 16-bit weights: the hosted pair is not read.
+    pc.ram, pc.ram_free = 64, 60
+    assert "stay on the graphics card" in _refusal(A14B, "fp8", loras_active = True)
+
+
+def test_the_load_decides_where_the_plan_cannot(pc, monkeypatch):
+    pc.card = 8
+    assert _refusal(WAN21, "fp8")
+    assert _refusal("nvidia/Cosmos3-Nano-FP8", "fp8", family = "nvidia/Cosmos3-Nano") is None
+    pc.cards = 2
+    assert _refusal(WAN21, "fp8") is None
+    pc.cards = 1
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_ALLOW_PRECISION_FALLBACK", "1")
+    assert _refusal(WAN21, "fp8") is None
+
+
+def test_the_load_route_refuses_before_anything_goes(video_client, monkeypatch):  # noqa: F811
+    evicted: list = []
+    asked: dict = {}
+    monkeypatch.setattr(gpu_arbiter, "_owner", gpu_arbiter.CHAT)
+    monkeypatch.setitem(gpu_arbiter._EVICTORS, gpu_arbiter.CHAT, lambda: evicted.append(True))
+
+    class Backend(_FakeBackend):
+        def lacks_denoiser_files(self, *a, **k):
+            return False
+
+        def host_ram_refusal_before_unload(self, fam, repo_id, **settings):
+            asked.update(settings, repo_id = repo_id)
+            return "Not enough system RAM to load this model"
+
+    backend = Backend()
+    monkeypatch.setattr(V, "get_video_backend", lambda: backend)
+    answer = video_client.post(
+        "/api/inference/video/load",
+        json = {
+            "model_path": "Lightricks/LTX-2",
+            "model_kind": "pipeline",
+            "transformer_quant": "none",
+        },
+    )
+    assert answer.status_code == 409 and RAM_REFUSAL in answer.json()["detail"]
+    assert evicted == [] and not backend.last_load_kwargs
+    assert asked["transformer_quant"] == "none" and asked["repo_id"] == "Lightricks/LTX-2"
+
+
+def _before_unload(plan, **settings):
+    settings = {"transformer_quant": "none", "speed_mode": None, "loras": None, **settings}
+    return V.VideoBackend().host_ram_refusal_before_unload(
+        V.detect_video_family(A14B),
+        A14B,
+        kind = "pipeline",
+        text_encoder_quant = "none",
+        gpu_ordinal = None,
+        hf_token = None,
+        plan = plan,
+        **settings,
+    )
+
+
+def test_a_load_with_its_files_here_asks_them_and_not_the_hub(hub, tmp_path):
+    _in_the_cache(tmp_path, A14B, hub[A14B])
+    assert RAM_REFUSAL in _before_unload(lambda: pytest.fail("planned"))
+
+
+def test_a_load_without_its_files_asks_the_plan(hub):
+    assert _before_unload(lambda: {"incompatible_reason": "too large"}) == "too large"
+    assert _before_unload(lambda: {}) is None
+    auto = _before_unload(lambda: pytest.fail("planned"), transformer_quant = None)
+    assert auto is None
