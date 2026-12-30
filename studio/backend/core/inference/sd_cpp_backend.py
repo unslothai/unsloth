@@ -2476,7 +2476,7 @@ _REPEATED_DEVICE_LOSS_HINT = (
 def _with_low_vram_budget_hint(state: Any, exc: Exception) -> Exception:
     """Adds the VRAM Budget hint when sd.cpp declined under that setting's cap."""
     # A block split carries its budgets in the offload flags.
-    capped = state.vram_cap or (
+    capped = (state.vram_cap and state.device != "vulkan") or (
         "--max-vram" in state.offload_flags
         and _user_budget_reserve_mib(1 << 20, state.vram_fraction) > 0
     )
@@ -3649,6 +3649,59 @@ def _resolved_server_physical_gpu_id(
     return visible[local_ordinal]
 
 
+# sd.cpp plans a render by what the driver reports as free. On Windows a Radeon driver leaves out what other programs
+# hold. With 1 GB of 8.3 GB held by others, Qwen-Image-2.1-Turbo failed at 2048 px and Qwen-Image-Edit-2511 at an edit.
+_SHARED_GPU_KEEP_FREE_MIB = 1024
+# Up to here sd.cpp copes by itself, and a limit makes an edit 7 % slower.
+_SHARED_GPU_OTHERS_OK_MIB = 512
+_SHARED_GPU_READ_S = 1.0
+
+
+def _shared_gpu_held_mib() -> Optional[int]:
+    """What every program holds on the Radeon, read once the old engine has stopped. None: unread or too slow."""
+    from core.inference.llama_cpp import _windows_amd_others_bytes
+
+    found: list[Optional[int]] = []
+    reader = threading.Thread(
+        target = lambda: found.append(_windows_amd_others_bytes()),
+        name = "sd-cpp-gpu-memory",
+        daemon = True,
+    )
+    started = time.monotonic()
+    reader.start()
+    reader.join(_SHARED_GPU_READ_S)
+    held = found[0] if found else None
+    logger.debug("sd_cpp.vram_budget: GPU memory read in %.3f s", time.monotonic() - started)
+    return None if held is None else held >> 20
+
+
+def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optional[str]:
+    """``--max-vram`` for a Radeon chip that borrows its memory from the RAM under Windows, while others use it too."""
+    from core.inference import diffusion_memory
+
+    if (
+        "--offload-to-cpu" not in flags
+        or "--max-vram" in flags
+        or sys.platform != "win32"
+        or not sd_cpp_args_mod.explicit_vram_budget_enabled()
+        or "--max-vram" not in sd_cpp_graph_cut_options(binary)
+    ):
+        return None
+    total = diffusion_memory._system_memory_mib()[0]
+    own = diffusion_memory.vulkan_radeon_chip_dedicated_mib()
+    if total is None or own is None:
+        return None
+    others = _shared_gpu_held_mib()
+    if others is None or others <= _SHARED_GPU_OTHERS_OK_MIB:
+        logger.info("sd_cpp.vram_budget: no limit (other programs hold %s MiB)", others)
+        return None
+    # Windows lends the chip up to half of the RAM.
+    room = own + total // 2 - others - _SHARED_GPU_KEEP_FREE_MIB
+    cap = f"{int(max(room, 1024) / 1024 * 100) / 100:.2f}"
+    logger.info("sd_cpp.vram_budget: --max-vram %s (other programs hold %s MiB)", cap, others)
+    return cap
+
+
 def _image_vram_cap(
     binary: Optional[str],
     device: str,
@@ -3660,6 +3713,8 @@ def _image_vram_cap(
     ordinals the server renders on; empty means sd.cpp picks, so the card with the least room
     counts.
     """
+    if device == "vulkan":
+        return _shared_gpu_vram_cap(binary, flags)
     if device != "cuda" or fraction is None or _user_budget_reserve_mib(1 << 20, fraction) <= 0:
         return None
     # A block split already carries one budget per card.
