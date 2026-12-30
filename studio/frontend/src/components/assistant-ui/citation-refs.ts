@@ -176,13 +176,14 @@ type IndexedSentence = {
 
 // Unlike search terms, keep bounds, signs and units when comparing claims.
 function phrasing(text: string) {
-  return text.normalize("NFKC").toLowerCase().trim().replace(/\s+/g, " ")
-    .replace(/^the /, "").replace(/\. it /g, " ").replace(/[.!?]$/, "");
+  return text.normalize("NFC").trim().replace(/\s+/g, " ")
+    .replace(/^The /, "").replace(/(?: details)?\. (?:It|This) /, " ").replace(/\.$/, "");
 }
 
 const QUANTITY = /\p{N}+(?:[.,]\p{N}+)*/u;
 
 function fact(phrase: string) {
+  phrase = phrase.normalize("NFKC");
   const amount = (phrase.match(QUANTITY)?.[0] ?? "").replace(/^0+(?=\d)/, "");
   const decimal = amount.replace(/[.,](?=\d{3}[.,])/g, "").replace(",", ".");
   const value = decimal.replace(/(\.\d*[1-9])0+$|\.0+$/, "$1");
@@ -271,12 +272,11 @@ function numericSupport(
   });
   if (currency) {
     if (!conflict && phrasing(match.sentence) === phrase) return 1;
-    const linked = sentences.some(({ sentence, found }, i) =>
+    if (conflict && sentences.some(({ sentence, found }, i) =>
       i > 0 && /^(?:it|this)\s/i.test(sentence) && found.has(single) &&
       phrase.endsWith(phrasing(sentence).replace(/^\S+ /, "")) &&
       wanted.every((term) => found.has(term) || sentences[i - 1]!.found.has(term))
-    );
-    if (linked) return !conflict && sentences.length === 2 ? 1 : 0;
+    )) return 0;
     const amount = wanted.indexOf(single);
     if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
   } else if (conflict && sentences.some((other) =>

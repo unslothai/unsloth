@@ -273,10 +273,18 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   const old = basic.replace("$45", "$25");
   const current = basic.replace("costs", "currently costs");
   const plan = "Basic plan costs $45 per month.";
-  assert.equal(addMissingCitations(plan, [
+  for (const text of [
+    "Basic plan is free. Family plan costs $45 per month.",
+    "Basic plan is free, but Family plan requires a monthly payment. It costs $45 per month.",
+  ]) assert.equal(addMissingCitations(plan, [
     { number: 1, text: "Basic plan never costs $45 per month." },
-    { number: 2, text: "Basic plan is free. Family plan costs $45 per month." },
+    { number: 2, text },
   ]), plan);
+  const data = "Data transfer costs $45 per GB.";
+  assert.equal(addMissingCitations(data, [
+    { number: 1, text: data.replace("costs", "currently costs") },
+    { number: 2, text: data.replace("GB", "Gb") },
+  ]), data + " [1]");
   const cents = basic.replace("$45", "$45.00");
   assert.equal(addMissingCitations(cents, [
     { number: 1, text: basic + " Monthly total: $45.00." },
