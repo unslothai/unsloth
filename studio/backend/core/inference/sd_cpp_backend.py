@@ -3649,17 +3649,15 @@ def _resolved_server_physical_gpu_id(
     return visible[local_ordinal]
 
 
-# sd.cpp plans a render by what the driver reports as free. On Windows a Radeon driver leaves out what other programs
-# hold. With 1 GB of 8.3 GB held by others, Qwen-Image-2.1-Turbo failed at 2048 px and Qwen-Image-Edit-2511 at an edit.
+# sd.cpp plans renders by the driver's free VRAM, which on a Windows Radeon omits what other programs hold.
 _SHARED_GPU_KEEP_FREE_MIB = 1024
-# Up to here sd.cpp copes by itself, and a limit makes an edit 7 % slower.
+# Up to this much held by others, sd.cpp copes alone; a limit makes an edit 7 % slower.
 _SHARED_GPU_OTHERS_OK_MIB = 512
 _SHARED_GPU_READ_S = 1.0
 _shared_gpu_reader: Optional[threading.Thread] = None
 
 
 def _shared_gpu_held_mib() -> Optional[int]:
-    """What every program holds on the Radeon, read once the old engine has stopped. None: unread or too slow."""
     global _shared_gpu_reader
     from core.inference.llama_cpp import _windows_amd_others_bytes
 
@@ -3681,7 +3679,6 @@ def _shared_gpu_held_mib() -> Optional[int]:
 
 
 def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optional[str]:
-    """``--max-vram`` for a Radeon chip that borrows its memory from the RAM under Windows, while others use it too."""
     from core.inference import diffusion_memory
 
     if (
@@ -3700,7 +3697,6 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
     if others is None or others <= _SHARED_GPU_OTHERS_OK_MIB:
         logger.info("sd_cpp.vram_budget: no limit (other programs hold %s MiB)", others)
         return None
-    # Windows lends the chip up to half of the RAM.
     room = own + total // 2 - others - _SHARED_GPU_KEEP_FREE_MIB
     cap = f"{int(max(room, 1024) / 1024 * 100) / 100:.2f}"
     logger.info("sd_cpp.vram_budget: --max-vram %s (other programs hold %s MiB)", cap, others)
@@ -3708,7 +3704,6 @@ def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optiona
 
 
 def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
-    """The state without that limit when sd.cpp refuses a picture under it, which may still render as before. Else None."""
     if state.device != "vulkan" or not state.vram_cap or state.vram_budget:
         return None
     if not sd_cpp_args_mod.is_vram_refusal_text(error_text):
