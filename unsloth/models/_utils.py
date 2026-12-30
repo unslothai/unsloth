@@ -8666,7 +8666,11 @@ def _kept_outputs_step(trainer, inputs):
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
         if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
             on = _packed_step_keeps(kept, state, phase)
-        if phase == "plain" and state.phase == "fill" and not any(state.layer.values()):
+        if (
+            phase == "plain"
+            and state.phase == "fill"
+            and not (any(state.layer.values()) or any(state.used.values()))
+        ):
             # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
             state.phase, on = "off", False
         return on
