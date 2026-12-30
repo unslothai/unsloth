@@ -434,7 +434,7 @@ export function EmptyPanel({
     <div
       className={cn(
         BENCH_CARD,
-        "flex h-full min-h-[calc(320px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-3 px-6 text-center",
+        "flex h-full min-h-[calc(288px*var(--ui-space-scale,1))] flex-col items-center justify-center gap-3 px-6 text-center",
       )}
     >
       <span className="inline-flex size-11 items-center justify-center rounded-md bg-muted text-muted-foreground">
