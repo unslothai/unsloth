@@ -13,9 +13,10 @@ import re
 import stat
 import threading
 import time
+from functools import lru_cache
 from itertools import islice
 from pathlib import Path
-from typing import List, NamedTuple, Optional
+from typing import Collection, Iterable, List, NamedTuple, Optional
 
 from loggers import get_logger
 from utils.scan_listing import (
@@ -1470,7 +1471,14 @@ def _collect_models_from_default_sources(
         known_hf_caches,
         omlx_dirs,
     ) = sources
-    local_models = _scan_source("models directory", _scan_models_dir, models_root)
+    # LM Studio and oMLX list the files of their own folder; splitting it here would list them twice.
+    root_identity = _inventory_physical_identity(str(models_root))
+    native = {_inventory_physical_identity(str(d)) for d in (*lm_dirs, *omlx_dirs)}
+    local_models = _scan_source(
+        "models directory",
+        _scan_models_dir if root_identity in native else _scan_plain_models_dir,
+        models_root,
+    )
     hf_sources = []
     seen_hf: set[str] = set()
     for label, cache_dir, active in (
@@ -1664,7 +1672,38 @@ def _scan_nested_roots(
     return found
 
 
-def _holds_several_models(files: list[Path], root: Path) -> bool:
+@lru_cache(maxsize = 1)
+def _encoder_names() -> tuple[str, ...]:
+    from core.inference import diffusion_families, video_sd_cpp
+
+    entries = [*diffusion_families._FLUX2_KLEIN_9B_SD_CPP_TEXT_ENCODERS, video_sd_cpp._LTX23_TE[1:]]
+    for family in diffusion_families._FAMILIES:
+        entries += family.sd_cpp_text_encoders
+    names = {_bare_gguf_name(entry[1]) for entry in entries if entry[1].lower().endswith(".gguf")}
+    return tuple(sorted(names - {"", "mmproj"}))
+
+
+def _bare_gguf_name(name: str) -> str:
+    leaf = name.replace("\\", "/").rsplit("/", 1)[-1]
+    return re.sub(r"[^a-z0-9]", "", (gguf.gguf_checkpoint_family(leaf) or leaf).lower())
+
+
+_COMPANION_NAME = re.compile(r"t5|clip|encoder|vae|mmproj", re.IGNORECASE)
+
+
+def _is_chat_model_beside_media(path: Path, task: Optional[str]) -> bool:
+    return (
+        task == "text-generation"
+        and not _COMPANION_NAME.search(path.name)
+        and not _bare_gguf_name(path.name).startswith(_encoder_names())
+    )
+
+
+def _holds_several_models(
+    files: list[Path],
+    root: Path,
+    media_only: bool = False,
+) -> bool:
     if gguf.should_group_local_gguf_files([path.name for path in files]):
         return False
     from utils.models.model_config import detect_gguf_model
@@ -1678,22 +1717,66 @@ def _holds_several_models(files: list[Path], root: Path) -> bool:
     from hub.services.models import catalog_classification
 
     media: set[str] = set()
+    chat = False
     for path in files:
         task = catalog_classification._gguf_path_task(path)
         if task not in catalog_classification._LOADABLE_MEDIA_GGUF_TASKS:
+            chat = chat or _is_chat_model_beside_media(path, task)
             continue
         # The high and low noise files of Wan 2.2 are one model.
         media.add((moe_expert_pair(path.name) or (path.name,))[0])
         if not gguf.should_group_local_gguf_files(sorted(media)):
             return True
-    # A text encoder or VAE beside one image or video model makes no second model.
-    return not media
+    return chat if media else not media_only
+
+
+def _with_loose_checkpoints(
+    rows: List[LocalModelInfo],
+    skipped_dirs: Collection[str],
+    known: Iterable[LocalModelInfo] = (),
+) -> List[LocalModelInfo]:
+    out, listed = list(rows), {row.path for row in (*rows, *known)}
+    for row in rows:
+        path = Path(row.path)
+        if (
+            row.partial
+            or row.source not in ("models_dir", "lmstudio")
+            or path.suffix.lower() in (".gguf", ".safetensors")
+            or os.path.normcase(os.path.realpath(path)) in skipped_dirs
+            or not _safe_is_dir(path)
+        ):
+            continue
+        if row.model_format != "gguf" and _is_single_checkpoint_dir(path):
+            continue
+        for file in loose_diffusion_checkpoint_rows(path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES):
+            if (
+                file.size_bytes
+                and file.path not in listed
+                and len(out) < _MAX_MODELS_PER_CUSTOM_FOLDER
+            ):
+                listed.add(file.path)
+                out.append(file)
+    return out
+
+
+def _scan_plain_models_dir(folder: Path) -> List[LocalModelInfo]:
+    rows = _scan_models_dir(folder)
+    found = _with_loose_checkpoints(rows, ())
+    # The row of a folder shown by its files alone would be a second, unloadable one.
+    shown = {Path(row.path).parent for row in found[len(rows) :]}
+    return _split_folders_of_several_models(
+        [row for row in found if row.model_format != "unknown" or Path(row.path) not in shown],
+        folder,
+        # API clients load a folder of chat models by the folder's name.
+        media_only = True,
+    )
 
 
 def _split_folders_of_several_models(
     rows: List[LocalModelInfo],
     root: Path,
     listed_natively: frozenset[str] = frozenset(),
+    media_only: bool = False,
 ) -> List[LocalModelInfo]:
     """A folder row shows one task, so a video model beside an image model would be on no page."""
     listed = {row.path for row in rows}
@@ -1713,7 +1796,7 @@ def _split_folders_of_several_models(
         room = _MAX_MODELS_PER_CUSTOM_FOLDER - total
         if (
             not 1 < len(ggufs) <= room
-            or not _holds_several_models(ggufs, root)
+            or not _holds_several_models(ggufs, root, media_only)
             # Its native row stays, so file rows would list the models twice.
             or _inventory_physical_identity(row.path) in listed_natively
         ):
@@ -1779,43 +1862,47 @@ def _scan_custom_folder(
             not role_dirs or os.path.normcase(os.path.realpath(m.path)) not in role_dirs
         )
 
+    found = (
+        _scan_models_dir(
+            folder_path,
+            limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
+            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+        )
+        + _merge_artifact_mirror_roots(
+            [
+                (
+                    cache_dir,
+                    _scan_hf_cache(
+                        cache_dir,
+                        entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
+                        active_cache = False,
+                        discovered = discovered,
+                        variant_states = variant_states,
+                        active_hub_cache = active_hub_cache,
+                    ),
+                )
+                for cache_dir, discovered in hf_caches
+            ]
+        )
+        + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
+    )
     generic = [
         m
-        for m in (
-            _scan_models_dir(
-                folder_path,
-                limit = _MAX_MODELS_PER_CUSTOM_FOLDER,
-                entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-            )
-            # Merge caches so an artifact mirror split across them is one GGUF row.
-            + _merge_artifact_mirror_roots(
-                [
-                    (
-                        cache_dir,
-                        _scan_hf_cache(
-                            cache_dir,
-                            entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES,
-                            active_cache = False,
-                            discovered = discovered,
-                            variant_states = variant_states,
-                            active_hub_cache = active_hub_cache,
-                        ),
-                    )
-                    for cache_dir, discovered in hf_caches
-                ]
-            )
-            + _scan_lmstudio_dir(folder_path, entry_limit = _MAX_CUSTOM_FOLDER_ENTRIES)
-        )
+        for m in _with_loose_checkpoints(found, role_dirs)
         if _is_listed(m)
         if not any(p in (".studio_links", "ollama_links") for p in Path(m.path).parts)
     ]
     if nested_roots:
         generic += [
             m
-            for m in _scan_nested_roots(
-                nested_roots,
-                seen = {_scan_row_key(m) for m in generic},
-                active_hub_cache = active_hub_cache,
+            for m in _with_loose_checkpoints(
+                _scan_nested_roots(
+                    nested_roots,
+                    seen = {_scan_row_key(m) for m in generic},
+                    active_hub_cache = active_hub_cache,
+                ),
+                role_dirs,
+                known = generic,
             )
             if _is_listed(m)
         ]
