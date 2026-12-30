@@ -1535,7 +1535,10 @@ class ContextParallelManager:
         global _ACTIVE_MANAGER
         previous, _ACTIVE_MANAGER = _ACTIVE_MANAGER, self
         self.packed_seq_lengths = state["packed"]
-        self.full_position_ids = state["positions"][start : start + rows]
+        positions = state["positions"]  # one row may stand for all
+        self.full_position_ids = (
+            positions if positions.shape[0] == 1 else positions[start : start + rows]
+        )
         self.position_bound = state["bound"]
         try:
             yield

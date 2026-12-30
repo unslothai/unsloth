@@ -1135,14 +1135,18 @@ class _CarriedRouterAux:
         self._total = None
 
     def total(self):
-        """The batch's statistics, then the weight of its loss over all shards."""
+        """The batch's statistics and the weight of its loss, over all shards."""
         if self._total is None and self.stats:
             stats = torch.stack([s.float() for s in self.stats]).sum(dim = 0)
-            weight = torch.as_tensor(self.weight(), device = stats.device, dtype = stats.dtype)
-            self._total = torch.cat([stats, weight.reshape(1)])
+            weight = self.weight()
             if self.shards is not None:
                 import torch.distributed as dist
-                dist.all_reduce(self._total, group = self.shards)
+
+                weight = torch.as_tensor(weight, device = stats.device, dtype = stats.dtype)
+                both = torch.cat([stats, weight.reshape(1)])
+                dist.all_reduce(both, group = self.shards)
+                stats, weight = both[:-1], both[-1]
+            self._total = stats, weight
         return self._total
 
     def weight(self):
@@ -1152,9 +1156,9 @@ class _CarriedRouterAux:
 
     def value(self):
         """Router aux loss over the whole batch, without its coefficient, or None."""
-        stats = self.total()
+        total = self.total()
         return (
-            None if stats is None else _load_balancing_from_statistics(stats[:-1], self.num_experts)
+            None if total is None else _load_balancing_from_statistics(total[0], self.num_experts)
         )
 
     def grad(self, like):
@@ -1164,10 +1168,12 @@ class _CarriedRouterAux:
                 f"the first backward (GPipe), but a backward ran after {self.seen} of {self.m} forwards."
             )
         if self._grad is None:
-            stats, weight = self.total().split([2 * self.num_experts + 1, 1])
+            stats, weight = self.total()
             E = self.num_experts
             grad = torch.zeros_like(stats)
             rows = stats[-1].clamp_min(1)
+            if torch.is_tensor(weight):  # a number stays one: float32 would round weight * E
+                weight = weight.to(device = stats.device, dtype = stats.dtype)
             # Without the mean count, as in _load_balancing_from_statistics.
             grad[E : 2 * E] = weight * E * (stats[:E] - stats[:E].mean()) / (rows * rows)
             self._grad = grad
