@@ -888,6 +888,7 @@ export const tr = {
     ask: "{tool}, {host} adresine bağlanmak istiyor.",
     upload: "{tool}, {host} adresine {size} gönderdi ve daha fazlasını göndermek istiyor.",
     page: "Model {host} adresini açmak istiyor.",
+    pickSites: "Bu mesaj için izin ver:",
     allow: "Bu sohbette izin ver",
     always: "Her zaman izin ver",
     deny: "Reddet",
