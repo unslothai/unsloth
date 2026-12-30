@@ -3964,6 +3964,9 @@ export function ImagesPage({
             setPageSize(start);
             setWidth(start.width);
             setHeight(start.height);
+            const matched = matchAspect(start.width, start.height);
+            setAspect(matched.key);
+            setPortrait(matched.portrait);
             toast.info(`Picture size set to ${start.width}x${start.height}`, {
               description: start.fromLoad
                 ? "This model runs on the processor here, so it starts small: 1024x1024 takes more than three times as long. You can choose a larger size at any time."

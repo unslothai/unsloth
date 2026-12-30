@@ -2057,7 +2057,7 @@ function VideoGenerator({
     [],
   );
   const prevFamilyRef = useRef<string | null>(null);
-  const sizedFamily = useRef<string | null>(null);
+  const sizedModel = useRef("");
   const prevFpsRef = useRef(fps);
   useEffect(() => {
     const familyChanged = loadedFamily !== prevFamilyRef.current;
@@ -2069,10 +2069,11 @@ function VideoGenerator({
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
     ) && !restoredClipLanded(status);
-    // Reapply and another precision load the same family again: its size stays as it is.
-    const newFamily = loadedFamily !== null && loadedFamily !== sizedFamily.current;
-    if (newFamily) sizedFamily.current = loadedFamily;
-    if (newFamily && applyFamilyDefault && !resolutionChosen.current) {
+    // Reapply and another precision load the same model again: its size stays as it is.
+    const model = loadedCheckpointKey(status);
+    const newModel = model !== "" && model !== sizedModel.current;
+    if (newModel) sizedModel.current = model;
+    if (newModel && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]

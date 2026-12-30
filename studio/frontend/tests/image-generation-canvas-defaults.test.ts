@@ -228,4 +228,6 @@ test("a picked model's own size replaces an automatic size, and only its saved s
   assert.deepEqual(pick(true, { steps: 2, guidance: 0, width: 640, height: 448 }), [640, 448]);
   const restored = { width: 768, height: 512, fromLoad: true };
   assert.deepEqual(startSizeAfterPick(restored, restored, null, DEFAULT_RESOLUTION), { width: 1024, height: 1024, fromLoad: false });
+  const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  assert.match(page, /setHeight\(start\.height\);\s*const matched = matchAspect\(start\.width, start\.height\);\s*setAspect\(matched\.key\);/);
 });

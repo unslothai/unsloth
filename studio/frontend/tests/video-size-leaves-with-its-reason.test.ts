@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { loadedCheckpointKey } from "../src/lib/loaded-checkpoint.ts";
 import { effect, handler } from "./helpers/page-code.ts";
 
 const PAGE = "features/video/video-page.tsx";
@@ -76,7 +77,8 @@ test("a new model brings its size, the same one loaded again and a size chosen b
   const page: Record<string, unknown> = {
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
-    sizedFamily: { current: null },
+    sizedModel: { current: "" },
+    loadedCheckpointKey,
     familySeeded: { current: true },
     durationChosen: { current: true },
     resolutionChosen: { current: false },
@@ -89,16 +91,24 @@ test("a new model brings its size, the same one loaded again and a size chosen b
     familyFirstRenderResolution: () => [1280, 704],
     showResolution: (size: Size) => shown.push(size),
   };
-  const load = (loadedFamily: string | null) =>
-    effect(PAGE, "const familyChanged = loadedFamily", { ...page, loadedFamily, status: { defaults: {} } })();
-  load("minimax-h3");
+  const load = (loadedFamily: string | null, model: object = {}) =>
+    effect(PAGE, "const familyChanged = loadedFamily", {
+      ...page,
+      loadedFamily,
+      status: { loaded: loadedFamily !== null, defaults: {}, ...model },
+    })();
+  const h3 = { repo_id: "unsloth/MiniMax-H3-GGUF", h3_task: "fl2va" };
+  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q4_K_M.gguf" });
+  assert.equal(shown.length, 1);
   load(null);
-  load("minimax-h3");
-  assert.equal(shown.length, 1, "Reapply keeps the size of a restored clip");
-  load(null);
-  load("wan2.2-ti2v-5b");
-  assert.equal(shown.length, 2);
+  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q4_K_M.gguf" });
+  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q8_0.gguf" });
+  assert.equal(shown.length, 1, "Reapply and another precision keep the size of a restored clip");
+  load("minimax-h3", { ...h3, h3_task: "ref2va", gguf_filename: "minimax_h3_ref2va-Q4_K_M.gguf" });
+  assert.equal(shown.length, 2, "the other mode is another model");
+  load("wan2.2-ti2v-5b", { repo_id: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" });
+  assert.equal(shown.length, 3);
   (page.resolutionChosen as { current: boolean }).current = true;
-  load("ltx-2");
-  assert.equal(shown.length, 2);
+  load("ltx-2", { repo_id: "Lightricks/LTX-2" });
+  assert.equal(shown.length, 3);
 });
