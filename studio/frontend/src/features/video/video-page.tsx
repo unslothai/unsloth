@@ -307,8 +307,10 @@ import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-plac
 import { loraFuseLabel } from "@/features/images/lib/lora-fuse";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import {
+  activeEncoderDenials,
   activePrecisionDenials,
   deniedSelectionFallback,
+  encoderChoiceHints,
   gpuSelectionKey,
   type PlannedPrecision,
   precisionResidentKey,
@@ -2131,6 +2133,14 @@ function VideoGenerator({
   useEffect(() => {
     setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
   }, [precisionDenials, transformerQuant]);
+  const encoderDenials = activeEncoderDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+  );
+  useEffect(() => {
+    setTextEncoderQuant((v) => deniedSelectionFallback(v, encoderDenials));
+  }, [encoderDenials, textEncoderQuant]);
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
     const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;
@@ -3183,6 +3193,7 @@ function VideoGenerator({
         setPlannedPrecisionOptions({
           gpu: gpuSelectionKey(advanced.gpu_ids),
           options: plan.precision_options ?? null,
+          encoderOptions: plan.text_encoder_options ?? null,
           repos: [repoId, opts.displayRepoId],
         });
         incompatible = plan.incompatible_reason ?? null;
@@ -4259,20 +4270,23 @@ function VideoGenerator({
       <>
       <PanelSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to quality. Default lets the model choose, which can be its hosted quantized encoder; pick Dense (bf16) to pin the released encoder. FP8 (storage) is the safe pick and the only one that works with CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} Restoring a clip's settings restores the precision it ran with. The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to quality. Default lets the model choose, which can be its hosted quantized encoder; pick Dense (bf16) to pin the released encoder.${encoderChoiceHints(encoderDenials, nvfp4Diffusion)} Restoring a clip's settings restores the precision it ran with. The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
-        options={withNvfp4Option(
-          [
-            ["auto", "Default"],
-            ["none", "Dense (bf16)"],
-            ["fp8", "FP8 (storage)"],
-            ["fp8_dynamic", "FP8 (compute)"],
-            ["int8", "INT8"],
-            ["nvfp4", "NVFP4"],
-          ] as SelectOption[],
-          nvfp4Diffusion,
+        options={withPrecisionDenials(
+          withNvfp4Option(
+            [
+              ["auto", "Default"],
+              ["none", "Dense (bf16)"],
+              ["fp8", "FP8 (storage)"],
+              ["fp8_dynamic", "FP8 (compute)"],
+              ["int8", "INT8"],
+              ["nvfp4", "NVFP4"],
+            ] as SelectOption[],
+            nvfp4Diffusion,
+          ),
+          encoderDenials,
         )}
       />
       <PanelSelect

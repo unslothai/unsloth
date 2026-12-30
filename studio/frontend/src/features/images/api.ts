@@ -43,6 +43,7 @@ export interface DiffusionStatus {
   chat_swap_model?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -563,6 +564,7 @@ export interface DiffusionDownloadPlan {
   memory_notice?: string | null;
   incompatible_code?: string | null;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(

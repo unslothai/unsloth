@@ -138,8 +138,10 @@ import {
 } from "@/lib/recipe-precision";
 import { ggufQuantLabel } from "@/features/model-picker";
 import {
+  activeEncoderDenials,
   activePrecisionDenials,
   deniedSelectionFallback,
+  encoderChoiceHints,
   gpuSelectionKey,
   type PlannedPrecision,
   precisionResidentKey,
@@ -4179,6 +4181,14 @@ export function ImagesPage({
   useEffect(() => {
     setTransformerQuant((v) => deniedSelectionFallback(v, precisionDenials));
   }, [precisionDenials, transformerQuant]);
+  const encoderDenials = activeEncoderDenials(
+    status,
+    plannedPrecisionOptions,
+    selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
+  );
+  useEffect(() => {
+    setTextEncoderQuant((v) => deniedSelectionFallback(v, encoderDenials));
+  }, [encoderDenials, textEncoderQuant]);
 
   const resolvedKey = status?.loaded ? resolvedSeedKey(status.resolved) : null;
   useEffect(() => {
@@ -4870,6 +4880,7 @@ export function ImagesPage({
           setPlannedPrecisionOptions({
             gpu: gpuSelectionKey(advanced.gpu_ids),
             options: plan.precision_options ?? null,
+            encoderOptions: plan.text_encoder_options ?? null,
             repos: [repoId, opts.displayRepoId],
           });
         }
@@ -6851,21 +6862,24 @@ export function ImagesPage({
       />
       <PanelSelect
         label="Text encoder precision"
-        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder. FP8 (storage) supports CPU offload. FP8 (compute) needs an RTX 40 series or newer.${nvfp4Diffusion ? " NVFP4 is the smallest." : ""} The loaded build below reports what was applied.`}
+        hint={`Shrinks the text encoder to save memory, at some cost to image quality. Default selects an encoder based on the model and available hardware. This may require additional files. Choose Dense (bf16) to use the original encoder.${encoderChoiceHints(encoderDenials, nvfp4Diffusion)} The loaded build below reports what was applied.`}
         badge={<ResolvedBadge status={status} controlKey="text_encoder_quant" />}
         value={textEncoderQuant}
         onChange={(v) => setTextEncoderQuant(v as typeof textEncoderQuant)}
-        options={withNvfp4Option(
-          [
-            ["auto", "Default"],
-            // Omitting the field doesn't mean dense: a family default can pick a scheme.
-            ["none", "Dense (bf16)"],
-            ["fp8", "FP8 (storage)"],
-            ["fp8_dynamic", "FP8 (compute)"],
-            ["int8", "INT8"],
-            ["nvfp4", "NVFP4"],
-          ] as SelectOption[],
-          nvfp4Diffusion,
+        options={withPrecisionDenials(
+          withNvfp4Option(
+            [
+              ["auto", "Default"],
+              // Omitting the field doesn't mean dense: a family default can pick a scheme.
+              ["none", "Dense (bf16)"],
+              ["fp8", "FP8 (storage)"],
+              ["fp8_dynamic", "FP8 (compute)"],
+              ["int8", "INT8"],
+              ["nvfp4", "NVFP4"],
+            ] as SelectOption[],
+            nvfp4Diffusion,
+          ),
+          encoderDenials,
         )}
       />
       <PanelSelect

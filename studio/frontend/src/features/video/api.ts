@@ -58,6 +58,7 @@ export interface VideoStatus {
   resident_load_id?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
   precision_options_card?: number | null;
   repo_id: string | null;
   display_repo_id?: string | null;
