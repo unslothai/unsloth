@@ -5100,6 +5100,23 @@ def test_a_database_that_locks_during_a_shared_scan_keeps_the_files(tmp_path, mo
         assert studio_db.sandbox_is_referenced_elsewhere("three") is False
 
 
+def test_a_store_that_cannot_be_opened_during_a_shared_scan_raises(tmp_path, monkeypatch):
+    import sqlite3
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "home"))
+    from storage import studio_db
+
+    def locked(*_args):
+        raise sqlite3.OperationalError("locking protocol")
+
+    with studio_db.one_reference_scan(["one", "two"]):
+        assert studio_db.sandbox_is_referenced_elsewhere("one") is False
+        monkeypatch.setattr(studio_db._ReferenceScan, "shows", locked)
+        monkeypatch.setattr(studio_db, "get_connection", locked)
+        with pytest.raises(sqlite3.OperationalError):
+            studio_db.sandbox_is_referenced_elsewhere("two")
+
+
 def test_the_default_sandbox_never_lands_in_a_directory_of_theirs(tmp_path, monkeypatch):
     root, tools = _shared_setup_5(monkeypatch, tmp_path)
     (root / "_default").mkdir()

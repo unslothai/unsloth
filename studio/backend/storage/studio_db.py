@@ -307,22 +307,23 @@ def sandbox_is_referenced_elsewhere(
     if not session_id:
         return False
     scan = getattr(_reference_scans, "current", None)
-    if scan is None or exclude_thread_id is not None or session_id not in scan.waiting:
-        scan = None
-    conn = (scan and scan.conn) or get_connection()
-    if scan:
-        scan.conn = conn
-    try:
-        if scan:
+    if scan is not None and exclude_thread_id is None and session_id in scan.waiting:
+        if scan.conn is None:
+            scan.conn = get_connection()
+        try:
             return scan.shows(session_id)
+        except sqlite3.Error:
+            # Ask on a new connection: opening one on a locked db raises, which ends a bulk delete.
+            pass
+    conn = get_connection()
+    try:
         return bool(_referenced_sessions(conn, {session_id}, exclude_thread_id))
     except sqlite3.Error:
         # A locked db is not an answer: callers delete on False, so keep the files.
         logger.warning("Could not check references for sandbox %s; keeping it", session_id)
         return True
     finally:
-        if not scan:
-            conn.close()
+        conn.close()
 
 
 _SESSION_REF_RE = re.compile(r'"sessionId"\s*:\s*"([^"]*)')
