@@ -226,3 +226,19 @@ def test_trl_without_a_coefficient_leaves_the_config_alone(plain_helpers):
         _trainer(stage, coef = None), torch.nn.Linear(2, 2), _batch(), num_items_in_batch = 6
     )
     assert stage.seen == [0.001]
+
+
+def test_the_refusal_of_reentrant_checkpointing_names_the_setting_that_helps():
+    from torch.utils.checkpoint import checkpoint
+
+    from unsloth.models.pp_native import _refuse_aux_with_reentrant_checkpointing
+
+    layer = torch.nn.Linear(2, 2)
+    layer.gradient_checkpointing = True
+    layer._gradient_checkpointing_func = functools.partial(checkpoint, use_reentrant = True)
+    config = types.SimpleNamespace(output_router_logits = True)
+    # TRL < 1 sets reentrant checkpointing itself, so use_reentrant = False in the trainer's config does not help.
+    with pytest.raises(ValueError, match = "use_gradient_checkpointing = False"):
+        _refuse_aux_with_reentrant_checkpointing(layer, config)
+    layer.gradient_checkpointing = False
+    _refuse_aux_with_reentrant_checkpointing(layer, config)
