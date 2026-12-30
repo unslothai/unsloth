@@ -333,17 +333,28 @@ def test_a_tower_under_other_names_is_reported(tmp_path, capsys):
     assert "my_vision_part" in out
 
 
+@pytest.mark.skipif(not FIVE, reason = "the transformers 4 check stays as it is")
+def test_a_missing_projector_does_not_deny_the_vision_weights(tmp_path, capsys):
+    path = _save(_gemma3(), tmp_path / "part", "multi_modal_projector")
+    _load(path, transformers.Gemma3ForConditionalGeneration)
+    out = capsys.readouterr().out
+    assert out.count("Unsloth: Warning:") == 1
+    assert "has no weights for `model.multi_modal_projector`" in out
+
+
+@pytest.mark.parametrize("kind", ["LoraConfig", "LoHaConfig", "OFTConfig"])
 @pytest.mark.parametrize("rename", [None, ("layers.0.", "blocks.0."), ("layers.", "blocks.")])
-def test_an_adapter_that_fits_nothing_stops(tmp_path, rename):
+def test_an_adapter_that_fits_nothing_stops(tmp_path, rename, kind):
     peft = pytest.importorskip("peft")
-    config = peft.LoraConfig(r = 2, target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM")
+    rank = dict(r = 0, oft_block_size = 16) if kind == "OFTConfig" else dict(r = 2)
+    config = getattr(peft, kind)(target_modules = ["q_proj", "v_proj"], task_type = "CAUSAL_LM", **rank)
     peft.get_peft_model(_moe(), config).save_pretrained(tmp_path)
     if rename is not None:
         file = os.path.join(tmp_path, "adapter_model.safetensors")
         save_file({k.replace(*rename): v for k, v in load_file(file).items()}, file)
     original = peft.PeftModel.load_adapter
     if rename == ("layers.", "blocks."):
-        with pytest.raises(RuntimeError, match = "None of the 8 tensors.*no adapter.*blocks"):
+        with pytest.raises(RuntimeError, match = r"None of the \d+ tensors.*no adapter.*blocks"):
             with mw.adapter_must_fit("me/lora"):
                 peft.PeftModel.from_pretrained(_moe(), str(tmp_path))
     else:  # A part that fits is not a reason to stop.

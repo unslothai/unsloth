@@ -90,7 +90,7 @@ def lost_weights(model, missing):
 
 
 def missing_media_parts(model, missing):
-    """{part: its parameters} for the towers and projectors that the checkpoint leaves out whole."""
+    """{part: its parameters} for each tower or projector left out whole, and the parts that did load."""
     missing, parts, loaded = set(missing), {}, set()
     for name, _ in model.named_parameters():
         part = _optional_part(name)
@@ -100,12 +100,13 @@ def missing_media_parts(model, missing):
             parts.setdefault(part, []).append(name)
         else:
             loaded.add(part)
-    return {part: names for part, names in parts.items() if part not in loaded}
+    return {part: names for part, names in parts.items() if part not in loaded}, loaded
 
 
-def _media_message(name, parts, unexpected):
+def _media_message(name, parts, loaded, unexpected):
     first = next(iter(parts.values()))[0]
-    kinds = [k for k, words in _MEDIA.items() if any(words.search(part) for part in parts)]
+    kinds = [k for k, words in _MEDIA.items() if any(map(words.search, parts))]
+    has_others = not kinds or any(_MEDIA[k].search(part) for k in kinds for part in loaded)
     kinds = " and ".join(kinds) or "image or audio"
     other = [
         key
@@ -114,6 +115,8 @@ def _media_message(name, parts, unexpected):
     ]
     if other:
         why = f"The checkpoint has {kinds} weights under names this model does not use, for example `{other[0]}`"
+    elif has_others and loaded:
+        why = f"The checkpoint has no weights for `{next(iter(parts))}`"
     else:
         why = f"The checkpoint has no {kinds} weights"
     count = sum(map(len, parts.values()))
@@ -255,11 +258,11 @@ def install_missing_weight_check():
             if lost:
                 _report(checks[-1], model, load_config, lost)
             else:
-                parts = missing_media_parts(model, missing)
+                parts, loaded = missing_media_parts(model, missing)
                 if parts:
                     unexpected = getattr(loading_info, "unexpected_keys", None)
                     checks[-1].warning = _media_message(
-                        _checkpoint_name(model, load_config), parts, unexpected
+                        _checkpoint_name(model, load_config), parts, loaded, unexpected
                     )
         return loading_info
 
@@ -313,8 +316,9 @@ def adapter_must_fit(adapter_name):
         unfilled = getattr(result, "missing_keys", None)
         if not saved or not unfilled:
             return result
-        own = [name for name, _ in self.named_parameters() if ".lora_" in name]
-        if set(own) - set(unfilled):
+        prefix = getattr(self.base_model, "prefix", None)  # "lora_", "ia3_"; prompt tuning has none
+        own = [name for name, _ in self.named_parameters() if prefix and prefix in name]
+        if not own or set(own) - set(unfilled):
             return result
         kind = type(self.get_base_model()).__name__
         base = getattr(next(iter(self.peft_config.values())), "base_model_name_or_path", None)
