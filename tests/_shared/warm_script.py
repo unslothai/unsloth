@@ -15,35 +15,54 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 
 # Differ in every run and are not read by an import: set in the fork.
 PER_RUN = ("MASTER_PORT", "PYTEST_CURRENT_TEST", "UNSLOTH_COMPILE_LOCATION")
 
 
 class Run:
-    def __init__(self, server, log):
-        self.server, self.log, self.pid = server, log, server.read(None)["pid"]
+    """What a test uses of subprocess.Popen."""
 
-    def wait(self, timeout):
-        """The exit code; a run past its time is killed."""
-        answer = self.server.read(timeout)
-        if answer is None:
+    def __init__(self, server, log):
+        self.server, self.log, self.pid, self.code = server, log, None, None
+
+    def wait(self, timeout = None):
+        end = None if timeout is None else time.monotonic() + timeout
+        while self.code is None:
+            answer = self.server.read(None if end is None else max(0, end - time.monotonic()))
+            if answer is None:
+                raise subprocess.TimeoutExpired(self.log, timeout)
+            self.pid, self.code = answer.get("pid", self.pid), answer.get("code")
+        return self.code
+
+    def poll(self):
+        try:
+            return self.wait(0)
+        except subprocess.TimeoutExpired:
+            return None
+
+    def kill(self):
+        if self.poll() is not None:
+            return
+        if self.pid is None:  # still importing
+            self.server.process.kill()
+        else:
             os.killpg(self.pid, signal.SIGKILL)
-            self.server.read(None)
-            raise subprocess.TimeoutExpired(self.log, timeout)
-        return answer["code"]
+            self.wait()
 
 
 class _Server:
-    def __init__(self, script, imports, env, folder):
+    def __init__(self, imports, env, folder):
         self.log = tempfile.NamedTemporaryFile("w+", dir = folder, suffix = ".warm.log", delete = False)
         self.process = subprocess.Popen(
-            [sys.executable, os.path.abspath(__file__), script, *imports],
+            [sys.executable, os.path.abspath(__file__), *imports],
             env = env,
             cwd = folder,
             stdin = subprocess.PIPE,
             stdout = subprocess.PIPE,
             stderr = self.log,
+            bufsize = 0,  # select() does not see what a buffer holds
         )
 
     def send(self, **run):
@@ -73,19 +92,20 @@ class _Server:
 class WarmScripts:
     def __init__(
         self,
-        script,
         folder,
         imports = ("unsloth",),
     ):
-        self.script, self.folder, self.imports, self.servers = script, str(folder), imports, {}
+        self.folder, self.imports, self.servers = str(folder), imports, {}
 
-    def start(self, args, env, cwd, log):
+    def start(self, script, args, env, cwd, log):
+        """Like Popen([python, script, *args], env, cwd) with its output in the file `log`."""
         key = json.dumps(sorted((k, v) for k, v in env.items() if k not in PER_RUN))
         if key not in self.servers:
-            self.servers[key] = _Server(self.script, self.imports, env, self.folder)
+            self.servers[key] = _Server(self.imports, env, self.folder)
         server = self.servers[key]
         own = {k: env[k] for k in PER_RUN if k in env}
-        server.send(args = list(args), env = own, cwd = str(cwd), log = str(log))
+        run = dict(script = str(script), args = list(args), env = own, cwd = str(cwd), log = str(log))
+        server.send(**run)
         return Run(server, str(log))
 
     def close(self):
@@ -94,7 +114,7 @@ class WarmScripts:
         self.servers.clear()
 
 
-def _run(script, run):
+def _run(run):
     import runpy
     import traceback
 
@@ -105,7 +125,8 @@ def _run(script, run):
     os.chdir(run["cwd"])
     # The import may have changed the rest: unsloth turns UNSLOTH_PARALLEL into its other variables.
     os.environ.update(run["env"])
-    sys.argv = [script, *run["args"]]
+    script = run["script"]
+    sys.argv, sys.path[0] = [script, *run["args"]], os.path.dirname(script)
     code = 0
     try:
         runpy.run_path(script, run_name = "__main__")
@@ -119,7 +140,7 @@ def _run(script, run):
     return code
 
 
-def _serve(script, *imports):
+def _serve(*imports):
     import importlib
     import threading
 
@@ -127,12 +148,9 @@ def _serve(script, *imports):
 
     answers = os.fdopen(os.dup(1), "w", buffering = 1)
     os.dup2(2, 1)
-    # As `python script` has it; a script puts its own tree in front itself.
-    sys.path[0] = os.path.dirname(script)
-    sys.path.insert(0, os.path.dirname(sys.path[0]))
+    sys.path[0] = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
     for name in imports:
         importlib.import_module(name)
-    del sys.path[0]
     _stop_tqdm_monitor()
     threads = threading.enumerate()
     assert len(threads) == 1, f"a fork would lose the threads these imports started: {threads}"
@@ -143,7 +161,7 @@ def _serve(script, *imports):
         if pid == 0:
             answers.close()
             os.dup2(os.open(os.devnull, os.O_RDONLY), 0)
-            _leave(_run(script, json.loads(line)))
+            _leave(_run(json.loads(line)))
         print(json.dumps({"pid": pid}), file = answers)
         code = os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1])
         print(json.dumps({"code": code}), file = answers)

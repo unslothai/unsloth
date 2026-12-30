@@ -33,7 +33,7 @@ RUNS = {
 @pytest.fixture(scope = "module")
 def launch(tmp_path_factory):
     """Runs the worker's ranks as torchrun does, from processes that have imported unsloth already."""
-    warm = WarmScripts(WORKER, tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
+    warm = WarmScripts(tmp_path_factory.mktemp("warm"), ("unsloth", "datasets"))
 
     def run(args, env, cwd, world, port):
         env = dict(env, UNSLOTH_FORCE_CPU = "1")  # the worker sets it before its import
@@ -44,10 +44,14 @@ def launch(tmp_path_factory):
             if world > 1:
                 env.update(RANK = str(rank), LOCAL_RANK = str(rank))
                 env.update(WORLD_SIZE = str(world), LOCAL_WORLD_SIZE = str(world))
-            ranks.append(warm.start(args, env, cwd, cwd / f"{world}.{rank}.log"))
+            ranks.append(warm.start(WORKER, args, env, cwd, cwd / f"{world}.{rank}.log"))
         code = 0
-        for rank in ranks:
-            code = code or rank.wait(900 if not code else 60)
+        try:
+            for rank in ranks:
+                code = rank.wait(60 if code else 900) or code
+        finally:
+            for rank in ranks:
+                rank.kill()
         return code, "\n".join(open(rank.log, errors = "replace").read() for rank in ranks)
 
     yield run
