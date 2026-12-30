@@ -482,6 +482,111 @@ def test_last_number_mode_still_reads_one_number():
     assert _score(spec, [_chat("(9, 3)")], ["(2, 3)"]) == [1]
 
 
+@pytest.mark.parametrize(
+    "power, equal, wrong",
+    [
+        (r"\(3^{16}\)", "43046721", "16"),
+        (r"\(3^{16}\)", "43,046,721", "2^{16}"),
+        ("3^{16}", "The answer is $3^{16} = 43046721$.", "4^{16}"),
+        ("3^{16}", "So there are **3^16** ways.", "So there are **16** ways."),
+        ("110^2", "12100", "2"),
+        ("100^2", "10^4", "10^2"),
+        ("2^24", r"\boxed{4^{12}}", "24"),
+        ("6^{-4}", r"\frac{1}{1296}", "-4"),
+        ("-2^2", "-4", "(-2)^2"),
+        ("(-2)**2", "4", "2"),
+        ("3^40", str(3**40), "40"),
+        ("2^4950", "4^2475", "3^4950"),  # above the largest float
+        ("2^4950", "2^{4950}", "4950"),
+        ("2^-30", "4^-15", "0"),
+        ("2^-2000", "4^{-1000}", "0"),  # below the smallest float
+        ("0^5", "0", "5"),
+        ("3^{16}", r"\left(3\right)^{16}", "16"),
+        ("3^{16}", "3^(16)", r"\left(-2\right)^{16}"),
+        ("3^{16}", r"\approx3^{16}", r"\approx2^{16}"),
+        ("3^{16}", r"=\,3^{16}", r"\,2^{16}"),
+        ("3^{16}", r"\text{is }3^{16}", r"\text{is }2^{16}"),
+        ("3^{16}", r"with \sqrt{9} we get 43046721", r"with \sqrt{9} we get 16"),
+        ("2^{-3}", "2^(-3)", "2**(-4)"),
+        ("2^{-3}", "2**(-3)", "-3"),
+        ("2^4", "2**(4)", "2**{3}"),
+        ("-2^4", "-$2^4$", "$2^4$"),
+        ("10^2", "10^(2)", "2"),
+        ("-(2^4)", "-16", "16"),
+        ("-((2^4))", "-2^4", "16"),
+        ("2^4", r"\left(2^4\right)", r"\sin(2^4)"),
+        ("2^4", "that is (2^4)", r"\cos\left(2^4\right)"),
+        (r"-\left(-2^4\right)", "16", "-16"),
+        ("(10)^2", "(-10)^2", "2^1"),
+        ("10^(-3)", "10^{-3}", "-3"),
+    ],
+)
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+def test_numeric_match_grades_the_value_of_an_integer_power(power, equal, wrong, extract):
+    spec = {"type": "numeric_match", "extract": extract}
+    replies = [
+        _chat(f"<think>2^5</think><answer>{reply}</answer>") for reply in (power, equal, wrong)
+    ]
+    assert _score(spec, replies, [power] * 3) == [1, 1, 0]
+    if extract == "auto" and "So there" not in equal:
+        assert _score(spec, [power, "0.123"], [equal] * 2) == [1, 0]
+
+
+def test_numeric_match_powers_inside_expressions_units_and_limits_grade_as_before():
+    spec = {"type": "numeric_match"}
+    replies = ["5 + 3^2", "36 cm^2", "3^2, finally 7", "x^2", "2^{3^2}", "2^999999999", r"3^2\pi"]
+    assert _score(spec, replies, ["2", "36", "7", "2", "2", "2^999999999", "2"]) == [1] * 7
+    assert _score({"type": "exact_match"}, ["2^3"], ["8"]) == [0]
+    products = [
+        r"2^3 \times \pi",
+        r"2^3/\pi",
+        r"\frac{2^3}{\pi}",
+        r"(2^3)\,\pi",
+        "2^3 * pi",
+        "2^3π",
+    ]
+    assert _score(spec, products, ["8"] * 6) == [0] * 6
+    assert _score(spec, products, [r"2^{3}\pi"] * 6) == [1] * 6
+    unread = ["(2^3)!", "(2^3)^x", r"\left(2^3\right)^n", "((2^3))!"]
+    assert _score(spec, unread, ["8"] * 4) == [0] * 4
+    symbols = ["2^3/x", "2^3 + x", r"2^3 \cdot \sqrt{x}", r"\frac{2^3}{n}", "(2^3) - y, y > 0"]
+    assert _score(spec, symbols, ["8"] * 5) == [0] * 5
+    prose = ["2^3 - a small number", "**2^3** (a)", "2^3\n\n- I checked it"]
+    assert _score(spec, prose, ["8"] * 3) == [1] * 3
+    assert _score(spec, ["√(2^4)", "√2^4", "∛((-2)^4)"], ["16"] * 3) == [0] * 3
+    assert _score(spec, ["2^3 pints", r"2^3 \pm 0"], ["8", "0"]) == [1, 1]
+
+
+@pytest.mark.parametrize("extract", ["auto", "last_number"])
+@pytest.mark.parametrize("reference", ["3^{16}", "5"])
+def test_numeric_match_survives_a_reply_that_repeats_digits(reference, extract):
+    ones, nines = "1" * 5000, "9" * 4999
+    replies = [
+        f"{ones}^2",
+        f"2^{ones}",
+        f"({nines})^{{2}}",
+        f"{{{nines}}}^{{2}}",
+        f"-{ones}**{ones}",
+        "1," + "111," * 1500 + "111^2",
+        "9" * 4200 + "^{5}",
+        "2^" * 5000,
+        ones,
+    ]
+    spec = {"type": "numeric_match", "extract": extract}
+    # The good reply of the same batch keeps its point.
+    assert _score(spec, [*replies, reference], [reference] * (len(replies) + 1)) == [0] * len(
+        replies
+    ) + [1]
+    padded = "2^{" + "0" * 4400 + "4}"
+    assert _score(spec, [padded, "16"], ["2^4"] * 2) == [0, 1]
+
+
+def test_numeric_match_tolerance_applies_to_the_value_of_a_power():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, ["8.1", "8"], ["2^3"] * 2) == [0, 1]
+    assert _score({**spec, "tolerance": 0.2}, ["8.1", "3"], ["2^3"] * 2) == [1, 0]
+
+
 def test_numeric_match_grades_the_value_of_a_root_or_pi():
     spec = {"type": "numeric_match"}
     gold = [r"\(\sqrt{2}\)", r"\(\frac{\pi}{2}\)", r"2\pi", r"\frac{3\sqrt{2}}{2}", r"\pi"]

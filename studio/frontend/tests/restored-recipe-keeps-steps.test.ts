@@ -150,7 +150,7 @@ function images() {
   const page = openPage(
     "features/images/images-page.tsx",
     /^(restoredRecipe|pickDefaults|samplerKeyOf|buildKeyOf|setStatusIfNewest|keepRestoredOn|heldLoraRecipe|pickRecipeSuperseded|revertPick|applyImagePresetParams|applyImageModelDefaults|restoreSettings|pollLoadProgress|prevLoraFamilyRef|bakedLorasFor|currentLoadAdvanced)$/,
-    { familyLanded: "prevLoraFamilyRef.current = fam", cutSteps: "setSteps(maxSteps)", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
+    { familyLanded: "prevLoraFamilyRef.current = fam", otherModel: "[residentKey]", reseed: "handledFailedLoadReseed.current = failedLoadReseed" },
     form,
   );
   const values = () => ({ steps: form.steps, guidance: form.guidance });
@@ -180,10 +180,6 @@ function images() {
       page.revertPick(form.quantRevert.current);
       form.quantRevert.current = null;
     },
-    show(maxSteps: number | null) {
-      form.maxSteps = maxSteps;
-      page.cutSteps();
-    },
   };
 }
 
@@ -205,18 +201,13 @@ test("Images: loading the restored picture's model keeps its steps and guidance"
   assert.deepEqual(unknown.values(), { steps: DEFAULT_GEN.steps, guidance: 5 });
 });
 
-test("Images: a loaded model that runs fewer steps does not shorten the restored picture", async () => {
-  for (const [typed, steps] of [[null, 12], [4, 4]]) {
-    const page = images();
-    page.restore(image);
-    page.show(6);
-    if (typed !== null) page.form.steps = typed;
-    page.pick(SDXL);
-    page.show(6);
-    await page.loaded({ repo_id: SDXL });
-    page.show(null);
-    assert.equal(page.form.steps, steps);
-  }
+test("Images: steps typed after a restore stay when its model is loaded", async () => {
+  const page = images();
+  page.restore(image);
+  page.form.steps = 4;
+  page.pick(SDXL);
+  await page.loaded({ repo_id: SDXL });
+  assert.equal(page.form.steps, 4);
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {

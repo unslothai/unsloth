@@ -102,6 +102,7 @@ export interface VideoStatus {
   prompt_hint?: string | null;
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
