@@ -181,7 +181,7 @@ def test_a_page_from_a_chats_folder_comes_only_to_its_account(accounts, username
 
     initialize_workspaces(accounts)
     folder = Path(run_as(accounts["alice"], get_sandbox_workdir, "page-session"))
-    (folder / "beam.html").write_text(SENTINEL)
+    (folder / "beam.html").write_text(SENTINEL, encoding = "utf-8")
     app = FastAPI()
     app.include_router(studio_router)
     with TestClient(app, raise_server_exceptions = False) as client:

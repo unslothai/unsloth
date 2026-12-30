@@ -27645,13 +27645,24 @@ def _read_changed_file(
     """No link is followed, and a pipe cannot block."""
     dir_fd, leaf = _edit_file_parent(os.path.join(os.path.realpath(workdir), name), workdir, False)
     try:
-        if dir_fd is None and _is_outside_workdir(leaf, workdir):
-            return b""
+        named = None
+        if dir_fd is None:
+            if _is_outside_workdir(leaf, workdir):
+                raise FileNotFoundError(name)
+            named = os.lstat(leaf)
+            if not S_ISREG(named.st_mode) or os.path.normcase(
+                os.path.realpath(leaf)
+            ) != os.path.normcase(os.path.normpath(leaf)):
+                raise FileNotFoundError(name)
         flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         fd = os.open(leaf, flags | getattr(os, "O_BINARY", 0), dir_fd = dir_fd)
         with os.fdopen(fd, "rb") as fh:
-            regular = S_ISREG(os.fstat(fd).st_mode)
-            return fh.read(limit + 1) if regular else b""
+            opened = os.fstat(fd)
+            if not S_ISREG(opened.st_mode) or (
+                named is not None and not os.path.samestat(named, opened)
+            ):
+                raise FileNotFoundError(name)
+            return fh.read(limit + 1)
     finally:
         if dir_fd is not None:
             os.close(dir_fd)
