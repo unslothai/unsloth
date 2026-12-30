@@ -123,6 +123,14 @@ def inspect_agent(agent, as_json, check_tools):
         else:
             report["studio"] = "loopback" if start.is_loopback_url(base) else "remote"
             key, status = _status(base)
+            if key and status.get("is_audio"):
+                # Audio capability alone does not distinguish speech from multimodal chat.
+                models = start._loaded_models_response(base, key).get("data", [])
+                resident = start._loaded_chat_model(models)
+                if not resident or not resident.get("id"):
+                    status = {}
+                elif resident["id"] != status.get("active_model"):
+                    status = start._resident_status(base, key, resident)
             model = status.get("active_model")
             if not key:
                 report["error"] = "Set UNSLOTH_API_KEY for this Studio server."

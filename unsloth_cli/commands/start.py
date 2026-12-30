@@ -2933,6 +2933,14 @@ def _pin_served_quant(
     return _pin_loaded_quant(entry, models, served, gguf)
 
 
+def _loaded_chat_model(models: list) -> Optional[dict]:
+    # A speech or separation model is listed like any resident but carries a task: it cannot chat.
+    return next(
+        (m for m in models if m.get("loaded") is not False and m.get("task") is None),
+        None,
+    )
+
+
 def _resolve_model(
     base: str,
     key: str,
@@ -3275,10 +3283,9 @@ def _resolve_model(
             f"Unsloth didn't report '{requested}' as loaded. Double-check the model "
             "id, or load it from the model dropdown in the UI."
         )
-    loaded = [m for m in models if m.get("loaded") is not False]
-    # A speech or separation model is listed like any resident but carries a task: it cannot chat.
-    resident = next((m for m in loaded if m.get("task") is None), None)
+    resident = _loaded_chat_model(models)
     if resident is None:
+        loaded = [m for m in models if m.get("loaded") is not False]
         if loaded:
             _fail(
                 f"Unsloth is serving only {loaded[0].get('id')}, a {loaded[0].get('task')} model "
