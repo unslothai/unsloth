@@ -31,6 +31,7 @@ import shutil
 import sys
 import tempfile
 import types
+import uuid
 from pathlib import Path
 
 import pytest
@@ -884,6 +885,22 @@ def _restore_fp32_matmul_precision():
     after = _get()
     if after is not None and after != before:
         sys.modules["torch"].set_float32_matmul_precision(before)
+
+
+@pytest.fixture
+def folder_studio_allows(tmp_path):
+    """tmp_path, or a folder in the home folder on macOS: tmp_path is under /private/var there, which Studio refuses as a model folder."""
+    from storage import studio_db
+
+    if not studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        yield tmp_path
+        return
+    folder = Path.home() / ".unsloth-studio-tests" / uuid.uuid4().hex
+    folder.mkdir(parents = True)
+    try:
+        yield folder
+    finally:
+        shutil.rmtree(folder, ignore_errors = True)
 
 
 @pytest.fixture(autouse = True)
