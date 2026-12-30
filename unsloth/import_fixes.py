@@ -4951,7 +4951,6 @@ def _with_the_experts_scheme(op, input_dict, args, kwargs):
 
 
 def _experts_group(groups, name, keys):
-    """The group for the experts of `name`; None leaves the choice to transformers."""
     import re
 
     # The targets use the names of the checkpoint: another prefix, or Mixtral's `block_sparse_moe.experts.0.w1`.
@@ -5024,7 +5023,6 @@ def _needs_own_unpacking(input_dict, stem):
 
 
 def _unpacked_experts(op, input_dict, stem, kwargs):
-    """The experts of one projection, stored in packed 4 bits, joined in the dtype of their stack."""
     import torch
 
     parts = {

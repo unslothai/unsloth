@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Compressed-tensors checkpoints with one packed 4-bit matrix per expert: INT4 with zero points, and MXFP4."""
-
 import json
 
 import pytest
@@ -25,7 +23,6 @@ GROUP = 32
 
 
 def _nibbles(codes):
-    """Two codes per byte, low half first."""
     return (
         (codes[:, 0::2] + 16 * codes[:, 1::2])
         .to(torch.uint8)
@@ -95,7 +92,6 @@ def test_the_experts_are_the_checkpoints(tmp_path, kind):
     assert want
     save_file(tensors, tmp_path / "model.safetensors", metadata = {"format": "pt"})
     if kind == "int4":
-        # A first group for the experts of the prediction layer, which transformers does not build.
         other = dict(INT4, symmetric = True, group_size = 16)
         groups = {
             "group_0": dict(targets = [r"re:^mtp\..*experts.*"], weights = other),

@@ -242,7 +242,6 @@ def test_prediction_layers_may_be_stored_in_any_format(tmp_path):
     model, info = _load(str(tmp_path))
     assert not info["missing_keys"] and not info["unexpected_keys"], info
     assert not any(name.startswith("_unsloth_modelopt") for name in model.config.to_dict())
-    # The same format in a layer the model builds is still refused.
     quant["config_groups"]["mtp"]["targets"] = ["model.layers.0.mlp.experts"]
     file.write_text(json.dumps(raw))
     config = transformers.AutoConfig.from_pretrained(tmp_path)
@@ -250,7 +249,6 @@ def test_prediction_layers_may_be_stored_in_any_format(tmp_path):
 
 
 def _csf(scale):
-    """NVIDIA's compressed scales: a base byte per row, 4 bits per scale, and a list of the scales that do not fit."""
     raw = scale.view(torch.uint8).long()
     rows, cols = raw.shape
     base = raw.amin(1, keepdim = True).clamp(max = 240)
@@ -274,7 +272,6 @@ def test_compressed_scales_are_the_plain_ones(tmp_path, monkeypatch, packed):
     state = load_file(got_dir / "model.safetensors")
     exceptions = 0
     for key in [k for k in state if ".experts." in k and k.endswith(".weight_scale")]:
-        # One row in four spans more than 4 bits.
         scale = state.pop(key).view(torch.uint8).clone()
         scale[::4, 0] = 3
         fixed, rest = _csf(scale)
@@ -636,7 +633,6 @@ def test_nvfp4_embedding_table_is_refused(tmp_path, monkeypatch, table_mode):
 
     if table_mode == "ram" and getattr(UnslothFrozenTableEmbedding, "reads_block_scales", False):
         pytest.skip("this unsloth_zoo decodes the rows of an NVFP4 table as it reads them")
-    # Without a decode for its rows, an NVFP4 n-gram table is refused.
     monkeypatch.setenv("UNSLOTH_FROZEN_TABLE", table_mode)
     _, table_name = _qwen4_checkpoint(str(tmp_path))
     cfg_path = os.path.join(str(tmp_path), "config.json")

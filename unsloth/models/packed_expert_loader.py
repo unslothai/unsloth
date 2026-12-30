@@ -146,7 +146,6 @@ def _csf_shape(shape):
 
 
 def _csf_scales(fixed, exceptions):
-    """The scale bytes: base of the row + 4-bit code, but where an exception word names the place (24 bits) and byte."""
     import numpy as np
 
     rows, cols = _csf_shape(tuple(fixed.shape))
