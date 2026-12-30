@@ -537,7 +537,7 @@ _LOAD_MODE_SWITCHES: dict[str, str] = {
     "--direct-io": "dio",
     "-dio": "dio",
 }
-_ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
+_ADDING_FLAGS: tuple[Any, ...] = (*_SAME_VALUE_FLAGS[-2:], "--spec-type")
 
 
 def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:

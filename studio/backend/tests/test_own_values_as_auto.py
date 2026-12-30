@@ -1003,6 +1003,14 @@ def test_an_argument_repeats_autos_command(args, want):
     assert args_repeat(args.split(), COMMAND) is want
 
 
+def test_every_typed_drafter_kind_must_be_in_autos_command():
+    mtp = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+    chain = ["--spec-type", "ngram-mod", *mtp]
+    assert args_repeat(mtp, mtp)
+    assert args_repeat(chain, chain)
+    assert not args_repeat(chain, mtp), "llama-server adds up every --spec-type"
+
+
 def test_values_that_llama_server_uses_anyway_repeat_auto():
     server = ["llama-server", "--flash-attn", "on", "--load-mode", "none"]
     for args in ("--no-mmap", "-no-mmap", "-b 2048", "-ub 512", "--batch-size 2048 --no-mmap"):
