@@ -3,9 +3,12 @@
 
 """A config.json saved by another transformers gives the model that was saved (no unsloth import, no GPU)."""
 
+import ast
 import importlib.util
 import json
+import os
 import pathlib
+import types
 
 import pytest
 
@@ -183,3 +186,105 @@ def test_files_of_the_installed_version_are_read_as_before(tmp_path, fixed):
         assert (
             fixed._translate(json.loads(json.dumps(saved)), transformers.__version__[0] < "5") == []
         )
+
+
+V4 = int(transformers.__version__.split(".")[0]) < 5
+only_4 = pytest.mark.skipif(not V4, reason = "transformers 5 reads rope_parameters itself")
+REMOTE = """
+from transformers import PretrainedConfig
+
+
+class Remote(PretrainedConfig):
+    model_type = "MODEL"
+
+    def __init__(self, {0} = None, layer_types = None, **kwargs):
+        self.read = [{0}, layer_types, sorted(key for key in kwargs if "rope" in key)]
+        super().__init__(**kwargs)
+"""
+
+
+def _remote(tmp_path, monkeypatch, field, config):
+    monkeypatch.setattr(transformers.dynamic_module_utils, "HF_MODULES_CACHE", str(tmp_path / "m"))
+    tmp_path.joinpath("configuration_remote.py").write_text(
+        REMOTE.replace("{0}", field).replace("MODEL", config["model_type"])
+    )
+    config = {**config, "auto_map": {"AutoConfig": "configuration_remote.Remote"}}
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    return AutoConfig.from_pretrained(tmp_path, trust_remote_code = True).read
+
+
+@pytest.mark.parametrize(
+    "model_type,rope,kinds",
+    [
+        ("llama", {**LLAMA3, "rope_theta": 500000.0}, None),
+        ("qwen3", {"full_attention": {"rope_theta": 7.0}, "sliding_attention": {}}, None),
+        ("qwen2", {"rope_type": "axial", "rope_theta": 7.0}, None),
+        ("granitemoehybrid", None, ["linear_attention", "full_attention"]),
+    ],
+)
+def test_remote_code_that_knows_the_new_names_reads_the_file(
+    tmp_path, fixed, monkeypatch, model_type, rope, kinds
+):
+    config = {"model_type": model_type, "rope_parameters": rope, "layer_types": kinds}
+    assert _remote(tmp_path, monkeypatch, "rope_parameters", config) == [rope, kinds, []]
+
+
+@only_4
+def test_remote_code_for_transformers_4_gets_rope_scaling(tmp_path, fixed, monkeypatch):
+    config = {"model_type": "llama", "rope_parameters": {**LLAMA3, "rope_theta": 500000.0}}
+    scaling = _remote(tmp_path, monkeypatch, "rope_scaling", config)[0]
+    assert scaling == {**LLAMA3, "type": "llama3"}
+
+
+@only_4
+@pytest.mark.parametrize("both", [False, True])
+def test_a_rope_scaling_of_the_caller_is_saved_alone(tmp_path, fixed, both):
+    config = {**SMALL, "model_type": "llama", "max_position_embeddings": 131072}
+    config["rope_parameters"] = {**LLAMA3, "rope_theta": 500000.0}
+    if both:
+        config.update(rope_theta = 500000.0, rope_scaling = LLAMA3)
+    (tmp_path / "config.json").write_text(json.dumps(config))
+    if both:  # Nothing to translate: the file is read as it is.
+        assert AutoConfig.from_pretrained(tmp_path).rope_parameters == config["rope_parameters"]
+    mine = {"rope_type": "linear", "factor": 2.0}
+    AutoConfig.from_pretrained(tmp_path, rope_scaling = dict(mine)).save_pretrained(tmp_path / "s")
+    saved = json.loads((tmp_path / "s" / "config.json").read_text())
+    assert (saved["rope_scaling"], saved["rope_theta"]) == (mine, 500000.0)
+    assert "rope_parameters" not in saved
+
+
+@only_4
+def test_rope_parameters_go_before_a_default_rope_theta(tmp_path, fixed):
+    # As in the released GLM-4.6V: transformers 4 saved its own default beside the new names.
+    rope = {"rope_type": "default", "rope_theta": 500000.0}
+    config = _read(
+        tmp_path, {"model_type": "llama", "rope_theta": 10000.0, "rope_parameters": rope}
+    )
+    assert config.rope_theta == 500000.0
+
+
+def test_gguf_staging_keeps_the_rope_of_the_file(tmp_path, fixed):
+    source = (FILE.parent / "save.py").read_text(encoding = "utf-8")
+    names = ("_GGUF_ROPE_DICT_KEYS", "_GGUF_ROPE_SCALAR_KEYS")
+    names += ("_sync_rope_section", "_sync_staged_rope_config")
+    space = {"json": json, "os": os}
+    for node in ast.parse(source).body:
+        name = node.targets[0] if isinstance(node, ast.Assign) else node
+        if (getattr(name, "id", None) or getattr(name, "name", None)) in names:
+            exec(compile(ast.Module([node], []), "save.py", "exec"), space)
+    linear = {"rope_type": "linear", "factor": 8.0, "rope_theta": 700000.0}
+    plain = {"rope_type": "default", "rope_theta": 20000.0}
+    config = {"model_type": "gemma3_text", "layer_types": KINDS, "num_hidden_layers": 4}
+    config["rope_parameters"] = {"full_attention": linear, "sliding_attention": plain}
+    model = types.SimpleNamespace(config = _read(tmp_path, config))
+    space["_sync_staged_rope_config"](model, str(tmp_path))
+    assert json.loads((tmp_path / "config.json").read_text()) == config
+
+    config = {"model_type": "llama", "rope_parameters": {**LLAMA3, "rope_theta": 500000.0}}
+    _read(tmp_path, config)
+    scaling = {"rope_type": "linear", "factor": 2.0, **({} if V4 else {"rope_theta": 500000.0})}
+    model.config = AutoConfig.from_pretrained(tmp_path, rope_scaling = scaling)
+    space["_sync_staged_rope_config"](model, str(tmp_path))
+    staged = json.loads((tmp_path / "config.json").read_text())
+    assert staged["rope_parameters"]["factor"] == 2.0
+    assert staged.get("rope_theta", staged["rope_parameters"].get("rope_theta")) == 500000.0

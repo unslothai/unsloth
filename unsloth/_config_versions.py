@@ -6,6 +6,7 @@ An older transformers keeps the field names it does not know as unused attribute
 default, so a model can load with the wrong RoPE and no message. No torch here: the MLX route uses this too."""
 
 import functools
+import inspect
 import logging
 
 __all__ = [
@@ -41,6 +42,18 @@ def _is_per_layer(parameters):
     return any(isinstance(value, dict) for value in parameters.values())
 
 
+def _is_foreign(cls):
+    """Remote code, Unsloth's own or a type without a class here: it may read the new names itself."""
+    return cls is None or cls.__module__.split(".")[0] != "transformers"
+
+
+def _reads_rope_parameters(cls):
+    try:
+        return "rope_parameters" in inspect.signature(cls.__init__).parameters
+    except Exception:
+        return False
+
+
 def _config_class(config_dict, parent):
     """The installed class of this (sub) config; None when this transformers has none."""
     model_type, field, owner = config_dict.get("model_type"), *parent
@@ -73,18 +86,23 @@ def _rope_for_transformers_4(
         if not isinstance(main, dict):
             return False
     done = False
+    # As transformers 5 does: rope_parameters goes before the old names unless rope_scaling is set.
+    wins = not config.get("rope_scaling") and not keep_new
     for fields, value in (
         (_THETA_FIELDS, main.get("rope_theta")),
         (_LOCAL_THETA_FIELDS, (local or {}).get("rope_theta")),
         (_PARTIAL_FIELDS, main.get("partial_rotary_factor")),
     ):
         for field in fields:
-            if value is not None and field in defaults and config.get(field) is None:
+            if value is None or field not in defaults or config.get(field) == value:
+                continue
+            if wins or config.get(field) is None:
                 config[field] = value
                 done = True
     if main.get("partial_rotary_factor") is not None and "partial_rotary_factor" not in config:
         # Some classes read it with getattr and never write it.
         config["partial_rotary_factor"] = main["partial_rotary_factor"]
+        done = True
     if (
         main.get("original_max_position_embeddings")
         and "original_max_position_embeddings" in defaults
@@ -103,9 +121,11 @@ def _rope_for_transformers_4(
     if exact is not None:
         scaling["type"] = scaling.pop("rope_type")
         scaling = {key: scaling[key] for key in exact if key in scaling}
+    elif keep_new:
+        scaling["type"] = rope_type  # The name that remote code for transformers 4 reads.
     # Multimodal RoPE has the type "default" and says the rest in mrope_section.
     plain = rope_type == "axial" or (rope_type == "default" and "mrope_section" not in scaling)
-    if not plain and config.get("rope_scaling") is None:
+    if not plain and not config.get("rope_scaling"):
         config["rope_scaling"] = scaling
         done = True
     if done and keep_new is False:
@@ -151,6 +171,8 @@ def _gemma4_global_layers(config, defaults):
         return False
     if any(new not in defaults for new in fields.values()):
         return False
+    if all(config.get(new) is not None for new in fields.values()):
+        return False  # The file has both spellings.
     layers = {int(index): value for index, value in layers.items()}
     full = [index for index, kind in enumerate(types) if kind == "full_attention"]
     if not full or set(layers) - set(full) or any(set(v) - set(fields) for v in layers.values()):
@@ -189,11 +211,10 @@ def _translate(
     transformers_4,
     parent = (None, None),
     known = None,
-    remote = False,
+    reader = None,
+    foreign = False,
 ):
-    """In place; the names of the (sub) configs that had to change."""
-    # Remote code may read the new names itself.
-    remote = remote or "auto_map" in config
+    """In place; the names of the (sub) configs that had to change. For a foreign class fields are only added."""
     model_type = config.get("model_type")
     rope = isinstance(config.get("rope_parameters"), dict)
     if transformers_4:
@@ -204,29 +225,37 @@ def _translate(
             or _is_per_layer(config["rope_parameters"])
             or config["rope_parameters"].get("rope_type") == "axial"
         )
-    steps = []
+    steps, rewrites = [], []
     if needs_rope:
-        steps.append(
-            functools.partial(_rope_for_transformers_4, keep_new = remote)
-            if transformers_4
-            else _rope_for_transformers_5
+        (steps if transformers_4 else rewrites).append(
+            _rope_for_transformers_4 if transformers_4 else _rope_for_transformers_5
         )
     if config.get("per_layer_config") and str(model_type).startswith("gemma4"):
-        steps.append(_gemma4_global_layers)
+        rewrites.append(_gemma4_global_layers)
     if model_type in _LAYER_TYPE_MODELS:
-        steps.append(_old_layer_types)
+        rewrites.append(_old_layer_types)
     if "num_local_experts" in config and "num_experts" not in config:
         steps.append(_expert_count)
     if model_type == "csm" and config.get("tie_word_embeddings"):
-        steps.append(_csm_tie)
+        rewrites.append(_csm_tie)
     children = [
         (field, value)
         for field, value in config.items()
         if isinstance(value, dict) and "model_type" in value
     ]
-    if not steps and not children:
+    if not steps and not rewrites and not children:
         return []
     cls = _config_class(config, parent)
+    foreign = foreign or _is_foreign(cls) or (reader is not None and _is_foreign(reader))
+    if foreign:
+        rewrites = []
+        if _reads_rope_parameters(reader or cls):
+            steps = [step for step in steps if step is not _rope_for_transformers_4]
+        steps = [
+            functools.partial(step, keep_new = True) if step is _rope_for_transformers_4 else step
+            for step in steps
+        ]
+    steps += rewrites
     changed = []
     defaults = known or {}
     try:
@@ -237,7 +266,9 @@ def _translate(
         if any([step(config, defaults) for step in steps]):
             changed.append(str(model_type))
     for field, value in children:
-        changed.extend(_translate(value, transformers_4, (field, cls), defaults.get(field), remote))
+        changed.extend(
+            _translate(value, transformers_4, (field, cls), defaults.get(field), foreign = foreign)
+        )
     return changed
 
 
@@ -276,7 +307,17 @@ def fix_transformers_configs_of_other_versions():
         config = output[0] if isinstance(output, tuple) else output
         try:
             if isinstance(config, dict):
-                changed = _translate(config, transformers_4)
+                reader = None if cls is base else cls
+                changed = _translate(config, transformers_4, reader = reader)
+                own = reader is None or not _is_foreign(reader)
+                if (
+                    transformers_4
+                    and own
+                    and kwargs.get("rope_scaling")
+                    and config.get("rope_theta")
+                ):
+                    # The caller's scaling replaces the file's; a later save must not write both.
+                    config.pop("rope_parameters", None)
                 if changed:
                     logger.info(
                         f"Unsloth: Read the {', '.join(changed)} config of another transformers version."
