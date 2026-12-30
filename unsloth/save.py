@@ -8896,25 +8896,28 @@ def _prewarm_base_model_hub_cache(
         if not shard_names:
             return
 
-        try:
-            for filename, _ in shard_names:
-                hf_hub_download(
-                    repo_id = model_name,
-                    filename = filename,
-                    cache_dir = hub_cache_dir,
-                    local_files_only = True,
-                    token = token,
-                    revision = commit,
-                )
-            return
-        except Exception:
-            pass
+        def _all_cached():
+            try:
+                for filename, _ in shard_names:
+                    hf_hub_download(
+                        repo_id = model_name,
+                        filename = filename,
+                        cache_dir = hub_cache_dir,
+                        local_files_only = True,
+                        token = token,
+                        revision = commit,
+                    )
+                return True
+            except Exception:
+                return False
 
-        # Mirrors the merge's index filter: shards the index omits would inflate the disk check.
+        if _all_cached():
+            return
+
         if len(shard_names) > 1:
+            _names, _indexed = [name for name, _ in shard_names], set()
             try:
                 import json as _json
-
                 _idx = hf_hub_download(
                     repo_id = model_name,
                     filename = "model.safetensors.index.json",
@@ -8926,12 +8929,27 @@ def _prewarm_base_model_hub_cache(
                     _indexed = {
                         os.path.split(v)[-1] for v in _json.load(_f).get("weight_map", {}).values()
                     }
-                if _indexed and not {n for n, _ in shard_names}.issubset(_indexed):
-                    _kept = [x for x in shard_names if x[0] in _indexed]
-                    if _kept:
-                        shard_names = _kept
             except Exception:
                 pass
+            try:
+                from unsloth_zoo.saving_utils import _files_of_one_save
+            except ImportError:
+                # An older unsloth_zoo always merges the files the index names.
+                _kept = [name for name in _names if name in _indexed]
+            else:
+                # Mirrors the merge: these loads do not take model.safetensors before the index.
+                _follows_index = (
+                    getattr(model.config, "transformers_weights", None)
+                    or getattr(model, "vllm_engine", None) is not None
+                    or getattr(model, "_unsloth_hub_variant", None)
+                )
+                _kept = _files_of_one_save(
+                    _names, _indexed, None if _follows_index else "model.safetensors"
+                )
+            if _kept and len(_kept) < len(_names):
+                shard_names = [x for x in shard_names if x[0] in _kept]
+                if _all_cached():
+                    return
         total_size_in_bytes = sum(size for _, size in shard_names)
 
         # The cache copy is extra disk on top of the merge working copy; there must be room for both.

@@ -132,6 +132,25 @@ def _trainable_lora_config(model):
     return peft_config.get(active)
 
 
+def _token_row_ids(base):
+    """Active adapter's token rows: PEFT adds them on every forward, even without those tokens."""
+    try:
+        from peft.utils.other import TrainableTokensWrapper
+    except ImportError:
+        return set()
+
+    ids = set()
+    for module in (base.get_input_embeddings(), base.get_output_embeddings()):
+        if not isinstance(module, TrainableTokensWrapper) or module.disable_adapters:
+            continue
+        rows = module.token_adapter
+        active = rows.active_adapters
+        if not (rows.disable_adapters or rows.merged) and len(active) == 1:
+            if active == module.active_adapters:
+                ids.add(id(rows.trainable_tokens_delta[active[0]]))
+    return ids
+
+
 def _lora_uses_every_trainable_param(model):
     """True only when we can show every trainable tensor is a LoRA weight run on each forward."""
     from transformers import PreTrainedModel
@@ -152,7 +171,7 @@ def _lora_uses_every_trainable_param(model):
     # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head.
     always_run = set(_CLASSIFIER_HEADS) if classifier else set()
     always_run |= _embedding_leaf_names(base)
-    for attr in ("modules_to_save", "target_parameters", "trainable_token_indices"):
+    for attr in ("modules_to_save", "target_parameters"):
         value = getattr(cfg, attr, None)
         if attr == "modules_to_save" and value and set(value) <= always_run:
             continue
@@ -171,6 +190,11 @@ def _lora_uses_every_trainable_param(model):
     embedding_copies = _modules_to_save_copy_ids(
         base, ("get_input_embeddings", "get_output_embeddings")
     )
+    if getattr(cfg, "trainable_token_indices", None):
+        token_rows = _token_row_ids(base)
+        if not token_rows:
+            return False
+        embedding_copies |= token_rows
     n_trainable = 0
     for name, param in model.named_parameters():
         if not param.requires_grad:
@@ -418,6 +442,16 @@ def _token_selector_params(model):
         (name, p) for name, p in model.named_parameters() if p.requires_grad and ".indexer." in name
     ]
     return [name for name, _ in named], [p for _, p in named]
+
+
+def _only_towers_train(model):
+    """Then a batch without a picture or sound reaches no weight of DDP: even its unused-parameter search hangs."""
+    towers, _ = _tower_params(model)
+    if not towers:
+        return False
+    skipped = {*towers, *_token_selector_params(model)[0]}
+    skipped.update(getattr(model, "_ddp_params_and_buffers_to_ignore", None) or ())
+    return all(n in skipped for n, p in model.named_parameters() if p.requires_grad)
 
 
 _DDP_PLACEHOLDER = "_unsloth_ddp_placeholder"
@@ -828,7 +862,7 @@ def _prepare_ddp_handler(
     if not isinstance(handler, DistributedDataParallelKwargs):
         return
     _restore_trainable_ddp_params(model)
-    if not handler.find_unused_parameters:
+    if not handler.find_unused_parameters or _only_towers_train(model):
         _exclude_towers_from_ddp(model)
     _exclude_frozen_from_ddp(model)
     _no_dynamo_ddp_graph_split()

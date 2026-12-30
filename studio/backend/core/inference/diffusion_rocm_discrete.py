@@ -17,8 +17,8 @@ ROCM_DISCRETE_ARCH_FAMILIES: dict[str, frozenset[str]] = {
 }
 ROCM_DISCRETE_STREAMED_INT8_ENV = "UNSLOTH_ROCM_DISCRETE_STREAMED_INT8"
 ROCM_DISCRETE_STREAMED_INT8_FAMILIES = frozenset({"krea-2"})
-# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on 16 GB cards only.
-ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 15 * 1024
+# Krea-2's 25 GB of 16-bit weights cannot be page-locked in a 32 GB PC; measured on a 16 GB card, also held down to 8 GB.
+ROCM_DISCRETE_STREAMED_INT8_MIN_MIB = 7 * 1024
 # Z-Image-Turbo's int8 pictures were further from bf16 with a LoRA than without.
 ROCM_DISCRETE_LORA_KEEPS_BF16 = frozenset({"z-image"})
 # qwen-image-2.1's 1024^2 peak fits the table's untiled-decode column.
@@ -50,7 +50,14 @@ def rocm_discrete_int8_family(family: Any, target: Any) -> bool:
         return False
 
 
-def rocm_discrete_streams_int8(family: Any, target: Any, int8_plan: Any) -> bool:
+def rocm_discrete_streams_int8(
+    family: Any,
+    target: Any,
+    int8_plan: Any,
+    *,
+    loaded: bool = True,
+) -> bool:
+    """Before the weights are ``loaded``, whole-module offload may still become streaming."""
     raw = (os.environ.get(ROCM_DISCRETE_STREAMED_INT8_ENV) or "").strip().lower()
     if raw in ("0", "off", "false", "no") or not rocm_discrete_enabled():
         return False
@@ -59,7 +66,8 @@ def rocm_discrete_streams_int8(family: Any, target: Any, int8_plan: Any) -> bool
         and _rocm_target(target)
         and _plan_discrete(int8_plan)
         and (int8_plan.device_memory.total_mib or 0) >= ROCM_DISCRETE_STREAMED_INT8_MIN_MIB
-        and getattr(int8_plan, "offload_policy", None) in ("group", "streaming")
+        and getattr(int8_plan, "offload_policy", None)
+        in (("group", "streaming") if loaded else ("group", "streaming", "model"))
         and rocm_discrete_int8_family(family, target)
         and _card_discrete(target)
     )
@@ -127,7 +135,7 @@ def rocm_discrete_auto_int8_reason(
         if plan_keeps_transformer_resident(bf16_plan):
             return None
         streams = not plan_keeps_transformer_resident(int8_plan)
-        if streams and not rocm_discrete_streams_int8(family, target, int8_plan):
+        if streams and not rocm_discrete_streams_int8(family, target, int8_plan, loaded = False):
             return None
         if not _card_discrete(target):
             return None
