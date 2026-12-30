@@ -3574,8 +3574,6 @@ export function ImagesPage({
   pageActive.current = active;
   // Only the newest status ticket may write: an older read can answer after an eject.
   const statusTicket = useRef(0);
-  // Once the restored picture's own model is loaded, the picture's values outrank that model's defaults. What was
-  // fitted to the model loaded before is fitted to this one; a value changed after the restore stays.
   const keepRestoredOn = useCallback((loaded: DiffusionStatus) => {
     const restored = restoredRecipe.current;
     if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
@@ -3593,7 +3591,6 @@ export function ImagesPage({
     const own = recipeForm(recipe, sizeLimitsFrom(loaded.conditioning), loaded.hires);
     setHires((cur) => (cur === shown.hires ? own.hires : cur));
     setEditSizing((cur) => (own.editSizing && cur === shown.editSizing ? own.editSizing : cur));
-    // Without a model the size may have been cut to the page's own limits.
     if ([shown.size, fitSize(shown.size.width, shown.size.height)].some((size) => sameSize(size, formSize.current))) {
       setWidth(own.size.width);
       setHeight(own.size.height);

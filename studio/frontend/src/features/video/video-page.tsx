@@ -1965,7 +1965,6 @@ function VideoGenerator({
     if (has) restoredSizeRef.current = false;
   }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution]);
 
-  // The clip's own model keeps the restored values, also when another window or the API loaded it.
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
       restoredClip.current !== null && restoredModelLanded(restoredClip.current, loaded, ggufQuantLabel),

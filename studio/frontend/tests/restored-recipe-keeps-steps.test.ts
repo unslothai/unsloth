@@ -259,7 +259,6 @@ const OTHER = { repo_id: "org/other", family: "other", supports_prompt_upsampler
 const OWN = { repo_id: SDXL, family: "own", supports_prompt_upsampler: true, conditioning: { dimension_multiple: 32, max_output_side: 2752, max_output_pixels: 2400 * 1792, reference_resolutions: [512, 1024, 2048] } };
 const BIG_EDIT = { ...image, workflow: "edit", width: 2752, height: 1536, reference_resolution: 2048, max_shift: 1.5 };
 
-/** What the form asks for once `next` is loaded over `before`; `change` is what the user set after the restore. */
 async function modelBound(next: Scope, before: Scope | null, change: Scope = {}) {
   const { form, restore, pick, loaded } = images();
   Object.assign(form, {
