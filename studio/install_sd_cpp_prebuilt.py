@@ -68,6 +68,9 @@ PINNED_RELEASE_ASSETS: dict[str, dict[str, str]] = {
     },
 }
 
+# The oldest compute capability each CUDA line of DEFAULT_TAG has code for (GTX 900 / 10 are 5.2 / 6.1).
+PINNED_CUDA_MIN_SM: dict[str, int] = {"12": 70, "13": 75}
+
 REPO = DEFAULT_REPO
 
 _MIRROR_ONLY_TAG_RE = re.compile(r"^master-\d+-[0-9a-f]+-u[0-9a-f]+$")
@@ -546,7 +549,7 @@ def _sms_from_env() -> Optional[tuple[list[str], list[str]]]:
     return sms, sms
 
 
-_HOST_SMS_CACHE: list[tuple[list[str], list[str]]] = []
+_HOST_CACHE: list[Any] = []
 
 
 def _llama_installer() -> Any:
@@ -557,21 +560,43 @@ def _llama_installer() -> Any:
     return llama
 
 
+def _detected_host() -> Any:
+    if not _HOST_CACHE:
+        try:
+            _HOST_CACHE.append(_llama_installer().detect_host())
+        except Exception as exc:  # noqa: BLE001
+            print(f"sd-cli: NVIDIA card and driver detection failed ({exc})", flush = True)
+            _HOST_CACHE.append(None)
+    return _HOST_CACHE[0]
+
+
 def host_cuda_sms() -> tuple[list[str], list[str]]:
     """Returns (all physical GPUs' SMs, visible GPUs' SMs); ([], []) when unknown."""
     override = _sms_from_env()
     if override is not None:
         return override
-    if not _HOST_SMS_CACHE:
-        try:
-            host = _llama_installer().detect_host()
-            visible = _core.normalize_compute_caps(host.compute_caps)
-            physical = _core.normalize_compute_caps(list(host.physical_compute_caps) + visible)
-            _HOST_SMS_CACHE.append((physical, visible))
-        except Exception as exc:  # noqa: BLE001 -- unknown capability -> the portable bundle
-            print(f"sd-cli: compute capability detection failed ({exc})", flush = True)
-            _HOST_SMS_CACHE.append(([], []))
-    return _HOST_SMS_CACHE[0]
+    host = _detected_host()
+    if host is None:
+        return [], []
+    visible = _core.normalize_compute_caps(host.compute_caps)
+    return _core.normalize_compute_caps(list(host.physical_compute_caps) + visible), visible
+
+
+def pinned_cuda_needs_newer_driver() -> bool:
+    """Pinned CUDA builds fail below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    host = _detected_host()
+    return host is not None and _core.driver_below_cuda_prebuilt_floor(host)
+
+
+def pinned_cuda_lacks_host(cuda_major: Optional[str] = None) -> bool:
+    """True when no usable NVIDIA GPU here can run the pinned CUDA build; unknown GPUs and other pins are False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    floor = PINNED_CUDA_MIN_SM.get(cuda_major or "12")
+    _physical, visible = host_cuda_sms()
+    return bool(floor and visible) and all(int(sm) < floor for sm in visible)
 
 
 def _fetch_manifest(release: dict, *, timeout: float = 30.0) -> Optional[dict]:

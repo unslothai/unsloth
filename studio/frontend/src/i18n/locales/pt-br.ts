@@ -1144,6 +1144,10 @@ export const ptBR = {
     title: "O modelo está mais lento",
     description:
       "Outro programa está usando a memória da placa de vídeo. Feche-o para recuperar a velocidade total.",
+    ownDescription:
+      "Outro modelo do Unsloth, como o modelo de voz, está usando a memória da placa de vídeo. Descarregue-o ou execute-o na CPU e carregue o modelo de chat novamente.",
+    reloadDescription:
+      "A memória da placa de vídeo está livre de novo, mas parte do modelo ainda está na RAM do sistema. Carregue o modelo novamente para recuperar toda a velocidade.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1403,6 +1407,8 @@ export const ptBR = {
       translate: "Traduzir",
       characters: "Personagens",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalhes de uso",
       assistants: "Assistentes",
       imagesDescription: "Gerar imagens",
       videoDescription: "Gerar vídeos",
@@ -3881,6 +3887,15 @@ export const ptBR = {
       monitorWindowOff: "Desativado",
       monitorRefresh: "Taxa de atualização",
       monitorRefreshDescription: "Taxas mais lentas usam menos CPU e rede em uma conexão remota.",
+      monitorHistoryShort: "Registrar histórico",
+      monitorHistory: "Registrar histórico em segundo plano",
+      monitorHistoryDescription: "Faz uma leitura a cada {seconds} segundos enquanto o Unsloth está em execução, mesmo sem nenhum monitor aberto, e a mantém por {days} dias. Usa um pouco de CPU e pode manter ativas as GPUs de alguns notebooks.",
+      monitorHistorySaved: "Histórico salvo",
+      monitorHistorySavedDescription: "{size} desde {date}",
+      monitorHistoryClear: "Limpar",
+      monitorHistoryClearTitle: "Limpar o histórico salvo?",
+      monitorHistoryClearDescription: "Todas as leituras registradas serão excluídas. Isso não pode ser desfeito.",
+      monitorHistoryError: "Não foi possível atualizar o histórico do monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar janela flutuante",
       showFloatingWindowDescription: "Mantém o uso de CPU, RAM e GPU visível sobre o Unsloth.",
@@ -3944,6 +3959,8 @@ export const ptBR = {
         title: "Dispositivos de GPU",
         memory: "Memória da GPU",
         sharedWithSystemRam: "Compartilhada com a RAM do sistema",
+        noGgufKernels:
+          "Os modelos GGUF não usam esta placa: o mecanismo llama.cpp instalado não tem código para ela.",
         estimatedAvailable: "Disponibilidade estimada: {value}",
         alsoSystemRam: "Também pode usar até {value} da RAM do sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -7384,6 +7401,7 @@ export const ptBR = {
     selectItem: "Selecionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Juntar clipes",
       move: "Mover",
       selectAll: "Selecionar tudo",
       countOfTotal: "{count} de {total} selecionadas",
@@ -7395,6 +7413,7 @@ export const ptBR = {
       chatWithModel: "Conversar com este modelo",
       editImage: "Editar imagem",
       makeVideo: "Criar um vídeo",
+      joinBefore: "Juntar com o clipe anterior",
       addToFavorites: "Adicionar aos Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Remover dos Favoritos",

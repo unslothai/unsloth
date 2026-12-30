@@ -1142,6 +1142,10 @@ export const zhCN = {
     title: "模型速度变慢了",
     description:
       "另一个程序正在占用显卡内存。关闭该程序即可恢复全速。",
+    ownDescription:
+      "另一个 Unsloth 模型（例如语音模型）正在使用显卡内存。请卸载它或让它在 CPU 上运行，然后重新加载聊天模型。",
+    reloadDescription:
+      "显卡内存已重新空出，但模型的一部分仍在系统内存中。重新加载模型即可恢复全速。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1396,6 +1400,8 @@ export const zhCN = {
       translate: "翻译",
       characters: "角色",
       monitor: "监控",
+      usage: "用量",
+      usageDetails: "查看用量详情",
       assistants: "助手",
       imagesDescription: "生成图像",
       videoDescription: "生成视频",
@@ -3808,6 +3814,15 @@ export const zhCN = {
       monitorWindowOff: "关闭",
       monitorRefresh: "刷新频率",
       monitorRefreshDescription: "频率越低，通过远程连接时占用的 CPU 和网络越少。",
+      monitorHistoryShort: "记录历史",
+      monitorHistory: "在后台记录历史",
+      monitorHistoryDescription: "Unsloth 运行期间，即使没有打开监视器，也会每 {seconds} 秒读取一次数据，并保留 {days} 天。会占用少量 CPU，并可能使部分笔记本电脑的 GPU 无法休眠。",
+      monitorHistorySaved: "已保存的历史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已保存的历史？",
+      monitorHistoryClearDescription: "所有已记录的数据都会被删除，且无法撤销。",
+      monitorHistoryError: "无法更新监视器历史",
       monitorWindowUnit: "分钟",
       showFloatingWindow: "显示悬浮窗口",
       showFloatingWindowDescription: "在 Unsloth 上方持续显示 CPU、内存和 GPU 使用情况。",
@@ -3870,6 +3885,8 @@ export const zhCN = {
         title: "GPU 设备",
         memory: "GPU 内存",
         sharedWithSystemRam: "与系统 RAM 共享",
+        noGgufKernels:
+          "GGUF 模型不使用此显卡：已安装的 llama.cpp 引擎没有适用于它的代码。",
         estimatedAvailable: "预计可用：{value}",
         alsoSystemRam: "还可借用最多 {value} 系统 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -7217,6 +7234,7 @@ export const zhCN = {
     selectItem: "选择 {name}",
     selection: {
       startChat: "开始聊天",
+      joinClips: "拼接片段",
       move: "移动",
       selectAll: "全选",
       countOfTotal: "已选择 {count} 个，共 {total} 个",
@@ -7228,6 +7246,7 @@ export const zhCN = {
       chatWithModel: "与此模型聊天",
       editImage: "编辑图片",
       makeVideo: "制作视频",
+      joinBefore: "与前一个片段拼接",
       addToFavorites: "加入收藏",
       regenerateTitle: "重新生成标题",
       removeFromFavorites: "取消收藏",

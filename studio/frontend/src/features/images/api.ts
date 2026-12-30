@@ -45,6 +45,7 @@ export interface DiffusionStatus {
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
   text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -112,6 +113,7 @@ export interface DiffusionStatus {
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   /** The file says which model it is, so its name does not decide the recipe. */
   generation_defaults_from_header?: boolean;

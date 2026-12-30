@@ -1197,6 +1197,10 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -1453,6 +1457,8 @@ export const sv = {
       translate: "Översätt",
       characters: "Karaktärer",
       monitor: "Övervakning",
+      usage: "Användning",
+      usageDetails: "Visa användningsdetaljer",
       assistants: "Assistenter",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
@@ -3990,6 +3996,15 @@ export const sv = {
       monitorWindowOff: "Av",
       monitorRefresh: "Uppdateringsfrekvens",
       monitorRefreshDescription: "Lägre frekvens använder mindre CPU och nätverk över en fjärranslutning.",
+      monitorHistoryShort: "Spela in historik",
+      monitorHistory: "Spela in historik i bakgrunden",
+      monitorHistoryDescription: "Gör en mätning var {seconds}:e sekund medan Unsloth körs, även utan öppen övervakare, och sparar den i {days} dagar. Använder lite CPU och kan hålla GPU:n vaken i vissa bärbara datorer.",
+      monitorHistorySaved: "Sparad historik",
+      monitorHistorySavedDescription: "{size} sedan {date}",
+      monitorHistoryClear: "Rensa",
+      monitorHistoryClearTitle: "Rensa sparad historik?",
+      monitorHistoryClearDescription: "Alla inspelade mätningar raderas. Det går inte att ångra.",
+      monitorHistoryError: "Det gick inte att uppdatera övervakningshistoriken",
       monitorWindowUnit: "min",
       showFloatingWindow: "Visa flytande fönster",
       showFloatingWindowDescription: "Håll CPU-, RAM- och GPU-användning synlig ovanpå Unsloth.",
@@ -4052,6 +4067,8 @@ export const sv = {
         title: "GPU-enheter",
         memory: "GPU-minne",
         sharedWithSystemRam: "Delas med systemets RAM",
+        noGgufKernels:
+          "GGUF-modeller använder inte det här kortet: den installerade llama.cpp-motorn saknar kod för det.",
         estimatedAvailable: "Uppskattat tillgängligt: {value}",
         alsoSystemRam: "Kan även låna upp till {value} system-RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-bygge",
@@ -7575,6 +7592,7 @@ export const sv = {
     selectItem: "Välj {name}",
     selection: {
       startChat: "Starta chatt",
+      joinClips: "Slå ihop klipp",
       move: "Flytta",
       selectAll: "Markera alla",
       countOfTotal: "{count} av {total} markerade",
@@ -7586,6 +7604,7 @@ export const sv = {
       chatWithModel: "Chatta med den här modellen",
       editImage: "Redigera bild",
       makeVideo: "Skapa en video",
+      joinBefore: "Slå ihop med föregående klipp",
       addToFavorites: "Lägg till i Favoriter",
       regenerateTitle: "Generera om titel",
       removeFromFavorites: "Ta bort från Favoriter",

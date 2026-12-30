@@ -1145,6 +1145,10 @@ export const fr = {
     title: "Le modèle est ralenti",
     description:
       "Un autre programme utilise la mémoire de la carte graphique. Fermez-le pour retrouver toute la vitesse.",
+    ownDescription:
+      "Un autre modèle d'Unsloth, par exemple le modèle vocal, utilise la mémoire de la carte graphique. Déchargez-le ou exécutez-le sur le processeur, puis rechargez le modèle de chat.",
+    reloadDescription:
+      "La mémoire de la carte graphique est de nouveau libre, mais une partie du modèle est encore dans la mémoire vive. Rechargez le modèle pour retrouver toute la vitesse.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1405,6 +1409,8 @@ export const fr = {
       translate: "Traduire",
       characters: "Personnages",
       monitor: "Moniteur",
+      usage: "Utilisation",
+      usageDetails: "Voir les détails d'utilisation",
       assistants: "Assistants",
       imagesDescription: "Générer des images",
       videoDescription: "Générer des vidéos",
@@ -3902,6 +3908,15 @@ export const fr = {
       monitorWindowOff: "Désactivée",
       monitorRefresh: "Fréquence d'actualisation",
       monitorRefreshDescription: "Des fréquences plus lentes consomment moins de CPU et de réseau sur une connexion distante.",
+      monitorHistoryShort: "Enregistrer l'historique",
+      monitorHistory: "Enregistrer l'historique en arrière-plan",
+      monitorHistoryDescription: "Prend une mesure toutes les {seconds} secondes tant qu'Unsloth tourne, même sans moniteur ouvert, et la conserve {days} jours. Utilise un peu de CPU et peut empêcher la mise en veille de certains GPU de portables.",
+      monitorHistorySaved: "Historique enregistré",
+      monitorHistorySavedDescription: "{size} depuis le {date}",
+      monitorHistoryClear: "Effacer",
+      monitorHistoryClearTitle: "Effacer l'historique enregistré ?",
+      monitorHistoryClearDescription: "Toutes les mesures enregistrées seront supprimées. Cette action est irréversible.",
+      monitorHistoryError: "Impossible de mettre à jour l'historique du moniteur",
       monitorWindowUnit: "min",
       showFloatingWindow: "Afficher la fenêtre flottante",
       showFloatingWindowDescription: "Garde l'utilisation du CPU, de la RAM et du GPU visible par-dessus Unsloth.",
@@ -3965,6 +3980,8 @@ export const fr = {
         title: "Périphériques GPU",
         memory: "Mémoire GPU",
         sharedWithSystemRam: "Partagée avec la RAM système",
+        noGgufKernels:
+          "Les modèles GGUF n'utilisent pas cette carte : le moteur llama.cpp installé n'a pas de code pour elle.",
         estimatedAvailable: "Disponibilité estimée : {value}",
         alsoSystemRam: "Peut aussi emprunter jusqu'à {value} de RAM système",
         llamaCppBuild: "Unsloth optimized llama.cpp, build {backend}",
@@ -7445,6 +7462,7 @@ export const fr = {
     selectItem: "Sélectionner {name}",
     selection: {
       startChat: "Démarrer une discussion",
+      joinClips: "Assembler les clips",
       move: "Déplacer",
       selectAll: "Tout sélectionner",
       countOfTotal: "{count} sur {total} sélectionnés",
@@ -7456,6 +7474,7 @@ export const fr = {
       chatWithModel: "Discuter avec ce modèle",
       editImage: "Modifier l'image",
       makeVideo: "Créer une vidéo",
+      joinBefore: "Assembler avec le clip précédent",
       addToFavorites: "Ajouter aux favoris",
       regenerateTitle: "Régénérer le titre",
       removeFromFavorites: "Retirer des favoris",

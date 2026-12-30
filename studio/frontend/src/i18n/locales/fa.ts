@@ -1236,6 +1236,10 @@ export const fa = {
     title: "مدل کند شده است",
     description:
       "برنامهٔ دیگری از حافظهٔ کارت گرافیک استفاده می‌کند. آن را ببندید تا سرعت کامل برگردد.",
+    ownDescription:
+      "یک مدل دیگر Unsloth، مثلاً مدل صوتی، از حافظهٔ کارت گرافیک استفاده می‌کند. آن را از حافظه خارج کنید یا روی CPU اجرا کنید، سپس مدل گفت‌وگو را دوباره بارگذاری کنید.",
+    reloadDescription:
+      "حافظهٔ کارت گرافیک دوباره آزاد است، اما بخشی از مدل هنوز در حافظهٔ سیستم مانده است. برای بازگشت به سرعت کامل، مدل را دوباره بارگذاری کنید.",
   },
   chatMenu: {
     more: "گزینه‌های گفتگو",
@@ -1493,6 +1497,8 @@ export const fa = {
       translate: "ترجمه",
       characters: "شخصیت‌ها",
       monitor: "پایش",
+      usage: "مصرف",
+      usageDetails: "نمایش جزئیات مصرف",
       assistants: "دستیارها",
       imagesDescription: "تولید تصویر",
       videoDescription: "تولید ویدیو",
@@ -4046,6 +4052,15 @@ export const fa = {
       monitorWindowOff: "خاموش",
       monitorRefresh: "نرخ به‌روزرسانی",
       monitorRefreshDescription: "نرخ‌های کندتر در اتصال راه دور از CPU و شبکه کمتری استفاده می‌کنند.",
+      monitorHistoryShort: "ضبط تاریخچه",
+      monitorHistory: "ضبط تاریخچه در پس‌زمینه",
+      monitorHistoryDescription: "تا وقتی Unsloth اجرا می‌شود، حتی بدون باز بودن هیچ نمایشگری، هر {seconds} ثانیه یک اندازه‌گیری ثبت می‌کند و آن را {days} روز نگه می‌دارد. کمی از پردازنده استفاده می‌کند و ممکن است برخی کارت‌های گرافیک لپ‌تاپ را بیدار نگه دارد.",
+      monitorHistorySaved: "تاریخچه ذخیره‌شده",
+      monitorHistorySavedDescription: "{size} از {date}",
+      monitorHistoryClear: "پاک کردن",
+      monitorHistoryClearTitle: "تاریخچه ذخیره‌شده پاک شود؟",
+      monitorHistoryClearDescription: "همه اندازه‌گیری‌های ثبت‌شده حذف می‌شوند. این کار قابل بازگشت نیست.",
+      monitorHistoryError: "به‌روزرسانی تاریخچه نمایشگر ممکن نشد",
       monitorWindowUnit: "دقیقه",
       showFloatingWindow: "نمایش پنجرهٔ شناور",
       showFloatingWindowDescription:
@@ -4110,6 +4125,8 @@ export const fa = {
         title: "دستگاه‌های GPU",
         memory: "حافظهٔ GPU",
         sharedWithSystemRam: "مشترک با RAM سیستم",
+        noGgufKernels:
+          "مدل‌های GGUF از این کارت استفاده نمی‌کنند: موتور llama.cpp نصب‌شده کدی برای آن ندارد.",
         estimatedAvailable: "تخمین فضای در دسترس: {value}",
         alsoSystemRam: "می‌تواند تا {value} از RAM سیستم را نیز قرض بگیرد",
         llamaCppBuild: "نسخهٔ {backend} از Unsloth optimized llama.cpp",
@@ -7691,6 +7708,7 @@ export const fa = {
     selectItem: "انتخاب {name}",
     selection: {
       startChat: "شروع گفتگو",
+      joinClips: "پیوستن کلیپ‌ها",
       move: "انتقال",
       selectAll: "انتخاب همه",
       countOfTotal: "{count} از {total} انتخاب شده",
@@ -7702,6 +7720,7 @@ export const fa = {
       chatWithModel: "گفتگو با این مدل",
       editImage: "ویرایش تصویر",
       makeVideo: "ساخت ویدیو",
+      joinBefore: "پیوستن به کلیپ قبلی",
       addToFavorites: "افزودن به موردعلاقه‌ها",
       regenerateTitle: "تولید دوبارهٔ عنوان",
       removeFromFavorites: "برداشتن از موردعلاقه‌ها",

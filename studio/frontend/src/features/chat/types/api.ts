@@ -113,6 +113,8 @@ export interface LoadModelRequest {
   load_mode?: string | null;
   spec_draft_cache_type?: string | null;
   ctx_checkpoints?: number | null;
+  /** Tokens the open chat holds, so an automatic context stays large enough for it. */
+  open_chat_tokens?: number | null;
   /** MiB; null = 8192, 0 off, -1 unlimited */
   cache_ram?: number | null;
   /** Managed flags get a 4xx; null inherits, [] none. */
@@ -386,6 +388,7 @@ export interface InferenceStatusResponse {
   audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: "other" | "own" | "left_over" | null;
   is_audio?: boolean;
   audio_type?: string | null;
   audio_family?: string | null;

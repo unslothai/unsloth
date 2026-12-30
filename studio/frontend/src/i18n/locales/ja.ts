@@ -1143,6 +1143,10 @@ export const ja = {
     title: "モデルの速度が低下しています",
     description:
       "別のプログラムがグラフィックカードのメモリを使用しています。そのプログラムを閉じると、元の速度に戻ります。",
+    ownDescription:
+      "音声モデルなど、Unsloth の別のモデルがグラフィックカードのメモリを使用しています。そのモデルをアンロードするか CPU で実行してから、チャットモデルを読み込み直してください。",
+    reloadDescription:
+      "グラフィックカードのメモリは再び空きましたが、モデルの一部がまだシステム RAM に残っています。モデルを読み込み直すと、元の速度に戻ります。",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1400,6 +1404,8 @@ export const ja = {
       translate: "翻訳",
       characters: "キャラクター",
       monitor: "モニター",
+      usage: "使用量",
+      usageDetails: "使用量の詳細を見る",
       assistants: "アシスタント",
       imagesDescription: "画像を生成",
       videoDescription: "動画を生成",
@@ -3820,6 +3826,15 @@ export const ja = {
       monitorWindowOff: "オフ",
       monitorRefresh: "更新間隔",
       monitorRefreshDescription: "間隔を長くすると、リモート接続での CPU とネットワークの使用量が減ります。",
+      monitorHistoryShort: "履歴を記録",
+      monitorHistory: "バックグラウンドで履歴を記録",
+      monitorHistoryDescription: "Unsloth の実行中は、モニターを開いていなくても {seconds} 秒ごとに計測し、{days} 日間保存します。CPU をわずかに使用し、一部のノート PC では GPU がスリープしなくなることがあります。",
+      monitorHistorySaved: "保存済みの履歴",
+      monitorHistorySavedDescription: "{date} から {size}",
+      monitorHistoryClear: "消去",
+      monitorHistoryClearTitle: "保存済みの履歴を消去しますか?",
+      monitorHistoryClearDescription: "記録した計測値がすべて削除されます。この操作は元に戻せません。",
+      monitorHistoryError: "モニターの履歴を更新できませんでした",
       monitorWindowUnit: "分",
       showFloatingWindow: "フローティングウィンドウを表示",
       showFloatingWindowDescription: "CPU・RAM・GPU の使用状況を Unsloth の上に表示し続けます。",
@@ -3883,6 +3898,8 @@ export const ja = {
         title: "GPU デバイス",
         memory: "GPUメモリ",
         sharedWithSystemRam: "システムRAMと共有",
+        noGgufKernels:
+          "GGUFモデルはこのカードを使用しません。インストール済みのllama.cppエンジンにこのカード用のコードがありません。",
         estimatedAvailable: "推定空き容量: {value}",
         alsoSystemRam: "システムRAMからさらに最大 {value} を借用可能",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} ビルド",
@@ -7274,6 +7291,7 @@ export const ja = {
     selectItem: "{name} を選択",
     selection: {
       startChat: "チャットを開始",
+      joinClips: "クリップを結合",
       move: "移動",
       selectAll: "すべて選択",
       countOfTotal: "{total} 件中 {count} 件選択中",
@@ -7285,6 +7303,7 @@ export const ja = {
       chatWithModel: "このモデルとチャット",
       editImage: "画像を編集",
       makeVideo: "動画を作成",
+      joinBefore: "前のクリップと結合",
       addToFavorites: "お気に入りに追加",
       regenerateTitle: "タイトルを再生成",
       removeFromFavorites: "お気に入りから削除",

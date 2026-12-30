@@ -1145,6 +1145,10 @@ export const es = {
     title: "El modelo va más lento",
     description:
       "Otro programa está usando la memoria de la tarjeta gráfica. Ciérralo para recuperar toda la velocidad.",
+    ownDescription:
+      "Otro modelo de Unsloth, por ejemplo el de voz, está usando la memoria de la tarjeta gráfica. Descárgalo de la memoria o ejecútalo en la CPU y vuelve a cargar el modelo de chat.",
+    reloadDescription:
+      "La memoria de la tarjeta gráfica vuelve a estar libre, pero parte del modelo sigue en la RAM del sistema. Vuelve a cargar el modelo para recuperar toda la velocidad.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1404,6 +1408,8 @@ export const es = {
       translate: "Traducir",
       characters: "Personajes",
       monitor: "Monitor",
+      usage: "Uso",
+      usageDetails: "Ver detalles de uso",
       assistants: "Asistentes",
       imagesDescription: "Generar imágenes",
       videoDescription: "Generar vídeos",
@@ -3895,6 +3901,15 @@ export const es = {
       monitorWindowOff: "Desactivado",
       monitorRefresh: "Frecuencia de actualización",
       monitorRefreshDescription: "Las frecuencias más lentas usan menos CPU y red en una conexión remota.",
+      monitorHistoryShort: "Registrar historial",
+      monitorHistory: "Registrar el historial en segundo plano",
+      monitorHistoryDescription: "Toma una lectura cada {seconds} segundos mientras Unsloth está en marcha, aunque no haya ningún monitor abierto, y la conserva {days} días. Usa algo de CPU y puede mantener activas algunas GPU de portátiles.",
+      monitorHistorySaved: "Historial guardado",
+      monitorHistorySavedDescription: "{size} desde el {date}",
+      monitorHistoryClear: "Borrar",
+      monitorHistoryClearTitle: "¿Borrar el historial guardado?",
+      monitorHistoryClearDescription: "Se eliminarán todas las lecturas registradas. Esta acción no se puede deshacer.",
+      monitorHistoryError: "No se pudo actualizar el historial del monitor",
       monitorWindowUnit: "min",
       showFloatingWindow: "Mostrar ventana flotante",
       showFloatingWindowDescription: "Mantén a la vista el uso de CPU, RAM y GPU sobre Unsloth.",
@@ -3958,6 +3973,8 @@ export const es = {
         title: "Dispositivos GPU",
         memory: "Memoria GPU",
         sharedWithSystemRam: "Compartida con la RAM del sistema",
+        noGgufKernels:
+          "Los modelos GGUF no usan esta tarjeta: el motor llama.cpp instalado no tiene código para ella.",
         estimatedAvailable: "Disponible estimado: {value}",
         alsoSystemRam: "Puede usar además hasta {value} de RAM del sistema",
         llamaCppBuild: "Unsloth optimized llama.cpp, compilación {backend}",
@@ -7430,6 +7447,7 @@ export const es = {
     selectItem: "Seleccionar {name}",
     selection: {
       startChat: "Iniciar chat",
+      joinClips: "Unir clips",
       move: "Mover",
       selectAll: "Seleccionar todo",
       countOfTotal: "{count} de {total} seleccionados",
@@ -7441,6 +7459,7 @@ export const es = {
       chatWithModel: "Chatear con este modelo",
       editImage: "Editar imagen",
       makeVideo: "Crear un vídeo",
+      joinBefore: "Unir con el clip anterior",
       addToFavorites: "Añadir a Favoritos",
       regenerateTitle: "Regenerar título",
       removeFromFavorites: "Quitar de Favoritos",

@@ -1143,6 +1143,10 @@ export const hi = {
     title: "मॉडल धीमा हो गया है",
     description:
       "कोई दूसरा प्रोग्राम ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। पूरी गति वापस पाने के लिए उसे बंद करें।",
+    ownDescription:
+      "Unsloth का कोई दूसरा मॉडल, जैसे वॉइस मॉडल, ग्राफ़िक्स कार्ड की मेमोरी इस्तेमाल कर रहा है। उसे मेमोरी से हटाएँ या CPU पर चलाएँ, फिर चैट मॉडल दोबारा लोड करें।",
+    reloadDescription:
+      "ग्राफ़िक्स कार्ड की मेमोरी फिर से खाली है, लेकिन मॉडल का एक हिस्सा अब भी सिस्टम RAM में है। पूरी गति वापस पाने के लिए मॉडल दोबारा लोड करें।",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1403,6 +1407,8 @@ export const hi = {
       translate: "अनुवाद",
       characters: "किरदार",
       monitor: "मॉनिटर",
+      usage: "उपयोग",
+      usageDetails: "उपयोग का विवरण देखें",
       assistants: "सहायक",
       imagesDescription: "इमेज बनाएँ",
       videoDescription: "वीडियो बनाएँ",
@@ -3870,6 +3876,15 @@ export const hi = {
       monitorWindowOff: "बंद",
       monitorRefresh: "रिफ़्रेश दर",
       monitorRefreshDescription: "धीमी दरें रिमोट कनेक्शन पर कम CPU और नेटवर्क इस्तेमाल करती हैं।",
+      monitorHistoryShort: "इतिहास रिकॉर्ड करें",
+      monitorHistory: "बैकग्राउंड में इतिहास रिकॉर्ड करें",
+      monitorHistoryDescription: "जब तक Unsloth चल रहा है, कोई मॉनिटर खुला न होने पर भी हर {seconds} सेकंड में एक रीडिंग लेता है और उसे {days} दिन रखता है। थोड़ा CPU इस्तेमाल करता है और कुछ लैपटॉप GPU को जगाए रख सकता है।",
+      monitorHistorySaved: "सहेजा गया इतिहास",
+      monitorHistorySavedDescription: "{date} से {size}",
+      monitorHistoryClear: "साफ़ करें",
+      monitorHistoryClearTitle: "सहेजा गया इतिहास साफ़ करें?",
+      monitorHistoryClearDescription: "रिकॉर्ड की गई हर रीडिंग हटा दी जाएगी। इसे वापस नहीं लाया जा सकता।",
+      monitorHistoryError: "मॉनिटर इतिहास अपडेट नहीं हो सका",
       monitorWindowUnit: "मि.",
       showFloatingWindow: "फ्लोटिंग विंडो दिखाएँ",
       showFloatingWindowDescription: "CPU, RAM और GPU का उपयोग Unsloth के ऊपर दिखता रहे।",
@@ -3932,6 +3947,8 @@ export const hi = {
         title: "GPU डिवाइस",
         memory: "GPU मेमोरी",
         sharedWithSystemRam: "सिस्टम RAM के साथ साझा",
+        noGgufKernels:
+          "GGUF मॉडल इस कार्ड का उपयोग नहीं करते: इंस्टॉल किए गए llama.cpp इंजन में इसके लिए कोड नहीं है।",
         estimatedAvailable: "अनुमानित उपलब्ध: {value}",
         alsoSystemRam: "सिस्टम RAM से {value} तक और भी उधार ले सकता है",
         llamaCppBuild: "Unsloth optimized llama.cpp का {backend} बिल्ड",
@@ -7362,6 +7379,7 @@ export const hi = {
     selectItem: "{name} चुनें",
     selection: {
       startChat: "चैट शुरू करें",
+      joinClips: "क्लिप जोड़ें",
       move: "ले जाएँ",
       selectAll: "सभी चुनें",
       countOfTotal: "{total} में से {count} चुने गए",
@@ -7373,6 +7391,7 @@ export const hi = {
       chatWithModel: "इस मॉडल से चैट करें",
       editImage: "छवि संपादित करें",
       makeVideo: "वीडियो बनाएँ",
+      joinBefore: "पिछली क्लिप के साथ जोड़ें",
       addToFavorites: "पसंदीदा में जोड़ें",
       regenerateTitle: "शीर्षक फिर से बनाएं",
       removeFromFavorites: "पसंदीदा से हटाएँ",

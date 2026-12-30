@@ -1849,7 +1849,7 @@ class Int8StreamedBaseState(Int8LoRABaseState):
             return False  # never write over the master
         try:
             self.wq.data, self.ws.data = _codes_in_place(place)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             place.copy_(host)
             self.wq.data, self.ws.data = self._gone
             return False

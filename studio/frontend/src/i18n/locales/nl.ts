@@ -1250,6 +1250,10 @@ export const nl = {
     title: "Het model is vertraagd",
     description:
       "Een ander programma gebruikt het geheugen van de grafische kaart. Sluit het om de volle snelheid terug te krijgen.",
+    ownDescription:
+      "Een ander Unsloth-model, zoals het spraakmodel, gebruikt het geheugen van de videokaart. Haal het uit het geheugen of voer het uit op de CPU en laad daarna het chatmodel opnieuw.",
+    reloadDescription:
+      "Het geheugen van de videokaart is weer vrij, maar een deel van het model staat nog in het werkgeheugen. Laad het model opnieuw om de volle snelheid terug te krijgen.",
   },
   chatMenu: {
     more: "Chatopties",
@@ -1512,6 +1516,8 @@ export const nl = {
       translate: "Vertalen",
       characters: "Personages",
       monitor: "Monitor",
+      usage: "Verbruik",
+      usageDetails: "Verbruiksdetails bekijken",
       assistants: "Assistenten",
       imagesDescription: "Afbeeldingen genereren",
       videoDescription: "Video's genereren",
@@ -4097,6 +4103,15 @@ export const nl = {
       monitorWindowOff: "Uit",
       monitorRefresh: "Verversingsfrequentie",
       monitorRefreshDescription: "Een lagere frequentie gebruikt minder CPU en netwerk via een externe verbinding.",
+      monitorHistoryShort: "Geschiedenis vastleggen",
+      monitorHistory: "Geschiedenis op de achtergrond vastleggen",
+      monitorHistoryDescription: "Doet elke {seconds} seconden een meting zolang Unsloth draait, ook als er geen monitor open is, en bewaart die {days} dagen. Gebruikt een beetje CPU en kan de GPU van sommige laptops wakker houden.",
+      monitorHistorySaved: "Opgeslagen geschiedenis",
+      monitorHistorySavedDescription: "{size} sinds {date}",
+      monitorHistoryClear: "Wissen",
+      monitorHistoryClearTitle: "Opgeslagen geschiedenis wissen?",
+      monitorHistoryClearDescription: "Alle vastgelegde metingen worden verwijderd. Dit kan niet ongedaan worden gemaakt.",
+      monitorHistoryError: "Monitorgeschiedenis kon niet worden bijgewerkt",
       monitorWindowUnit: "min",
       showFloatingWindow: "Zwevend venster tonen",
       showFloatingWindowDescription:
@@ -4162,6 +4177,8 @@ export const nl = {
         title: "GPU-apparaten",
         memory: "GPU-geheugen",
         sharedWithSystemRam: "Gedeeld met systeem-RAM",
+        noGgufKernels:
+          "GGUF-modellen gebruiken deze kaart niet: de geïnstalleerde llama.cpp-engine heeft er geen code voor.",
         estimatedAvailable: "Geschat beschikbaar: {value}",
         alsoSystemRam: "Kan daarnaast tot {value} systeem-RAM lenen",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend}-build",
@@ -7767,6 +7784,7 @@ export const nl = {
     selectItem: "{name} selecteren",
     selection: {
       startChat: "Chat starten",
+      joinClips: "Clips samenvoegen",
       move: "Verplaatsen",
       selectAll: "Alles selecteren",
       countOfTotal: "{count} van {total} geselecteerd",
@@ -7778,6 +7796,7 @@ export const nl = {
       chatWithModel: "Chatten met dit model",
       editImage: "Afbeelding bewerken",
       makeVideo: "Video maken",
+      joinBefore: "Samenvoegen met de vorige clip",
       addToFavorites: "Toevoegen aan favorieten",
       regenerateTitle: "Titel opnieuw genereren",
       removeFromFavorites: "Verwijderen uit favorieten",

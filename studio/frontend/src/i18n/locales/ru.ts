@@ -1144,6 +1144,10 @@ export const ru = {
     title: "Модель работает медленнее",
     description:
       "Другая программа использует память видеокарты. Закройте её, чтобы вернуть полную скорость.",
+    ownDescription:
+      "Другая модель Unsloth, например голосовая, занимает память видеокарты. Выгрузите её или запустите на процессоре, затем загрузите модель чата заново.",
+    reloadDescription:
+      "Память видеокарты снова свободна, но часть модели всё ещё находится в оперативной памяти. Загрузите модель заново, чтобы вернуть полную скорость.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1403,6 +1407,8 @@ export const ru = {
       translate: "Перевод",
       characters: "Персонажи",
       monitor: "Монитор",
+      usage: "Использование",
+      usageDetails: "Подробнее об использовании",
       assistants: "Ассистенты",
       imagesDescription: "Создать изображения",
       videoDescription: "Создать видео",
@@ -3875,6 +3881,15 @@ export const ru = {
       monitorWindowOff: "Выкл.",
       monitorRefresh: "Частота обновления",
       monitorRefreshDescription: "Более редкое обновление расходует меньше CPU и сетевого трафика при удалённом подключении.",
+      monitorHistoryShort: "Записывать историю",
+      monitorHistory: "Записывать историю в фоне",
+      monitorHistoryDescription: "Снимает показания каждые {seconds} с, пока работает Unsloth, даже если монитор не открыт, и хранит их {days} дней. Немного нагружает процессор и на некоторых ноутбуках может не давать GPU уснуть.",
+      monitorHistorySaved: "Сохранённая история",
+      monitorHistorySavedDescription: "{size} с {date}",
+      monitorHistoryClear: "Очистить",
+      monitorHistoryClearTitle: "Очистить сохранённую историю?",
+      monitorHistoryClearDescription: "Все записанные показания будут удалены. Это действие нельзя отменить.",
+      monitorHistoryError: "Не удалось обновить историю монитора",
       monitorWindowUnit: "мин",
       showFloatingWindow: "Показывать плавающее окно",
       showFloatingWindowDescription: "Использование CPU, RAM и GPU всегда видно поверх Unsloth.",
@@ -3938,6 +3953,8 @@ export const ru = {
         title: "Устройства GPU",
         memory: "Память GPU",
         sharedWithSystemRam: "Общая с оперативной памятью системы",
+        noGgufKernels:
+          "Модели GGUF не используют эту видеокарту: в установленном движке llama.cpp нет кода для неё.",
         estimatedAvailable: "Примерно доступно: {value}",
         alsoSystemRam: "Может дополнительно занять до {value} системной RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, сборка {backend}",
@@ -7380,6 +7397,7 @@ export const ru = {
     selectItem: "Выбрать «{name}»",
     selection: {
       startChat: "Начать чат",
+      joinClips: "Объединить клипы",
       move: "Переместить",
       selectAll: "Выбрать все",
       countOfTotal: "Выбрано: {count} из {total}",
@@ -7391,6 +7409,7 @@ export const ru = {
       chatWithModel: "Чат с этой моделью",
       editImage: "Редактировать изображение",
       makeVideo: "Создать видео",
+      joinBefore: "Объединить с предыдущим клипом",
       addToFavorites: "Добавить в избранное",
       regenerateTitle: "Создать название заново",
       removeFromFavorites: "Удалить из избранного",

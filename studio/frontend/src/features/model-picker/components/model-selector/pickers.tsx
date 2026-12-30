@@ -180,7 +180,6 @@ import {
   type Dispatch,
   type KeyboardEvent,
   type ReactNode,
-  type Ref,
   type SetStateAction,
   Fragment,
   createContext,
@@ -249,7 +248,6 @@ import {
   type CatalogGroup,
   type DeviceBudget,
   artifactForRepoId,
-  catalogPageFor,
   classifyGgufFit,
   classifyMediaGgufFit,
   curatedCapabilitiesFor,
@@ -705,6 +703,10 @@ export function ListLabel({
 
 // No space: "145MB" reads as one value beside the quant chip.
 const compactBytes = (bytes: number) => formatBytes(bytes, "");
+const bytesHere = (repo: { size_bytes: number; total_size_bytes?: number | null }) =>
+  repo.total_size_bytes ?? repo.size_bytes;
+const sizeHere = (repo: Parameters<typeof bytesHere>[0]) =>
+  repo.total_size_bytes ? formatDownloadBytes(repo.total_size_bytes).replace(" ", "") : compactBytes(repo.size_bytes);
 
 // Most distinguishing first, since only the first MAX_CAPABILITY_BADGES are drawn.
 const CAPABILITY_BADGES: {
@@ -1934,14 +1936,8 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
   optionActive,
   canConfigure,
   deleteDisabled,
-  bytesHere = 0,
-  sizeRef,
 }: DeviceRowListProps & {
   model: CachedModelRepo;
-  /** What the model has here in all repositories, once known. */
-  bytesHere?: number;
-  /** Set on rows whose files may lie in other repositories. */
-  sizeRef?: Ref<HTMLDivElement>;
   optionKey: string;
   selected: boolean;
   loaded: boolean;
@@ -1964,18 +1960,12 @@ const DownloadedModelDeviceRow = memo(function DownloadedModelDeviceRow({
     ? modelConfigTarget(c.repo_id, gearMeta)
     : undefined;
   return (
-    <div
-      ref={sizeRef}
-      data-download-row={sizeRef ? c.repo_id : undefined}
-      className={downloadedRowShellClassName(isSelected)}
-    >
+    <div className={downloadedRowShellClassName(isSelected)}>
       <div className="min-w-0 flex-1">
         <ModelRow
           label={c.repo_id}
           hubUrl={hubRepoUrl(c.repo_id)}
-          meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${compactBytes(
-            Math.max(c.size_bytes, bytesHere),
-          )}`}
+          meta={`${isMlxId(c.repo_id, cachedRepoHasMlxTag(c)) ? "MLX" : "Safetensors"} · ${sizeHere(c)}`}
           selected={isSelected}
           alignMeta="device"
           partial={isPartial}
@@ -2200,7 +2190,7 @@ const SoleQuantGgufDeviceRow = memo(function SoleQuantGgufDeviceRow({
             )}
             meta={[
               "GGUF",
-              compactBytes(c.size_bytes > 0 ? c.size_bytes : variant.size_bytes),
+              bytesHere(c) > 0 ? sizeHere(c) : compactBytes(variant.size_bytes),
               variant.estimated_resident_gb && audioCardGb > 0
                 ? `${residentGbLabel(variant.estimated_resident_gb)} to run`
                 : null,
@@ -3881,7 +3871,7 @@ const CONNECTED_MODALITY_OPTIONS: HubOption<ConnectedModalityFilter>[] = (
 ).map((value) => ({ value, label: CONNECTED_MODALITY_LABELS[value] }));
 
 function sortCachedRepos<
-  T extends { repo_id: string; size_bytes: number; last_modified?: number },
+  T extends { repo_id: string; size_bytes: number; total_size_bytes?: number | null; last_modified?: number },
 >(rows: T[], key: LocalSortKey, loadTimes: ModelLoadTimes): T[] {
   const byDate = (a: T, b: T) =>
     (b.last_modified ?? -1) - (a.last_modified ?? -1) ||
@@ -3889,7 +3879,7 @@ function sortCachedRepos<
   return [...rows].sort((a, b) => {
     if (key === "name") return a.repo_id.localeCompare(b.repo_id);
     if (key === "size") {
-      return b.size_bytes - a.size_bytes || a.repo_id.localeCompare(b.repo_id);
+      return bytesHere(b) - bytesHere(a) || a.repo_id.localeCompare(b.repo_id);
     }
     if (key === "recent") {
       const d = loadedAt(loadTimes, b.repo_id) - loadedAt(loadTimes, a.repo_id);
@@ -5664,7 +5654,7 @@ export function HubModelPicker({
   const rowHost = `${hostIsMac}:${expanderBudgetGpu.budgetKnown}:${Math.round(expanderGpuGb ?? 0)}`;
   const askRowDownload = useMemo(() => {
     if (!resolveDownloadFootprint || !open) return null;
-    if (section !== "recommended" && !(section === "downloaded" && diffusionLoad)) return null;
+    if (section !== "recommended") return null;
     const leading = new Map<string, Promise<GgufVariantDetail | null>>();
     return async (id: string): Promise<RowDownload | null> => {
       const isGguf = rowReads.get().isGguf(id);
@@ -5687,11 +5677,7 @@ export function HubModelPicker({
         }),
       });
       if (footprint)
-        return {
-          bytes: footprint.downloadBytes,
-          here: footprint.requiredBytes - footprint.downloadBytes,
-          file: file?.quant,
-        };
+        return { bytes: footprint.downloadBytes, file: file?.quant };
       return file && !diffusionLoad
         ? { bytes: file.downloaded ? 0 : ggufVariantExpectedBytes(file), file: file.quant }
         : null;
@@ -8018,8 +8004,6 @@ export function HubModelPicker({
         }
         pinned={pinnedSet.has(pinKey(c.repo_id))}
         ejectable={ejectsKept && isKeptLoaded(c.repo_id)}
-        bytesHere={rowDownloads.get(c.repo_id)?.here}
-        sizeRef={diffusionLoad && catalogPageFor(c.repo_id) ? downloadRowRef : undefined}
         {...deviceRowListProps(optionKey)}
       />
     );

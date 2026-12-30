@@ -1188,6 +1188,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -1444,6 +1448,8 @@ export const zhTW = {
       translate: "翻譯",
       characters: "角色",
       monitor: "監控",
+      usage: "用量",
+      usageDetails: "查看用量詳情",
       assistants: "助理",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
@@ -3909,6 +3915,15 @@ export const zhTW = {
       monitorWindowOff: "關閉",
       monitorRefresh: "重新整理頻率",
       monitorRefreshDescription: "頻率越低，透過遠端連線時使用的 CPU 和網路越少。",
+      monitorHistoryShort: "記錄歷史",
+      monitorHistory: "在背景記錄歷史",
+      monitorHistoryDescription: "Unsloth 執行期間，即使沒有開啟監視器，也會每 {seconds} 秒讀取一次數據，並保留 {days} 天。會使用少量 CPU，並可能讓部分筆電的 GPU 無法休眠。",
+      monitorHistorySaved: "已儲存的歷史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已儲存的歷史？",
+      monitorHistoryClearDescription: "所有已記錄的數據都會刪除，且無法復原。",
+      monitorHistoryError: "無法更新監視器歷史",
       monitorWindowUnit: "分鐘",
       showFloatingWindow: "顯示浮動視窗",
       showFloatingWindowDescription:
@@ -3972,6 +3987,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -7390,6 +7407,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7401,6 +7419,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",

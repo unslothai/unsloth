@@ -1143,6 +1143,10 @@ export const ar = {
     title: "النموذج يعمل ببطء",
     description:
       "يستخدم برنامج آخر ذاكرة بطاقة الرسومات. أغلقه لاستعادة السرعة الكاملة.",
+    ownDescription:
+      "يستخدم نموذج آخر من Unsloth، مثل نموذج الصوت، ذاكرة بطاقة الرسومات. ألغِ تحميله أو شغّله على المعالج، ثم حمّل نموذج الدردشة من جديد.",
+    reloadDescription:
+      "أصبحت ذاكرة بطاقة الرسومات متاحة من جديد، لكن جزءًا من النموذج ما زال في ذاكرة النظام. حمّل النموذج من جديد لاستعادة السرعة الكاملة.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1399,6 +1403,8 @@ export const ar = {
       translate: "الترجمة",
       characters: "الشخصيات",
       monitor: "المراقبة",
+      usage: "الاستخدام",
+      usageDetails: "عرض تفاصيل الاستخدام",
       assistants: "المساعدون",
       imagesDescription: "توليد الصور",
       videoDescription: "توليد الفيديو",
@@ -3860,6 +3866,15 @@ export const ar = {
       monitorWindowOff: "إيقاف",
       monitorRefresh: "معدل التحديث",
       monitorRefreshDescription: "المعدلات الأبطأ تستهلك موارد أقل من المعالج والشبكة عبر اتصال بعيد.",
+      monitorHistoryShort: "تسجيل السجل",
+      monitorHistory: "تسجيل السجل في الخلفية",
+      monitorHistoryDescription: "يأخذ قراءة كل {seconds} ثوانٍ أثناء تشغيل Unsloth، حتى دون فتح أي شاشة مراقبة، ويحتفظ بها لمدة {days} يومًا. يستهلك قدرًا قليلًا من المعالج وقد يُبقي بعض معالجات الرسومات في الحواسيب المحمولة نشطة.",
+      monitorHistorySaved: "السجل المحفوظ",
+      monitorHistorySavedDescription: "{size} منذ {date}",
+      monitorHistoryClear: "مسح",
+      monitorHistoryClearTitle: "مسح السجل المحفوظ؟",
+      monitorHistoryClearDescription: "ستُحذف كل القراءات المسجلة. لا يمكن التراجع عن هذا.",
+      monitorHistoryError: "تعذر تحديث سجل المراقبة",
       monitorWindowUnit: "د",
       showFloatingWindow: "إظهار النافذة العائمة",
       showFloatingWindowDescription: "أبقِ استخدام المعالج والذاكرة ووحدة الرسوميات ظاهرًا فوق Unsloth.",
@@ -3922,6 +3937,8 @@ export const ar = {
         title: "أجهزة GPU",
         memory: "ذاكرة GPU",
         sharedWithSystemRam: "مشتركة مع ذاكرة النظام",
+        noGgufKernels:
+          "لا تستخدم نماذج GGUF هذه البطاقة: محرك llama.cpp المثبّت لا يحتوي على شيفرة لها.",
         estimatedAvailable: "المتاح تقديريًا: {value}",
         alsoSystemRam: "يمكنه أيضًا استعارة ما يصل إلى {value} من ذاكرة النظام",
         llamaCppBuild: "إصدار Unsloth optimized llama.cpp لـ {backend}",
@@ -7347,6 +7364,7 @@ export const ar = {
     selectItem: "تحديد {name}",
     selection: {
       startChat: "بدء محادثة",
+      joinClips: "دمج المقاطع",
       move: "نقل",
       selectAll: "تحديد الكل",
       countOfTotal: "{count} من {total} محددة",
@@ -7358,6 +7376,7 @@ export const ar = {
       chatWithModel: "الدردشة مع هذا النموذج",
       editImage: "تعديل الصورة",
       makeVideo: "إنشاء فيديو",
+      joinBefore: "دمج مع المقطع السابق",
       addToFavorites: "إضافة إلى المفضلة",
       regenerateTitle: "إعادة إنشاء العنوان",
       removeFromFavorites: "إزالة من المفضلة",

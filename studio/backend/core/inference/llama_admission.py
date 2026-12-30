@@ -46,25 +46,9 @@ DEFAULT_ADMISSION_KV_BUDGET = True
 DEFAULT_RECOST_WAIT_TIMEOUT_S = 300.0
 
 
-def _executor_workers() -> int:
-    """process_cpu_count, unlike cpu_count, respects CPU affinity."""
-    cpus = getattr(os, "process_cpu_count", os.cpu_count)() or 1
-    return min(32, cpus + 4)
+_MAX_PARKED = 64
 
-
-def _executor_reserve(workers: int) -> int:
-    """Keeps generation and teardown threads clear of parked approvals."""
-    return max(2, workers // 8)
-
-
-def _max_parked(capacity: int) -> int:
-    workers = _executor_workers()
-    spare = workers - _executor_reserve(workers) - max(0, capacity)
-    # Floored at two: one park cannot cover two prompts.
-    return max(0, min(max(2, workers // 4), spare))
-
-
-# Process-wide: one executor, and base_url changes port on every load.
+# Process-wide: base_url changes port on every load.
 _PARK_LOCK = threading.Lock()
 _parked_total = 0
 
@@ -82,15 +66,6 @@ def _drop_park() -> None:
     global _parked_total
     with _PARK_LOCK:
         _parked_total = max(0, _parked_total - 1)
-
-
-def _live_capacity(current: "LlamaAdmissionQueue") -> int:
-    """A reload runs old and new queues together."""
-    with _QUEUES_LOCK:
-        queues = list(_QUEUES.values())
-    # is_idle takes each queue's own lock, so never while holding _QUEUES_LOCK.
-    total = sum(queue._capacity for queue in queues if queue is current or not queue.is_idle())
-    return total if any(queue is current for queue in queues) else total + current._capacity
 
 
 @dataclass(frozen = True, **_SLOTS)
@@ -773,7 +748,7 @@ class LlamaAdmissionQueue:
         *,
         tokens: int = 0,
     ) -> Optional[int]:
-        if not _claim_park(_max_parked(_live_capacity(self))):
+        if not _claim_park(_MAX_PARKED):
             return None
         with self._lock:
             self._parked += 1

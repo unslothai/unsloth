@@ -1142,6 +1142,10 @@ export const ko = {
     title: "모델이 느려졌습니다",
     description:
       "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+    ownDescription:
+      "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
+    reloadDescription:
+      "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1398,6 +1402,8 @@ export const ko = {
       translate: "번역",
       characters: "캐릭터",
       monitor: "모니터",
+      usage: "사용량",
+      usageDetails: "사용량 자세히 보기",
       assistants: "어시스턴트",
       imagesDescription: "이미지 생성",
       videoDescription: "동영상 생성",
@@ -3834,6 +3840,15 @@ export const ko = {
       monitorWindowOff: "끔",
       monitorRefresh: "새로고침 빈도",
       monitorRefreshDescription: "빈도를 낮추면 원격 연결에서 CPU와 네트워크를 덜 사용합니다.",
+      monitorHistoryShort: "기록 저장",
+      monitorHistory: "백그라운드에서 기록 저장",
+      monitorHistoryDescription: "Unsloth가 실행되는 동안 모니터를 열지 않아도 {seconds}초마다 측정하고 {days}일 동안 보관합니다. CPU를 조금 사용하며 일부 노트북에서는 GPU가 절전 상태로 들어가지 못할 수 있습니다.",
+      monitorHistorySaved: "저장된 기록",
+      monitorHistorySavedDescription: "{date}부터 {size}",
+      monitorHistoryClear: "지우기",
+      monitorHistoryClearTitle: "저장된 기록을 지울까요?",
+      monitorHistoryClearDescription: "기록된 측정값이 모두 삭제됩니다. 되돌릴 수 없습니다.",
+      monitorHistoryError: "모니터 기록을 업데이트할 수 없습니다",
       monitorWindowUnit: "분",
       showFloatingWindow: "플로팅 창 표시",
       showFloatingWindowDescription: "Unsloth 위에 CPU, RAM, GPU 사용량을 계속 표시합니다.",
@@ -3896,6 +3911,8 @@ export const ko = {
         title: "GPU 장치",
         memory: "GPU 메모리",
         sharedWithSystemRam: "시스템 RAM과 공유",
+        noGgufKernels:
+          "GGUF 모델은 이 카드를 사용하지 않습니다. 설치된 llama.cpp 엔진에 이 카드용 코드가 없습니다.",
         estimatedAvailable: "예상 사용 가능: {value}",
         alsoSystemRam: "시스템 RAM에서 최대 {value}까지 추가로 사용 가능",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 빌드",
@@ -7311,6 +7328,7 @@ export const ko = {
     selectItem: "{name} 선택",
     selection: {
       startChat: "채팅 시작",
+      joinClips: "클립 합치기",
       move: "이동",
       selectAll: "모두 선택",
       countOfTotal: "{total}개 중 {count}개 선택됨",
@@ -7322,6 +7340,7 @@ export const ko = {
       chatWithModel: "이 모델과 채팅",
       editImage: "이미지 편집",
       makeVideo: "동영상 만들기",
+      joinBefore: "이전 클립과 합치기",
       addToFavorites: "즐겨찾기에 추가",
       regenerateTitle: "제목 다시 생성",
       removeFromFavorites: "즐겨찾기에서 제거",
