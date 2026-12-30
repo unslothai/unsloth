@@ -232,3 +232,10 @@ test("a load and a rollback both remember the dropped file under the new load", 
   assert.match(runtimeHook, /rememberFileAccess\(\s*loadResponse\.native_load_id,\s*nativePathToken,/);
   assert.match(runtimeHook, /rememberFileAccess\(\s*rollbackResponse\.native_load_id,\s*previousActiveNativePathToken,/);
 });
+
+test("a status refresh keeps a selected native slot distinct from its namesake", async () => {
+  const { resolveInferenceCheckpointId } = await import(srcUrl("lib/apply-inference-status-to-store.ts"));
+  const status = { ...RUNNING, active_model: "my-model.gguf", native_load_id: "load-2" };
+  assert.equal(resolveInferenceCheckpointId({ ...status, serving_checkpoints: ["load-2", "load-1"] }), "load-2");
+  assert.equal(resolveInferenceCheckpointId({ ...status, serving_checkpoints: ["my-model.gguf"] }), "my-model.gguf");
+});

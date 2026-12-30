@@ -837,9 +837,8 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
-        // By name only: a file-picked load's quant first arrives in this status.
-        if (checkpointId !== selectedCheckpoint) {
-          useChatRuntimeStore.setState({
+        if (statusRes.native_load_id || checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState(fileAccessByLoad.get(statusRes.native_load_id ?? "") ?? {
             activeNativePathToken: null,
             activeNativePathExpiresAtMs: null,
           });
@@ -1762,7 +1761,7 @@ export function useChatModelRuntime() {
             const file = fileAccessByLoad.get(confirmedStatus.native_load_id ?? "");
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              ...(leavesModel
+              ...(confirmedStatus.native_load_id || leavesModel
                 ? (file ?? {
                     activeNativePathToken: null,
                     activeNativePathExpiresAtMs: null,
@@ -2930,7 +2929,7 @@ export function useChatModelRuntime() {
               });
             }
             await readLoadedStatus(async () => {
-              await refresh({ signal: abortCtrl.signal, adopting: modelId });
+              await refresh({ signal: abortCtrl.signal, adopting: loadResponse.native_load_id ?? modelId });
             }, pickedInChat);
             postLoadRefresh.needed = Boolean(
               (loadResponse.is_gguf || isGguf || ggufVariant) &&
@@ -3137,7 +3136,7 @@ export function useChatModelRuntime() {
                   loadedCustomContextLength:
                     rollbackState.loadedCustomContextLength,
                 });
-                await refresh();
+                await refresh({ adopting: rollbackResponse.native_load_id ?? undefined });
               } catch {
                 // Rollback also failed; surface the original load error below.
               }
