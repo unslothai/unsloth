@@ -280,6 +280,7 @@ test("direct evidence beats a numberless or negated sentence", () => {
   ]) assert.equal(addMissingCitations(claim, [{ number: 1, text: direct + " " + extra }]), claim + " [1]");
   for (const wrong of [
     "Basic subscription plan costs are calculated per month. The Family plan costs $45.",
+    "The Basic subscription plan costs $25 monthly. The Family plan costs $45 per month.",
     "The Basic subscription plan never costs $45 per month.",
   ]) {
     for (const pair of [[direct, wrong], [wrong, direct]]) {
