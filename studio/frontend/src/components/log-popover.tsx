@@ -43,9 +43,10 @@ export function LogPopover({
         </Button>
       </PopoverTrigger>
       <PopoverContent
-        align="end"
-        // Clears the progress bar under the button.
-        sideOffset={24}
+        // The button sits in the left column: opening rightwards keeps the sidebar clear.
+        align="start"
+        sideOffset={8}
+        collisionPadding={16}
         // Focus the panel, not its first button, whose tooltip would pop up.
         onOpenAutoFocus={(event) => {
           event.preventDefault();
