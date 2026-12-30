@@ -89,7 +89,7 @@ def _vmm_refused(torch: Any) -> bool:
         arena = VmmArena(1, torch.cuda.current_device())
         arena.map()
     except Exception as exc:  # noqa: BLE001
-        return "(CUresult 801)" in str(exc)  # CUDA_ERROR_NOT_SUPPORTED
+        return "(CUresult 801)" in str(exc)
     finally:
         with contextlib.suppress(Exception):
             if arena is not None:
