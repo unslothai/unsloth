@@ -91,7 +91,9 @@ def windows(monkeypatch):
     monkeypatch.setattr(
         ctypes, "FormatError", lambda code: GERMAN if code == 4551 else "?", raising = False
     )
-    monkeypatch.setattr(sys, "meta_path", list(sys.meta_path))
+    # On Windows `import unsloth` has installed the real one already.
+    others = [finder for finder in sys.meta_path if type(finder).__name__ != "_Finder"]
+    monkeypatch.setattr(sys, "meta_path", others)
     monkeypatch.setitem(sys.modules, "huggingface_hub.utils._runtime", None)
     del sys.modules["huggingface_hub.utils._runtime"]
     monkeypatch.delitem(sys.modules, "triton.runtime.build", raising = False)
