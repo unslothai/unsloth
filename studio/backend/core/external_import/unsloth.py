@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import io
 import json
 import re
@@ -415,9 +416,10 @@ def _relative_routes(text, session, folder):
 
     code = {}
     masked = _mask_code(text, code)
-    # Inline, <angle-bracketed> and reference-style destinations.
+    # Inline, <angle-bracketed>, reference-style and HTML image destinations.
     updated = re.sub(
-        r"(\]\(<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?)/api/inference/sandbox/([^/\s]+)/([^\s)>]+)",
+        r"(\]\(<?|^ {0,3}\[[^\]\n]+\]:[ \t]*<?|<img\s[^<>]*?\bsrc=[\"'])"
+        r"/api/inference/sandbox/([^/\s]+)/([^\s)>\"']+)",
         relative,
         masked,
         flags = re.MULTILINE,
@@ -445,26 +447,37 @@ def _reply_links(
         if not isinstance(part, dict) or part.get("type") != "text":
             continue
         text = part.get("text")
-        if not isinstance(text, str) or "]" not in text:
+        if not isinstance(text, str) or ("]" not in text and "<img" not in text):
             continue
         if "/api/inference/sandbox/" in text:
             text = _relative_routes(text, session, folder)
         if native_only and text == part["text"]:
             continue
         part["text"] = text
-        for token in MarkdownIt().parse(text):
-            for child in token.children or ():
-                if child.type not in ("link_open", "image"):
-                    continue
-                href = child.attrGet("href" if child.type == "link_open" else "src") or ""
-                path = href.partition("?")[0].partition("#")[0]
-                if re.match(r"[a-z][a-z0-9+.-]*:|/|www\.", path, re.I) or "%2f" in path.lower():
-                    continue
-                if child.type == "link_open" and _HOST.match(path):
-                    continue
-                name = unquote(path.removeprefix("./"))
-                if is_plain_name(name) and "." in name.rsplit("/", 1)[-1]:
-                    yield name
+        for link, href in _destinations(MarkdownIt().parse(text)):
+            path = href.partition("?")[0].partition("#")[0]
+            if (
+                re.match(r"[a-z][a-z0-9+.-]*:|/|www\.", path, re.I)
+                or "%2f" in path.lower()
+                or (link and _HOST.match(path))
+            ):
+                continue
+            name = unquote(path.removeprefix("./"))
+            if is_plain_name(name) and "." in name.rsplit("/", 1)[-1]:
+                yield name
+
+
+def _destinations(tokens):
+    for token in tokens:
+        if token.type in ("html_block", "html_inline"):
+            for src in re.findall(r"<img\s[^<>]*?\bsrc=[\"']([^\"'<>]+)", token.content):
+                yield False, html.unescape(src)
+        elif token.type == "link_open":
+            yield True, token.attrGet("href") or ""
+        elif token.type == "image":
+            yield False, token.attrGet("src") or ""
+        else:
+            yield from _destinations(token.children or ())
 
 
 def _retained_project(db, project_id):

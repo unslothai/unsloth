@@ -1563,7 +1563,9 @@ def test_unsloth_import_keeps_generated_media(other, monkeypatch, kind):
     assert not list(contents._chat_files("", False))
 
 
-@pytest.mark.parametrize("kind", ["relative", "route", "query", "angle", "reference"])
+@pytest.mark.parametrize(
+    "kind", ["relative", "route", "query", "angle", "reference", "html", "html_block"]
+)
 def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monkeypatch, kind):
     from core.inference import tools
 
@@ -1580,6 +1582,8 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     link, imported = {
         "angle": ("[report](<{}>)", "my report.csv"),
         "reference": ("[report][1]\n\n[1]: {}\n\n", "my%20report.csv"),
+        "html": ("A <img alt='x' src='{}'> plot", "my%20report.csv"),
+        "html_block": ('<p><img src="{}"></p>\n\n', "my%20report.csv"),
     }.get(kind, ("[report]({})", "my%20report.csv"))
     shown = href.replace("%20", " ") if kind == "angle" else href
     _add_source_reply(
