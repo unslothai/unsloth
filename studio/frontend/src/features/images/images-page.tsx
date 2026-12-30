@@ -714,6 +714,7 @@ import {
 } from "./lib/sd-controls";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload, type StagedDownloadEntry } from "@/features/hub/download-manager";
 import { DiffusionTrainPanel } from "./train/diffusion-train-panel";
 import { FIRST_FAMILY } from "./train/train-families";
@@ -1704,6 +1705,13 @@ function LoadedBuildSummary({ status }: { status: DiffusionStatus | null }) {
   const multiGpu = multiGpuPlacementRow(status.multi_gpu);
   return (
     <PanelGroup title="Loaded build" hint="What the loaded model is actually running, reported by the backend. A control whose requested value could not be used shows it next to that control, with the reason.">
+      {status.engine_build ? (
+        <BuildRow
+          label="Engine"
+          value={`Native (${status.engine_build.name})`}
+          badge={<InfoHint>{status.engine_build.reason}</InfoHint>}
+        />
+      ) : null}
       <BuildRow
         label="Transformer"
         value={
@@ -5673,6 +5681,21 @@ export function ImagesPage({
       pickExternal,
     ],
   );
+
+  const handedPick = useHandedMediaPick("images");
+  useEffect(() => {
+    if (!(active && imagePresets.hydrated && handedPick)) return;
+    if (busy === null && modelSelectionAction === "download") {
+      setModelSelectionAction("load");
+      return;
+    }
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Images is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, imagePresets.hydrated, modelSelectionAction]);
 
   const handleDeployAdapter = useCallback(
     (args: {

@@ -7781,6 +7781,7 @@ export const pl = {
     selectItem: "Zaznacz {name}",
     selection: {
       startChat: "Rozpocznij czat",
+      joinClips: "Połącz klipy",
       move: "Przenieś",
       selectAll: "Zaznacz wszystko",
       countOfTotal: "Zaznaczono {count} z {total}",
@@ -7792,6 +7793,7 @@ export const pl = {
       chatWithModel: "Rozmawiaj z tym modelem",
       editImage: "Edytuj obraz",
       makeVideo: "Utwórz wideo",
+      joinBefore: "Połącz z poprzednim klipem",
       addToFavorites: "Dodaj do ulubionych",
       regenerateTitle: "Wygeneruj tytuł ponownie",
       removeFromFavorites: "Usuń z ulubionych",

@@ -7586,6 +7586,7 @@ export const sv = {
     selectItem: "Välj {name}",
     selection: {
       startChat: "Starta chatt",
+      joinClips: "Slå ihop klipp",
       move: "Flytta",
       selectAll: "Markera alla",
       countOfTotal: "{count} av {total} markerade",
@@ -7597,6 +7598,7 @@ export const sv = {
       chatWithModel: "Chatta med den här modellen",
       editImage: "Redigera bild",
       makeVideo: "Skapa en video",
+      joinBefore: "Slå ihop med föregående klipp",
       addToFavorites: "Lägg till i Favoriter",
       regenerateTitle: "Generera om titel",
       removeFromFavorites: "Ta bort från Favoriter",

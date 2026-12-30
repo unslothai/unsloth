@@ -24,6 +24,7 @@ import core.inference.video as video_mod  # noqa: E402
 import test_video_batch_ltx25 as ltx  # noqa: E402
 from core.inference import video_lora, video_ltx25  # noqa: E402
 from core.inference.video_ltx2 import ltx2_dev_guidance_kwargs  # noqa: E402
+from _whole_model_files import write_whole  # noqa: E402
 from test_video_backend import (  # noqa: E402, F401 - fixtures by name
     _FakePipe,
     _FakeTransformer,
@@ -297,7 +298,7 @@ def test_the_load_brings_the_upscaler_with_the_distilled_lora(
         )
         or 1,
     )
-    (tmp_path / "ltx-2.5-22b-dev-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "ltx-2.5-22b-dev-Q4_K_M.gguf")
     status = video_mod.VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "ltx-2.5-22b-dev-Q4_K_M.gguf",
