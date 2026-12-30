@@ -7,7 +7,10 @@ import {
   lineForeground,
 } from "@/components/assistant-ui/code-fence-defer";
 import { fenceLineForeground } from "@/components/assistant-ui/code-fence-foreground";
-import { requestFullHighlight } from "@/components/assistant-ui/use-reasoning-highlight";
+import {
+  type LineTokens as Tokens,
+  useLineTokens,
+} from "@/components/assistant-ui/use-line-tokens";
 import { CodeSourceView } from "@/components/code-source-view";
 import { attachmentTextLanguage } from "@/features/chat/attachment-content";
 import { type WatchNear, watchNear } from "@/hooks/watch-near";
@@ -34,7 +37,6 @@ import {
 import { cn } from "@/lib/utils";
 import { markedPieces, wordRanges } from "@/lib/word-diff";
 import { HugeiconsIcon } from "@hugeicons/react";
-import type { HighlightResult } from "@streamdown/code";
 import {
   type CSSProperties,
   memo,
@@ -48,23 +50,6 @@ import {
 
 const MAX_ROWS = 5_000;
 const MAX_REVEALED = 2_000;
-
-type Tokens = HighlightResult["tokens"];
-
-function useLineTokens(source: string, language: string | null): Tokens | null {
-  const [done, setDone] = useState<{ source: string; tokens: Tokens } | null>(
-    null,
-  );
-  useEffect(() => {
-    if (!language || !source.trim()) return;
-    return (
-      requestFullHighlight(source, language, (result) => {
-        if (result) setDone({ source, tokens: result.tokens });
-      }) ?? undefined
-    );
-  }, [source, language]);
-  return done?.source === source ? done.tokens : null;
-}
 
 const side = (rows: readonly DiffRow[], left: "add" | "remove") =>
   rows

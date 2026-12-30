@@ -933,6 +933,7 @@ export const pl = {
       site: "„Zawsze zezwalaj” obejmuje {host} i jego subdomeny we wszystkich czatach.",
       widget: "„Zawsze zezwalaj” obejmuje każde wywołanie {tool} przez aplikację w tym czacie, do ponownego załadowania Unsloth.",
       script: "„Zawsze zezwalaj” obejmuje otwieranie {host} i uruchamianie tam dowolnych skryptów, we wszystkich czatach.",
+      scriptOnly: "„Zawsze zezwalaj” obejmuje uruchamianie dowolnych skryptów w {host}, we wszystkich czatach.",
       history: "„Zawsze zezwalaj” obejmuje każdy wgląd w historię przeglądania w tym czacie, do ponownego załadowania Unsloth.",
       browser: "„Zawsze zezwalaj” obejmuje to samo działanie na {host} w tym czacie, do ponownego załadowania Unsloth.",
     },

@@ -5936,8 +5936,14 @@ const Composer: FC<{
         editorRef.current?.contains(event.target) &&
         !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
-        // One press must not also deny a waiting tool request.
-        if (event.target.closest('[data-writing-expanded="true"]')) event.preventDefault();
+        // With a tool request waiting, one press must not also deny it or stop the reply.
+        if (
+          event.target.closest('[data-writing-expanded="true"]') &&
+          Object.keys(useChatRuntimeStore.getState().toolConfirmations).length > 0
+        ) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+        }
         setIsWritingExpanded(false);
       }
     };

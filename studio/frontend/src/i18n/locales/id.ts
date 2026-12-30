@@ -930,6 +930,7 @@ export const id = {
       site: "“Selalu izinkan” mencakup {host} dan subdomainnya di semua obrolan.",
       widget: "“Selalu izinkan” mencakup setiap panggilan {tool} dari aplikasi di obrolan ini, sampai Unsloth dimuat ulang.",
       script: "“Selalu izinkan” mencakup membuka {host} dan menjalankan skrip apa pun di sana, di semua obrolan.",
+      scriptOnly: "“Selalu izinkan” mencakup menjalankan skrip apa pun di {host}, di semua obrolan.",
       history: "“Selalu izinkan” mencakup setiap kali riwayat penjelajahan Anda dilihat di obrolan ini, sampai Unsloth dimuat ulang.",
       browser: "“Selalu izinkan” mencakup tindakan yang sama di {host} di obrolan ini, sampai Unsloth dimuat ulang.",
     },

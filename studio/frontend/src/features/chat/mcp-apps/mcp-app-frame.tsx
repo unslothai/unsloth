@@ -480,6 +480,8 @@ export function McpAppFrame(props: McpAppFrameProps) {
       />
       {asking ? (
         <ApprovalCard
+          // New buttons for each request, so a held Enter can't answer the next one.
+          key={answered.current}
           icon={<HugeiconsIcon icon={ConnectorPlugIcon} strokeWidth={1.75} />}
           context={reviewInline(serverName ?? serverId)}
           aside={pendingCalls.length > 1 ? t("approvalCard.moreWaiting", { count: pendingCalls.length - 1 }) : null}
@@ -491,7 +493,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
           }
         >
           {asking.link || asking.argsPreview ? (
-            <ApprovalDetails key={answered.current} text={asking.link ?? asking.argsPreview} />
+            <ApprovalDetails text={asking.link ?? asking.argsPreview} language={asking.link ? null : "json"} />
           ) : null}
           {asking.link && isLookalikeHost(new URL(asking.link).host) ? (
             <ApprovalWarning>{t("approvalCard.lookalike")}</ApprovalWarning>

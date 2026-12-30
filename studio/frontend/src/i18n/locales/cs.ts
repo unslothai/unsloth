@@ -930,6 +930,7 @@ export const cs = {
       site: "„Vždy povolit“ platí pro {host} a jeho subdomény ve všech chatech.",
       widget: "„Vždy povolit“ platí pro každé volání {tool} z aplikace v tomto chatu, dokud se Unsloth znovu nenačte.",
       script: "„Vždy povolit“ platí pro otevření {host} a spuštění jakéhokoli skriptu tam, ve všech chatech.",
+      scriptOnly: "„Vždy povolit“ platí pro spuštění jakéhokoli skriptu na {host}, ve všech chatech.",
       history: "„Vždy povolit“ platí pro každé nahlédnutí do historie prohlížení v tomto chatu, dokud se Unsloth znovu nenačte.",
       browser: "„Vždy povolit“ platí pro stejnou akci na {host} v tomto chatu, dokud se Unsloth znovu nenačte.",
     },

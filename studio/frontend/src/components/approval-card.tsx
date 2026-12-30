@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { FenceTokenChunk } from "@/components/assistant-ui/code-fence-defer";
+import { useLineTokens } from "@/components/assistant-ui/use-line-tokens";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
 import { type TranslationKey, useT } from "@/i18n";
+import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { reviewInline, reviewText } from "@/lib/review-text";
 import { cn } from "@/lib/utils";
 import {
@@ -133,15 +136,48 @@ const DIFF_TONE: Record<string, string> = {
   "-": "bg-red-500/10 text-red-800 dark:text-red-300",
 };
 
+/** Colours `text`, which must already be safe to show. A line whose tokens do not spell it exactly stays plain. */
+export function ApprovalCode({ text, language, diff = false }: { text: string; language: string | null; diff?: boolean }) {
+  const source = diff ? text.replace(/^[+-] /gm, "") : text;
+  const tokens = useLineTokens(source, source.length <= MAX_HIGHLIGHT_CHARS ? language : null);
+  if (!tokens && !diff) return text;
+  return text.split("\n").map((line, index, lines) => {
+    const sign = diff && DIFF_TONE[line[0] ?? ""] ? line.slice(0, 2) : "";
+    const code = line.slice(sign.length);
+    const colours = tokens?.[index];
+    const shown =
+      colours && colours.map((token) => token.content).join("") === code ? (
+        <FenceTokenChunk tokens={colours} foreground={null} start={0} />
+      ) : (
+        code
+      );
+    return diff ? (
+      // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
+      <span key={index} className={cn("-mx-3 block min-h-[1lh] px-3", DIFF_TONE[sign[0] ?? ""])}>
+        {sign}
+        {shown}
+      </span>
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
+      <Fragment key={index}>
+        {shown}
+        {index < lines.length - 1 ? "\n" : null}
+      </Fragment>
+    );
+  });
+}
+
 /** What will run, whole. Past the fold it says so; `onFolded` tells whether some is out of sight. */
 export function ApprovalDetails({
   label,
   text,
+  language = null,
   diff = false,
   onFolded,
 }: {
   label?: string;
   text: string;
+  language?: string | null;
   diff?: boolean;
   onFolded?: (folded: boolean) => void;
 }) {
@@ -174,14 +210,7 @@ export function ApprovalDetails({
             folded && "mask-b-from-[calc(100%-3.5rem)]",
           )}
         >
-          {diff
-            ? shown.split("\n").map((line, index) => (
-                // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
-                <span key={index} className={cn("-mx-3 block min-h-[1lh] px-3", DIFF_TONE[line[0] ?? ""])}>
-                  {line}
-                </span>
-              ))
-            : shown}
+          <ApprovalCode text={shown} language={language} diff={diff} />
         </pre>
       </div>
       {overflows ? (

@@ -902,6 +902,7 @@ export const zhTW = {
       site: "「一律允許」適用於所有對話中的 {host} 及其子網域。",
       widget: "「一律允許」適用於此對話中應用程式對 {tool} 的每次呼叫，直到 Unsloth 重新載入。",
       script: "「一律允許」適用於在所有對話中開啟 {host} 並在其中執行任何指令碼。",
+      scriptOnly: "「一律允許」適用於在所有對話中於 {host} 上執行任何指令碼。",
       history: "「一律允許」適用於此對話中每次查看你的瀏覽記錄，直到 Unsloth 重新載入。",
       browser: "「一律允許」適用於此對話中在 {host} 上的相同操作，直到 Unsloth 重新載入。",
     },

@@ -894,6 +894,7 @@ export const sv = {
       site: "”Tillåt alltid” gäller {host} och dess underdomäner i alla chattar.",
       widget: "”Tillåt alltid” gäller varje anrop till {tool} från en app i den här chatten, tills Unsloth laddas om.",
       script: "”Tillåt alltid” gäller att öppna {host} och köra alla skript där, i alla chattar.",
+      scriptOnly: "”Tillåt alltid” gäller att köra alla skript på {host}, i alla chattar.",
       history: "”Tillåt alltid” gäller varje titt i din webbhistorik i den här chatten, tills Unsloth laddas om.",
       browser: "”Tillåt alltid” gäller samma åtgärd på {host} i den här chatten, tills Unsloth laddas om.",
     },

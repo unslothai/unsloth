@@ -931,6 +931,7 @@ export const vi = {
       site: "“Luôn cho phép” áp dụng cho {host} và các tên miền phụ trong tất cả cuộc trò chuyện.",
       widget: "“Luôn cho phép” áp dụng cho mọi lần một ứng dụng gọi {tool} trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
       script: "“Luôn cho phép” áp dụng cho việc mở {host} và chạy mọi tập lệnh ở đó, trong tất cả cuộc trò chuyện.",
+      scriptOnly: "“Luôn cho phép” áp dụng cho việc chạy mọi tập lệnh trên {host}, trong tất cả cuộc trò chuyện.",
       history: "“Luôn cho phép” áp dụng cho mọi lần xem lịch sử duyệt web trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
       browser: "“Luôn cho phép” áp dụng cho cùng hành động này trên {host} trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
     },

@@ -64,3 +64,7 @@ test("every default-ignorable character is shown, astral ones included", () => {
   assert.ok(shown.includes(`${BS}udb40${BS}udc01`));
   assert.deepEqual(JSON.parse(shown), args);
 });
+
+test("each app request gets its own buttons, so a held Enter answers one", () => {
+  assert.match(frame, /<ApprovalCard\s+\/\/[^\n]*\n\s*key=\{answered\.current\}/);
+});

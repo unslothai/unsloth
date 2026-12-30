@@ -357,6 +357,11 @@ test("glass tints the user's bubble, thread code blocks and approval cards like 
 	for (const block of [bubble, code]) assert.doesNotMatch(block, /backdrop-filter/);
 });
 
+test("transparent glass keeps an approval card nearly solid, whatever the strength", () => {
+	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
+	assert.match(css, /html\[data-glass-clear\] #root \[data-slot="approval-card"\] \{\n  background-color: color-mix\(in srgb, var\(--glass-page-card\) max\(88%, var\(--clear-alpha\)\), transparent\);/);
+});
+
 test("the narrow window's Run settings sheet takes the docked panel's glass", () => {
 	const css = readFileSync(new URL("../src/index.css", import.meta.url), "utf8");
 	const sheet = readFileSync(new URL("../src/features/chat/chat-settings-sheet.tsx", import.meta.url), "utf8");

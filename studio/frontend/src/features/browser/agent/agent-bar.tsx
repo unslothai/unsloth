@@ -4,6 +4,7 @@
 import {
   ApprovalActions,
   ApprovalCard,
+  ApprovalCode,
   ApprovalDetails,
   ApprovalSentence,
   ApprovalWarning,
@@ -103,7 +104,9 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
               <ApprovalSentence
                 id={
                   script
-                    ? "approvalCard.always.script"
+                    ? siteRule && siteRule.browsing !== "allow"
+                      ? "approvalCard.always.scriptOnly"
+                      : "approvalCard.always.script"
                     : question.ask === "history"
                       ? "approvalCard.always.history"
                       : "approvalCard.always.browser"
@@ -152,7 +155,7 @@ function Preview({ text, code = false, onRead }: { text: string; code?: boolean;
       // The max height ends mid-line, so text that goes on looks cut off.
       className={`max-h-[10.75lh] overflow-auto whitespace-pre-wrap rounded-lg bg-muted px-2 py-1 text-ui-11 text-foreground ${code ? "break-all font-mono" : "break-words font-sans"}`}
     >
-      {reviewText(text)}
+      <ApprovalCode text={reviewText(text)} language={code ? "javascript" : null} />
     </pre>
   );
 }

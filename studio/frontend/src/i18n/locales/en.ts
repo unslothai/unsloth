@@ -865,6 +865,7 @@ export const en = {
       site: "“Always allow” covers {host} and its subdomains in all chats.",
       widget: "“Always allow” covers every {tool} call from an app in this chat, until Unsloth reloads.",
       script: "“Always allow” covers opening {host} and running any script there, in all chats.",
+      scriptOnly: "“Always allow” covers running any script on {host}, in all chats.",
       history: "“Always allow” covers every look at your browsing history in this chat, until Unsloth reloads.",
       browser: "“Always allow” covers this same action on {host} in this chat, until Unsloth reloads.",
     },

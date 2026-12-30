@@ -868,6 +868,7 @@ export const de = {
       site: "„Immer erlauben“ gilt für {host} und alle Subdomains in allen Chats.",
       widget: "„Immer erlauben“ gilt für jeden Aufruf von {tool} durch eine App in diesem Chat, bis Unsloth neu geladen wird.",
       script: "„Immer erlauben“ gilt für das Öffnen von {host} und jedes Skript dort, in allen Chats.",
+      scriptOnly: "„Immer erlauben“ gilt für jedes Skript auf {host}, in allen Chats.",
       history: "„Immer erlauben“ gilt für jeden Blick in deinen Browserverlauf in diesem Chat, bis Unsloth neu geladen wird.",
       browser: "„Immer erlauben“ gilt für dieselbe Aktion auf {host} in diesem Chat, bis Unsloth neu geladen wird.",
     },

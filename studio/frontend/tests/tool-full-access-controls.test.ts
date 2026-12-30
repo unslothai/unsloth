@@ -83,6 +83,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
         useArmedApproval: (_card: unknown, request: string | null) => { armedFor.push(request); return { armed: mayApprove, mayApprove: () => mayApprove }; },
       },
       "./approval-request": { approvalRequest },
+      "@/features/chat/attachment-content": { attachmentTextLanguage: (name: string) => name.split(".").pop() },
       "@/lib/review-text": reviewText,
       "@/lib/internet-icon": { InternetGlyph: "Icon" },
       "@/lib/plug-icon": { ConnectorPlugIcon: "plug" },
@@ -461,11 +462,30 @@ test("the card says what Always allow covers", () => {
   assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
 });
 
-test("Enter needs every line of the card and the whole Allow button uncovered", () => {
-  const { onScreen } = loadWithStubs<{ onScreen: (card: unknown) => boolean }>(
-    new URL("../src/components/approval-card.tsx", import.meta.url),
-    { "react/jsx-runtime": stubJsxRuntime(), react: {}, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": {}, "@/lib/review-text": reviewText, "@/lib/utils": {} },
+function approvalCard(tokens: Array<Array<{ content: string }>> | null = null) {
+  return loadWithStubs<{ onScreen: (card: unknown) => boolean; ApprovalCode: (props: unknown) => unknown }>(
+    new URL("../src/components/approval-card.tsx", import.meta.url), {
+      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment" }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": {},
+      "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
+      "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
+      "@/components/assistant-ui/use-line-tokens": { useLineTokens: (_source: string, language: string | null) => language && tokens },
+    },
   );
+}
+
+test("code is coloured only where the tokens spell what will run", () => {
+  const { ApprovalCode } = approvalCard([[{ content: "ls" }], [{ content: "rm " }, { content: "a" }]]);
+  const coloured = (props: object) => descendants(ApprovalCode(props)).filter((node) => node.type === "Tokens").length;
+  assert.equal(coloured({ text: "ls\nrm a", language: "bash" }), 2);
+  assert.equal(coloured({ text: "ls\nrm b", language: "bash" }), 1);
+  assert.equal(coloured({ text: "- ls\n+ rm a", language: "bash", diff: true }), 2);
+  assert.equal(ApprovalCode({ text: "x".repeat(101), language: "bash" }), "x".repeat(101));
+  const languages = [["terminal", { command: "ls" }], ["python", { code: "1" }], ["render_html", { code: "<p>" }], ["edit_file", { path: "a.ts", edits: [{ old_string: "a", new_string: "b" }] }], ["mcp__srv__get", { id: 1 }]] as const;
+  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.language), ["bash", "python", "html", "ts", "json"]);
+});
+
+test("Enter needs every line of the card and the whole Allow button uncovered", () => {
+  const { onScreen } = approvalCard();
   const button = { getBoundingClientRect: () => ({ left: 920, top: 300, width: 70, height: 30 }), contains: (hit: unknown) => hit === button };
   const card = {
     querySelector: () => button,
@@ -482,8 +502,12 @@ test("Enter needs every line of the card and the whole Allow button uncovered", 
     assert.equal(onScreen(card), true);
     covered = (_x, y) => y < 40;
     assert.equal(onScreen(card), false, "the first line is out of view");
-    covered = (x, y) => x > 940 && y > 290;
-    assert.equal(onScreen(card), false, "a toast covers the button");
+    covered = (_x, y) => y > 140 && y < 170;
+    assert.equal(onScreen(card), false, "something covers the middle");
+    for (const [from, to] of [[920, 940], [970, 990]] as const) {
+      covered = (x, y) => x > from && x < to && y > 290;
+      assert.equal(onScreen(card), false, "a toast covers one end of the button");
+    }
   } finally {
     if (before) Object.defineProperty(globalThis, "document", before); else Reflect.deleteProperty(globalThis, "document");
   }

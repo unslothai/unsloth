@@ -868,6 +868,7 @@ export const es = {
       site: "«Permitir siempre» cubre {host} y sus subdominios en todos los chats.",
       widget: "«Permitir siempre» cubre todas las llamadas a {tool} de una aplicación en este chat, hasta que Unsloth se recargue.",
       script: "«Permitir siempre» cubre abrir {host} y ejecutar cualquier script allí, en todos los chats.",
+      scriptOnly: "«Permitir siempre» cubre ejecutar cualquier script en {host}, en todos los chats.",
       history: "«Permitir siempre» cubre todas las consultas a tu historial de navegación en este chat, hasta que Unsloth se recargue.",
       browser: "«Permitir siempre» cubre esta misma acción en {host} en este chat, hasta que Unsloth se recargue.",
     },

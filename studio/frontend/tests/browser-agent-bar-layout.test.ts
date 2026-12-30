@@ -39,3 +39,8 @@ test("Allow and Always allow wait until a script or a message was shown to its e
   // A text that fits after the panel widens cannot be scrolled.
   assert.match(BAR, /new ResizeObserver\(check\)/);
 });
+
+test("the script scope follows the site rule it adds to", () => {
+  assert.match(BAR, /siteRule && !siteRule\.hostOnly \? `\$\{site\}, \*\.\$\{site\}` : site/);
+  assert.match(BAR, /siteRule\.browsing !== "allow"\s*\? "approvalCard\.always\.scriptOnly"/);
+});

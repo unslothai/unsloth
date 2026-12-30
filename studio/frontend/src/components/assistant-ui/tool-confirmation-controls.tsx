@@ -26,6 +26,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { getAuthSessionEpoch } from "@/features/auth";
 import { useFullAccessAllowed } from "@/features/auth/account-session";
 import { formatBytes } from "@/features/hub";
+import { attachmentTextLanguage } from "@/features/chat/attachment-content";
 import { FullAccessConfirmContent } from "@/features/chat/permission-mode-select";
 import { hasChatFullAccess, withChatFullAccess } from "@/features/chat/utils/chat-full-access";
 import { toolChoiceRevision } from "@/features/chat/utils/always-allow-storage";
@@ -387,12 +388,18 @@ export function ToolConfirmationControls({
       }
     >
       {request.details ? (
-        <ApprovalDetails text={request.details} diff={request.diff} onFolded={setFolded} />
+        <ApprovalDetails
+          text={request.details}
+          language={request.diff ? attachmentTextLanguage(request.subject, null) : request.language}
+          diff={request.diff}
+          onFolded={setFolded}
+        />
       ) : null}
       {request.rest ? (
         <ApprovalDetails
           label={request.details || request.subject ? t("approvalCard.otherOptions") : undefined}
           text={request.rest}
+          language="json"
           onFolded={setRestFolded}
         />
       ) : null}

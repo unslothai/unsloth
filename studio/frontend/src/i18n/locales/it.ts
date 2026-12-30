@@ -865,6 +865,7 @@ export const it = {
       site: "“Consenti sempre” vale per {host} e i suoi sottodomini in tutte le chat.",
       widget: "“Consenti sempre” vale per ogni chiamata a {tool} da un'app in questa chat, finché Unsloth non viene ricaricato.",
       script: "“Consenti sempre” vale per aprire {host} ed eseguirvi qualsiasi script, in tutte le chat.",
+      scriptOnly: "“Consenti sempre” vale per eseguire qualsiasi script su {host}, in tutte le chat.",
       history: "“Consenti sempre” vale per ogni consultazione della cronologia di navigazione in questa chat, finché Unsloth non viene ricaricato.",
       browser: "“Consenti sempre” vale per questa stessa azione su {host} in questa chat, finché Unsloth non viene ricaricato.",
     },

@@ -16,6 +16,8 @@ export type ApprovalRequest = {
   details: string;
   /** Arguments `details` leaves out. */
   rest: string;
+  /** What `details` is written in; `rest` is always JSON. */
+  language?: string;
   diff?: boolean;
   lookalike?: boolean;
 };
@@ -82,7 +84,7 @@ export function approvalRequest(
 ): ApprovalRequest {
   const request = describeRequest(toolName, toolLabel, args);
   if (!roundsNumbers(argsText)) return request;
-  return request.kind === "tool" ? { ...request, details: argsText, rest: "" } : { ...request, rest: argsText };
+  return request.kind === "tool" ? { ...request, details: argsText, rest: "", language: "json" } : { ...request, rest: argsText };
 }
 
 function describeRequest(toolName: string, toolLabel: string, args: unknown): ApprovalRequest {
@@ -91,16 +93,17 @@ function describeRequest(toolName: string, toolLabel: string, args: unknown): Ap
     subject: toolLabel,
     details: isRecord(args) ? without(args) : args == null ? "" : json(args),
     rest: "",
+    language: "json",
   };
   if (!isRecord(args)) return generic;
   if (toolName === "terminal" && isText(args.command)) {
-    return { kind: "terminal", subject: "", details: args.command, rest: without(args, "command") };
+    return { kind: "terminal", subject: "", details: args.command, rest: without(args, "command"), language: "bash" };
   }
   if (toolName === "python" && isText(args.code)) {
-    return { kind: "python", subject: "", details: args.code, rest: without(args, "code") };
+    return { kind: "python", subject: "", details: args.code, rest: without(args, "code"), language: "python" };
   }
   if (toolName === "render_html" && isText(args.code)) {
-    return { ...generic, details: args.code, rest: without(args, "code") };
+    return { ...generic, details: args.code, rest: without(args, "code"), language: "html" };
   }
   if (toolName === "edit_file" && isText(args.path)) {
     const diff = editDiff(args.edits);
@@ -109,8 +112,10 @@ function describeRequest(toolName: string, toolLabel: string, args: unknown): Ap
       : { kind: "edit", subject: args.path, details: diff, rest: without(args, "edits", ...(fitsInline(args.path) ? ["path"] : [])), diff: true };
   }
   // Without a scheme, browser_navigate may open a workspace file instead of a site.
-  const opensSite = toolName === "browser_navigate" && isText(args.url) && /^\s*https?:\/\//i.test(args.url);
-  if (toolName === "web_search" || opensSite) {
+  if (toolName === "browser_navigate" && isText(args.url) && !/^\s*(https?:)?\/\//i.test(args.url)) {
+    return { ...generic, lookalike: isLookalikeHost(hostOf(args.url)) };
+  }
+  if (toolName === "web_search" || toolName === "browser_navigate") {
     if (isText(args.url) && args.url.trim()) {
       const host = hostOf(args.url);
       return {

@@ -868,6 +868,7 @@ export const zhCN = {
       site: "“始终允许”适用于所有对话中的 {host} 及其子域名。",
       widget: "“始终允许”适用于此对话中应用对 {tool} 的每次调用，直到 Unsloth 重新加载。",
       script: "“始终允许”适用于在所有对话中打开 {host} 并在其中运行任何脚本。",
+      scriptOnly: "“始终允许”适用于在所有对话中于 {host} 上运行任何脚本。",
       history: "“始终允许”适用于此对话中每次查看你的浏览记录，直到 Unsloth 重新加载。",
       browser: "“始终允许”适用于此对话中在 {host} 上的相同操作，直到 Unsloth 重新加载。",
     },
