@@ -141,6 +141,12 @@ def processor_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     return notice(image_install_accelerator("cpu"), binary, card, what = "clips")
 
 
+def engine_build(binary: str) -> Optional[dict]:
+    from .diffusion_engine_router import image_install_accelerator
+    from .sd_cpp_backend import engine_build_info
+    return engine_build_info(image_install_accelerator("cpu"), binary)
+
+
 def failed_card_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     """MiniMax-H3 leaves some working cards on purpose: only a recorded failure is worth a word."""
     return processor_notice(binary, card) if _native_accelerator() == "cpu" else None
@@ -572,6 +578,10 @@ def run_load(
         server_slot = _server_slot(binary, model_files, upscaler, device, gpu_ordinal),
     )
     policy = "model" if mode == "low_vram" and flags else "group" if flags else "none"
+    variant_id = None
+    if fam.name == "wan2.2-ti2v-5b":
+        from .video_dmd import gguf_student_identifier
+        variant_id = gguf_student_identifier(paths["diffusion_model"])
 
     backend._enter_load_assembly(token, cancel_event)
     with backend._lock:
@@ -597,6 +607,7 @@ def run_load(
                     kind = "gguf",
                     engine = "sd_cpp",
                     gguf_filename = gguf_filename or Path(repo_id).name,
+                    variant_id = variant_id,
                     offload_policy = policy,
                     vae_tiling = "--vae-tiling" in flags,
                     memory_mode = mode,
@@ -609,6 +620,7 @@ def run_load(
                         }
                     ),
                     processor_notice = processor_notice(binary, card),
+                    engine_build = engine_build(binary),
                 )
                 host.commit_load_budget_fraction("video")
             finally:
@@ -825,6 +837,7 @@ def clip_params(
     end_img: Optional[str] = None,
     preview_path: Optional[str] = None,
     lossless: bool = False,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> tuple[Any, int]:
     from .sd_cpp_args import SdCppClipParams, family_scheduler_enabled
 
@@ -860,6 +873,12 @@ def clip_params(
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)
+    if dmd_timesteps:
+        from .video_dmd import dmd_sigmas
+
+        # The engine's lcm sampler is the student's own: predict the clean clip, then add fresh noise for the next level.
+        extra.pop("scheduler", None)
+        extra.update(sigmas = tuple(dmd_sigmas(dmd_timesteps)), sample_method = "lcm")
     params = SdCppClipParams(
         prompt = prompt,
         negative_prompt = negative_prompt,
@@ -1099,6 +1118,7 @@ def generate(
     flow_shift: Optional[float],
     live_preview: Optional[bool],
     cancel: threading.Event,
+    dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> dict[str, Any]:
     from . import video as host
     from .diffusion_preview import preview_wanted
@@ -1147,6 +1167,7 @@ def generate(
             end_img = stage(last_frame, "last"),
             preview_path = str(preview) if preview else None,
             lossless = lossless,
+            dmd_timesteps = dmd_timesteps,
         )
         if "--temporal-tiling" not in runtime.offload_flags:
             pieces = _decode_pieces(state.family, state.device, width, height, frames)
@@ -1234,7 +1255,8 @@ def generate(
         "guidance": guidance,
         "negative_prompt": params.negative_prompt,
         "flow_shift": flow_shift,
-        "applied_flow_shift": flow_shift,
+        # The student's noise levels are fixed.
+        "applied_flow_shift": None if dmd_timesteps else flow_shift,
         "audio_flow_shift": None,
         "model_kind": state.kind,
         "gguf_filename": state.gguf_filename,

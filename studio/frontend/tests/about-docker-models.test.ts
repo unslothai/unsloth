@@ -38,6 +38,7 @@ function aboutTab() {
       "../components/engine-versions-section": named("EngineVersionsSection"),
       "./resources-tab": named("StandaloneEnvironmentSection"),
       "../components/settings-row": named("SettingsRow"),
+      "@/features/settings/components/settings-page-header": { SETTINGS_PAGE_HEADER: "" },
       "../components/settings-section": named("SettingsSection"),
       "../components/studio-version-section": {
         ...named("StudioVersionSection"),

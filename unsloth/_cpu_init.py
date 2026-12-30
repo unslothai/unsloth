@@ -75,10 +75,14 @@ from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 separate_avx2_compile_cache()
 del separate_avx2_compile_cache
 
-from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+from .import_fixes import (
+    fix_compressed_tensors_kv_cache_in_training,
+    fix_transformers_init_of_integer_weights,
+)
 
 fix_compressed_tensors_kv_cache_in_training()
-del fix_compressed_tensors_kv_cache_in_training
+fix_transformers_init_of_integer_weights()
+del fix_compressed_tensors_kv_cache_in_training, fix_transformers_init_of_integer_weights
 from .import_fixes import fix_compressed_tensors_model_setup
 
 fix_compressed_tensors_model_setup()
@@ -136,6 +140,12 @@ install_cpu_training_defaults()
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
 except Exception:
     pass
 

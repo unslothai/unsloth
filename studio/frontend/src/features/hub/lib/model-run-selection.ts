@@ -8,6 +8,7 @@ import {
   audioPickIsRoutable,
   curatedAudioInventoryTask,
   speechGgufIsUndecodable,
+  taskForMediaPick,
 } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import {
   AUDIO_CATALOG,
@@ -16,6 +17,7 @@ import {
 import type { SelectedModelView } from "../types";
 import { EMBEDDING_TAGS } from "./hf-model-meta.ts";
 import { routableToMediaPage } from "./local-path.ts";
+import { isOwnFileModel } from "./own-media-model.ts";
 
 export interface HubModelRunSelection {
   checkpointFilename?: string;
@@ -173,10 +175,34 @@ export function hubAudioTask(
   });
 }
 
+function ownFileRunsOnAudioPage(
+  model: SelectedModelView,
+  task: string | null,
+): boolean {
+  const id = model.loadId;
+  const { audioType, audioTools } = model;
+  if (!id || model.audioUnsupported || task === "automatic-speech-recognition") {
+    return false;
+  }
+  return (
+    audioWorkflowForPick({ id, task, audioType, audioTools }) !== null &&
+    audioPickIsRoutable({
+      id,
+      task,
+      audioType,
+      audioTools,
+      isGguf: model.isGguf,
+      isCurated: false,
+      taskFromGgufArch: true,
+    })
+  );
+}
+
 export function hubModelRunsOnAudioPage(
   model: SelectedModelView,
   task: string | null,
 ): boolean {
+  if (isOwnFileModel(model)) return ownFileRunsOnAudioPage(model, task);
   const id = model.hubRepoId;
   if (!id || !routableToMediaPage(model.kind, model.localSource)) return false;
   // The shared audio.cpp repo's many models are listed on the Audio page.
@@ -251,6 +277,18 @@ export function hubAudioRunRefused(
   return !hubModelRunsOnAudioPage(model, task);
 }
 
+export function ownFileProblem(model: SelectedModelView): string | null {
+  if (!isOwnFileModel(model)) return null;
+  if (model.problem) return model.problem;
+  const task = taskForMediaPick(model.pipelineTag, model.task);
+  const isSound =
+    CHAT_UNLOADABLE_AUDIO_TASKS.has(task ?? "") ||
+    task === "speech-recognition-unsupported";
+  return isSound && !hubModelRunsOnAudioPage(model, task)
+    ? "Unsloth cannot run this kind of sound model yet. The Audio page lists the ones it runs."
+    : null;
+}
+
 export function isHubModelRunEligible({
   model,
   isDataset,
@@ -266,6 +304,10 @@ export function isHubModelRunEligible({
     return false;
   }
 
+  if (isOwnFileModel(model)) {
+    if (ownFileProblem(model)) return false;
+    if (mediaRuntime) return hasCompleteInventoryModel(model);
+  }
   if (mediaRuntime) {
     return (
       hasCompleteInventoryModel(model) &&
