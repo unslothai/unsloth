@@ -131,12 +131,8 @@ export function readWrittenNumber(text: string): WrittenNumber | null {
     .trim();
   const first = spelled.search(/\d/);
   if (first < 0) return null;
-  const starts = first > 0 && spelled[first - 1] === "." ? [first - 1, first] : [first];
-  for (const start of starts) {
-    const found = readFrom(spelled, start, arabic);
-    if (found !== null) return found;
-  }
-  return null;
+  return readFrom(spelled, first, arabic) ??
+    (spelled[first - 1] === "." ? readFrom(spelled, first - 1, arabic) : null);
 }
 
 function fittingMarks(column: readonly (WrittenNumber | null)[]): DecimalMark[] {

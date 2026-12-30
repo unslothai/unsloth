@@ -55,6 +55,16 @@ const later = (tools) => { tools.import("chart.js"); import("three").then(({ REV
   assert.ok(built.html.includes(comment));
 });
 
+test("line comments between import tokens do not hide bundled libraries", async () => {
+  const built = await build(`<script type="module">
+    import React from // "motion"
+      "react";
+    const scene = await import( // "recharts"
+      "three");
+  </script>`);
+  assert.deepEqual(LIBRARIES.map((name) => built.html.includes(code(name))), [false, true, false, true]);
+});
+
 test("a library is the package that its address names, not a part of the path", () => {
   const known = ["react", "react-dom/client", "three", "three/addons/controls/OrbitControls.js"];
   for (const [address, library] of Object.entries({

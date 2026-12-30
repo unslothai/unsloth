@@ -73,6 +73,7 @@ test("refuses text that only looks like a date or a number", () => {
 
 test("reads whole columns and settles a two-mark cell from the columns around it", () => {
   const values = (columns: string[][], fallback: "." | ",") => readWrittenColumns(columns, fallback).map((column) => column?.values);
+  assert.deepEqual(values([["Rs.90", "Rs.100", "Rs.1500"], [".75", ".25"]], "."), [[90, 100, 1500], [0.75, 0.25]]);
   assert.deepEqual(values([["1.234"]], "."), [[1.234]]);
   assert.deepEqual(values([["1.234"]], ","), [[1234]]);
   assert.deepEqual(values([["1,5", "2,25"], ["1.234"]], "."), [[1.5, 2.25], [1234]]);

@@ -160,10 +160,11 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
 
 const NAMED = String.raw`(?:[\w$]+|\{[^{}]*\}|\*\s*as\s+[\w$]+)`;
 /** With only one way to read each comment, or a row of them would take ages. */
-const SPACE = String.raw`(?:\s|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
+const LINE_COMMENT = String.raw`\/\/.*(?=[\r\n\u2028\u2029]|$)`;
+const SPACE = String.raw`(?:\s|${LINE_COMMENT}|\/\*(?:[^*]|\*(?!\/))*\*\/)*`;
 const TOKEN_RE = new RegExp(
   [
-    String.raw`(\/\/[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|\s+)`,
+    String.raw`(${LINE_COMMENT}|\/\*[\s\S]*?(?:\*\/|$)|\s+)`,
     String.raw`import${SPACE}(?:${NAMED}(?:\s*,\s*${NAMED})?${SPACE}from${SPACE})?(["'])([^"'\n]+)\2`,
     String.raw`export\s*(?:\*(?:\s*as\s+[\w$]+)?|\{[^{}]*\})${SPACE}from${SPACE}(["'])([^"'\n]+)\4`,
     String.raw`(import${SPACE}\()(?:${SPACE}(["'\`])([^"'\`\n$]+)\7)?`,
