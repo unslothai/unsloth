@@ -7226,7 +7226,11 @@ class _LaunchFacts(NamedTuple):
 
     def keeps_switches(self, own: "_LaunchFacts") -> bool:
         ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
-        return self.resident >= own.resident and theirs.keys() <= ours.keys()
+        # Room for a prompt is no gain of the user's plan: Auto's may need none.
+        return (
+            self.resident >= own.resident
+            and theirs.keys() - set(_PROMPT_ROOM_ENVS) <= ours.keys()
+        )
 
     def same_server(self, own: "_LaunchFacts") -> bool:
         ours, theirs = (
@@ -18694,6 +18698,8 @@ class _PromptFreeFloor(NamedTuple):
     kv: Optional[str] = None
     small_ubatch: bool = False
     sets: tuple = ()
+    # Any launch that would leave less than _PROMPT_REST_MIB free while it reads a prompt.
+    low_rest: bool = False
 
 
 # Without this wait the ROCm driver still counts freed memory for a few ms and the card fills up.
@@ -18728,6 +18734,47 @@ def _launch_in_row(launch: tuple, row: _PromptFreeFloor) -> bool:
     return low <= (launch[0] or 0) <= high and tuple(rest[:2]) == tuple(launch[1:])
 
 
+# VRAM that stays free while a prompt is read; with less a screen or another program runs out.
+_PROMPT_REST_MIB = 256
+# What a prompt takes of the --fit-target, from an RTX 4060 Ti (2026-12-30): loading and CUDA graphs, then each token
+# of a prompt group over the first micro-batch.
+_PROMPT_REST_FIXED_MIB = 210
+_PROMPT_REST_MIB_PER_TOKEN = 0.13
+
+
+def _prompt_rest_too_low(
+    cmd: Sequence[str], env: Mapping[str, str], floor_mib: int, graph_reserve_mib: int
+) -> bool:
+    """llama.cpp adds prompt groups down to 128 MiB free unless a floor is set: does the plan get below _PROMPT_REST_MIB?"""
+    try:
+        target = int(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) or 1024)
+        ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
+        group = int(
+            env.get(_LM_BATCH_ENV)
+            or _last_flag_value(cmd, frozenset({"--batch-size", "-b"}))
+            or _LM_LIB_DEFAULT_BATCH
+        )
+        reserve = int(env.get(_LM_RESERVE_ENV) or 0)
+    except ValueError:
+        return False
+    if (
+        group <= ubatch
+        or env.get("LLAMA_MOE_LAYER_MAJOR") == "0"
+        # Both keep a floor of their own.
+        or _LM_GROW_FLOOR_ENV in env
+        or "LLAMA_MOE_PROMPT_LEND_FLOOR_MIB" in env
+        or env.get(_LM_POOL_ENV, str(floor_mib)) != str(floor_mib)
+        or env.get(_CUDA_GRAPH_RESERVE_ENV, str(graph_reserve_mib)) != str(graph_reserve_mib)
+        # A value of the user stays alone.
+        or any(name in os.environ for name in _PROMPT_ROOM_ENVS)
+        # The driver of Windows holds the card there: not measured.
+        or _is_wsl()
+    ):
+        return False
+    takes = _PROMPT_REST_FIXED_MIB + _PROMPT_REST_MIB_PER_TOKEN * (group - ubatch)
+    return target + reserve - takes < _PROMPT_REST_MIB
+
+
 def _prompt_free_floor_launch(
     cmd: Sequence[str], env: Mapping[str, str], *, row: _PromptFreeFloor
 ) -> bool:
@@ -18758,6 +18805,10 @@ def _prompt_free_floor_launch(
     if row.kv and _effective_main_cache_types(cmd, env) != (row.kv, row.kv):
         return False
     if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
+        return False
+    if row.low_rest and not _prompt_rest_too_low(
+        cmd, env, row.floor_mib, row.graph_reserve_mib
+    ):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
@@ -19974,6 +20025,12 @@ def _qwen4_16gb_can_lend(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     )
 
 
+def _qwen4_16gb_can_lend_f16(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    return _effective_main_cache_types(cmd, env) == ("f16", "f16") and _qwen4_16gb_can_lend(
+        cmd, env
+    )
+
+
 def _qwen4_16gb_lends(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     sets = dict(_QWEN4_16GB_LEND_SETS, LLAMA_KV_LEND = str(_KV_LEND_KEEP_CELLS))
     return all(env.get(k) == v for k, v in sets.items()) and _qwen4_16gb_can_lend(
@@ -21093,6 +21150,19 @@ _PROMPT_FREE_FLOORS = (
             ((0, 1 << 20), None, False, False, 912, 240, ((_LM_GROW_ENV, "32"),)),
         )
     ),
+    # Last, for launches no row above was measured for. RTX 4060 Ti with 14,500 MiB free (2026-12-30): 129 -> 287 MiB
+    # stay free, prompts 1.11 to 1.13x, writing 0.99x. Smaller cards were not measured.
+    _PromptFreeFloor(
+        _QWEN4_ARCHS,
+        "",
+        (13 * 1024, _KV_LEND_FREE_MIB_16[1]),
+        288,
+        224,
+        pinned = True,  # a mapped load on a T4 was measured: the floor cost two chats 12%
+        cuda_sms = frozenset({89, 120}),
+        fit_target = 608,
+        low_rest = True,
+    ),
 )
 
 
@@ -21186,6 +21256,8 @@ def _prompt_free_floor_argv(
             and arch in row.archs
             and (switch == "on" or row.free_mib[0] < free_mib[0] <= row.free_mib[1])
             and env.get("LLAMA_MOE_LAYER_MAJOR_POOL_MIB") == str(row.floor_mib)
+            # A T4 row sets the same floor without the graph reserve and keeps its --fit-target.
+            and (not row.low_rest or env.get(_CUDA_GRAPH_RESERVE_ENV) == str(row.graph_reserve_mib))
             and _prompt_free_floor_launch(cmd, env, row = row)
         ):
             out = list(cmd)
@@ -22079,7 +22151,7 @@ _PIN_OPT_INS = (
             "UNSLOTH_KV_LEND",
             _LLAMA_LIB_GLOBS,
             _QWEN4_ARCHS,
-            when = _qwen4_16gb_can_lend,
+            when = when,
             host = lambda: _cpu_free_for_moe_misses(_QWEN4_16GB_LEND_MIN_CORES),
             value = str(_KV_LEND_KEEP_CELLS),
             free_mib = free_mib,
@@ -22097,11 +22169,12 @@ _PIN_OPT_INS = (
                 b"LLAMA_MOE_CPU_LIMIT",
             ),
         )
-        for free_mib, room in (
-            (_KV_LEND_FREE_MIB_16, ()),
-            # Below the free card's range nothing else sets its prompt room.
+        for free_mib, when, room in (
+            (_KV_LEND_FREE_MIB_16, _qwen4_16gb_can_lend, ()),
+            # Below the free card's range only 16-bit K/V was measured, and nothing else sets its prompt room.
             (
                 _FREE_MIB_16_HELD,
+                _qwen4_16gb_can_lend_f16,
                 (("LLAMA_MOE_LAYER_MAJOR_POOL_MIB", "288"), (_CUDA_GRAPH_RESERVE_ENV, "224")),
             ),
         )
@@ -50293,7 +50366,10 @@ class LlamaCppBackend:
             rows = tuple(r for r in rows if r.when is not _gemma4_12gb_prompt_groups)
         if margin is not None:
             rows = tuple(
-                r for r in rows if r.when not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend)
+                r
+                for r in rows
+                if r.when
+                not in (_qwen4_dflash_lends_24gb, _qwen4_16gb_can_lend, _qwen4_16gb_can_lend_f16)
             )
         if (
             sys.platform == "win32"
@@ -50315,6 +50391,19 @@ class LlamaCppBackend:
                 r
                 for r in rows
                 if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].fit_target
+            )
+        total_mib = getattr(self, "_detected_gpu_total_mib", None)
+        own_floor = _measured_reserve(cmd, _env, _arch, total_mib)
+        if (
+            own_floor.grow_floor
+            if own_floor is not None
+            else _qwen4_small_card_room(cmd, _env, _arch, total_mib)
+        ) and _lib_reads_env(_llama_lib_dir(cmd[0]), _LLAMA_LIB_GLOBS, _LM_GROW_FLOOR_ENV):
+            # These launches get their floor below.
+            rows = tuple(
+                r
+                for r in rows
+                if r.switch != _PROMPT_FREE_FLOOR_SWITCH or not r.when.keywords["row"].low_rest
             )
         if _pin_backend() == "vulkan":
             unmeasured = ()
