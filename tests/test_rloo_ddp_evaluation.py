@@ -47,15 +47,15 @@ def test_an_evaluation_on_two_ranks_has_no_dropout(tmp_path):
 def test_the_model_inside_of_wrappers():
     for package in ("torch", "unsloth_zoo", "trl"):
         pytest.importorskip(package)
-    from unsloth.models.rl import _TRAINING_WRAPPERS, _without_training_wrappers
+    from unsloth.models._utils import _TRAINING_WRAPPERS, without_training_wrappers
 
     class Wrapped:
         module = "of the model itself"
 
     model = Wrapped()
-    assert _without_training_wrappers(model) is model
+    assert without_training_wrappers(model) is model
     for name, attribute in _TRAINING_WRAPPERS.items():
         wrapper = type(name, (), {attribute: model})()
-        assert _without_training_wrappers(wrapper) is model
+        assert without_training_wrappers(wrapper) is model
         compiled = type("OptimizedModule", (), {"_orig_mod": wrapper})()
-        assert _without_training_wrappers(compiled) is model
+        assert without_training_wrappers(compiled) is model

@@ -17898,6 +17898,21 @@ def keep_processor_padding_side(generate):
     return keeping
 
 
+_TRAINING_WRAPPERS = {
+    "DataParallel": "module",
+    "DeepSpeedEngine": "module",
+    "DistributedDataParallel": "module",
+    "FullyShardedDataParallel": "module",
+    "OptimizedModule": "_orig_mod",
+}
+
+
+def without_training_wrappers(model):
+    while type(model).__name__ in _TRAINING_WRAPPERS:
+        model = getattr(model, _TRAINING_WRAPPERS[type(model).__name__])
+    return model
+
+
 def eval_generate_state(model):
     """State to restore after an eval generate(), or None if only for_training can restore it (e.g. fp8 LoRA bases)."""
     if _is_unsloth_pipeline_parallel(model) or _is_unsloth_tensor_parallel(model):
