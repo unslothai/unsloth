@@ -7937,6 +7937,11 @@ export const it = {
     notOnModelScopeBody: "{model} non è disponibile su ModelScope, quindi non è stato possibile eseguire i controlli di sicurezza e non può essere caricato da lì. Imposta Hugging Face come origine dei modelli nelle Impostazioni per usarlo.",
     checksFailedTitle: "Impossibile eseguire i controlli di sicurezza",
     checksFailedBody: "Impossibile leggere {model} da {source}: i controlli di sicurezza non sono stati completati e non può essere caricato. Controlla la connessione e il token, poi riprova. {note}",
+    ggufTitle: "Questo file del modello è stato segnalato",
+    ggufBlockedTitle: "File del modello bloccato",
+    ggufBody: "{model} contiene qualcosa che un normale file di modello non ha. {note}",
+    ggufBlockedNote: "Può far sì che il modello ti dia comandi che scaricano o avviano programmi dannosi, quindi non può essere caricato. Per usare questo modello, imposta un tuo modello di chat.",
+    loadAnyway: "Carica comunque",
     enableAndContinue: "Abilita e continua",
   },
   tour: {
