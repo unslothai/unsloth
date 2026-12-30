@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { GgufReviewResponse } from "@/features/security";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
@@ -63,6 +64,7 @@ export interface ListLorasResponse {
 }
 
 export interface LoadModelRequest {
+  strata_local_only?: boolean;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
   engine_kv_cache_dtype?: "auto" | "fp8";
@@ -144,6 +146,7 @@ export interface ValidateModelResponse {
   requires_trust_remote_code?: boolean;
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
+  gguf_review?: GgufReviewResponse | null;
   context_length?: number | null;
   /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;
@@ -167,12 +170,14 @@ export interface GgufVariantDetail {
   download_size_bytes?: number;
   estimated_resident_gb?: number | null;
   lookup_table_bytes?: number;
+  task_default?: boolean;
   pending_drafter_filename?: string | null;
   pending_drafter_size_bytes?: number;
   downloaded?: boolean;
   update_available?: boolean;
   partial?: boolean;
   dependency_key?: string | null;
+  audio_tools?: string[] | null;
   engram_precision?: string | null;
   engram_ready?: string[];
 }
@@ -231,6 +236,7 @@ export interface LoadModelResponse {
   evicted?: string[];
   is_npu?: boolean;
   status: string;
+  native_load_id?: string | null;
   model: string;
   display_name: string;
   is_vision: boolean;
@@ -246,6 +252,7 @@ export interface LoadModelResponse {
   is_audio?: boolean;
   audio_type?: string | null;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_device_fallback?: "cpu" | null;
   has_audio_input?: boolean;
   has_video_input?: boolean;
@@ -351,6 +358,8 @@ export interface UnloadModelRequest {
 }
 
 export interface InferenceStatusResponse {
+  model_ref?: string | null;
+  yours?: boolean;
   load_in_4bit?: boolean | null;
   engine_parallelism?: "tensor" | "pipeline" | "data";
   engine_precision?: "auto" | "bf16" | "fp16" | "int4" | "int8" | "fp8";
@@ -375,6 +384,7 @@ export interface InferenceStatusResponse {
   is_diffusion?: boolean;
   diffusion_requested_ngl?: number | null;
   gguf_variant?: string | null;
+  audio_gguf_file?: string | null;
   memory_warning?: string | null;
   gpu_memory_squeezed?: boolean | null;
   is_audio?: boolean;
@@ -382,6 +392,7 @@ export interface InferenceStatusResponse {
   audio_family?: string | null;
   audio_options?: unknown;
   audio_workflows?: string[] | null;
+  audio_tools?: string[] | null;
   audio_reference_text?: "required" | "optional" | "unused" | null;
   audio_options_by_workflow?: Record<string, unknown> | null;
   audio_workflow_tasks?: Record<string, string> | null;
@@ -491,6 +502,7 @@ export interface InferenceStatusResponse {
   requested_reasoning_budget?: number;
   // biome-ignore lint/style/useNamingConvention: API schema
   requested_reasoning_budget_message?: string;
+  reasoning_budget_without_reload?: boolean;
   parallel_slots?: number | null;
   requested_n_batch?: number | null;
   requested_n_ubatch?: number | null;
@@ -521,6 +533,8 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  server_model?: string | null;
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;
@@ -568,13 +582,38 @@ export interface ApiMonitorQueue {
   free: number;
 }
 
+export interface ApiMonitorModel {
+  model: string;
+  context_length?: number | null;
+  queue?: ApiMonitorQueue | null;
+}
+
+export interface MonitorActivity {
+  sampled_at: number;
+  since: number | null;
+  window_seconds: number;
+  truncated: boolean;
+  models: Array<{
+    model: string;
+    completed: number;
+    output_tokens: number;
+    missing: number;
+    live: number;
+    settled: number;
+    unmeasured: boolean;
+  }>;
+}
+
 export interface ApiMonitorResponse {
+  activity?: MonitorActivity;
   status: "idle" | "ready" | "generating";
   server_time?: number;
   active_model?: string | null;
   context_length?: number | null;
   active_requests: number;
   queue?: ApiMonitorQueue | null;
+  /** Can serve while `active_model` is null; older backends omit it. */
+  additional_models?: ApiMonitorModel[];
   /** Only false means disabled; older backends omit it. */
   logging_enabled?: boolean;
   entries: ApiMonitorEntry[];
@@ -706,6 +745,7 @@ export interface OpenAIChatCompletionsRequest {
     kb_ids?: string[];
     project_id?: string;
     thread_id?: string;
+    main_thread_id?: string;
     default_top_k: number;
     mode: "hybrid" | "lexical" | "dense";
     autoinject?: boolean;

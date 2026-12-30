@@ -107,7 +107,8 @@ print("RESULT " + json.dumps(out))
 
 
 def _run():
-    pytest.importorskip("bitsandbytes")
+    if getattr(pytest.importorskip("bitsandbytes"), "__unsloth_shim__", False):
+        pytest.skip("needs the bitsandbytes package")
     env = dict(
         os.environ,
         UNSLOTH_BNB_SHIM = "0",

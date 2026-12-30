@@ -12,6 +12,7 @@ import torch
 from . import cuda_runtime as C
 from . import gguf_lora_rows_cuda as G
 from . import nf4_experts_cuda as E
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["grouped_rows", "takes", "MAX_ROWS", "STATS"]
 
@@ -477,7 +478,7 @@ def grouped_rows(
     try:
         with torch.cuda.device(x.device):
             done = _run(x, packed, kind, shape, counts, addend, out, config)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED.append(error)

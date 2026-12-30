@@ -192,3 +192,20 @@ test("the NVFP4 refusal's settings button keys on the backend's wording", () => 
   assert.ok(text.includes(marker), text);
   assert.match(action, /openDialog\("resources", \{ scrollTarget: "resources-engines" \}\)/);
 });
+
+test("only the answer to a cancelled load counts as this page's own cancel", () => {
+  const { isLoadCancelled, LoadRequestError } = refusal;
+  const answer = (message: string, status = 409) =>
+    isLoadCancelled(new LoadRequestError(message, status, {}));
+  assert.ok(answer("Diffusion load was cancelled."));
+  assert.ok(answer("Video load was cancelled."));
+  assert.ok(!answer("Diffusion load was cancelled.", 500));
+  assert.ok(!answer(DETAIL));
+  assert.ok(!isLoadCancelled(new Error("Diffusion load was cancelled.")));
+  for (const page of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+    assert.match(
+      readSrc(page),
+      /const cancelledHere = startSeq !== cancelSeq\.current && isLoadCancelled\(err\);\s*if \(!cancelledHere && !offerLoadAnywayFor\(err\)\)/,
+    );
+  }
+});

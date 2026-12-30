@@ -132,22 +132,41 @@ def test_an_xpu_class_intel_record_establishes_a_mismatch(monkeypatch):
 
 
 @pytest.mark.parametrize(
-    ("system", "vendors", "pinned"),
+    ("system", "vendors", "env", "pinned"),
     [
-        ("Linux", {"intel"}, True),
-        ("Windows", {"intel"}, False),
-        ("Linux", {"nvidia"}, False),
-        ("Linux", {"intel", "nvidia"}, False),
+        ("Linux", {"intel"}, {}, False),
+        ("Linux", {"intel"}, {"ZE_AFFINITY_MASK": "default"}, False),
+        ("Linux", {"intel"}, {"ZE_AFFINITY_MASK": "0"}, True),
+        ("Linux", {"intel"}, {"ONEAPI_DEVICE_SELECTOR": "level_zero:0"}, True),
+        ("Linux", {"intel"}, {"SYCL_DEVICE_FILTER": "level_zero"}, True),
+        ("Linux", {"intel"}, {"SYCL_DEVICE_ALLOWLIST": "DeviceType:gpu"}, True),
+        ("Linux", {"intel"}, {"UNSLOTH_ROCM_GFX_ARCH": "gfx1100"}, True),
+        ("Linux", {"intel"}, {"UNSLOTH_DISABLE_XPU_AUTO": "1"}, True),
+        ("Windows", {"intel"}, {"ZE_AFFINITY_MASK": "0"}, False),
+        ("Linux", {"nvidia"}, {"ZE_AFFINITY_MASK": "0"}, False),
+        ("Linux", {"intel", "nvidia"}, {"ZE_AFFINITY_MASK": "0"}, False),
     ],
 )
-def test_a_linux_intel_host_is_told_the_pin_instead_of_a_repair_that_reinstalls_cpu(
-    monkeypatch, system, vendors, pinned
+def test_the_xpu_pin_is_named_only_where_the_installer_keeps_cpu(
+    monkeypatch, system, vendors, env, pinned
 ):
+    for name in (
+        "ZE_AFFINITY_MASK",
+        "ONEAPI_DEVICE_SELECTOR",
+        "SYCL_DEVICE_FILTER",
+        "SYCL_DEVICE_ALLOWLIST",
+        "UNSLOTH_ROCM_GFX_ARCH",
+        "UNSLOTH_DISABLE_XPU_AUTO",
+    ):
+        monkeypatch.delenv(name, raising = False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
     monkeypatch.setattr(hw.platform, "system", lambda: system)
     monkeypatch.setattr(hw, "CHAT_ONLY_MISMATCH_VENDORS", frozenset(vendors))
     message = hw._gpu_present_but_unusable_message("training", ("torch_cpu_build", "2.11.0+cpu"))
     assert ("UNSLOTH_TORCH_INDEX_FAMILY=xpu" in message) is pinned
-    assert ("Repair installation" in message) is not pinned
+    assert all(name in message for name in env) or not pinned
+    assert "Repair installation" in message
 
 
 @pytest.mark.parametrize("present", [True, False])

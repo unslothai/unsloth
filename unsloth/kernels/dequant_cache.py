@@ -14,6 +14,14 @@ from typing import List, Optional
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:  # loaded by its path, without the package
     import importlib.util as _importlib_util
@@ -313,13 +321,11 @@ def _mark_growth(index):
 
 def _free_bytes(index):
     free, total = torch.cuda.mem_get_info(index)
-    if sys.platform == "win32":
-        try:
-            from .._windows_commit import spare_gpu_bytes
-        except ImportError:
-            return free, total
-        free = spare_gpu_bytes(free, index)
-    return free, total
+    try:
+        from .._windows_commit import spare_gpu_bytes
+    except ImportError:
+        return free, total
+    return spare_gpu_bytes(free, index), total
 
 
 def _usable(index):
@@ -659,7 +665,7 @@ def _miss(
             return decode(False)
         try:
             out = decode(True)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             out = None
         if out is None:
             _DISABLED = True

@@ -60,6 +60,10 @@ concurrency:
 permissions:
   contents: read
 
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
+
 jobs:
   studio-cross-tests:
     name: Studio cross tests
@@ -319,6 +323,7 @@ jobs:
             tests/studio/test_studio_gguf_export_script_pin.py \
             tests/studio/test_training_worker_contracts.py \
             tests/kaggle/test_studio_gpu_harness.py \
+            tests/kaggle/test_studio_mtp_engages.py \
             tests/kaggle/test_studio_tabs.py \
             tests/test_cgroup_path.py \
             tests/test_ci_backend_pytest_shards.py \

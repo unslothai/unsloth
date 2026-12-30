@@ -20,6 +20,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_load_stop import raise_if_load_stopped
 from .media_decode_phase import denoise_phase
 
 logger = get_logger(__name__)
@@ -457,6 +458,10 @@ def load_ltx25_transformer(
     state = load_single_file_checkpoint(str(checkpoint_path))
     dit_state = _ltx23_pre_convert({k: v for k, v in state.items() if ltx23_is_dit_key(k)})
     del state
+    row = dit_state.get("keyframes_abs_pos_embedding")
+    if is_gguf and row is not None and row.ndim == 1:
+        # Some GGUF writers drop the leading 1 of this [1, width] row, and diffusers compares the shapes.
+        dit_state["keyframes_abs_pos_embedding"] = row.unsqueeze(0)
     if any(k.endswith((".weight_scale", ".input_scale")) for k in dit_state):
         raise ValueError(
             "This LTX-2.5 checkpoint stores scaled fp8 weights, which this loader does not dequantize. Use the bf16 "
@@ -902,6 +907,16 @@ def connectors_off_the_card(pipe: Any, device: Any):
         yield
     finally:
         vars(pipe)["connectors"] = connectors
+    # diffusers 0.44 moves the prompt to where it believes the connectors run: the hook names the card, not the
+    # device of their resting weights. It moves nothing itself.
+    pipeline = sys.modules.get(type(pipe).__module__)
+    if hasattr(pipeline, "get_module_execution_device") and not hasattr(connectors, "_hf_hook"):
+        from accelerate.hooks import ModelHook, add_hook_to_module
+
+        hook = ModelHook()
+        hook.execution_device = device
+        add_hook_to_module(connectors, hook)
+
     layers = 0
     for module in connectors.modules():
         if any(t is not None for t in (*module._parameters.values(), *module._buffers.values())):
@@ -1843,6 +1858,8 @@ class Ltx25TextEncoderClient:
             while True:
                 msg = self._get(cancel, what, request_id = seq)
                 if msg.get("type") in ("embeds", "own_card_lost") and msg.get("id") == seq:
+                    if msg.get("embed_host_mib") and msg.get("stream_fit_need_mib"):
+                        self.info["stream_fit_need_mib"] = int(msg["stream_fit_need_mib"])
                     self._inflight = None
                     return msg
         except TextEncoderWorkerError:
@@ -2594,6 +2611,7 @@ def attach_to_pipeline(
             local_files_only = local_files_only,
         )
     except Exception as exc:  # noqa: BLE001
+        raise_if_load_stopped()
         if not dev:
             raise
         logger.warning(

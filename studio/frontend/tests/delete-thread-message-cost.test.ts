@@ -20,6 +20,7 @@ type Module = {
     parentId: string | null,
     message: unknown,
   ) => Record<string, unknown>;
+  noteMessagesStored: (remoteId: string, items: Exported["messages"]) => void;
   deleteThreadMessage: (args: {
     thread: { export: () => Exported; import: (data: Exported) => void };
     messageId: string;
@@ -30,11 +31,11 @@ type Module = {
 type Harness = {
   module: Module;
   calls: string[];
-  synced: { records: Record<string, unknown>[]; pruneMissing?: boolean }[];
+  synced: { records: Record<string, unknown>[]; pruneMissing?: boolean; storedMessageIds?: string[] }[];
   stored: Record<string, unknown>[];
 };
 
-function harness(): Harness {
+function harness(longChat = false): Harness {
   const calls: string[] = [];
   const synced: Harness["synced"] = [];
   const stored: Record<string, unknown>[] = [];
@@ -50,6 +51,7 @@ function harness(): Harness {
           calls.push("listChatMessages");
           return stored;
         },
+        isLongChat: () => longChat,
       },
       "./chat-history-storage": {
         ensureStoredChatThread: async () => {
@@ -59,10 +61,10 @@ function harness(): Harness {
         syncStoredChatMessages: async (
           _threadId: string,
           records: Record<string, unknown>[],
-          options: { pruneMissing?: boolean },
+          options: { pruneMissing?: boolean; storedMessageIds?: string[] },
         ) => {
           calls.push("syncStoredChatMessages");
-          synced.push({ records, pruneMissing: options?.pruneMissing });
+          synced.push({ records, ...options });
           return records;
         },
       },
@@ -255,4 +257,17 @@ test("an unsaved thread deletes locally without a sync", async () => {
   });
   assert.deepEqual(h.calls, []);
   assert.deepEqual(idsOf(imported as unknown as Exported), ["u0", "u1", "a1"]);
+});
+
+test("a delete in a long chat sends only the messages it moved", async () => {
+  const sent = async (longChat: boolean) => {
+    const h = harness(longChat);
+    const exported = linear(3);
+    h.module.noteMessagesStored("remote-1", exported.messages);
+    await deleteFrom(h, exported, "a1");
+    const [{ records, storedMessageIds }] = h.synced;
+    return [records.map(({ id, parentId }) => `${id}<${parentId}`), storedMessageIds];
+  };
+  assert.deepEqual(await sent(true), [["u2<u1"], ["u0", "a0", "u1", "a2"]]);
+  assert.deepEqual(await sent(false), [["u0<null", "a0<u0", "u1<a0", "u2<u1", "a2<u2"], []]);
 });

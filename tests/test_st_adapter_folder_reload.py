@@ -276,6 +276,55 @@ def test_a_refused_get_peft_model_keeps_float32_adapters(base_dir, tmp_path, dty
         torch.testing.assert_close(after[name], before[name], atol = 0, rtol = 0)
 
 
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+@pytest.mark.parametrize("spare_rows", [0, 4])
+def test_a_trained_new_token_loads_again(base_dir, tmp_path, dtype, spare_rows):
+    from unsloth import add_new_tokens
+
+    def load(path):
+        return FastSentenceTransformer.from_pretrained(path, dtype = dtype, device_map = "cpu")
+
+    model = load(base_dir)
+    encoder = model[0].auto_model
+    encoder.resize_token_embeddings(len(model.tokenizer) + spare_rows)
+    encoder.save_pretrained(base_dir)
+    model = load(base_dir)
+    add_new_tokens(model[0].auto_model, model.tokenizer, ["blue"])
+    model = _fill(_add_lora(model))
+    table = model[0].auto_model.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and table.requires_grad
+    with torch.no_grad():
+        table[model.tokenizer.convert_tokens_to_ids("blue")] += 1
+
+    folder = str(tmp_path / "lora")
+    model.save_pretrained(folder)
+    text = ["a blue square"]
+    want = model.encode(text)
+    served = FastSentenceTransformer.from_pretrained(
+        folder, dtype = torch.float32, device_map = "cpu", for_inference = True
+    )
+    assert abs(served.encode(text) - want).max() < 1e-2
+    again = load(folder)
+    assert abs(again.encode(text) - want).max() < 1e-3
+    again = _add_lora(again)
+    table = again[0].auto_model.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and table.requires_grad
+    assert abs(again.encode(text) - want).max() < 1e-3
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_a_named_embedding_without_new_tokens(base_dir, dtype):
+    model = _load(base_dir)
+    model[0].auto_model.to(dtype)
+    model = FastSentenceTransformer.get_peft_model(
+        model, target_modules = ["query"], modules_to_save = ["word_embeddings"]
+    )
+    # float16 always trains in float32 (GradScaler).
+    want = torch.float32 if dtype == torch.float16 else dtype
+    assert model[0].auto_model.get_input_embeddings().weight.dtype == want
+    assert _encode(model).isfinite().all()
+
+
 def test_get_peft_model_refuses_several_adapters(base_dir):
     model = _trained(base_dir)
     encoder = model[0].auto_model
@@ -438,3 +487,42 @@ def test_a_missing_hub_normalize_folder_keeps_the_module(base_dir, monkeypatch):
     )
     modules, _ = FastSentenceTransformer._load_modules("me/repo", None, None, None, 32, "mean")
     assert type(modules["2"]).__name__ == "Normalize"
+
+
+@pytest.mark.parametrize("name", ["cache_dir", "cache_folder"])
+def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name):
+    from transformers import PreTrainedTokenizerFast, Qwen3Config, Qwen3Model
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from unsloth.models import sentence_transformer as module
+
+    words = Tokenizer(models.WordLevel({"[UNK]": 0, "a": 1, "red": 2, "square": 3}, "[UNK]"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    tokenizer = PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "[UNK]", pad_token = "[UNK]"
+    )
+    config = Qwen3Config(
+        vocab_size = 4,
+        hidden_size = 16,
+        num_hidden_layers = 1,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        intermediate_size = 32,
+        architectures = ["Qwen3Model"],
+    )
+    repo = tmp_path / "filled" / "models--someone--tiny-decoder"
+    (repo / "refs").mkdir(parents = True)
+    (repo / "refs" / "main").write_text("0" * 40)
+    config.save_pretrained(repo / "snapshots" / ("0" * 40))
+    tokenizer.save_pretrained(repo / "snapshots" / ("0" * 40))
+    given = {}
+
+    def load(**kwargs):
+        given.update(kwargs)
+        return Qwen3Model(config), tokenizer
+
+    monkeypatch.setattr(module.FastModel, "from_pretrained", staticmethod(load))
+    model = _load("someone/tiny-decoder", local_files_only = True, **{name: str(tmp_path / "filled")})
+    assert "cache_folder" not in given
+    assert given["cache_dir"] == str(tmp_path / "filled")
+    assert _encode(model).shape == (3, 16)

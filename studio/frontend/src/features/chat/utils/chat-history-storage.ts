@@ -13,6 +13,7 @@ import {
   getChatMessage,
   getChatProject,
   getChatThread,
+  isChatNotArchived,
   listChatImportLedger,
   listChatMessages,
   listChatProjects,
@@ -41,8 +42,8 @@ import type {
 } from "../types";
 import {
   isChatThreadDeleted,
-  markChatThreadDeleted,
   markChatThreadsDeleted,
+  noteThreadsListed,
 } from "./chat-thread-tombstones";
 import { ThreadRecordWriteCoordinator } from "./thread-record-write-coordinator";
 import { isThreadIncognito } from "./incognito-threads";
@@ -638,7 +639,8 @@ export async function getStoredChatThreadReadResult(
   if (isThreadIncognito(threadId)) {
     return { thread: undefined, cacheable: true };
   }
-  if (isChatThreadDeleted(threadId)) {
+  const askedAt = Date.now();
+  if (isChatThreadDeleted(threadId, askedAt)) {
     return { thread: undefined, cacheable: true };
   }
   if (isPendingNewThread(threadId)) {
@@ -663,6 +665,7 @@ export async function getStoredChatThreadReadResult(
     }
     throw error;
   }
+  if (backendThread) noteThreadsListed([threadId], askedAt);
   if (backendThread && !isChatThreadDeleted(backendThread.id)) {
     return {
       thread: await backfillLegacyThreadFields(backendThread, legacyThread),
@@ -796,6 +799,8 @@ type StoredChatMessagesRead = {
   messages: MessageRecord[];
   fromBackend: boolean;
   backendMessages?: MessageRecord[];
+  revision?: number;
+  source?: string;
 };
 
 export async function readStoredChatMessages(
@@ -808,15 +813,24 @@ export async function readStoredChatMessages(
     () => db.messages.where("threadId").equals(threadId).toArray(),
     [] as MessageRecord[],
   );
+  let revision: number | undefined;
+  let source: string | undefined;
   const [backendThread, backendMessages] = await Promise.all([
     getChatThread(threadId, { share: true }).catch(() => undefined),
-    listChatMessages(threadId).catch((error) => {
+    listChatMessages(threadId, {
+      onRevision: (value, origin) => {
+        revision = value;
+        source = origin;
+      },
+    }).catch((error) => {
       if (legacyMessages.length > 0) {
         return undefined;
       }
       throw error;
     }),
   ]);
+  // The parallel thread read can predate a fork's new source or boundary.
+  if (!backendThread || backendThread.forkBoundaryMessageId) revision = undefined;
   // No list means a failed read, not an empty thread.
   if (backendThread && backendMessages) {
     void publishForkBoundary(backendThread, backendMessages);
@@ -837,6 +851,7 @@ export async function readStoredChatMessages(
       messages: merged.messages,
       fromBackend: true,
       backendMessages,
+      ...(legacyMessages.length === 0 && revision !== undefined && { revision, source }),
     };
   }
   if (
@@ -925,6 +940,7 @@ export async function listStoredChatThreads(
   args: ThreadListArgs = {},
 ): Promise<ThreadRecord[]> {
   const importGenerationBeforeRead = legacyChatImportGeneration;
+  const askedAt = Date.now();
   const [legacyThreads, backendResult] = await Promise.all([
     listLegacyThreads(args),
     listChatThreads(args).then(
@@ -944,6 +960,7 @@ export async function listStoredChatThreads(
     if (legacyChatImportGeneration !== importGenerationBeforeRead) {
       backendThreads = await listChatThreads(args).catch(() => backendThreads);
     }
+    noteThreadsListed((backendThreads ?? []).map(({ id }) => id), askedAt);
   }
   const includeLegacyOnly =
     !backendThreads ||
@@ -1134,7 +1151,7 @@ export function clearServerOwnedChatMessages(): void {
 }
 
 function forgetChatThread(threadId: string): void {
-  markChatThreadDeleted(threadId);
+  markChatThreadsDeleted([threadId]);
   clearServerOwnedChatMessages();
 }
 
@@ -1261,7 +1278,7 @@ export async function listStoredChatMessagesMany(
 
 export async function deleteStoredChatThreads(
   idsToDelete: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   // Incognito ids still name sandboxes: send all ids for file cleanup.
   idsToDelete = Array.from(new Set(idsToDelete));
@@ -1271,7 +1288,7 @@ export async function deleteStoredChatThreads(
   try {
     kept = await deleteChatThreads(idsToDelete, args);
   } catch (error) {
-    if (ids.length === 0) throw error;
+    if (ids.length === 0 || isChatNotArchived(error)) throw error;
     // An aborted response doesn't prove failure; confirm rows survived.
     const survived = await Promise.all(
       ids.map((id) =>
@@ -1426,7 +1443,9 @@ export async function buildStoredChatExport(
   const [legacyThreads, legacyMessages] = await readLegacyStore<
     [ThreadRecord[], MessageRecord[]]
   >(() => Promise.all([db.threads.toArray(), db.messages.toArray()]), [[], []]);
+  const askedAt = Date.now();
   const backend = await buildBackendChatExport(archived);
+  noteThreadsListed(backend.threads.map(({ id }) => id), askedAt);
   const threadsById = new Map<string, unknown>();
   const backendThreadIds = new Set<string>();
   const messagesById = new Map<string, unknown>();

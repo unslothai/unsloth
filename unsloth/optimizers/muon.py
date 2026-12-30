@@ -9,6 +9,27 @@ import zlib
 
 import torch
 
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+def _is_rocm_torch(torch_mod):
+    # Inlined: gloo test workers load this file standalone. Some ROCm builds leave torch.version.hip unset.
+    version = torch_mod.version
+    if version.hip:
+        return True
+    # torch.__version__ is a TorchVersion, which Dynamo fullgraph may not trace: read the plain str instead.
+    tag = torch_mod.__version__
+    return "rocm" in (tag if type(tag) is str else version.__version__)
+
+
 __all__ = [
     "UnslothMuon",
     "fused_blocks_for",
@@ -411,7 +432,7 @@ def _probe_half_gram(key):
             kernel.newton_schulz_sym(box, DEFAULT_NS_COEFFICIENTS, 1)
             del box
             break
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             box = None
             kernel._drop_tuner_args()
             if attempt:
@@ -506,7 +527,7 @@ def _half_gram_gate(
     if type(Y) is not torch.Tensor or Y.dtype != torch.bfloat16 or not _on_cuda(Y):
         return False
     if (
-        torch.version.hip is not None
+        _is_rocm_torch(torch)
         or _modes_active()
         or (torch.is_grad_enabled() and Y.requires_grad)
         or getattr(_HALF_GRAM_PAUSED, "depth", 0)
@@ -537,7 +558,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
         out = None
         try:
             out = kernel.newton_schulz_sym(box, ns_coefficients, ns_steps)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not box:
                 raise
             kernel._drop_tuner_args()
@@ -550,7 +571,7 @@ def _half_gram_ns(box, ns_coefficients, ns_steps):
     shape = _half_gram_shape(box[0])
     try:
         out = _half_gram_kernel().newton_schulz_sym(box, ns_coefficients, ns_steps)
-    except torch.cuda.OutOfMemoryError as exc:
+    except out_of_memory_errors() as exc:
         if not box:
             raise
         _HALF_GRAM_OOM_SHAPES.add(shape)
@@ -622,7 +643,7 @@ def _gram_stack_bytes(
     count = None,
 ):
     """Gram-space stack cap in bytes; 0 means use the usual cap."""
-    if dtype != torch.bfloat16 or device.type != "cuda" or torch.version.hip is not None:
+    if dtype != torch.bfloat16 or device.type != "cuda" or _is_rocm_torch(torch):
         return 0
     lo, hi = min(m, n), max(m, n)
     if lo < _GRAM_GPU_MIN_SIDE or lo * _GRAM_GPU_MIN_ASPECT > hi or not _gram_gpu_enabled():
@@ -697,7 +718,7 @@ def _gram_gpu_planned_rows(device):
     if not _gram_gpu_enabled():
         return None
     mode = os.environ.get(_HALF_GRAM_ENV, "1").strip().lower()
-    if mode in off or device.type != "cuda" or torch.version.hip is not None:
+    if mode in off or device.type != "cuda" or _is_rocm_torch(torch):
         return None
     if mode == "force":
         return 0
@@ -716,7 +737,7 @@ def _gram_gpu_ns(box, ns_coefficients, ns_steps):
     shape = _half_gram_shape(box[0])
     try:
         out = kernel.gram_newton_schulz_sym(box, ns_coefficients, _gram_gpu_blocks(ns_steps))
-    except torch.cuda.OutOfMemoryError as exc:
+    except out_of_memory_errors() as exc:
         if not box:
             raise
         _gram_oom(shape, exc)
@@ -754,12 +775,29 @@ def _gram_broken(exc):
 _FUSED_APPLY_ENV = "UNSLOTH_MUON_FUSED_APPLY"
 _FUSED_APPLY_CALLS = {"triton": 0}
 _FUSED_APPLY_BROKEN = []
+_FUSED_APPLY_WAIT = [0, 0]
 _FUSED_APPLY_DTYPES = (torch.float32, torch.bfloat16, torch.float16)
 _FUSED_APPLY_MIN_NUMEL = 1 << 18
 
 
+def _fused_apply_failed(exc):
+    if is_out_of_memory(exc):
+        _FUSED_APPLY_WAIT[:] = [min(2 * _FUSED_APPLY_WAIT[1], 64) or 1] * 2
+        return
+    _FUSED_APPLY_BROKEN.append(repr(exc))
+    print(f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on.")
+
+
+def _fused_apply_next_step():
+    left, waited = _FUSED_APPLY_WAIT
+    if waited:
+        _FUSED_APPLY_WAIT[:] = [left - 1, waited] if left else [0, 0]
+
+
 def _fused_apply_ok(device, targets):
-    if device.type != "cuda" or torch.version.hip is not None or _FUSED_APPLY_BROKEN:
+    if device.type != "cuda" or _is_rocm_torch(torch) or _FUSED_APPLY_BROKEN:
+        return False
+    if _FUSED_APPLY_WAIT[0]:
         return False
     if os.environ.get(_FUSED_APPLY_ENV, "1").strip().lower() in ("0", "false", "no", "off"):
         return False
@@ -833,7 +871,7 @@ def _stack_cast_ok(chunk, O, device, sr_steps):
 def _stack_cast(O, dtype):
     try:
         return O.to(dtype, memory_format = torch.contiguous_format)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Optional copy: on OOM no weight has changed yet, so add the uncast stack.
         return O
 
@@ -1165,7 +1203,7 @@ def _stacking(device, ns_dtype):
 def _per_matrix_device(device):
     return (
         device.type == "cuda"
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and torch.cuda.get_device_capability(device)[0] < 8
     )
 
@@ -1242,7 +1280,7 @@ def _ns_dtype(device, ns_dtype):
         return torch.float32  # the bf16 opt-in only lowers matmul internals, see _use_mixed_ns
     if (
         device.type == "cuda"
-        and torch.version.hip is None
+        and not _is_rocm_torch(torch)
         and torch.cuda.get_device_capability(device)[0] < 8
     ):
         return torch.float16
@@ -1946,6 +1984,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if cut:
             from ..models.shard_axes import join_missing_grads
             join_missing_grads(cut)
+        _fused_apply_next_step()
         replicas = self._half_gram_replicas()
         with replicas if replicas is not None else contextlib.nullcontext():
             for group in self.param_groups:
@@ -2210,7 +2249,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 weights = len(journal)
                 journal.extend(_host_copies(p for p, *_ in c[0]))
             O = self._ns_chunk(c, ns, filled = filled, advanced = advanced)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             parts = _oom_parts(c, *filled, advanced = advanced, retry = retry)
             if parts is None:
                 raise
@@ -2238,7 +2277,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 for t, saved in reversed(journal):
                     try:
                         t.copy_(saved)
-                    except torch.cuda.OutOfMemoryError:
+                    except out_of_memory_errors():
                         # Restore the rest; the original error is re-raised below.
                         pass
             raise
@@ -2436,7 +2475,7 @@ class UnslothMuon(torch.optim.Optimizer):
                 # The momentum already advanced: a retry on smaller stacks only reads it again.
                 try:
                     update = ns(e, k)
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     if k <= usual:
                         raise
                     update = None
@@ -2902,10 +2941,7 @@ class UnslothMuon(torch.optim.Optimizer):
                         done += 1
                 except Exception as exc:
                     # A failed launch writes nothing, so this weight and the rest take the foreach path.
-                    _FUSED_APPLY_BROKEN.append(repr(exc))
-                    print(
-                        f"Unsloth: Muon fused weight update failed ({exc!r}); using foreach from now on."
-                    )
+                    _fused_apply_failed(exc)
                 # Raw launches skip the autograd version bump that in-place ops do.
                 _bump_versions(targets[:done])
                 _FUSED_APPLY_CALLS["triton"] += done
@@ -2930,7 +2966,7 @@ class UnslothMuon(torch.optim.Optimizer):
         if _compiling() or not self.batched or self.distributed_ns:
             return False
         device = params[0].device
-        if not _graph_device(device) or torch.version.hip is not None:
+        if not _graph_device(device) or _is_rocm_torch(torch):
             return False
         if self.__dict__.get("_unsloth_state_offloader") is not None or not _graph_enabled():
             return False
@@ -3446,7 +3482,7 @@ class _GraphPlan:
                 seg["graph"] = graph
                 graph.replay()
                 done += 1
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             torch.cuda.set_stream(current)
             self.failed = True
             self.segments = self.buffer = None

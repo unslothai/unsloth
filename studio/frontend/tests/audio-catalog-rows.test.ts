@@ -12,8 +12,8 @@ const {
   catalogModelOption,
   catalogMoreRows,
   createAudioCatalogStore,
+  createAudioSearchStore,
   umbrellaFolderFindings,
-  withCatalogPipelineTag,
 } = await import("../src/features/audio/audio-catalog-rows.ts");
 type Row = Parameters<typeof audioRowDescription>[0];
 
@@ -30,6 +30,7 @@ function row(over: Partial<Row>): Row {
     family: "new_tts",
     task: "tts",
     workflows: ["speak"],
+    tools: Object.fromEntries((over.workflows ?? ["speak"]).map((tool) => [tool, "Q8_0"])),
     description: null,
     languages: null,
     status: "supported",
@@ -189,7 +190,7 @@ test("the picker renders the More group with ListLabel through the row filter", 
   );
   assert.match(
     src,
-    /<ListLabel key="more-models" divider>\s*\{moreModels\.label\}/,
+    /label !== moreLabelOf\(moreRows\[at - 1\]\) \? \(\s*<ListLabel key=\{label\} divider>\s*\{label\}/,
   );
   assert.match(src, /\[\.\.\.recommendedRows, \.\.\.moreRows\]\.map/);
   // More rows join the roving option list in drawn order, so each gets its own option id.
@@ -221,7 +222,7 @@ test("the picker renders the More group with ListLabel through the row filter", 
   // An empty, loading or failed Recommended list still shows the More group.
   assert.match(
     src,
-    /recommendedRows\.length \+ moreRows\.length === 0 &&\s*recommendedEmpty === "loading"/,
+    /recommendedRows\.length \+ moreRows\.length === 0 &&\s*\(recommendedEmpty === "loading" \|\| searchingMore\)/,
   );
   assert.match(
     src,
@@ -235,34 +236,6 @@ test("the picker renders the More group with ListLabel through the row filter", 
   assert.match(
     readSrc("features/audio/hooks/use-audio-catalog.ts"),
     /createAudioCatalogStore\(fetchAudioCatalog\)/,
-  );
-});
-
-test("a catalog ASR pick carries the speech-recognition tag so it loads on Transcribe", () => {
-  const asr = row({
-    folder: "New-ASR-GGUF",
-    task: "asr",
-    workflows: ["transcribe"],
-  });
-  const tts = row({ folder: "New-TTS-GGUF" });
-  const byId = catalogById([asr, tts]);
-  const meta = { pipelineTag: null as string | null, isGguf: true };
-  assert.equal(
-    withCatalogPipelineTag(byId, asr.id.toUpperCase(), meta).pipelineTag,
-    "automatic-speech-recognition",
-  );
-  assert.equal(withCatalogPipelineTag(byId, tts.id, meta), meta);
-  const chat = { ...meta, pipelineTag: "text-generation" };
-  assert.equal(
-    withCatalogPipelineTag(byId, asr.id, chat).pipelineTag,
-    "automatic-speech-recognition",
-  );
-  assert.equal(withCatalogPipelineTag(byId, tts.id, chat), chat);
-  const tagged = { ...meta, pipelineTag: "text-to-speech" };
-  assert.equal(withCatalogPipelineTag(byId, asr.id, tagged), tagged);
-  assert.match(
-    readSrc("features/audio/audio-page.tsx"),
-    /handleModelSelect\(id, withCatalogPipelineTag\(audioCatalog\.byId, id, meta\)\)/,
   );
 });
 
@@ -287,4 +260,54 @@ test("a saved or cached catalog is re-asked after the retry interval, not the TT
   clock = 30_001;
   await store.refresh();
   assert.equal(calls, 2);
+});
+
+test("a search that fails says so, and the same words can be asked again", async () => {
+  let up = false;
+  const store = createAudioSearchStore(async () => {
+    if (!up) throw new Error("Could not reach Hugging Face.");
+    return { models: [row({})], pending: 0 };
+  });
+  await store.search("voice");
+  assert.equal(store.getSnapshot().error, "Could not reach Hugging Face.");
+  assert.equal(store.getSnapshot().searching, false);
+  up = true;
+  await store.search("voice");
+  assert.equal(store.getSnapshot().error, null);
+  assert.equal(store.getSnapshot().rows.length, 1);
+});
+
+test("a search that ends with rows still pending is not kept as the whole answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asked = 0;
+  let pending = 1;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    return { models: [], pending };
+  });
+  const first = store.search("voice");
+  for (let round = 0; round < 20; round += 1) {
+    await new Promise((done) => setImmediate(done));
+    t.mock.timers.tick(1500);
+  }
+  await first;
+  assert.equal(asked, 20);
+  pending = 0;
+  await store.search("voice");
+  assert.equal(asked, 21);
+  await store.search("voice");
+  assert.equal(asked, 21);
+});
+
+test("a search that Hugging Face only partly answered is asked again", async () => {
+  let asked = 0;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    return { models: [row({})], pending: 0, complete: asked > 1 };
+  });
+  await store.search("");
+  assert.equal(store.getSnapshot().rows.length, 1);
+  await store.search("");
+  await store.search("");
+  assert.equal(asked, 2);
 });

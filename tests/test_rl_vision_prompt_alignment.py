@@ -50,6 +50,17 @@ class _Processor:
         return {"input_ids": ids, "token_type_ids": (ids == IMAGE).long()}
 
 
+def _method(owner, name):
+    """By name: another test may rewrite the generated trainer, and then the line numbers in memory are off."""
+    with open(inspect.getsourcefile(sys.modules[owner.__module__]), encoding = "utf-8") as file:
+        source = file.read()
+    for node in ast.parse(source).body:
+        if isinstance(node, ast.ClassDef) and node.name == owner.__name__:
+            found = [x for x in node.body if getattr(x, "name", None) == name]
+            return ast.get_source_segment(source, found[-1], padded = True)
+    raise AssertionError(f"{owner} is not in its own file")
+
+
 def _call(source, target):
     for node in ast.walk(ast.parse(textwrap.dedent(source))):
         if isinstance(node, ast.Assign) and ast.unparse(node.targets[0]) == target:
@@ -99,10 +110,10 @@ def test_token_types_follow_the_left_padded_prompts(name, bos_in_template, monke
     cls = getattr(module, f"{name}Trainer")
     assert cls.__name__.startswith("Unsloth"), f"{cls} was not patched"
     owner = next(c for c in cls.__mro__[1:] if "_generate_and_score_completions" in vars(c))
-    code = _second_call(inspect.getsource(owner._generate_and_score_completions))
+    code = _second_call(_method(owner, "_generate_and_score_completions"))
     generate = None
     if code is None and hasattr(owner, "_generate_single_turn"):  # TRL 0.24
-        source = inspect.getsource(owner._generate_single_turn)
+        source = _method(owner, "_generate_single_turn")
         code, generate = _second_call(source), _call(source, "generate_inputs")
     if code is None:
         pytest.skip(reason = "TRL below 0.24 has no second processor call and already pads left")

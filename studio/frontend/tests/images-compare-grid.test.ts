@@ -434,7 +434,7 @@ test("the Images page (its own lazy chunk) renders the panel and loops cells thr
   assert.match(loaders, /once\(\(\) => import\("@\/features\/images"\)\)/);
   assert.match(page, /for \(let i = 0; i < runTotal; i\+\+\)/);
   assert.match(page, /return compareRequest\(compare, i, baseSeed, \{/);
-  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\}\)/);
+  assert.match(page, /generateDiffusionImage\(requestFor\(i\),\s*\{\s*id: sequenceId,\s*more: i < runTotal - 1,?\s*\},\s*external \? null : modelShown,?\s*\)/);
   assert.match(page, /compare\?\.onImages\(i, pending\.available\(res\.images\)\)/);
   // An archive can finish during settlement, before the recovered cell is delivered.
   const attached = page.indexOf("pendingGallery.current = pending");

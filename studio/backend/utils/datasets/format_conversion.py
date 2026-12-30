@@ -1586,6 +1586,7 @@ def convert_sharegpt_with_images_to_vlm_format(
     from tqdm import tqdm
     from utils.account_context import current_account
     from .chat_templates import _row_tools, accepted_tool_turns
+    from .format_detection import is_text_chat
 
     account = current_account()
     own_tokens = [getattr(tokenizer, name, None) for name in ("image_token", "boi_token")]
@@ -1659,7 +1660,15 @@ def convert_sharegpt_with_images_to_vlm_format(
         marker_count = sum(text.count("<image>") for text in texts if isinstance(text, str))
         is_image_list = isinstance(image_data, list)
         if is_image_list:
-            if marker_count not in (0, len(image_data)) or not (image_data or first_image is None):
+            missing = not image_data and first_image is not None
+            if missing and (messages_column, image_column) == ("messages", "images"):
+                # In TRL's columns an empty list is a chat without pictures, not a missing one.
+                missing = not is_text_chat(conversation) or not any(
+                    _chatml_role(turn.get("from") or turn.get("role")) == "assistant"
+                    and str(text or "").strip()
+                    for turn, text in zip(conversation, texts)
+                )
+            if missing or marker_count not in (0, len(image_data)):
                 raise ValueError(
                     f"Image list has {len(image_data)} images but conversation has "
                     f"{marker_count} <image> placeholders"
@@ -1720,15 +1729,16 @@ def convert_sharegpt_with_images_to_vlm_format(
 
     logger.info(f"🔄 Converting {total} samples from ShareGPT+image format...")
     converted_list = PictureKeeper()
-    failed_count = 0
+    failed_count = text_count = 0
     first_failure = ""
 
     def _record(row, future):
-        nonlocal failed_count, first_failure
+        nonlocal failed_count, first_failure, text_count
         try:
             converted_list.add(
                 future.result() if future is not None else _convert_single_sample(*row)
             )
+            text_count += first_image is not None and row[1][image_column] == []
         except Exception as e:
             failed_count += 1
             if failed_count == 1:
@@ -1763,10 +1773,19 @@ def convert_sharegpt_with_images_to_vlm_format(
     if failed_count > 0:
         logger.info(f"⚠️ Skipped {failed_count}/{total} ({failed_count*100//total}%) samples")
 
+    if text_count > 0:
+        logger.info(f"{text_count}/{total} samples have an empty image list and train as text only")
+
     if len(converted_list) == 0:
         raise ValueError(
             f"All {total} samples failed during ShareGPT+image conversion — "
             f"no usable samples found.{first_failure}"
+        )
+
+    if first_image is not None and text_count == len(converted_list):
+        raise ValueError(
+            f"None of the {failed_count} samples with an image could be used, "
+            f"only text chats are left.{first_failure}"
         )
 
     logger.info(f"✅ Converted {len(converted_list)}/{total} samples")

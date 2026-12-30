@@ -28,7 +28,7 @@ from collections import OrderedDict
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
-from typing import BinaryIO, Callable, NamedTuple, Optional, Union
+from typing import BinaryIO, Callable, Collection, NamedTuple, Optional, Union
 from urllib.parse import quote, unquote
 
 from core.inference.gallery_projects import UNSAFE_NAME_CHARS, _bad_name
@@ -557,11 +557,18 @@ def _listed_file(gallery: _Gallery, root: Path, record_id: str) -> Optional[Path
 _MEDIA_PROMPT_CHARS = 500
 
 
+def prompt_key(line: str) -> dict:
+    if len(line) < _MEDIA_PROMPT_CHARS:
+        return {}
+    return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}
+
+
 def _media_details(record: dict) -> dict:
     from core.inference import image_sources
 
     full = str(record.get("prompt") or record.get("text") or "").strip()
-    prompt = " ".join(full.split())[:_MEDIA_PROMPT_CHARS]
+    line = " ".join(full.split())
+    prompt = line[:_MEDIA_PROMPT_CHARS]
     source = image_sources.entry(record.get("sources"), "init")
     return {
         "width": record.get("width"),
@@ -569,9 +576,11 @@ def _media_details(record: dict) -> dict:
         "durationS": record.get("duration_s"),
         "prompt": prompt,
         "promptCut": prompt != full,
+        **prompt_key(line),
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
-        "edited": source is not None,
+        "edited": source is not None or record.get("workflow") == "outpaint",
+        "hasOriginal": source is not None,
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }
@@ -1221,6 +1230,56 @@ def _merge_chat_copies(items: list[dict], sessions: set[str]) -> list[dict]:
     return kept
 
 
+def _session_folder(session_id: str) -> Optional[str]:
+    from core.inference import tools
+
+    from storage.studio_db import ProjectWorkspaceUnavailableError
+    try:
+        return os.path.realpath(tools.managed_workdir(session_id))
+    except ProjectWorkspaceUnavailableError:
+        return None
+
+
+def _sandbox_roots_version() -> object:
+    """Changes when a chat folder is made, moved or removed; never equal while a root is too new to trust."""
+    from core.inference import tools
+
+    versions = []
+    for root in (tools.sandbox_root(), tools._legacy_sandbox_root()):
+        try:
+            version = _file_version(os.stat(root))
+        except FileNotFoundError:
+            versions.append((root, None))
+            continue
+        except OSError:
+            return object()
+        if time.time() - max(version[3:]) / 1e9 < _FRESH_SECONDS:
+            return object()
+        versions.append((root, version))
+    return versions
+
+
+@in_scan_memo
+def _session_folders() -> dict[str, list[str]]:
+    """Chat folders are cached until a chat or folder changes; project folders are never cached."""
+    from core.inference import tools
+
+    sessions = [session.session_id for session in _sandbox_sessions()]
+    chats = [each for each in sessions if not each.startswith(_PROJECT_SESSION_PREFIX)]
+    folders = _CHAT_FOLDERS.get(
+        ("folders",),
+        lambda: {chat: _session_folder(chat) for chat in chats},
+        _SANDBOX_TTL_SECONDS,
+        stamp = (chats, dict(tools._workdirs), _sandbox_roots_version()),
+    )
+    directories: dict[str, list[str]] = {}
+    for session_id in sessions:
+        directory = folders[session_id] if session_id in folders else _session_folder(session_id)
+        if directory is not None:
+            directories.setdefault(directory, []).append(session_id)
+    return directories
+
+
 class _ChatCopy(NamedTuple):
     path: str
     version: tuple[int, ...]
@@ -1233,23 +1292,12 @@ def _chat_copies(
     *,
     cached: bool = False,
 ) -> list[_ChatCopy]:
-    from core.inference.tools import managed_workdir
-
-    from storage.studio_db import ProjectWorkspaceUnavailableError
-
     original = _gallery(kind).resolve(record_id)
     if original is None:
         return []
     name = chat_copy_name(kind, record_id)
-    directories: dict[str, list[str]] = {}
-    for session in _sandbox_sessions():
-        try:
-            directory = os.path.realpath(managed_workdir(session.session_id))
-        except ProjectWorkspaceUnavailableError:
-            continue
-        directories.setdefault(directory, []).append(session.session_id)
     copies = []
-    for directory, session_ids in directories.items():
+    for directory, session_ids in _session_folders().items():
         path = os.path.join(directory, name)
         try:
             version = (
@@ -1259,8 +1307,15 @@ def _chat_copies(
             )
         except FileNotFoundError:
             continue
-        if version is not None:
-            ids = [f"sandbox:{quote(s, safe = '')}:{name}" for s in session_ids]
+        if version is None:
+            continue
+        # The shared answer can predate a rewritten owner marker, so ask again before touching a file.
+        ids = [
+            f"sandbox:{quote(session_id, safe = '')}:{name}"
+            for session_id in session_ids
+            if _session_folder(session_id) == directory
+        ]
+        if ids:
             copies.append(_ChatCopy(path, version, ids))
     return copies
 
@@ -1447,6 +1502,7 @@ _LISTING = _Memo(size = 1024)
 invalidate_listing = _LISTING.forget
 # An answer counts only for the exact two file versions it compared.
 _COPIES = _Memo(size = 4096)
+_CHAT_FOLDERS = _Memo()
 # FAT stores times in steps of 2 seconds.
 _FRESH_SECONDS = 3.0
 
@@ -1606,6 +1662,22 @@ _replace_lock = threading.Lock()
 def overlay_write():
     """Hold across a fingerprint check and its overlay write, so no edit_file swap lands between."""
     with _replace_lock:
+        yield
+
+
+@contextlib.contextmanager
+def starring(item_id: str):
+    """Hold across a favorite's write: the audio gallery deletes its oldest clips that have none."""
+    kind, _, ref = item_id.partition(":")
+    if kind != "audio":
+        yield
+        return
+    from core.inference import gallery_flags
+
+    gallery = _gallery(kind)
+    with gallery_flags.exclusive(gallery.module.gallery_dir()):
+        if gallery.resolve(ref) is None:
+            raise LookupError(item_id)
         yield
 
 
@@ -1829,6 +1901,7 @@ _THUMBNAIL_WIDTH = 640
 # The grid crops past these height/width ratios.
 _THUMBNAIL_MIN_RATIO = 2 / 3
 _THUMBNAIL_MAX_RATIO = 3 / 2
+_THUMBNAIL_QUALITY = 85
 _THUMBNAIL_MAX_PIXELS = 64_000_000
 _THUMBNAIL_IMAGE_FORMATS = ("PNG", "JPEG", "WEBP", "GIF", "BMP", "TIFF", "AVIF")
 _THUMBNAIL_VIDEO_CONTAINERS = {
@@ -1905,7 +1978,7 @@ def _image_thumbnail(source: Union[Path, BinaryIO]) -> bytes:
                 transparent = "A" in image.getbands() or "transparency" in image.info
                 image = image.convert("RGBA" if transparent else "RGB")
             buf = io.BytesIO()
-            image.save(buf, format = "WEBP", quality = 85, method = 4)
+            image.save(buf, format = "WEBP", quality = _THUMBNAIL_QUALITY, method = 4)
             return buf.getvalue()
     except Exception as exc:  # noqa: BLE001 -- surface decoder / WebP encoder failures
         raise RuntimeError(f"Thumbnail generation failed to decode the image: {exc}") from exc
@@ -1933,19 +2006,37 @@ def _decoded(mime_type: str, source: BinaryIO) -> bytes:
         return _decode(mime_type, source)
 
 
-def thumbnail(item_id: str) -> bytes:
+def _thumbnail_tag(version: tuple) -> str:
+    """Names the account by its id: from its folder, an API key could confirm a guess of the path."""
+    from utils.account_context import current_account_id
+
+    made = (_THUMBNAIL_WIDTH, _THUMBNAIL_MIN_RATIO, _THUMBNAIL_MAX_RATIO, _THUMBNAIL_QUALITY)
+    digest = hashlib.sha256(
+        repr((current_account_id(), made, version)).encode("utf-8", "surrogatepass")
+    )
+    # Weak: another Pillow release can write other bytes for the same picture.
+    return f'W/"{digest.hexdigest()[:32]}"'
+
+
+def thumbnail(item_id: str, held: Collection[str] = ()) -> tuple[str, Optional[bytes]]:
     kind, _, ref = item_id.partition(":")
     if kind == "attachment":
         with _THUMBNAIL_DECODES:
             mime_type, data = _attachment_media(ref)
             version = (item_id, len(data), zlib.crc32(data))
-            return _THUMBNAILS.get(version, lambda: _decode(mime_type, io.BytesIO(data)))
+            tag = _thumbnail_tag(version)
+            if tag in held:
+                return tag, None
+            return tag, _THUMBNAILS.get(version, lambda: _decode(mime_type, io.BytesIO(data)))
     mime_type = item_type(item_id)
     if not mime_type.startswith(("image/", "video/")):
         raise LookupError(item_id)
     with open_item(item_id) as item:
         version = (item_id, item.size, item.modified_ns)
-        return _THUMBNAILS.get(version, lambda: _decoded(mime_type, item.handle))
+        tag = _thumbnail_tag(version)
+        if tag in held:
+            return tag, None
+        return tag, _THUMBNAILS.get(version, lambda: _decoded(mime_type, item.handle))
 
 
 def item_exists(item_id: str, recorded: Optional[str] = None) -> bool:

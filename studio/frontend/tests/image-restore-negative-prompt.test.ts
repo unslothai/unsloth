@@ -9,6 +9,8 @@ import { enhanceRestoreFor } from "../src/features/images/lib/prompt-enhance.ts"
 import { restoredInpaintMaskOptions } from "../src/features/images/lib/inpaint-options.ts";
 import { detailerNotApplied, restoredDetailer } from "../src/features/images/lib/detailer.ts";
 import { fastCfgEndFromRecipe, fastCfgNotApplied } from "../src/features/images/lib/fast-cfg.ts";
+import { DEFAULT_SIZE_LIMITS } from "../src/features/images/image-size.ts";
+import { recipeForm } from "../src/features/images/lib/recipe-form.ts";
 import * as workflows from "../src/features/images/workflows.ts";
 import { recipeModelToReload } from "../src/lib/recipe-precision.ts";
 import { isWorkflowEnabled } from "../src/features/images/stores/image-workflow-store.ts";
@@ -43,9 +45,9 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
   const known: Record<string, unknown> = {
     useCallback: (fn: unknown) => fn,
     negativeCapable,
-    sizeLimits: { maxSide: 2048 },
+    sizeLimits: DEFAULT_SIZE_LIMITS,
     MIN_DIM: 256,
-    restorableSize: (width: number, height: number) => ({ width, height }),
+    recipeForm,
     matchAspect: () => ({ key: "1:1", portrait: false }),
     restoreInputsNote: () => null,
     CONDITIONED_WORKFLOW_INPUTS: {},
@@ -64,6 +66,7 @@ function restoreSettingsWith(negativeCapable: boolean, supported: string[] | nul
     status: undefined,
     recipeModelToReload,
     restoredFrom: { current: null },
+    usedPrompts: (state.usedPrompts = { current: {} }),
     offeredWorkflows: () => null,
     recipeWorkflowTab: workflows.recipeWorkflowTab,
     recipeWorkflowLabel: workflows.recipeWorkflowLabel,
@@ -149,6 +152,7 @@ test("restoring an image-input recipe reopens its own tab and leaves the Create 
     restore({ prompt: "a fox", guidance: 5, steps: 20, seed: 7, width: 1024, height: 1024, workflow, strength: 0.4 });
     assert.equal(state.setWorkflow, tab, workflow);
     assert.deepEqual(state.setPromptFor, [tab, "a fox"], workflow);
+    assert.deepEqual(state.usedPrompts, { current: { [tab]: "a fox" } }, workflow);
   }
 });
 

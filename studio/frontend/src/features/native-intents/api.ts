@@ -53,6 +53,10 @@ export async function pickNativeModelFolder(
   }
 }
 
+export async function pickNativeWorkingFolder(): Promise<string | null> {
+  return invokeNative<string | null>("pick_native_working_folder");
+}
+
 export async function registerNativeModelPath(
   path: string,
 ): Promise<NativeIntent> {

@@ -30,6 +30,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_layer_split.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
@@ -62,6 +63,7 @@ on:
       - 'studio/backend/tests/test_diffusion_autoopt_parity.py'
       - 'studio/backend/tests/fixtures/diffusion_autoopt_parity.json'
       - 'studio/backend/tests/test_diffusion_tp2.py'
+      - 'studio/backend/tests/test_diffusion_layer_split.py'
       - 'studio/backend/tests/test_diffusion_tp2_qwen21_auto.py'
       - 'studio/backend/tests/test_diffusion_digest_gates.py'
       - 'studio/backend/tests/test_video_vae_seamfree_tiles.py'
@@ -77,6 +79,10 @@ permissions:
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ github.event_name }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '60'
 
 jobs:
   seam-guard:
@@ -179,6 +185,15 @@ jobs:
         run: |
           python -m pip install torchao
           python -m pytest tests/test_diffusion_load_stop_quantize.py tests/test_diffusion_te_fp32.py -q -rxXs --tb=short --timeout=600
+
+      - name: Denoisers split between two cards pass block results straight on
+        working-directory: studio/backend
+        env:
+          UNSLOTH_LAYER_SPLIT_REQUIRE_DIFFUSERS: '1'
+        run: |
+          python -m pip install --index-url https://download.pytorch.org/whl/cpu torchvision \
+            "torch==$(python -c 'import torch; print(torch.__version__)')"
+          python -m pytest tests/test_diffusion_layer_split.py -q -rxXs --tb=short --timeout=600
 
   seam-matrix-full:
     if: github.event_name != 'pull_request'

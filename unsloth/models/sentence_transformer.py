@@ -9,7 +9,9 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+from .._no_network import loads_without_network
 from .._lora_init_seed import seed_default_lora_init
+from .._rope_buffers import keep_rope_out_of_ddp
 import logging
 import copy
 
@@ -24,6 +26,7 @@ from .loader_utils import (
     _tokenizer_revision,
     _tokenizer_wants_local_only,
     is_distributed,
+    repos_loaded_instead,
     requested_device_map,
     unmarked_device_map,
 )
@@ -598,6 +601,8 @@ def _adapter_base_loader(
 ):
     from peft import PeftModel
     from transformers.utils import find_adapter_config_file
+    from .loader import _adapter_token_rows, _adapter_vocab_rows, _grow_vocab_for_adapter
+
     with _ADAPTER_LOADER_LOCK:
         original, left_out = AutoModel.from_pretrained, []
         # These versions match no key of a PEFT adapter and leave it untrained, with only a load report.
@@ -608,24 +613,32 @@ def _adapter_base_loader(
         def ours(name):
             return name == model_name and threading.get_ident() == owner
 
+        def _adapter_rows(name):
+            return _adapter_vocab_rows(name, **hub_kwargs) or _adapter_token_rows(
+                name, **hub_kwargs
+            )
+
         def load(name, *args, **kwargs):
             config_file = None
             if ours(name):
+                adapter, wanted = True, trainable or drops_adapter
                 if os.path.isdir(name):
-                    reads_folder = _reads_config_as_complete_model() and os.path.isfile(
-                        os.path.join(name, "config.json")
+                    adapter = _is_adapter_only_folder(name)
+                    wanted = wanted or (
+                        _reads_config_as_complete_model()
+                        and os.path.isfile(os.path.join(name, "config.json"))
                     )
-                    wanted = _is_adapter_only_folder(name) and (
-                        trainable or drops_adapter or reads_folder
-                    )
-                else:
-                    wanted = trainable or drops_adapter
-                config_file = find_adapter_config_file(name, **hub_kwargs) if wanted else None
+                config_file = find_adapter_config_file(name, **hub_kwargs) if adapter else None
+                # Transformers injects an adapter with added tokens into the base's smaller table, which fails.
+                if config_file and not (wanted or _adapter_rows(name)):
+                    config_file = None
             base = _adapter_base(config_file) if config_file else None
             if not base:
                 return original(name, *args, **kwargs)
             kwargs.pop("revision", None)
             model = original(base, *args, **kwargs)
+            if _grow_vocab_for_adapter(model, name, **hub_kwargs):
+                model._need_to_train_embeddings = True
             if trainable:
                 left_out.append(name)
             else:
@@ -668,7 +681,7 @@ def _apply_lean_lora(peft_model):
 
 
 def _prepare_encoder_lora(peft_model):
-    from ._utils import _mark_unsloth_disable_data_parallel
+    from ._utils import _mark_unsloth_disable_data_parallel, _train_embedding_in_float32
     from .llama import ModulesToSaveWrapper, _keep_input_dtype, _unfreeze_modules_to_save
 
     _apply_lean_lora(peft_model)
@@ -680,6 +693,7 @@ def _prepare_encoder_lora(peft_model):
             for copy in module.modules_to_save.values():
                 if not isinstance(copy, torch.nn.Embedding):
                     _keep_input_dtype(copy)
+    _train_embedding_in_float32(peft_model)
     _mark_unsloth_disable_data_parallel(peft_model)
 
 
@@ -735,6 +749,11 @@ def _continue_from_adapter(get_peft_model):
         for key in ("r", "lora_alpha", "lora_dropout", "bias", "use_rslora", "use_dora"):
             if (getattr(config, key, None) or None) != (wanted[key] or None):
                 _refuse_other_lora(f"{key} is {getattr(config, key, None)}, not {wanted[key]}")
+        if wanted["modules_to_save"] is None:
+            # Not named, so new tokens added it; a vocabulary with spare rows did not grow at load.
+            table = getattr(encoder.get_input_embeddings(), "modules_to_save", ())
+            if name in table:
+                encoder.get_base_model()._need_to_train_embeddings = True
         state = get_peft_model_state_dict(encoder, adapter_name = name)
         state = {k: v.detach().clone() for k, v in state.items()}
         dtypes = {n: p.dtype for n, p in encoder.named_parameters()}
@@ -820,6 +839,16 @@ def _files_written_since(folder, before):
     return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
 
 
+def _one_process_writes(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        from ..save import _ddp_export_once
+        return _ddp_export_once("save_pretrained_gguf")(fn)(self, *args, **kwargs)
+
+    return wrapper
+
+
+@_one_process_writes
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -1599,6 +1628,7 @@ class FastSentenceTransformer(FastModel):
         revision = None,
         module_subfolder = "",
         transformer_class = None,
+        local_files_only = False,
     ):
         from sentence_transformers.models import Transformer
 
@@ -1715,6 +1745,15 @@ class FastSentenceTransformer(FastModel):
                             load_kwargs = {k: v for k, v in load_kwargs.items() if k in load_params}
                         transformer_module = Transformer.load(model_name, **load_kwargs)
                 if transformer_module is None:
+                    lookups = (
+                        transformer_kwargs.get("config_kwargs") or transformer_kwargs["config_args"]
+                    )
+                    if local_files_only:
+                        lookups["local_files_only"] = True
+                    if cache_dir is not None:
+                        # sentence-transformers >= 5.4 has no cache_dir of its own and looks up the config only.
+                        own = "cache_dir" in transformer_init_params
+                        (transformer_kwargs if own else lookups)["cache_dir"] = cache_dir
                     transformer_module = Transformer(model_name, **transformer_kwargs)
             finally:
                 AutoModel.from_pretrained = original_model_from_pretrained
@@ -2518,6 +2557,7 @@ class FastSentenceTransformer(FastModel):
         trust_remote_code = False,
         cache_dir = None,
         revision = None,
+        local_files_only = False,
     ) -> tuple[OrderedDict, bool]:
         """Load modules from modules.json, else hard-coded ones; returns (modules, no_modules_json)."""
         from sentence_transformers.util import load_dir_path
@@ -2624,6 +2664,7 @@ class FastSentenceTransformer(FastModel):
             token,
             cache_dir,
             revision,
+            local_files_only = local_files_only,
         )
         modules["0"] = transformer_module
 
@@ -2754,7 +2795,8 @@ class FastSentenceTransformer(FastModel):
         if not enable_sentence_transformer_unpadding(st_model, auto = use_unpadding == "auto"):
             print(
                 "Unsloth: use_unpadding needs Transformers 5, a BERT / RoBERTa encoder, "
-                "mean pooling and flash-attn or xformers; training stays padded."
+                "mean pooling and flash-attn, or xformers for a model without attention dropout; "
+                "training stays padded."
             )
 
     @staticmethod
@@ -2779,6 +2821,7 @@ class FastSentenceTransformer(FastModel):
         return model
 
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     def from_pretrained(
         model_name,
         max_seq_length = None,
@@ -2949,6 +2992,7 @@ class FastSentenceTransformer(FastModel):
                 st_model[0].unpad_inputs = st_model[0].unpad_inputs
             _apply_max_seq_length(st_model, max_seq_length)
             st_model._unsloth_trust_remote_code = trust_remote_code
+            keep_rope_out_of_ddp(st_model)
             return st_model
 
         if "auto_model" not in kwargs:
@@ -3106,6 +3150,7 @@ class FastSentenceTransformer(FastModel):
                 check_mixed_gpu_placement(getattr(st_model[0], "auto_model", st_model), dtype)
 
             st_model._unsloth_fast_encoder = True
+            keep_rope_out_of_ddp(st_model)
             _apply_max_seq_length(st_model, max_seq_length)
             _mark_full_finetuning(st_model[0].auto_model, full_finetuning)
             st_model._compile_mode = compile_mode
@@ -3196,6 +3241,7 @@ class FastSentenceTransformer(FastModel):
             st_model.push_to_hub_merged = types.MethodType(_push_to_hub_merged, st_model)
 
             st_model._unsloth_trust_remote_code = trust_remote_code
+            keep_rope_out_of_ddp(st_model)
             return st_model
 
         if is_encoder_model and load_in_4bit:
@@ -3252,8 +3298,10 @@ class FastSentenceTransformer(FastModel):
             load_in_16bit = True
 
         # FastModel reads HF cache_dir, not ST's cache_folder or SENTENCE_TRANSFORMERS_HOME.
-        _st_cache_dir = kwargs.get("cache_folder") or os.environ.get("SENTENCE_TRANSFORMERS_HOME")
-        if _st_cache_dir is not None and "cache_dir" not in kwargs:
+        _st_cache_dir = kwargs.pop("cache_folder", None) or os.environ.get(
+            "SENTENCE_TRANSFORMERS_HOME"
+        )
+        if _st_cache_dir is not None and kwargs.get("cache_dir") is None:
             kwargs["cache_dir"] = _st_cache_dir
 
         # Strip the marker, or FastModel re-upgrades the device map under UNSLOTH_AUTO_DEVICE_MAP.
@@ -3305,6 +3353,7 @@ class FastSentenceTransformer(FastModel):
             or kwargs.get("cache_folder")
             or os.environ.get("SENTENCE_TRANSFORMERS_HOME"),
             revision = revision,
+            local_files_only = bool(kwargs.get("local_files_only")),
         )
 
         st_device = device_map
@@ -3597,6 +3646,11 @@ class FastSentenceTransformer(FastModel):
                 if random_state is not None:
                     from transformers import set_seed as transformers_set_seed
                     transformers_set_seed(random_state)
+                from ._utils import _save_new_tokens
+
+                modules_to_save = _save_new_tokens(
+                    inner_model, modules_to_save, kwargs.get("trainable_token_indices")
+                )
                 lora_options = inspect.signature(LoraConfig).parameters
                 lora_config = LoraConfig(
                     r = r,

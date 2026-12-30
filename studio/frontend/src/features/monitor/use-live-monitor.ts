@@ -17,7 +17,11 @@ import {
   isPollingGap,
   throughputAt,
 } from "./live-history";
-import { retainWindowMs, useMonitorWindowStore } from "./window-store";
+import {
+  retainWindowMs,
+  selectedWindowMs,
+  useMonitorWindowStore,
+} from "./window-store";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -93,10 +97,16 @@ async function poll(intervalMs: number): Promise<void> {
     before !== undefined &&
     isPollingGap(Date.now() - before.t, intervalMs, lastIntervalMs);
   lastIntervalMs = intervalMs;
+  const { windowMs, customMinutes } = useMonitorWindowStore.getState();
+  const windowSeconds = selectedWindowMs(windowMs, customMinutes) / 1000;
+  const since =
+    gap || (before?.decode == null && !before?.byModel)
+      ? undefined
+      : useLiveMonitorStore.getState().api?.activity?.sampled_at;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs }),
     fetchCounters(),
-    withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS),
+    withTimeout(getApiMonitor(windowSeconds, since), REQUEST_TIMEOUT_MS),
   ]);
   const system = settled(systemResult);
   const counters = settled(countersResult);
@@ -119,8 +129,7 @@ async function poll(intervalMs: number): Promise<void> {
           ? Math.max(0, memory.total_gb - memory.available_gb)
           : null,
       gpus: gpuSamples(system),
-      decode: rates.decode,
-      prefill: rates.prefill,
+      ...rates,
       diskRead: counters?.disk?.read_bytes_per_s ?? null,
       diskWrite: counters?.disk?.write_bytes_per_s ?? null,
       netRecv: counters?.network?.recv_bytes_per_s ?? null,

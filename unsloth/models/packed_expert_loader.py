@@ -232,7 +232,23 @@ def _match_prefix(module_name, prefixes):
         if not hits:
             continue
         return None
+    return _match_renamed_block(module_name, prefixes)
+
+
+def _match_renamed_block(module_name, prefixes):
+    """Mixtral and MiniMax files say ``layers.0.block_sparse_moe`` where transformers 5 says ``layers.0.mlp``."""
+    layer = module_name.rsplit(".", 2)[0]
+    if not layer.rpartition(".")[2].isdigit():
+        return None
+    for tail in _tails(layer)[:-1]:
+        hits = [p for p in prefixes if ("." + p.rpartition(".")[0]).endswith("." + tail)]
+        if hits:
+            return hits[0] if len(hits) == 1 else None
     return None
+
+
+def _renamed(item):
+    return item["prefix"].rpartition(".")[2] != item["name"].split(".")[-2]
 
 
 _GATED = ("gate_up_proj", "down_proj")
@@ -622,7 +638,7 @@ def _mark_cut(module, stack, packed, cut):
 
 
 def _drop_idle_decompress_hook(model):
-    """With nothing left to decompress, newer compressed-tensors' hook still breaks expert parallel's sharded stacks."""
+    """With nothing left to decompress, newer compressed-tensors' hook still breaks sharded stacks and offloaded layers."""
     hook = getattr(model, "ct_decompress_hook", None)
     if hook is None:
         return
@@ -650,7 +666,6 @@ def finalize_packed_experts(model) -> int:
     with torch.no_grad():
         for item in plan:
             _fill(item, shards)
-    _drop_idle_decompress_hook(model)
     # The merge converters were dropped above: a 16-bit export needs them back.
     model._unsloth_per_expert_checkpoint = True
     names = {
@@ -699,20 +714,27 @@ def _refuse_random_experts(formats):
         )
 
 
-def _refuse_unscaled_experts(model, checkpoint_files):
+def _refuse_unscaled_experts(entries):
     """Before 5.13 transformers joins the codes of experts that are not read here and drops their scales."""
     if _transformers_release() >= (5, 13):
         return
+    if any(kind == "weight_scale" and (e, proj, "weight") in entries for e, proj, kind in entries):
+        raise _ExpertsWouldBeRandom(
+            "Unsloth: this transformers release drops the scales of this checkpoint's routed experts, so they "
+            "would be wrong. Update transformers, or load a 16-bit version of this model."
+        )
+
+
+def _refuse_unscaled_layers(model, checkpoint_files):
+    if _transformers_release() >= (5, 13):
+        return
     scanned = _scan(checkpoint_files)
+    layers = [p for p in scanned if "mtp" not in p.split(".")]
     for name, _ in _fused_experts(model):
-        entries = scanned.get(_match_prefix(name, list(scanned)), {})
-        if any(
-            kind == "weight_scale" and (e, proj, "weight") in entries for e, proj, kind in entries
-        ):
-            raise _ExpertsWouldBeRandom(
-                "Unsloth: this transformers release drops the scales of this checkpoint's routed experts, so they "
-                "would be wrong. Update transformers, or load a 16-bit version of this model."
-            )
+        prefix = _match_prefix(name, list(scanned))
+        # A layer not found by name can still be one that transformers renames and joins.
+        for found in [prefix] if prefix is not None else layers:
+            _refuse_unscaled_experts(scanned[found])
 
 
 def _checkpoint_formats(checkpoint_files):
@@ -722,9 +744,13 @@ def _checkpoint_formats(checkpoint_files):
         return set()
 
 
-def _transformers_joins_experts(model, stack) -> bool:
+def _transformers_joins_experts(
+    model,
+    stack,
+    since = (5, 15),
+) -> bool:
     """Without a rule in transformers (Gemma 4) per-expert weights find no stack, which stays random."""
-    if not _transformers_scales_experts():
+    if _transformers_release() < since:
         return False
     try:
         from transformers.conversion_mapping import get_model_conversion_mapping
@@ -766,11 +792,17 @@ def _before_loading(
     if not plan:
         if _fused_experts(model):
             _refuse_random_experts(_checkpoint_formats(checkpoint_files))
-            _refuse_unscaled_experts(model, checkpoint_files)
+            _refuse_unscaled_layers(model, checkpoint_files)
         return
-    joins = _transformers_joins_experts(model, plan[0]["stacks"][0])
-    if joins and {item["fmt"] for item in plan} == {"fp8_row"}:
+    stack = plan[0]["stacks"][0]
+    joins = _transformers_joins_experts(model, stack)
+    formats = {item["fmt"] for item in plan}
+    if joins and formats == {"fp8_row"}:
         return
+    # Mixtral's NVFP4 experts load right in 16-bit there, and train 16% faster than packed (RTX 3060).
+    if formats == {"nvfp4"} and _renamed(plan[0]):
+        if _transformers_joins_experts(model, stack, since = (5, 13)):
+            return
     # Accelerate dispatches an offloaded experts module before the fill can read its shards: leave it to transformers.
     if _offloads(device_map, [item["name"] for item in plan]):
         _refuse_random_experts({item["fmt"] for item in plan})
@@ -902,6 +934,8 @@ def _filter_conversions(quantizer, conversions):
         _restore(plan, model)
         model.__dict__.pop(_PLAN_ATTR, None)
         _refuse_random_experts({item["fmt"] for item in plan})
+        for item in plan:
+            _refuse_unscaled_experts(item["entries"])
         return conversions
     for item in plan:
         item["order"] = order
@@ -931,6 +965,33 @@ def _ask_quantizer_for_conversions():
     modeling_utils.get_model_conversion_mapping = get_model_conversion_mapping
 
 
+def _refuse_per_expert_files_on_transformers_4():
+    """transformers 4 has fused experts for Qwen3-VL-MoE and joins no per-expert file: they stay random."""
+    try:
+        from transformers.quantizers.quantizer_compressed_tensors import (
+            CompressedTensorsHfQuantizer,
+        )
+    except Exception:
+        return
+    update = CompressedTensorsHfQuantizer.update_missing_keys
+    if getattr(update, "_unsloth_packed_experts", False):
+        return
+
+    @functools.wraps(update)
+    def update_missing_keys(self, model, missing_keys, *args, **kwargs):
+        missing_keys = update(self, model, missing_keys, *args, **kwargs)
+        if any(re.search(r"\.experts\.(gate_up|down)_proj$", key) for key in missing_keys):
+            raise _ExpertsWouldBeRandom(
+                "Unsloth: this checkpoint has one tensor per expert, and transformers 4 cannot load them into this "
+                "model: its experts would be random. Update transformers to version 5, or load a 16-bit version of "
+                "this model."
+            )
+        return missing_keys
+
+    update_missing_keys._unsloth_packed_experts = True
+    CompressedTensorsHfQuantizer.update_missing_keys = update_missing_keys
+
+
 def install_packed_expert_loading() -> bool:
     """Patch the compressed-tensors quantizer (transformers 5 weight converters only); idempotent."""
     global _INSTALLED
@@ -938,6 +999,7 @@ def install_packed_expert_loading() -> bool:
         return True
     # On 4.x core_model_loading may be the stub import_fixes gives PEFT.
     if _transformers_release() < (5,):
+        _refuse_per_expert_files_on_transformers_4()
         return False
     try:
         from transformers.quantizers.quantizer_compressed_tensors import (
@@ -990,7 +1052,9 @@ def install_packed_expert_loading() -> bool:
         finalize_packed_experts(model)
         drop_expert_join_rules(model, getattr(self, "_unsloth_expert_rules", None))
         self._unsloth_loading_model = None
-        return after(self, model, **kwargs)
+        result = after(self, model, **kwargs)
+        _drop_idle_decompress_hook(model)
+        return result
 
     _process_model_before_weight_loading._unsloth_packed_experts = True
     CompressedTensorsHfQuantizer._process_model_before_weight_loading = (

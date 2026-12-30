@@ -1,0 +1,310 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import threading
+from collections import OrderedDict
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+
+import huggingface_hub
+import pytest
+
+import core.inference.llama_cpp as lc
+import utils.hf_cache_settings as hf_cache_settings
+from core.inference.engram_tables import EngramTable
+from core.inference.llama_cpp import GgufLoadIntent
+from core.inference.tensor_fallback import DamagedModelFile, load_with_tensor_fallback
+from hub.services.models import gguf_variants
+from hub.utils import snapshot_reuse
+from hub.utils.download_manifest import ExpectedFile, read_manifest, write_manifest
+
+from .test_llama_cpp_placement import _backend, _launch, _write_gguf
+
+REPO = "unsloth/Tiny-GGUF"
+VARIANT = "UD-Q4_K_XL"
+MAIN = f"Tiny-{VARIANT}.gguf"
+COMMIT = "a" * 40
+
+
+@pytest.fixture
+def cache(tmp_path, monkeypatch):
+    root = tmp_path / "hub"
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(
+        hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = root)
+    )
+    monkeypatch.setattr(lc, "_hf_offline_if_unreachable", nullcontext)
+    monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_LAST_KNOWN", OrderedDict())
+    monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_FORGOTTEN", False)
+    snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / COMMIT
+    blobs = snapshot.parent.parent / "blobs"
+    blobs.mkdir(parents = True)
+    refs = snapshot.parent.parent / "refs"
+    refs.mkdir()
+    (refs / "main").write_text(COMMIT, encoding = "utf-8")
+
+    def download(
+        *names,
+        skip = (),
+        symlinks = True,
+    ):
+        expected = []
+        for index, name in enumerate(names):
+            kind = "dflash" if name.startswith("dflash-") else "llama"
+            source = _write_gguf(tmp_path / "source.gguf", kind).read_bytes()
+            data = source + bytes([index]) * (32 if index else 256)
+            digest = hashlib.sha256(data).hexdigest()
+            if name in skip:
+                continue
+            link = snapshot / name
+            link.parent.mkdir(parents = True, exist_ok = True)
+            if symlinks:
+                blob = blobs / digest
+                if symlinks == "shared":
+                    # huggingface_hub >= 1.32: the blob links on to a store with its own names.
+                    blob = root / "xet" / hashlib.sha256(digest.encode()).hexdigest()
+                    blob.parent.mkdir(exist_ok = True)
+                    (blobs / digest).symlink_to(blob)
+                blob.write_bytes(data)
+                link.symlink_to(blobs / digest)
+            else:
+                link.write_bytes(data)
+            expected.append(ExpectedFile(name, len(data), digest))
+        assert write_manifest(
+            "model",
+            REPO,
+            VARIANT,
+            expected,
+            hub_cache = root,
+            commit_hash = COMMIT,
+            metadata_derived = True,
+        )
+        return snapshot
+
+    return download
+
+
+@pytest.fixture
+def backend(tmp_path):
+    backend, _ = _backend(tmp_path, vulkan = False, memory = [(0, 24_000, 24_000)])
+    backend._remote_non_chat_gguf_refusal = lambda **_k: None
+    backend._non_chat_gguf_refusal_for_path = lambda *_a, **_k: None
+    probe = backend.probe_server_capabilities
+    backend.probe_server_capabilities = lambda binary = None: {
+        **probe(binary),
+        "mtp_token": "draft-mtp",
+        "supports_dspark": True,
+        "supports_dflash": True,
+        "supports_ple": True,
+    }
+    return backend
+
+
+def _hub_lists(monkeypatch, *names):
+    monkeypatch.setattr(huggingface_hub, "list_repo_files", lambda *a, **k: list(names))
+
+
+def _load(backend, monkeypatch, **settings):
+    # _launch always names a path; a Hub load names only the repo.
+    load = backend.load_model
+    backend.load_model = lambda intent: load(lc.replace(intent, gguf_path = None))
+    return _launch(
+        backend,
+        "",
+        REPO,
+        hf_repo = REPO,
+        hf_variant = VARIANT,
+        **settings,
+    )["cmd"]
+
+
+def _reload(backend, **settings):
+    settings.setdefault("speculative_type", "off")
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, force_reload = True, **settings)
+    return backend.load_model(intent)
+
+
+def _damage(path):
+    blob = path.resolve()
+    blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
+
+
+@pytest.fixture
+def hashed(monkeypatch):
+    read, names = snapshot_reuse.file_digest, []
+    monkeypatch.setattr(
+        snapshot_reuse, "file_digest", lambda path, *a: names.append(path.name) or read(path, *a)
+    )
+    return names
+
+
+SHARDS = tuple(f"Tiny-{VARIANT}-0000{i}-of-00002.gguf" for i in (1, 2))
+
+
+@pytest.mark.parametrize("symlinks", [True, "shared", False])
+@pytest.mark.parametrize("damaged", [SHARDS[1], "mmproj-BF16.gguf", "dspark-Tiny.gguf"])
+def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks):
+    names = (*SHARDS, "mmproj-BF16.gguf", "dspark-Tiny.gguf")
+    snapshot = cache(*names, symlinks = symlinks)
+    _hub_lists(monkeypatch, *names)
+    backend._resolve_launch_mmproj_path = lambda *, mmproj_path = None, **_k: mmproj_path
+    settings = {"is_vision": True, "speculative_type": "dspark"}
+    cmd = _load(backend, monkeypatch, **settings)
+    assert cmd[cmd.index("-m") + 1] == str(snapshot / SHARDS[0])
+    assert "--mmproj" in cmd and "--model-draft" in cmd
+    _damage(snapshot / damaged)
+    with pytest.raises(DamagedModelFile, match = damaged):
+        _reload(backend, **settings)
+
+
+def test_a_load_by_path_uses_the_download_record(cache, backend, monkeypatch):
+    snapshot = cache(MAIN, "mmproj-BF16.gguf", symlinks = False)
+    monkeypatch.chdir(snapshot)
+    _launch(backend, MAIN, REPO, speculative_type = "off")
+    paths = [str(snapshot / MAIN), str(snapshot / "mmproj-BF16.gguf")]
+    intent = GgufLoadIntent(REPO, gguf_path = paths[0], speculative_type = "off")
+    _launch(backend, paths[0], REPO, speculative_type = "off")
+    label = lc._snapshot_variant(paths[0])
+    lc._check_cached_files(paths, None, label, lambda: False)
+    for path in reversed(paths):
+        _damage(Path(path))
+        with pytest.raises(DamagedModelFile, match = Path(path).name):
+            lc._check_cached_files(paths, None, label, lambda: False)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        backend.load_model(lc.replace(intent, force_reload = True))
+
+
+def test_a_shared_store_name_is_not_a_checksum(cache):
+    snapshot = cache(MAIN, symlinks = "shared")
+    link = snapshot / MAIN
+    store = link.resolve()
+    link.unlink()
+    link.symlink_to(store)
+    lc._check_cached_files([str(link)], None, "Q2_K", lambda: False)
+
+
+def test_an_older_copy_is_checked_against_its_own_checksums(cache):
+    snapshot = cache(MAIN, symlinks = False)
+    record = read_manifest("model", REPO, VARIANT, hub_cache = snapshot.parents[2])
+    assert write_manifest(
+        "model",
+        REPO,
+        VARIANT,
+        [ExpectedFile(MAIN, 1, "0" * 64)],
+        hub_cache = snapshot.parents[2],
+        commit_hash = "b" * 40,
+        metadata_derived = True,
+        older_copies = {COMMIT: record.expected_files},
+    )
+    lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+    _damage(snapshot / MAIN)
+    with pytest.raises(DamagedModelFile):
+        lc._check_cached_files([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+
+
+@pytest.mark.parametrize("flag", ["-md", "--model-draft", "--spec-draft-model"])
+def test_every_shard_of_a_draft_named_in_the_arguments_is_checked(
+    cache, backend, monkeypatch, flag
+):
+    draft = [f"draft/Small-Q8_0-0000{i}-of-00002.gguf" for i in (1, 2)]
+    snapshot = cache(MAIN, *draft)
+    _hub_lists(monkeypatch, MAIN, *draft)
+    args = ["--spec-type", "draft-simple", flag, str(snapshot / draft[0])]
+    assert str(snapshot / draft[0]) in _load(backend, monkeypatch, extra_args = args)
+    _damage(snapshot / draft[1])
+    with pytest.raises(DamagedModelFile, match = "Small-Q8_0-00002"):
+        _reload(backend, speculative_type = None, extra_args = args)
+
+
+def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
+    snapshot = cache(MAIN)
+    _hub_lists(monkeypatch, MAIN)
+    _load(backend, monkeypatch, speculative_type = "off")
+    assert hashed == [MAIN]
+    _load(backend, monkeypatch, speculative_type = "off", force_reload = True)
+    assert hashed == [MAIN]
+    _damage(snapshot / MAIN)
+    for _ in range(2):
+        with pytest.raises(DamagedModelFile):
+            _reload(backend)
+    assert hashed == [MAIN, MAIN]
+
+
+def test_a_cancelled_check_opens_no_further_file(cache, hashed):
+    snapshot = cache(*SHARDS)
+    lc._check_cached_files([str(snapshot / SHARDS[0])], None, VARIANT, lambda: True)
+    assert hashed == []
+
+
+@pytest.mark.parametrize("stop", ["request", "unload"])
+def test_a_check_can_be_cancelled(cache, backend, monkeypatch, stop):
+    cache(MAIN)
+    _hub_lists(monkeypatch, MAIN)
+    request = threading.Event()
+    read = snapshot_reuse.file_digest
+
+    def cancelled_midway(*args):
+        (request if stop == "request" else backend._cancel_event).set()
+        return read(*args)
+
+    monkeypatch.setattr(snapshot_reuse, "file_digest", cancelled_midway)
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, speculative_type = "off")
+    assert backend.load_model(intent, load_cancel_event = request) is False
+    assert not snapshot_reuse._load_digest_cache()
+
+
+def test_a_replaced_engram_shard_is_not_checked(cache, backend, monkeypatch):
+    shards = [f"Tiny-{VARIANT}-0000{i}-of-00003.gguf" for i in (1, 2, 3)]
+    table = "engram/Tiny-engram-Q8_0.gguf_file"
+    snapshot = cache(*shards, table, skip = shards[2:])
+    monkeypatch.setattr(
+        lc,
+        "_resolve_engram_swap",
+        lambda *a, **k: lc.EngramSwap(EngramTable("Q8_0", table, 1), shards[2]),
+    )
+    monkeypatch.setattr(lc, "_engram_table_unfetchable_reason", lambda *a: None)
+    backend._download_gguf = lambda **k: str(snapshot / shards[0])
+    backend._download_engram_table = lambda **k: str(snapshot / table)
+    cmd = _load(backend, monkeypatch, engram_precision = "Q8_0", speculative_type = "off")
+    assert cmd[cmd.index("--ple") + 1] == str(snapshot / table)
+
+    _damage(snapshot / table)
+    with pytest.raises(RuntimeError, match = "engram-Q8_0.gguf_file is damaged"):
+        _reload(backend, engram_precision = "Q8_0")
+
+
+def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_auto_tensor_split_failed", set())
+    calls = []
+
+    def load(
+        self,
+        _intent,
+        load_cancel_event = None,
+    ):
+        calls.append(1)
+        self._auto_tensor_launch_key = ("binary", "model", "binary", "model")
+        raise DamagedModelFile("damaged")
+
+    backend = SimpleNamespace(_cancel_event = threading.Event())
+    with pytest.raises(DamagedModelFile):
+        lc._retry_failed_auto_tensor_split(load)(backend, GgufLoadIntent(REPO))
+    assert calls == [1]
+    assert not lc.LlamaCppBackend._auto_tensor_split_failed
+
+
+def test_a_damaged_file_is_not_retried_without_tensor_parallelism():
+    tries = []
+
+    async def load(tensor, _extra_args):
+        tries.append(tensor)
+        raise DamagedModelFile("damaged")
+
+    with pytest.raises(DamagedModelFile):
+        asyncio.run(load_with_tensor_fallback(load, requested_tensor = True, extra_args = None))
+    assert tries == [True]

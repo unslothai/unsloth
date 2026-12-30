@@ -22,7 +22,14 @@ from studio_mcp.audio_runs import _CANCELLED, _RUNS, _Run, _forget_old_cancels
 from studio_mcp.caller import Caller, current_caller
 from studio_mcp.errors import raise_for_audio, raise_for_route
 from studio_mcp.forward import forward, ndjson_last
-from studio_mcp.inputs import AudioInput, audio_bytes, audio_ref, upload_audio
+from studio_mcp.inputs import (
+    SKIP_BLANK,
+    AudioInput,
+    OptionalAudioInput,
+    audio_bytes,
+    audio_ref,
+    upload_audio,
+)
 from studio_mcp.media import (
     INLINE_CAP,
     ReturnMedia,
@@ -248,13 +255,13 @@ async def generate_audio(
     text: Optional[str] = None,
     language: Optional[str] = None,
     instructions: Optional[str] = None,
-    reference: Optional[AudioInput] = None,
-    source: Optional[AudioInput] = None,
-    emotion: Optional[AudioInput] = None,
-    target: Optional[AudioInput] = None,
+    reference: OptionalAudioInput = None,
+    source: OptionalAudioInput = None,
+    emotion: OptionalAudioInput = None,
+    target: OptionalAudioInput = None,
     reference_text: Optional[str] = None,
     source_text: Optional[str] = None,
-    mode: Optional[Literal["song", "sfx", "edit"]] = None,
+    mode: Annotated[Optional[Literal["song", "sfx", "edit"]], SKIP_BLANK] = None,
     lyrics: Optional[str] = None,
     instrumental: bool = False,
     duration_s: Optional[float] = None,
@@ -268,6 +275,7 @@ async def generate_audio(
             description = "Your id for this run<<cancel: , so cancel(kind='audio', id=...) can stop it from "
             "another call>>; made when omitted and returned as cancel_id.",
         ),
+        SKIP_BLANK,
     ] = None,
     edit: Optional[dict[str, Any]] = None,
     convert: Optional[dict[str, Any]] = None,
@@ -291,6 +299,8 @@ async def generate_audio(
     clone: speak ``text`` in the voice of ``reference`` (a clip, or a saved voice as voice_id; ``reference_text`` is its transcript). speak: ``text`` in the default voice, or a saved one via ``reference``. edit: change the words or delivery of ``source`` per ``edit``. convert: make ``source`` sound like ``target``. music: ``mode`` song or sfx from ``text`` (the style) and ``lyrics``, up to 4 ``variations``. separate: split ``source`` into stems or speakers, or clean or restore it.
     ``options``: the model's ``audio_options`` from studio_status, such as {"voice": a built-in one}.
     Failures start with a [code]: [runtime_stopped] (retry once, then reload), [out_of_memory] (CPU or a smaller variant)."""
+    if workflow == "clone" and reference is None:
+        raise ToolError("clone needs reference: the voice to speak in, as a clip or a voice_id.")
     caller = current_caller()
     inputs: dict[str, Any] = {}
     for key, audio in (
@@ -556,7 +566,9 @@ async def transcribe(
             "without translate."
         )
     caller = current_caller()
-    data, name = audio_bytes(caller, audio) if audio.is_upload else (None, None)
+    data, name = (
+        await asyncio.to_thread(audio_bytes, caller, audio) if audio.is_upload else (None, None)
+    )
     if speakers or data is None or len(data) > MULTIPART_LIMIT:
         if translate:
             raise ToolError("Translation needs a file under 25 MB sent as data or a path.")

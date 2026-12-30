@@ -3,7 +3,8 @@
 
 import type { PipelineType } from "@huggingface/hub";
 import { useAppShellReadySignal } from "@/components/app-readiness";
-import { matchesHubAudioTask } from "@/lib/hub-audio-task";
+import type { AudioTool } from "../audio/model-tools";
+import { hubTasksForTool, matchesHubAudioTask } from "@/lib/hub-audio-task";
 import { useHfEndpoint, useHubSource } from "@/lib/hf-endpoint";
 import { usePlatformStore } from "@/config/env";
 import {
@@ -98,6 +99,7 @@ import { ModelsToolbar } from "./catalog/models-toolbar";
 import { NpuCatalogList } from "./catalog/npu-catalog-list";
 import { NpuModelDetail } from "./catalog/npu-model-detail";
 import { OnDeviceFoldersDialog } from "./catalog/on-device-folders-dialog";
+import { useAudioCppModels } from "./hooks/use-audio-cpp-models";
 import { useDiscoverSearch } from "./hooks/use-discover-search";
 import { useFeedWriteBack } from "./hooks/use-feed-write-back";
 import { useHiddenEmbeddingModelIds } from "./hooks/use-hidden-embedding-models";
@@ -127,6 +129,7 @@ import {
   isConfiguredHiddenModelId,
   isHiddenModelId,
 } from "./lib/hidden-models";
+import { resultServesTool, withAudioCppResults } from "./lib/audio-cpp-models";
 import { inventoryRowMatches } from "./lib/inventory-search";
 import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
@@ -464,6 +467,7 @@ export function ModelsPage() {
         gpuCount: source.deviceCount,
         mediaLoad: mediaRow,
         hostPooledMemory: (mediaRow ? mediaGpu : gpu).loadDeviceSharesHostMemory,
+        mediaGgufMaxGb: mediaRow && mediaGpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
       });
     },
     [budgetFraction, gpu, inferenceGpu, imageCards, videoCards],
@@ -780,6 +784,7 @@ export function ModelsPage() {
   const [linkedAudioTask, setLinkedAudioTask] = useState<
     PipelineType[] | null
   >(null);
+  const [linkedAudioTool, setLinkedAudioTool] = useState<AudioTool | null>(null);
   const resetDiscoverFilters = useCallback(() => {
     setCapabilityFilters([]);
     setDatasetModalities([]);
@@ -918,6 +923,10 @@ export function ModelsPage() {
     },
     [urlSection, navigate, applyChannel, resetDiscoverFilters],
   );
+  const handleOpenFineTune = useCallback(
+    () => handleOpenList("finetune"),
+    [handleOpenList],
+  );
   const handleBackToFeed = useCallback(() => {
     applyChannel(DEFAULT_DISCOVER_CHANNEL);
     resetDiscoverFilters();
@@ -951,6 +960,7 @@ export function ModelsPage() {
   // The capability param is consumed so later filter changes stick and a repeat link re-applies.
   const urlCapability = hubSearch.capability ?? null;
   const urlTaskKey = hubSearch.audioTask?.join("|") ?? "";
+  const urlAudioTool = hubSearch.audioTool ?? null;
   useEffect(() => {
     if (!urlCapability) return;
     setResourceType("models");
@@ -958,12 +968,17 @@ export function ModelsPage() {
     setDiscoverFormat("all");
     setCapabilityFilters([urlCapability]);
     setLinkedAudioTask(
-      urlCapability === "audio" && urlTaskKey
-        ? (urlTaskKey.split("|") as PipelineType[])
-        : null,
+      urlAudioTool
+        ? [...hubTasksForTool(urlAudioTool)]
+        : urlCapability === "audio" && urlTaskKey
+          ? (urlTaskKey.split("|") as PipelineType[])
+          : null,
     );
+    setLinkedAudioTool(urlAudioTool);
     setSortBrowseActive(true);
-    setUploaderPick([...UNSLOTH_UPLOADER]);
+    setUploaderPick([
+      ...(urlCapability === "audio" ? HUB_UPLOADERS : UNSLOTH_UPLOADER),
+    ]);
     setFirstPickArmed(false);
     void navigate({
       to: "/hub",
@@ -973,14 +988,16 @@ export function ModelsPage() {
         kind: undefined,
         capability: undefined,
         audioTask: undefined,
+        audioTool: undefined,
         section: undefined,
         model: undefined,
       }),
       replace: true,
     });
-  }, [urlCapability, urlTaskKey, navigate]);
+  }, [urlCapability, urlTaskKey, urlAudioTool, navigate]);
   if (!capabilityFilters.includes("audio") && linkedAudioTask !== null) {
     setLinkedAudioTask(null);
+    setLinkedAudioTool(null);
   }
 
   const handleSortChange = useCallback(
@@ -1038,6 +1055,21 @@ export function ModelsPage() {
           : "feed"
     : "search";
   const isFeedMode = mode === "feed";
+  if (isFeedMode && linkedAudioTool !== null) {
+    setLinkedAudioTask(null);
+    setLinkedAudioTool(null);
+  }
+  const showsAudioCpp =
+    isModelDiscover &&
+    mode === "search" &&
+    ownerScope === "all" &&
+    hubSource !== "modelscope" &&
+    !hasSearchFilters;
+  const audioCppOnly =
+    showsAudioCpp &&
+    linkedAudioTool !== null &&
+    capabilityFilters.length === 1 &&
+    hubTasksForTool(linkedAudioTool).length === 0;
   const isChannelListMode = mode === "channel-list";
   const isSortBrowseMode =
     sortBrowseActive && isModelDiscover && !hasQuery && urlSection == null;
@@ -1118,7 +1150,7 @@ export function ModelsPage() {
   } = useDiscoverSearch({
     debouncedQuery,
     accessToken: apiHfToken,
-    isDiscoverTab: isDiscoverTab && !showNpuCatalog,
+    isDiscoverTab: isDiscoverTab && !showNpuCatalog && !audioCppOnly,
     isDatasetMode,
     sortBy: effectiveSort,
     direction: effectiveDirection,
@@ -1136,13 +1168,23 @@ export function ModelsPage() {
   const cachedListEntry = useHubFeedStore((state) =>
     liveListChannel ? state.channels[liveListChannel.id] : undefined,
   );
-  const visibleResults =
+  const audioCppModels = useAudioCppModels({
+    active: showsAudioCpp,
+    audioFilter: capabilityFilters.includes("audio"),
+    query: debouncedQuery,
+    tool: linkedAudioTool,
+  });
+  const listedResults =
     !hasSearchFilters &&
     results.length === 0 &&
     liveListChannel &&
     isChannelEntryFresh(cachedListEntry, liveListChannel.id, tokenFingerprint)
       ? (cachedListEntry?.results ?? results)
       : results;
+  const visibleResults = useMemo(
+    () => withAudioCppResults(listedResults, audioCppModels.results),
+    [listedResults, audioCppModels.results],
+  );
 
   useFeedWriteBack({
     channelId: hasSearchFilters ? null : liveListChannel?.id ?? null,
@@ -1165,6 +1207,7 @@ export function ModelsPage() {
   } = useHubInventory({
     kind: isDatasetMode ? "datasets" : "models",
     includeUnslothModels: true,
+    includeUmbrellaFolders: true,
   });
 
   const reloadReadySent = useRef(false);
@@ -1190,14 +1233,22 @@ export function ModelsPage() {
     () => discoveryInventorySignature(effectiveCachedRows, effectiveLocalRows),
     [effectiveCachedRows, effectiveLocalRows],
   );
+  const builtDiscoverRows = useMemo(
+    () => ({
+      inventory: modelDiscoveryInventorySignature,
+      rows: new WeakMap<HfModelResult, DiscoverRow>(),
+    }),
+    [modelDiscoveryInventorySignature],
+  );
   const modelDiscoverRows = useMemo<DiscoverRow[]>(
     () =>
       buildDiscoverRows(
         visibleResults,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       ),
-    [visibleResults, modelDiscoveryInventorySignature],
+    [visibleResults, builtDiscoverRows],
   );
 
   const deferredDatasetModalities = useDeferredValue(datasetModalities);
@@ -1284,7 +1335,13 @@ export function ModelsPage() {
             (key) =>
               matchesHubCapability(row, key) &&
               (key !== "audio" ||
-                matchesHubAudioTask(row.result.pipelineTag, linkedAudioTask)),
+                (linkedAudioTool === null || !showsAudioCpp
+                  ? matchesHubAudioTask(row.result.pipelineTag, linkedAudioTask)
+                  : resultServesTool(
+                      row.result,
+                      linkedAudioTool,
+                      audioCppModels.catalog,
+                    ))),
           )) &&
         (!activeChannel?.finetunableOnly || isUnslothFinetunable(row.result)) &&
         (!fitOnDeviceOnly ||
@@ -1302,6 +1359,9 @@ export function ModelsPage() {
     diffusionQuantFormats,
     deferredCapabilityFilters,
     linkedAudioTask,
+    linkedAudioTool,
+    showsAudioCpp,
+    audioCppModels.catalog,
     activeChannel,
     fitOnDeviceOnly,
   ]);
@@ -1321,6 +1381,7 @@ export function ModelsPage() {
         trendingFeed.results,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       )
         .filter(
           (row) =>
@@ -1356,7 +1417,7 @@ export function ModelsPage() {
       rowFitsDevice,
       trendingFeed.results,
       hiddenEmbeddingModelIds,
-      modelDiscoveryInventorySignature,
+      builtDiscoverRows,
       fitOnDeviceOnly,
       gpu,
       inferenceGpu,
@@ -1583,6 +1644,8 @@ export function ModelsPage() {
     filteredLocalRows,
     downloadedReady,
     results: selectionResults,
+    audioCatalog: audioCppModels.catalog,
+    audioTool: linkedAudioTool,
     accessToken: apiHfToken,
     online,
   });
@@ -1907,6 +1970,7 @@ export function ModelsPage() {
                     ),
                   ),
                   audioType: selectedModel.audioType,
+                  audioTools: selection.audioTools ?? selectedModel.audioTools,
                   isGguf: selectedModel.isGguf,
                   loadId: selectedModel.loadId,
                 })
@@ -1921,7 +1985,8 @@ export function ModelsPage() {
         )
       ) {
         toast.error(
-          `${selectedModel.hubRepoId} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.`,
+          selectedModel.audioUnsupported ??
+            `${selectedModel.hubRepoId} is not an audio model Unsloth can run yet. The Audio page lists the families it supports.`,
           { duration: 7000 },
         );
         return;
@@ -2074,6 +2139,7 @@ export function ModelsPage() {
     ],
   );
 
+  const queryTyped = query.trim() !== "";
   const catalogState = useMemo<ModelsCatalogState>(
     () => {
       const typeFilterActive =
@@ -2084,12 +2150,13 @@ export function ModelsPage() {
         cachedRows: filteredCachedRows,
         localRows: filteredLocalRows,
         selectedId,
-        isLoading,
+        isLoading: isLoading || audioCppModels.searching,
         downloadedReady,
         inventoryError,
         inventoryWarning,
-        query,
-        searchError,
+        queryTyped,
+        searchError:
+          searchError ?? (listRows.length === 0 && !hasMore ? audioCppModels.error : null),
         searchFailure,
         online,
         isDataset: isDatasetMode,
@@ -2123,10 +2190,12 @@ export function ModelsPage() {
       tab,
       selectedId,
       isLoading,
+      audioCppModels.searching,
+      audioCppModels.error,
       downloadedReady,
       inventoryError,
       inventoryWarning,
-      query,
+      queryTyped,
       searchError,
       searchFailure,
       online,
@@ -2162,12 +2231,17 @@ export function ModelsPage() {
     [scrollRef, sentinelRef, isLoadingMore],
   );
 
+  const retryAudioCpp = audioCppModels.retry;
+  const retrySearches = useCallback(() => {
+    handleRetrySearch();
+    retryAudioCpp();
+  }, [handleRetrySearch, retryAudioCpp]);
   const catalogHandlers = useMemo<ModelsCatalogHandlers>(
     () => ({
       onSelect: handleSelect,
       onFetchMore: fetchMoreDiscoverManually,
       onClearFilters: handleClearFilters,
-      onRetry: handleRetrySearch,
+      onRetry: retrySearches,
       onInventoryChange: refreshInventory,
       onSwitchDevice: handleSwitchDevice,
       onConfigure: handleConfigureRow,
@@ -2177,7 +2251,7 @@ export function ModelsPage() {
       handleSelect,
       fetchMoreDiscoverManually,
       handleClearFilters,
-      handleRetrySearch,
+      retrySearches,
       refreshInventory,
       handleSwitchDevice,
     ],
@@ -2296,6 +2370,11 @@ export function ModelsPage() {
     steps: useMemo(() => buildHubTourSteps({ catalogCovered }), [catalogCovered]),
   });
 
+  const tourLayer = useMemo(
+    () => <GuidedTour {...tour.tourProps} />,
+    [tour.tourProps],
+  );
+
   const topBar = (
     <HubTopBar>
       <ModelsHeader
@@ -2335,7 +2414,7 @@ export function ModelsPage() {
         onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
         onManageLocalFolders={handleManageLocalFolders}
         onFreeUpSpace={handleFreeUpSpace}
-        onOpenFineTune={() => handleOpenList("finetune")}
+        onOpenFineTune={handleOpenFineTune}
         npuAvailable={npuSource !== undefined}
         inventorySort={inventorySort}
         onInventorySortChange={setInventorySort}
@@ -2350,7 +2429,7 @@ export function ModelsPage() {
 
   return (
     <div className="hub-page flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background">
-      <GuidedTour {...tour.tourProps} />
+      {tourLayer}
       {!isCompactViewport && topBar}
 
       <div

@@ -32,7 +32,7 @@ const chunk = (delta: object, finish_reason: string | null) =>
 globalThis.fetch = (async (url, init) => {
   const { pathname } = new URL(String(url), "http://localhost");
   if (pathname !== "/v1/chat/completions")
-    return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : {});
+    return Response.json(pathname.endsWith("/agents-md") ? { text: "" } : { active_model: "local" });
   sent.push(JSON.parse(String(init?.body)));
   return new Response(`${chunk({ content: "47 euros." }, null)}${chunk({}, "stop")}data: [DONE]\n\n`, {
     headers: { "Content-Type": "text/event-stream" },

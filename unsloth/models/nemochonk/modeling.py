@@ -165,6 +165,8 @@ class NemoChonkMLP(nn.Module):
 
 class NemoChonkCache:
     is_compileable = False
+    is_linear = (False,)
+    is_croppable = False
     visible = None
 
     def __init__(self, num_layers):
@@ -1048,10 +1050,13 @@ class NemoChonkModel(NemoChonkPreTrainedModel):
                 output_hidden_states = output_hidden_states,
             )
             where.append(index[valid])
-            parts.append([x[valid] for x in (out.last_hidden_state, *(out.hidden_states or ()))])
-        where = (torch.cat(where),)
+            # A device map can leave a hidden state on another GPU than the embeddings.
+            parts.append(
+                [x[valid.to(x.device)] for x in (out.last_hidden_state, *(out.hidden_states or ()))]
+            )
+        where = torch.cat(where)
         full = [
-            x.new_zeros(b * t, d).index_put(where, x).view(b, t, d)
+            x.new_zeros(b * t, d).index_put((where.to(x.device),), x).view(b, t, d)
             for x in map(torch.cat, zip(*parts))
         ]
         return BaseModelOutputWithPast(
