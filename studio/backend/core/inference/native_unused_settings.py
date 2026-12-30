@@ -40,8 +40,11 @@ def unused_record(requested: Mapping[str, Any], speeds: Collection[str]) -> dict
     for name, value in requested.items():
         value = getattr(value, "request", value)  # Video passes INT8 attention as a policy
         text = str(value or "").strip().lower()
-        # Aliases ("sage_hub") are requests too; only an unset, automatic or off value asks for nothing.
-        if name not in listed or text in ("", "auto", "none", "off"):
+        # Aliases ("sage_hub") are requests too; "none" is a request only for the text encoder (Dense).
+        asks_nothing = text in ("", "auto", "off") or (
+            text == "none" and name != "text_encoder_quant"
+        )
+        if name not in listed or asks_nothing:
             continue
         if name == "speed_mode" and text not in listed[name]:
             continue

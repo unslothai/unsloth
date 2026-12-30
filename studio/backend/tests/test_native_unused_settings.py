@@ -71,6 +71,11 @@ def test_the_record_names_only_what_was_asked_for_and_not_used():
     assert unused_record({"transformer_cache": "off", "int8_attention": "auto"}, IMAGE_SPEEDS) == {}
     assert unused_record({"speed_mode": "max", "memory_mode": "fast"}, IMAGE_SPEEDS) == {}
     assert set(unused_record({"speed_mode": "max"}, VIDEO_SPEEDS)) == {"speed_mode"}
+    # Dense is greyed on the pages, so a load that asked for it says so too.
+    assert set(unused_record({"text_encoder_quant": "none"}, IMAGE_SPEEDS)) == {
+        "text_encoder_quant"
+    }
+    assert unused_record({"transformer_cache": "none"}, IMAGE_SPEEDS) == {}
     policy = types.SimpleNamespace(request = "on")
     value, engaged, _reason, status = unused_record({"int8_attention": policy}, H3_SPEEDS)[
         "int8_attention"
