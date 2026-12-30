@@ -11,7 +11,6 @@ function mayAnswerLater(error: unknown): boolean {
   return unslothTransportFailure === true || (typeof status === "number" && status >= 500);
 }
 
-/** Reads again after a lost connection or a server error; any other failure is final. */
 export async function readUntilAnswered<T>(
   read: () => Promise<T>,
   wanted: () => boolean,

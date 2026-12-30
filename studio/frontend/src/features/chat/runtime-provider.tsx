@@ -3097,7 +3097,6 @@ function useStudioRuntimeAdapters(
             duration: 20_000,
           });
         try {
-          // Unread is not empty: a message sent now would hide the whole chat behind it.
           const snapshot = await readUntilAnswered(
             () =>
               loadGenerationOverlaySnapshot(

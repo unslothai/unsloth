@@ -4650,7 +4650,6 @@ const Composer: FC<{
   const waitToastRef = useRef<string | number | null>(null);
   // Until its messages arrive the chat looks empty, and a send would start a second root.
   const threadHistoryLoading = useAuiState(({ thread }) => thread.isLoading);
-  // This chat's settings have not arrived; a send now would use installation defaults.
   const threadScopedSettingsPending =
     useChatRuntimeStore((s) => s.threadScopedSettingsPending) || threadHistoryLoading;
 
