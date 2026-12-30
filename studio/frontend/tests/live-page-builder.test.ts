@@ -80,6 +80,17 @@ test("a library is the package that its address names, not a part of the path", 
   }
 });
 
+test("separate import maps keep earlier names and combine shared scopes", async () => {
+  const source = `<script type="importmap">{"imports":{"scene":"https://esm.sh/three"},"scopes":{"/app/":{"a":"/a.js"}}}</script>
+<script type="importmap">{"imports":{"ui":"https://esm.sh/react","scene":"/wrong.js"},"scopes":{"/app/":{"b":"/b.js"}}}</script>
+<script type="module">import "scene"; import "ui";</script>`;
+  for (const make of [livePage, standalonePage]) {
+    const { html } = await build(source, make);
+    assert.ok(html.includes(code("three")) && html.includes(code("react")));
+    assert.ok(html.includes("/a.js") && html.includes("/b.js") && !html.includes("/wrong.js"));
+  }
+});
+
 test("an error's line is the page's own after the added lines, also after a removed import map", async () => {
   const source = `<!doctype html>
 <script type="importmap">

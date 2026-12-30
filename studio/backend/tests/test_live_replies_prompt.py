@@ -172,6 +172,12 @@ _OWN_PROMPT_TEMPLATE = (
         (_OWN_PROMPT_TEMPLATE.replace("if .System", 'if ne .System ""'), None),
         (_OWN_PROMPT_TEMPLATE.replace("if .System", "if gt (len .System) 0"), None),
         (_OWN_PROMPT_TEMPLATE.replace("if .System", "if (.System)"), None),
+        (
+            _OWN_PROMPT_TEMPLATE.replace("{{ else }}", "{{ else if .Tools }}Use tools.{{ else }}"),
+            None,
+        ),
+        ("{{ if not .Tools }}" + _OWN_PROMPT_TEMPLATE + "{{ end }}", None),
+        ("{{ if .System }}{{ .System }}{{ else if .Tools }}Use tools.{{ end }}Answer:", ""),
         ("{{ if not (len .System) }}Use Spanish.{{ end }}", None),
         ("{{ if gt (len .System) 0 }}{{ .System }}{{ end }}", ""),
         ('{{ if ne "" $system }}{{ $system }}{{ else }}Keep it short.{{ end }}', None),

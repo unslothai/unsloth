@@ -68,7 +68,8 @@ export type NoPage = { reason: UnavailableReason };
 
 type Node = DefaultTreeAdapterMap["node"];
 type Element = DefaultTreeAdapterMap["element"];
-type ImportMap = { imports: Record<string, string>; scopes?: unknown };
+type Specifiers = Record<string, string>;
+type ImportMap = { imports: Specifiers; scopes: Record<string, Specifiers>; integrity: Specifiers };
 type Library =
   | { kind: "shipped"; id: string }
   | { kind: "tailwind" }
@@ -400,12 +401,22 @@ function elementsOf(root: Node): Element[] {
   return found;
 }
 
-function readImportMap(text: string): ImportMap {
+function mergeImportMap(own: ImportMap, text: string): void {
+  let map: Partial<ImportMap>;
   try {
-    const map = JSON.parse(text);
-    return map && typeof map === "object" ? { ...map, imports: { ...map.imports } } : { imports: {} };
+    map = JSON.parse(text);
   } catch {
-    return { imports: {} };
+    return;
+  }
+  const merge = (target: Specifiers, entries?: Specifiers) => {
+    for (const [name, url] of Object.entries(entries ?? {})) {
+      if (typeof url === "string" && !Object.hasOwn(target, name)) target[name] = url;
+    }
+  };
+  merge(own.imports, map?.imports);
+  merge(own.integrity, map?.integrity);
+  for (const [scope, entries] of Object.entries(map?.scopes ?? {})) {
+    merge(own.scopes[scope] ??= Object.create(null), entries);
   }
 }
 
@@ -476,7 +487,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
     const wanted = new Map<string, string>();
     const globals = new Set<string>();
     const missing: MissingLibrary[] = [];
-    let own: ImportMap = { imports: {} };
+    const own: ImportMap = { imports: Object.create(null), scopes: Object.create(null), integrity: Object.create(null) };
     let tailwind = false;
     let light = false;
     let css = "";
@@ -501,7 +512,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       const type = (attribute(element, "type") ?? "").trim().toLowerCase();
       const address = attribute(element, "src")?.trim();
       if (type === "importmap") {
-        own = readImportMap(textOf(element));
+        mergeImportMap(own, textOf(element));
         cut(element);
       } else if (address) {
         const libraries = addressesIn(address).map((each) => libraryOf(each, available));
@@ -585,7 +596,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
       libraries += script("window.tailwind={}") + script(await runtime.load(runtime.tailwind));
     }
     if (wanted.size > 0) libraries += await loadLibraries([...new Set(wanted.values())]);
-    if (wanted.size > 0 || Object.keys(own.imports).length > 0) {
+    if (wanted.size > 0 || Object.values(own).some((map) => Object.keys(map).length > 0)) {
       const settings = [Object.fromEntries(wanted), own, [...globals]].map((value) => JSON.stringify(value));
       libraries += script(`(${connectLibraries.toString()})(${settings.join(",").replace(/</g, "\\u003c")});`);
     }

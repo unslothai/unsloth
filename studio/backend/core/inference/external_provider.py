@@ -1125,6 +1125,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         return bool(re.search(r"[^\W\d_]", re.sub(r"<[^<>]*>|\[[^\[\]]*\]", " ", text)))
 
     blocks: list[str] = []
+    starts: list[int] = []
     end = 0
     while (start := template.find("{{", end)) >= 0 and len(blocks) <= _MAX_GO_BLOCKS:
         close = template.find("}}", start + 2)
@@ -1141,15 +1142,18 @@ def _go_template_has_a_prompt(template: Any) -> bool:
         ):
             return True
         terms = code.split(maxsplit = 1)
-        if terms and terms[0] == "else" and blocks:
-            before = blocks.pop()
+        chained = bool(terms and terms[0] == "else" and blocks)
+        if chained:
+            blocks[-1] = {"none": "some", "some": "none", "maybe": "maybe"}.get(blocks[-1], "")
             if len(terms) == 1:
-                blocks.append({"none": "some", "some": "none", "maybe": "maybe"}.get(before, ""))
                 continue
             terms = terms[1].split(maxsplit = 1)
-        elif code == "end" and blocks:
-            blocks.pop()
+        elif code == "end" and starts:
+            del blocks[starts.pop() :]
         if len(terms) == 2 and terms[0] in ("if", "with", "range", "block", "define"):
+            # An else-if nests inside the else but shares its end.
+            if not chained:
+                starts.append(len(blocks))
             keyword, condition = terms
             if _GO_NO_SYSTEM_RE.search(condition):
                 blocks.append("none")
@@ -1159,8 +1163,7 @@ def _go_template_has_a_prompt(template: Any) -> bool:
                 # For arbitrary Go expressions either branch may supply the default.
                 blocks.append("maybe")
             else:
-                tools = ".tools" in condition.lower() and "system" not in condition.lower()
-                blocks.append("tools" if tools else "")
+                blocks.append("tools" if condition.lower() == ".tools" else "")
     return False
 
 
