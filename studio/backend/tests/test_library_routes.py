@@ -719,6 +719,11 @@ def test_a_picture_says_what_it_was_made_from(client, monkeypatch):
     assert not media[f"image:{first}"]["edited"]
     assert (media[f"image:{edit}"]["edited"], media[f"image:{edit}"]["sourceId"]) == (True, first)
     assert media[f"image:{extended}"]["edited"] and not media[f"image:{extended}"]["sourceId"]
+    assert [media[f"image:{i}"]["hasOriginal"] for i in (first, edit, extended)] == [
+        False,
+        True,
+        False,
+    ]
 
 
 @pytest.mark.parametrize("path", ["/api/library", "/api/library/favorites"])
@@ -773,6 +778,7 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "durationS": 1,
         "prompt": "A calm sea",
         "promptCut": False,
+        "hasOriginal": False,
         "draft": False,
         "edited": False,
         "workflow": None,

@@ -68,7 +68,7 @@ export function LibraryItemViewer({
       read: () => libraryItemFile(shown, MAX_EDIT_SOURCE_BYTES),
       galleryId,
       before:
-        galleryId && shown.media?.edited
+        galleryId && shown.media?.hasOriginal
           ? originalOf({ id: galleryId, sources: { init: {} } })
           : undefined,
       onEdited: (image, show, from) => {
