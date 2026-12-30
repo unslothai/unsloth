@@ -3507,6 +3507,56 @@ def _from_pretrained_left_padded(loader, name, **kwargs):
         return loader.from_pretrained(name, **kwargs)
 
 
+def _keep_whisper_added_ids(processor, name, **hub_kwargs):
+    """CrisperWhisper's vocab.json has gaps, and tokenizers then numbers the added tokens (language, task, timestamps,
+    [UM]) from len(vocab), onto the ids of other words. Give them the ids of tokenizer_config.json."""
+    tokenizer = getattr(processor, "tokenizer", processor)
+    backend = getattr(tokenizer, "_tokenizer", None)
+    if type(tokenizer).__name__ not in ("WhisperTokenizer", "WhisperTokenizerFast") or not hasattr(
+        backend, "get_vocab"
+    ):
+        return
+    import json
+    from transformers.utils import cached_file
+
+    # from_pretrained has just cached the file: no request.
+    path = cached_file(
+        name,
+        "tokenizer_config.json",
+        local_files_only = True,
+        _raise_exceptions_for_missing_entries = False,
+        **hub_kwargs,
+    )
+    if path is None:
+        return
+    with open(path, encoding = "utf-8") as file:
+        listed = json.load(file).get("added_tokens_decoder") or {}
+    ids = {token["content"]: int(i) for i, token in listed.items()}
+    moved = {token: i for token, i in ids.items() if backend.token_to_id(token) != i}
+    if not moved:
+        return
+    words = backend.get_vocab(with_added_tokens = False)
+    if not words or max(words.values()) < len(words):
+        return
+    # The file also gives five added tokens the id of a word: that word moves into a gap, so both can be read back.
+    used, taken = set(words.values()) | set(ids.values()), set(moved.values())
+    gaps = [i for i in range(max(used)) if i not in used]
+    clashes = [word for word in words if words[word] in taken and word not in moved]
+    if len(clashes) > len(gaps):
+        return
+    for word in sorted(clashes, key = words.get):
+        words[word] = gaps.pop(0)
+    # Without gaps, a token that is added later (padding) gets a free id too.
+    words.update({f"[unused{i}]": i for i in gaps})
+    state = json.loads(backend.to_str())
+    state["model"]["vocab"] = {**words, **moved}  # an added token that is in the vocab keeps its id
+    for token in state["added_tokens"]:
+        token["id"] = moved.get(token["content"], token["id"])
+    state["added_tokens"].sort(key = lambda token: token["id"])
+    tokenizer._tokenizer = type(backend).from_str(json.dumps(state))
+    tokenizer.set_prefix_tokens()
+
+
 def _apply_whisper_prefix(processor):
     """Re-apply the language and task transformers 4.57 drops; English-only models (eos 50256) get neither."""
     from transformers import WhisperTokenizer, WhisperTokenizerFast
@@ -6920,8 +6970,6 @@ class FastBaseModel:
                         local_files_only = lfo,
                         revision = _tok_rev,
                     )
-                    if whisper_language or whisper_task:
-                        _apply_whisper_prefix(_tok)
                 except Exception as _e:
                     # Without this a misspelled language returns a text tokenizer with no feature extractor.
                     if str(_e).startswith(("Unsupported language:", "Unsupported task:")):
@@ -6970,6 +7018,17 @@ class FastBaseModel:
                         )
                     except Exception:
                         _tok = None
+
+            if _tok is not None:
+                if _whisper:
+                    _keep_whisper_added_ids(
+                        _tok,
+                        tokenizer_name,
+                        cache_dir = kwargs.get("cache_dir"),
+                        revision = _tok_rev,
+                    )
+                if whisper_language or whisper_task:
+                    _apply_whisper_prefix(_tok)
 
             # A VLM processor can silently degrade to a text-only tokenizer without image_processor (#4085).
             _processor_is_degraded = (

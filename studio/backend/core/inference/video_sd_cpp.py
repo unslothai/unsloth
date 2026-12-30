@@ -832,7 +832,7 @@ def clip_params(
     lossless: bool = False,
     dmd_timesteps: Optional[tuple[int, ...]] = None,
 ) -> tuple[Any, int]:
-    from .sd_cpp_args import SdCppClipParams
+    from .sd_cpp_args import SdCppClipParams, family_scheduler_enabled
 
     fam, runtime = state.family, state.pipe
     extra: dict[str, Any] = {}
@@ -860,6 +860,9 @@ def clip_params(
                 )
                 width, height = width // 2, height // 2
                 total += len(LTX25_STAGE2_SIGMAS)
+    elif fam.name.startswith("wan") and family_scheduler_enabled():
+        # The engine's default grid spends its last step at noise 0.008, where nothing is left to remove.
+        extra["scheduler"] = "simple"
     if getattr(fam, "is_moe", False):
         extra.update(high_noise_cfg_scale = guidance, moe_boundary = WAN22_T2V_MOE_BOUNDARY)
         guidance = guidance if guidance_2 is None else float(guidance_2)

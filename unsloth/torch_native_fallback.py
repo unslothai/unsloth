@@ -86,6 +86,23 @@ def _what_to_install():
     return missing, command
 
 
+def _serve_triton_without_compiler():
+    # By path: Studio loads this file without the package. One helper per process, shared with that copy of this file.
+    name = "_unsloth_triton_driver_without_cc"
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_triton_driver_without_cc.py")
+    try:
+        module = sys.modules.get(name)
+        if module is None:
+            spec = importlib.util.spec_from_file_location(name, path)
+            module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(module)
+            module = sys.modules.setdefault(name, module)
+        module.serve_without_compiler()
+        _DRIVER["helper"] = module
+    except Exception as exc:
+        _DRIVER["log"].debug("Unsloth: Triton keeps its own helper: %r", exc)
+
+
 def _driver_ready():
     ready = _DRIVER["ready"]
     if ready is not None:
@@ -99,6 +116,7 @@ def _driver_ready():
             )
         if _DRIVER["ready"] is None:
             try:
+                _serve_triton_without_compiler()
                 from triton.runtime import driver
 
                 # Triton 3.2 to 3.4 build the driver at the first attribute, not at `active`.
