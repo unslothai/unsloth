@@ -1398,6 +1398,8 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  // The clip whose size the form holds, until another size is chosen.
+  const sizeOfClip = useRef<Pick<VideoFileSettings, "model" | "conditioning"> | null>(null);
   // The size chosen by hand on the last visit: the stored form does not say who set its size.
   const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
   const handSize = useRef<string | null>(storedHandSize);
@@ -1898,6 +1900,7 @@ function VideoGenerator({
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
       resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      sizeOfClip.current = null;
       handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
@@ -2073,12 +2076,23 @@ function VideoGenerator({
     const model = loadedCheckpointKey(status);
     const newModel = model !== "" && model !== sizedModel.current;
     if (newModel) sizedModel.current = model;
+    const clip = newModel && !restoredClipLanded(status) ? sizeOfClip.current : null;
+    const held = heldVideoSize(...resolutionIntentRef.current, sizeLimits);
+    const undrawable = clip !== null && held.some((side, i) => side !== resolutionIntentRef.current[i]);
+    if (undrawable || (clip && /minimax[-_]?h3/i.test(clip.model ?? "") && otherH3Mode(clip, status?.h3_task))) {
+      sizeOfClip.current = null;
+      resolutionChosen.current = false;
+    }
     if (newModel && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
           : familyFirstRenderResolution(status?.defaults, resolutionPresets, resolutionIntentRef.current);
       if (firstSize) showResolution(firstSize);
+      if (firstSize && undrawable)
+        toast.info(`Video size set to ${firstSize[0]}x${firstSize[1]}`, {
+          description: "This model cannot draw the size of the restored clip.",
+        });
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
     if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
@@ -2106,6 +2120,7 @@ function VideoGenerator({
     resolutionPresets,
     restoredClipLanded,
     showResolution,
+    sizeLimits,
     status,
     videoPresets.storedRecipe,
   ]);
@@ -2329,8 +2344,8 @@ function VideoGenerator({
       });
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
-        // The clip's own size, like its steps and length, does not follow to another model.
-        resolutionChosen.current = false;
+        resolutionChosen.current = true;
+        sizeOfClip.current = video;
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
@@ -3983,6 +3998,7 @@ function VideoGenerator({
     const size = fitVideoSize(width, height, sizeLimits);
     if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
+    sizeOfClip.current = null;
     restoredSizeRef.current = false;
     setSizePicked(true);
     setResolutionIntent(size);

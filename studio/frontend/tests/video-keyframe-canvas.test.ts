@@ -276,6 +276,5 @@ test("the page applies the first-render size when the family loads, behind the m
   const applySize = page.slice(page.indexOf("const applySize = ("), page.indexOf("const applySize = (") + 400);
   assert.match(applySize, /resolutionChosen\.current = true;/);
   const restore = page.slice(page.indexOf("const restoreSettings = useCallback("));
-  const restored = restore.slice(0, restore.indexOf("setResolutionIntent([video.width, video.height])"));
-  assert.match(restored, /resolutionChosen\.current = false;/, "a clip's own size does not follow to another model");
+  assert.match(restore.slice(0, restore.indexOf("setResolutionIntent(size)")), /resolutionChosen\.current = true;/);
 });

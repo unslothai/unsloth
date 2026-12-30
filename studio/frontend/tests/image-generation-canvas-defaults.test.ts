@@ -184,8 +184,7 @@ test("a size the user picks counts as chosen even when the form already shows it
     assert.notEqual(at, -1, start);
     assert.match(source.slice(at + start.length, at + start.length + 40), /^\s*chooseSize\(\);/, start);
   }
-  // A restored picture's size is its own, not a choice for every model.
-  assert.match(source, /setPageSize\(\{ width: restored\.width, height: restored\.height, fromLoad: true \}\);\s*setWidth\(restored\.width\);/);
+  assert.match(source, /chooseSize\(\);\s*setWidth\(restored\.width\);/);
 });
 
 test("a picked model's own size replaces an automatic size, and only its saved settings replace one chosen by hand", () => {
@@ -226,8 +225,6 @@ test("a picked model's own size replaces an automatic size, and only its saved s
   assert.deepEqual(pick(true, null), []);
   assert.deepEqual(pick(true, { steps: 2, guidance: 0 }), []);
   assert.deepEqual(pick(true, { steps: 2, guidance: 0, width: 640, height: 448 }), [640, 448]);
-  const restored = { width: 768, height: 512, fromLoad: true };
-  assert.deepEqual(startSizeAfterPick(restored, restored, null, DEFAULT_RESOLUTION), { width: 1024, height: 1024, fromLoad: false });
   const page = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   assert.match(page, /setHeight\(start\.height\);\s*const matched = matchAspect\(start\.width, start\.height\);\s*setAspect\(matched\.key\);/);
 });

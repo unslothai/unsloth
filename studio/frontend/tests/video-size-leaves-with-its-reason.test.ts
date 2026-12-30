@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { loadedCheckpointKey } from "../src/lib/loaded-checkpoint.ts";
+import { loadedCheckpointKey, otherH3Mode } from "../src/lib/loaded-checkpoint.ts";
 import { effect, handler } from "./helpers/page-code.ts";
 
 const PAGE = "features/video/video-page.tsx";
@@ -34,6 +34,7 @@ function openPage(remembered: string) {
     restoredSizeRef: { current: false },
     durationChosen: { current: false },
     resolutionChosen: chosen,
+    sizeOfClip: { current: null },
     handSize,
     heldVideoSize: (width: number, height: number) => [width, height],
     presetFps: () => null,
@@ -72,16 +73,20 @@ test("a size chosen by hand is still the user's when the page opens again, an au
   assert.deepEqual([other.chosen.current, other.store.hand], [false, ""]);
 });
 
-test("a new model brings its size, the same one loaded again and a size chosen by hand keep theirs", () => {
+function landing(form: Size, clip: object | null = null, limit = Number.POSITIVE_INFINITY) {
   const shown: Size[] = [];
+  const said: string[] = [];
   const page: Record<string, unknown> = {
     prevFamilyRef: { current: null },
     prevFpsRef: { current: 24 },
     sizedModel: { current: "" },
+    sizeOfClip: { current: clip },
     loadedCheckpointKey,
+    otherH3Mode,
     familySeeded: { current: true },
     durationChosen: { current: true },
-    resolutionChosen: { current: false },
+    resolutionChosen: { current: clip !== null },
+    resolutionIntentRef: { current: form },
     pickRecipeSuperseded: { current: null },
     videoPresets: { storedRecipe: false },
     shouldApplyModelDefaults: () => true,
@@ -90,25 +95,57 @@ test("a new model brings its size, the same one loaded again and a size chosen b
     residentWidth: undefined,
     familyFirstRenderResolution: () => [1280, 704],
     showResolution: (size: Size) => shown.push(size),
+    toast: { info: (title: string) => said.push(title) },
   };
+  page.heldVideoSize = (width: number, height: number) =>
+    width * height > limit ? [Math.floor(width / 2), Math.floor(height / 2)] : [width, height];
   const load = (loadedFamily: string | null, model: object = {}) =>
     effect(PAGE, "const familyChanged = loadedFamily", {
       ...page,
       loadedFamily,
       status: { loaded: loadedFamily !== null, defaults: {}, ...model },
     })();
-  const h3 = { repo_id: "unsloth/MiniMax-H3-GGUF", h3_task: "fl2va" };
-  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q4_K_M.gguf" });
+  return { page, shown, said, load };
+}
+
+const H3 = { repo_id: "unsloth/MiniMax-H3-GGUF", h3_task: "fl2va", gguf_filename: "minimax_h3_fl2va-Q4_K_M.gguf" };
+const REF = { ...H3, h3_task: "ref2va", gguf_filename: "minimax_h3_ref2va-Q4_K_M.gguf" };
+const WAN = { repo_id: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" };
+
+test("a new model brings its size, the same one loaded again and a size chosen by hand keep theirs", () => {
+  const { page, shown, load } = landing([864, 480]);
+  load("minimax-h3", H3);
   assert.equal(shown.length, 1);
   load(null);
-  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q4_K_M.gguf" });
-  load("minimax-h3", { ...h3, gguf_filename: "minimax_h3_fl2va-Q8_0.gguf" });
-  assert.equal(shown.length, 1, "Reapply and another precision keep the size of a restored clip");
-  load("minimax-h3", { ...h3, h3_task: "ref2va", gguf_filename: "minimax_h3_ref2va-Q4_K_M.gguf" });
+  load("minimax-h3", H3);
+  load("minimax-h3", { ...H3, gguf_filename: "minimax_h3_fl2va-Q8_0.gguf" });
+  assert.equal(shown.length, 1, "Reapply and another precision");
+  load("minimax-h3", REF);
   assert.equal(shown.length, 2, "the other mode is another model");
-  load("wan2.2-ti2v-5b", { repo_id: "Wan-AI/Wan2.2-TI2V-5B-Diffusers" });
+  load("wan2.2-ti2v-5b", WAN);
   assert.equal(shown.length, 3);
   (page.resolutionChosen as { current: boolean }).current = true;
   load("ltx-2", { repo_id: "Lightricks/LTX-2" });
   assert.equal(shown.length, 3);
+});
+
+test("a restored clip's size stays over a model pick, for comparing two models at one size", () => {
+  const clip = { model: H3.repo_id, conditioning: "t2va" };
+  const { page, shown, load } = landing([960, 544], clip);
+  load("minimax-h3", H3);
+  load("wan2.2-ti2v-5b", WAN);
+  load("minimax-h3", H3);
+  assert.deepEqual([shown, page.resolutionChosen], [[], { current: true }]);
+  load("minimax-h3", REF);
+  assert.deepEqual([shown.length, page.resolutionChosen], [1, { current: false }], "the other mode gives the clip up");
+
+  const wan = landing([960, 544], { model: WAN.repo_id, conditioning: "t2va" });
+  wan.load("minimax-h3", REF);
+  assert.deepEqual(wan.shown, [], "only a MiniMax-H3 clip has the other mode");
+});
+
+test("a model that cannot draw a restored clip's size starts with its own and says so", () => {
+  const { shown, said, load } = landing([1920, 1088], { model: H3.repo_id, conditioning: "t2va" }, 1280 * 704);
+  load("wan2.2-ti2v-5b", WAN);
+  assert.deepEqual([shown, said], [[[1280, 704]], ["Video size set to 1280x704"]]);
 });
