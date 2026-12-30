@@ -11,11 +11,12 @@ import time
 from typing import Any, Callable, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import ConfigDict, Field
 
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import host_paths_visible, redact_host_paths, redact_paths_in_text
 from storage.benchmark_runs_db import delete_run, get_run, list_runs, upsert_run
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
