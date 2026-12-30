@@ -32,7 +32,6 @@ const MODEL_COLORS = [
   "var(--chart-2)",
 ];
 
-// The table is sorted by activity. Use the same ID-to-color mapping everywhere.
 export function modelColors(
   names: readonly string[],
 ): ReadonlyMap<string, string> {

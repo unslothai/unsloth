@@ -128,8 +128,7 @@ function maxOf(values: readonly (number | null)[]): number | null {
   return best;
 }
 
-// A sample can arrive before the server identifies its quantization. Combine
-// aliases within each poll before taking peaks across different polls.
+// Merge aliases within each poll before taking peaks across polls.
 function resolveSample(
   sample: MonitorSample,
   aliases: ReadonlyMap<string, string>,
@@ -166,7 +165,6 @@ export function thinSamples(
   if (samples.length <= limit) {
     return samples;
   }
-  // Keep the latest measured interval intact for the tile, legend and right edge.
   const thinned: MonitorSample[] =
     limit > 1 ? [samples[samples.length - 1]] : [];
   const count = samples.length - thinned.length;
@@ -177,7 +175,7 @@ export function thinSamples(
       Math.floor((i * count) / buckets),
     );
     const last = bucket[bucket.length - 1];
-    // Keep each model's peak independently. Summing these peaks would inflate the total.
+    // Keep each model's peak separately; summing peaks would inflate the total.
     const byModel = new Map<string, ModelRates>();
     for (const sample of bucket) {
       sample.byModel?.forEach(({ decode, prefill, unavailable }, model) => {
@@ -221,8 +219,7 @@ export function prefillRate(entry: ApiMonitorEntry): number | null {
   return entry.prompt_tok_per_sec ?? null;
 }
 
-/** One wall-clock interval for all slots. A finished request replaces its
- * previous live count with the final usage, including when its slot is reused. */
+/** One interval for all slots. A finished request swaps its live count for final usage, even when its slot is reused. */
 export function throughputAt(
   response: ApiMonitorResponse | null,
   previous: ApiMonitorResponse | null,
@@ -254,7 +251,7 @@ export function throughputAt(
         prefill += rate;
       }
     } else if (!activity && entry.running_phase === "token_generation") {
-      // Older servers only expose running estimates. Never add terminal rates.
+      // Older servers: running estimates only. Never add terminal rates.
       rates.decode += entry.live_tok_per_sec ?? 0;
     }
   }
@@ -266,8 +263,7 @@ export function throughputAt(
     if (!before || activity.since !== before.sampled_at || !(elapsed > 0)) {
       return { decode: null, prefill: prompt, byModel: new Map() };
     }
-    // Idle models drop out of the activity window. Keep their measured zero
-    // even when a different model makes the combined rate unavailable.
+    // Idle models drop out of the window; keep their measured zero even if another model is unavailable.
     for (const { model } of monitorModels(response)) ratesFor(model);
     const aliases = modelAliases(response);
     for (const row of before.models) {
@@ -351,9 +347,6 @@ function serverFor(api: ApiMonitorResponse, model: string) {
   return matches.length === 1 ? matches[0] : undefined;
 }
 
-// Chat and API traffic can name the same server with and without its GGUF
-// variant. Keep the full serving id unless the bare id is itself a server or
-// could refer to more than one loaded variant.
 function modelAliases(api: ApiMonitorResponse | null) {
   const aliases = new Map<string, string>();
   if (!api) {
@@ -371,15 +364,12 @@ function modelAliases(api: ApiMonitorResponse | null) {
 function monitorEntries(api: ApiMonitorResponse) {
   const aliases = modelAliases(api);
   return api.entries.map((entry) => {
-    // The server that answered decides: a request can name an alias, or a
-    // repository of which two variants are loaded.
     const model = entry.server_model ?? aliases.get(entry.model);
     return model && isRequest(entry) ? { ...entry, model } : entry;
   });
 }
 
-// A colon can also be part of a registry address, revision, or arbitrary alias.
-// Split only a reported weight format. The full ID remains the series/filter key.
+// Split only a weight-format suffix; colons also appear in registry addresses and aliases.
 export function modelDisplay(id: string): {
   name: string;
   precision: string | null;
@@ -397,7 +387,6 @@ export function modelDisplay(id: string): {
   return { name: id, precision: null };
 }
 
-/** Remove redundant GGUF packaging from chart labels, never a distinguishing variant. */
 export function modelLabel(name: string, names: readonly string[]): string {
   const short = (id: string) =>
     id
@@ -414,14 +403,12 @@ export function modelLabel(name: string, names: readonly string[]): string {
     : short(name);
 }
 
-/** Keep names in the chart window even after their requests leave the API's recent rows. */
 export function chartModelNames(
   api: ApiMonitorResponse | null,
   samples: readonly MonitorSample[],
 ): string[] {
   const names = new Set<string>();
   for (const row of api ? monitorEntries(api) : []) {
-    // An image model has no line on a chart of text generation.
     if (isReply(row)) {
       names.add(row.model);
     }
@@ -452,7 +439,6 @@ export function modelRate(
   return rates?.[metric] ?? (sample[metric] == null ? null : 0);
 }
 
-/** Filter the rows and their server metadata together. A historical id may have no server. */
 export function scopeMonitor(
   api: ApiMonitorResponse | null,
   model: string | null,
@@ -520,7 +506,6 @@ export function partialRateCoverage(phase: ModelPhase): string | null {
     : null;
 }
 
-// Concurrent requests can finish in a different order than they started.
 export function lastReply(
   entries: readonly ApiMonitorEntry[],
   measured: (entry: ApiMonitorEntry) => boolean,
@@ -616,8 +601,6 @@ export interface ModelNow {
   others: string[];
 }
 
-// The popup sparkline covers all models. Use the same observation for its
-// readout, even if the request has already finished or the sample is missing.
 export function popupRate(
   now: ModelNow,
   sample: MonitorSample | undefined,
@@ -832,7 +815,6 @@ export interface RequestTotals {
   requests: number;
   finished: number;
   outputTokens: number;
-  /** The API Monitor pools engine-measured decode spans. */
   outputRate: number | null;
   promptRate: number | null;
   reusedTokens: number;
@@ -902,8 +884,7 @@ export function modelRows(response: ApiMonitorResponse | null): ModelRow[] {
   if (!response) {
     return [];
   }
-  // Include loaded models before their first request. Use the same identifiers
-  // as the picker so a bare GGUF request doesn't create a second server row.
+  // Same identifiers as the picker, so a bare GGUF request doesn't add a second server row.
   const byModel = new Map<string, ApiMonitorEntry[]>();
   for (const model of chartModelNames(response, [])) {
     if (model) {

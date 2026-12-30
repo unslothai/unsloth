@@ -9017,8 +9017,7 @@ def _monitor_usage(
 
 
 def _monitor_perf_callback(monitor_id: Optional[str], context_length):
-    # A streaming response may start iterating after the wrapper resets its
-    # context variable. Capture the target now, without creating a second row.
+    # Capture now: a streaming body can iterate after the wrapper resets its context var.
     sink = _monitor_perf_sink.get() if not monitor_id else None
     if not monitor_id and sink is None:
         return None
@@ -26935,7 +26934,6 @@ async def _forward_remote_approval_call(
 
 
 def _monitor_serving_model() -> Optional[str]:
-    """The server this request is routed to, by its name in GET /monitor."""
     model = _monitor_active_model()
     if routed_slot.get() is None and account_access.resident_hidden("chat", model):
         return None
@@ -58430,8 +58428,7 @@ async def _openai_passthrough_non_streaming(
             request = request,
             cancel_event = cancel_event,
         )
-        # A non-streaming Responses wrapper suppresses the inner chat row.
-        # Mark the owning row only after admission, without finishing it here.
+        # The wrapper hides the inner chat row: mark the owner after admission, without finishing it.
         api_monitor.expect_terminal_usage(
             monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
         )

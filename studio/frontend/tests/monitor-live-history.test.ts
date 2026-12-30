@@ -882,7 +882,6 @@ test("a model's average generation excludes idle gaps and other models' replies"
       tok_per_sec: rate,
     });
 
-  // 1,800 tokens in 15 seconds of decoding, even across a five-minute window.
   for (const gap of [0, 285]) {
     const api = response(
       [

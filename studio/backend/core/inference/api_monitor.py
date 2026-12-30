@@ -31,8 +31,6 @@ TerminalCallback = Callable[[ApiUsageReceipt], None]
 
 
 _MAX_ENTRIES = 50
-# The longest custom Monitor window is two hours. Keep numbers only, independently
-# of the much smaller ring of request bodies. Report any capacity truncation.
 _ACTIVITY_SECONDS = 7200
 _ACTIVITY_LIMIT = 16384
 _MAX_PROMPT_BYTES = 64 * 1024 * 1024
@@ -194,9 +192,8 @@ class ApiMonitorEntry:
     reply: str = ""
     finished_at: Optional[float] = None
     context_length: Optional[int] = None
-    # The loaded server that answers, as GET /monitor names it. A request can use an alias or omit the quant.
+    # Server that answered, as GET /monitor names it; `model` may be an alias.
     server_model: Optional[str] = None
-    # False for images, audio, embeddings and refused requests: they have no generation rate to miss.
     generates_text: bool = True
     prompt_tokens: Optional[int] = None
     uncached_prompt_tokens: Optional[int] = None
@@ -219,7 +216,6 @@ class ApiMonitorEntry:
     prompt_progress_cached: Optional[int] = None
     prompt_progress_time_ms: Optional[float] = None
     first_token_monotonic: Optional[float] = None
-    # Engine counters include hidden reasoning. SSE deltas can contain zero or many tokens.
     predicted_n: Optional[int] = None
     prior_tokens: int = 0
     terminal_only: bool = False
@@ -263,7 +259,7 @@ class ApiMonitorEntry:
             context_usage = min(1.0, max(0.0, self.total_tokens / self.context_length))
         ttft_ms = None
         if self.first_token_monotonic is not None:
-            # prompt_ms excludes queue time and cannot stand in for this measurement.
+            # prompt_ms excludes queue time, so it cannot stand in here.
             ttft_ms = max(0, int((self.first_token_monotonic - self.started_monotonic) * 1000))
 
         live_tok_per_sec = None
@@ -278,8 +274,7 @@ class ApiMonitorEntry:
             gen_s = time.monotonic() - self.first_decode_monotonic
             if gen_s > 0.25:
                 live_tok_per_sec = (self.stream_deltas - 1) / gen_s
-        # A one-token completion has no decode interval. An explicit zero for a
-        # longer reply must still suppress the wall-clock fallback.
+        # A one-token reply has no decode interval; any other explicit zero blocks the fallback.
         tok_per_sec = self.tok_per_sec
         if self.completion_tokens == 1 and tok_per_sec == 0:
             tok_per_sec = None
@@ -581,7 +576,6 @@ class ApiMonitor:
             _advance_updated_at(entry)
 
     def expect_terminal_usage(self, entry_id: Optional[str]) -> None:
-        """A passthrough POST exposes no token counter until its response arrives."""
         if entry_id:
             with self._lock:
                 entry = self._find_locked(entry_id)
@@ -596,8 +590,7 @@ class ApiMonitor:
             if entry is None or entry.status != "running" or entry.kind != "request":
                 return
             if phase == "token_generation" and entry.first_token_monotonic is None:
-                # The engine streams internally even for a non-streaming HTTP response.
-                # This transition follows admission and prefill. prompt_ms omits the queue.
+                # Non-streaming replies send no deltas; the engine's token phase marks the first token.
                 entry.first_token_monotonic = time.monotonic()
             entry.running_phase = phase
             _advance_updated_at(entry)
@@ -1042,7 +1035,6 @@ class ApiMonitor:
             elif entry.stream_deltas:
                 counted = entry.stream_deltas
             else:
-                # Failed or cancelled before any output.
                 silent = entry.status != "completed" and tokens is None and not entry.terminal_only
                 counted = 0 if silent else None
             self._finished.append(
@@ -1113,7 +1105,6 @@ class ApiMonitor:
             self._finished.popleft()
 
     def activity(self, subject: str, window_seconds: int, since: Optional[float]) -> dict:
-        """Sample counters atomically. Each polling client supplies its own monotonic cursor."""
         window = min(_ACTIVITY_SECONDS, max(1, window_seconds))
         account = current_account_id()
         models = {}
@@ -1151,7 +1142,7 @@ class ApiMonitor:
                     item["output_tokens"] += record.tokens or 0
                     item["missing"] += int(record.tokens is None)
                 if since is not None and record.ended > since:
-                    # No way to distribute a terminal-only usage total across earlier polls.
+                    # A terminal-only total cannot be split across earlier polls.
                     settled = record.counted
                     if record.tokens is not None and (
                         record.started > since or (settled is None and record.started == since)
