@@ -466,7 +466,7 @@ test("the card says what Always allow covers", () => {
 function approvalCard(tokensOf: (source: string) => Array<Array<{ content: string }>> | null = () => null) {
   return loadWithStubs<{ onScreen: (card: unknown) => boolean; swallowKey: (event: unknown) => void; ApprovalCode: (props: unknown) => unknown }>(
     new URL("../src/components/approval-card.tsx", import.meta.url), {
-      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment" }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": {},
+      "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment" }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": { useT: () => (id: string) => id },
       "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
       "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
       "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
@@ -524,7 +524,7 @@ test("Enter needs every line of the card and the whole Allow button uncovered", 
     assert.equal(onScreen(card), false, "the first line is out of view");
     covered = (_x, y) => y > 140 && y < 170;
     assert.equal(onScreen(card), false, "something covers the middle");
-    covered = (_x, y) => y > 317;
+    covered = (_x, y) => y > 326;
     assert.equal(onScreen(card), false, "the button is cut off at the bottom");
     for (const [from, to] of [[920, 940], [970, 990]] as const) {
       covered = (x, y) => x > from && x < to && y > 290;
@@ -538,9 +538,10 @@ test("Enter needs every line of the card and the whole Allow button uncovered", 
 test("after a deny by chord, only that chord is held back", () => {
   const { swallowKey } = approvalCard();
   const listeners = new Map<string, (event: unknown) => void>();
+  const removed: string[] = [];
   const before = Object.getOwnPropertyDescriptor(globalThis, "window");
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
-    addEventListener: (type: string, run: (event: unknown) => void) => listeners.set(type, run), removeEventListener: () => {},
+    addEventListener: (type: string, run: (event: unknown) => void) => listeners.set(type, run), removeEventListener: (type: string) => removed.push(type),
   } });
   const press = (ctrlKey: boolean, repeat = false) => {
     let stopped = false;
@@ -550,7 +551,15 @@ test("after a deny by chord, only that chord is held back", () => {
   try {
     swallowKey({ code: "KeyJ", ctrlKey: true, metaKey: false, altKey: false, shiftKey: false });
     assert.deepEqual([press(true), press(false, true), press(false)], [true, true, false]);
+    assert.ok(removed.includes("keydown"), "typing ends it, so a held key repeats");
   } finally {
     if (before) Object.defineProperty(globalThis, "window", before); else Reflect.deleteProperty(globalThis, "window");
   }
+});
+
+test("a sentence names a tool whole, however long", () => {
+  const name = `${"a".repeat(80)}_delete_${"b".repeat(80)}`;
+  const stubs = approvalCard() as unknown as { ForeignText: (props: unknown) => Node; ApprovalSentence: (props: unknown) => unknown };
+  const shown = descendants(stubs.ApprovalSentence({ id: "Allow {tool}?", values: { tool: name } })).find((node) => node.type === stubs.ForeignText);
+  assert.equal(stubs.ForeignText(shown?.props).props.children, name);
 });

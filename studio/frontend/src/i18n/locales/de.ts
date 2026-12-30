@@ -866,11 +866,12 @@ export const de = {
       computerApp: "„Immer erlauben“ gilt für {app} in allen Chats.",
       paid: "„Immer erlauben“ schaltet diese Frage für kostenpflichtige Bilder in allen Chats aus.",
       site: "„Immer erlauben“ gilt für {host} und alle Subdomains in allen Chats.",
-      widget: "„Immer erlauben“ gilt für jeden Aufruf von {tool} durch eine App in diesem Chat, bis Unsloth neu geladen wird.",
+      widget: "„Immer erlauben“ gilt für jeden Aufruf von {tool} in diesem Chat, bis Unsloth neu geladen wird.",
       script: "„Immer erlauben“ gilt für das Öffnen von {host} und jedes Skript dort, in allen Chats.",
       scriptOnly: "„Immer erlauben“ gilt für jedes Skript auf {host}, in allen Chats.",
       history: "„Immer erlauben“ gilt für jeden Blick in deinen Browserverlauf in diesem Chat, bis Unsloth neu geladen wird.",
       browser: "„Immer erlauben“ gilt für alle ähnlichen Anfragen auf {host} in diesem Chat, bis Unsloth neu geladen wird.",
+      browserNamed: "„Immer erlauben“ gilt in diesem Chat für alle Anfragen dieser Art auf {host} mit demselben Schaltflächen- oder Feldnamen, egal wohin sie führen, bis Unsloth neu geladen wird.",
     },
   },
   networkRequest: {

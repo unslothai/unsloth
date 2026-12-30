@@ -863,11 +863,12 @@ export const it = {
       computerApp: "“Consenti sempre” vale per {app} in tutte le chat.",
       paid: "“Consenti sempre” disattiva questa domanda per le immagini a pagamento in tutte le chat.",
       site: "“Consenti sempre” vale per {host} e i suoi sottodomini in tutte le chat.",
-      widget: "“Consenti sempre” vale per ogni chiamata a {tool} da un'app in questa chat, finché Unsloth non viene ricaricato.",
+      widget: "“Consenti sempre” vale per ogni chiamata a {tool} in questa chat, finché Unsloth non viene ricaricato.",
       script: "“Consenti sempre” vale per aprire {host} ed eseguirvi qualsiasi script, in tutte le chat.",
       scriptOnly: "“Consenti sempre” vale per eseguire qualsiasi script su {host}, in tutte le chat.",
       history: "“Consenti sempre” vale per ogni consultazione della cronologia di navigazione in questa chat, finché Unsloth non viene ricaricato.",
       browser: "“Consenti sempre” vale per tutte le richieste simili su {host} in questa chat, finché Unsloth non viene ricaricato.",
+      browserNamed: "“Consenti sempre” vale in questa chat per tutte le richieste di questo tipo su {host} con lo stesso nome di pulsante o campo, ovunque portino, finché Unsloth non viene ricaricato.",
     },
   },
   networkRequest: {

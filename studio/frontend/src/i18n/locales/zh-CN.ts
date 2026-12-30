@@ -866,11 +866,12 @@ export const zhCN = {
       computerApp: "“始终允许”适用于所有对话中的 {app}。",
       paid: "“始终允许”会在所有对话中关闭付费图片的这项询问。",
       site: "“始终允许”适用于所有对话中的 {host} 及其子域名。",
-      widget: "“始终允许”适用于此对话中应用对 {tool} 的每次调用，直到 Unsloth 重新加载。",
+      widget: "“始终允许”适用于此对话中对 {tool} 的每次调用，直到 Unsloth 重新加载。",
       script: "“始终允许”适用于在所有对话中打开 {host} 并在其中运行任何脚本。",
       scriptOnly: "“始终允许”适用于在所有对话中于 {host} 上运行任何脚本。",
       history: "“始终允许”适用于此对话中每次查看你的浏览记录，直到 Unsloth 重新加载。",
       browser: "“始终允许”适用于此对话中在 {host} 上的所有类似请求，直到 Unsloth 重新加载。",
+      browserNamed: "“始终允许”适用于此对话中在 {host} 上按钮或字段名称相同的所有此类请求，无论发往何处，直到 Unsloth 重新加载。",
     },
   },
   networkRequest: {

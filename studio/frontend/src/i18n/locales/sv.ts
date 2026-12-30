@@ -892,11 +892,12 @@ export const sv = {
       computerApp: "”Tillåt alltid” gäller {app} i alla chattar.",
       paid: "”Tillåt alltid” stänger av den här frågan för betalbilder i alla chattar.",
       site: "”Tillåt alltid” gäller {host} och dess underdomäner i alla chattar.",
-      widget: "”Tillåt alltid” gäller varje anrop till {tool} från en app i den här chatten, tills Unsloth laddas om.",
+      widget: "”Tillåt alltid” gäller varje anrop till {tool} i den här chatten, tills Unsloth laddas om.",
       script: "”Tillåt alltid” gäller att öppna {host} och köra alla skript där, i alla chattar.",
       scriptOnly: "”Tillåt alltid” gäller att köra alla skript på {host}, i alla chattar.",
       history: "”Tillåt alltid” gäller varje titt i din webbhistorik i den här chatten, tills Unsloth laddas om.",
       browser: "”Tillåt alltid” gäller alla liknande förfrågningar på {host} i den här chatten, tills Unsloth laddas om.",
+      browserNamed: "”Tillåt alltid” gäller i den här chatten alla förfrågningar av det här slaget på {host} med samma knapp- eller fältnamn, vart de än leder, tills Unsloth laddas om.",
     },
   },
   networkRequest: {

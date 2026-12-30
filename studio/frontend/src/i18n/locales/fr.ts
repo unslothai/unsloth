@@ -866,11 +866,12 @@ export const fr = {
       computerApp: "« Toujours autoriser » couvre {app} dans toutes les discussions.",
       paid: "« Toujours autoriser » désactive cette question pour les images payantes dans toutes les discussions.",
       site: "« Toujours autoriser » couvre {host} et ses sous-domaines dans toutes les discussions.",
-      widget: "« Toujours autoriser » couvre chaque appel à {tool} par une application dans cette discussion, jusqu'au rechargement d'Unsloth.",
+      widget: "« Toujours autoriser » couvre chaque appel à {tool} dans cette discussion, jusqu'au rechargement d'Unsloth.",
       script: "« Toujours autoriser » couvre l'ouverture de {host} et l'exécution de tout script sur ce site, dans toutes les discussions.",
       scriptOnly: "« Toujours autoriser » couvre l'exécution de tout script sur {host}, dans toutes les discussions.",
       history: "« Toujours autoriser » couvre chaque consultation de votre historique de navigation dans cette discussion, jusqu'au rechargement d'Unsloth.",
       browser: "« Toujours autoriser » couvre toutes les demandes similaires sur {host} dans cette discussion, jusqu'au rechargement d'Unsloth.",
+      browserNamed: "« Toujours autoriser » couvre dans cette discussion toutes les demandes de ce type sur {host} avec le même nom de bouton ou de champ, où qu'elles mènent, jusqu'au rechargement d'Unsloth.",
     },
   },
   networkRequest: {

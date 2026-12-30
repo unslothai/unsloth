@@ -928,11 +928,12 @@ export const id = {
       computerApp: "“Selalu izinkan” mencakup {app} di semua obrolan.",
       paid: "“Selalu izinkan” mematikan pertanyaan ini untuk gambar berbayar di semua obrolan.",
       site: "“Selalu izinkan” mencakup {host} dan subdomainnya di semua obrolan.",
-      widget: "“Selalu izinkan” mencakup setiap panggilan {tool} dari aplikasi di obrolan ini, sampai Unsloth dimuat ulang.",
+      widget: "“Selalu izinkan” mencakup setiap panggilan {tool} di obrolan ini, sampai Unsloth dimuat ulang.",
       script: "“Selalu izinkan” mencakup membuka {host} dan menjalankan skrip apa pun di sana, di semua obrolan.",
       scriptOnly: "“Selalu izinkan” mencakup menjalankan skrip apa pun di {host}, di semua obrolan.",
       history: "“Selalu izinkan” mencakup setiap kali riwayat penjelajahan Anda dilihat di obrolan ini, sampai Unsloth dimuat ulang.",
       browser: "“Selalu izinkan” mencakup setiap permintaan serupa di {host} di obrolan ini, sampai Unsloth dimuat ulang.",
+      browserNamed: "“Selalu izinkan” mencakup setiap permintaan sejenis di {host} dengan nama tombol atau kolom yang sama, ke mana pun tujuannya, di obrolan ini, sampai Unsloth dimuat ulang.",
     },
   },
   networkRequest: {

@@ -863,11 +863,12 @@ export const en = {
       computerApp: "“Always allow” covers {app} in all chats.",
       paid: "“Always allow” turns off this question for paid pictures in all chats.",
       site: "“Always allow” covers {host} and its subdomains in all chats.",
-      widget: "“Always allow” covers every {tool} call from an app in this chat, until Unsloth reloads.",
+      widget: "“Always allow” covers every {tool} call in this chat, until Unsloth reloads.",
       script: "“Always allow” covers opening {host} and running any script there, in all chats.",
       scriptOnly: "“Always allow” covers running any script on {host}, in all chats.",
       history: "“Always allow” covers every look at your browsing history in this chat, until Unsloth reloads.",
       browser: "“Always allow” covers every request like this on {host} in this chat, until Unsloth reloads.",
+      browserNamed: "“Always allow” covers every request of this kind on {host} with the same button or field name, wherever it leads, in this chat, until Unsloth reloads.",
     },
   },
   networkRequest: {

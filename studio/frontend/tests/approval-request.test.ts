@@ -43,12 +43,13 @@ test("a number too long to parse is shown as the server gets it", () => {
   const command = show("terminal", '{"command":"ls","timeout":9007199254740993}');
   assert.equal(command.details, "ls");
   assert.ok(command.rest.includes("9007199254740993"));
+  assert.equal(approvalRequest("terminal", "", { command: "ls" }, '{"command":"ls \\"9007199254740993').rest, "", "digits in an unclosed string");
 });
 
 test("an edit reads as removed and added lines", () => {
   const { details, diff } = approvalRequest("edit_file", "", {
     path: "a.py",
-    edits: [{ old_string: "a\nb", new_string: "c" }],
+    edits: [{ old_string: "a\r\nb", new_string: "c" }],
   });
   assert.equal(diff, true);
   assert.equal(details, "- a\n- b\n+ c");

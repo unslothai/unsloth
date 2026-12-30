@@ -866,11 +866,12 @@ export const ptBR = {
       computerApp: "“Permitir sempre” vale para {app} em todos os chats.",
       paid: "“Permitir sempre” desativa esta pergunta para imagens pagas em todos os chats.",
       site: "“Permitir sempre” vale para {host} e seus subdomínios em todos os chats.",
-      widget: "“Permitir sempre” vale para todas as chamadas de {tool} de um app neste chat, até o Unsloth ser recarregado.",
+      widget: "“Permitir sempre” vale para todas as chamadas de {tool} neste chat, até o Unsloth ser recarregado.",
       script: "“Permitir sempre” vale para abrir {host} e executar qualquer script lá, em todos os chats.",
       scriptOnly: "“Permitir sempre” vale para executar qualquer script em {host}, em todos os chats.",
       history: "“Permitir sempre” vale para todas as consultas ao seu histórico de navegação neste chat, até o Unsloth ser recarregado.",
       browser: "“Permitir sempre” vale para todas as solicitações parecidas em {host} neste chat, até o Unsloth ser recarregado.",
+      browserNamed: "“Permitir sempre” vale neste chat para todas as solicitações deste tipo em {host} com o mesmo nome de botão ou campo, aonde quer que levem, até o Unsloth ser recarregado.",
     },
   },
   networkRequest: {

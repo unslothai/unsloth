@@ -929,11 +929,12 @@ export const vi = {
       computerApp: "“Luôn cho phép” áp dụng cho {app} trong tất cả cuộc trò chuyện.",
       paid: "“Luôn cho phép” tắt câu hỏi này về hình ảnh trả phí trong tất cả cuộc trò chuyện.",
       site: "“Luôn cho phép” áp dụng cho {host} và các tên miền phụ trong tất cả cuộc trò chuyện.",
-      widget: "“Luôn cho phép” áp dụng cho mọi lần một ứng dụng gọi {tool} trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
+      widget: "“Luôn cho phép” áp dụng cho mọi lần gọi {tool} trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
       script: "“Luôn cho phép” áp dụng cho việc mở {host} và chạy mọi tập lệnh ở đó, trong tất cả cuộc trò chuyện.",
       scriptOnly: "“Luôn cho phép” áp dụng cho việc chạy mọi tập lệnh trên {host}, trong tất cả cuộc trò chuyện.",
       history: "“Luôn cho phép” áp dụng cho mọi lần xem lịch sử duyệt web trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
       browser: "“Luôn cho phép” áp dụng cho mọi yêu cầu tương tự trên {host} trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
+      browserNamed: "“Luôn cho phép” áp dụng cho mọi yêu cầu loại này trên {host} có cùng tên nút hoặc trường, dù dẫn đến đâu, trong cuộc trò chuyện này, cho đến khi Unsloth tải lại.",
     },
   },
   networkRequest: {

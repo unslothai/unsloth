@@ -269,7 +269,7 @@ export function ToolConfirmationControls({
   const mcpName = splitMcpToolName(toolName);
   const serverName = mcpServer ?? mcpName?.serverId ?? "";
   const toolLabel = mcpTool ?? mcpName?.tool ?? TOOL_LABELS[toolName] ?? toolName;
-  const request = approvalRequest(toolName, toolLabel, args, argsText);
+  const request = approvalRequest(toolName, toolLabel, showControls ? args : null, showControls ? argsText : "");
   const hiddenText = [request.subject, request.details, request.rest].some(hasHiddenText);
   // Enter may only allow what was in view, whole, for a moment.
   const [folded, setFolded] = useState(false);

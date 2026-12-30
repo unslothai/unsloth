@@ -40,6 +40,11 @@ test("Allow and Always allow wait until a script or a message was shown to its e
   assert.match(BAR, /new ResizeObserver\(check\)/);
 });
 
+test("a named answer says it follows the button, not the form", () => {
+  assert.match(BAR, /const BY_NAME = new Set\(\["signIn", "submit", "click"\]\);/);
+  assert.match(BAR, /BY_NAME\.has\(question\.ask\)\s*\? "approvalCard\.always\.browserNamed"/);
+});
+
 test("the script scope follows the site rule it adds to", () => {
   assert.match(BAR, /siteRule && !siteRule\.hostOnly \? `\$\{site\}, \*\.\$\{site\}` : site/);
   assert.match(BAR, /const siteRule = script \? scriptSiteRule\(/);

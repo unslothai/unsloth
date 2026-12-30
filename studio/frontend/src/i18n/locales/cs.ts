@@ -928,11 +928,12 @@ export const cs = {
       computerApp: "„Vždy povolit“ platí pro {app} ve všech chatech.",
       paid: "„Vždy povolit“ vypne tuto otázku u placených obrázků ve všech chatech.",
       site: "„Vždy povolit“ platí pro {host} a jeho subdomény ve všech chatech.",
-      widget: "„Vždy povolit“ platí pro každé volání {tool} z aplikace v tomto chatu, dokud se Unsloth znovu nenačte.",
+      widget: "„Vždy povolit“ platí pro každé volání {tool} v tomto chatu, dokud se Unsloth znovu nenačte.",
       script: "„Vždy povolit“ platí pro otevření {host} a spuštění jakéhokoli skriptu tam, ve všech chatech.",
       scriptOnly: "„Vždy povolit“ platí pro spuštění jakéhokoli skriptu na {host}, ve všech chatech.",
       history: "„Vždy povolit“ platí pro každé nahlédnutí do historie prohlížení v tomto chatu, dokud se Unsloth znovu nenačte.",
       browser: "„Vždy povolit“ platí pro všechny podobné žádosti na {host} v tomto chatu, dokud se Unsloth znovu nenačte.",
+      browserNamed: "„Vždy povolit“ platí v tomto chatu pro všechny žádosti tohoto druhu na {host} se stejným názvem tlačítka nebo pole, ať vedou kamkoli, dokud se Unsloth znovu nenačte.",
     },
   },
   networkRequest: {

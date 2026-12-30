@@ -47,7 +47,7 @@ export function ApprovalSentence({
   id: TranslationKey;
   /** Our own words, shown as part of the sentence. */
   own?: Record<string, string>;
-  /** `host` is always shown whole. */
+  /** `host` and `tool` are always shown whole. */
   values?: Record<string, string>;
 }) {
   const t = useT();
@@ -60,7 +60,7 @@ export function ApprovalSentence({
       return (
         // biome-ignore lint/suspicious/noArrayIndexKey: the split is stable for one sentence
         <Fragment key={index}>
-          {value === undefined ? plain : <ForeignText whole={name === "host"}>{value}</ForeignText>}
+          {value === undefined ? plain : <ForeignText whole={name === "host" || name === "tool"}>{value}</ForeignText>}
         </Fragment>
       );
     });
@@ -296,11 +296,9 @@ export function onScreen(card: HTMLElement | null): boolean {
   const { left, top, width } = card.getBoundingClientRect();
   const { left: buttonLeft, top: buttonTop, width: buttonWidth, height } = button.getBoundingClientRect();
   const end = buttonTop + height / 2;
-  // 0.2 and 0.8 stay inside the button's round ends.
-  for (const y of [0.2, 0.5, 0.8]) {
-    for (const x of [0.1, 0.5, 0.9]) {
-      if (!button.contains(document.elementFromPoint(buttonLeft + buttonWidth * x, buttonTop + height * y))) return false;
-    }
+  // The ends are round, so the top and bottom edges are tested in the middle.
+  for (const [x, y] of [[0.1, height / 2], [0.9, height / 2], [0.5, 1], [0.5, height / 2], [0.5, height - 1]]) {
+    if (!button.contains(document.elementFromPoint(buttonLeft + buttonWidth * x, buttonTop + y))) return false;
   }
   // Hit tests from the first line to the button also catch what covers the card, such as a toast.
   for (let y = Math.min(top + HIT_STEP_PX, end); ; y = Math.min(y + HIT_STEP_PX, end)) {
@@ -357,8 +355,8 @@ export function swallowKey(event: KeyboardEvent): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onDown = (next: KeyboardEvent) => {
     if (next.code !== event.code) return;
-    // Without the shortcut's modifiers a new press is typing.
-    if (!next.repeat && MODIFIERS.some((key) => next[key] !== event[key])) return;
+    // Without the shortcut's modifiers a new press is typing, and so are its repeats.
+    if (!next.repeat && MODIFIERS.some((key) => next[key] !== event[key])) return stop();
     clearTimeout(timer);
     next.preventDefault();
     next.stopImmediatePropagation();

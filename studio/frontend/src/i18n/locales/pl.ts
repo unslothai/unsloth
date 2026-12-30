@@ -931,11 +931,12 @@ export const pl = {
       computerApp: "„Zawsze zezwalaj” obejmuje {app} we wszystkich czatach.",
       paid: "„Zawsze zezwalaj” wyłącza to pytanie o płatne obrazy we wszystkich czatach.",
       site: "„Zawsze zezwalaj” obejmuje {host} i jego subdomeny we wszystkich czatach.",
-      widget: "„Zawsze zezwalaj” obejmuje każde wywołanie {tool} przez aplikację w tym czacie, do ponownego załadowania Unsloth.",
+      widget: "„Zawsze zezwalaj” obejmuje każde wywołanie {tool} w tym czacie, do ponownego załadowania Unsloth.",
       script: "„Zawsze zezwalaj” obejmuje otwieranie {host} i uruchamianie tam dowolnych skryptów, we wszystkich czatach.",
       scriptOnly: "„Zawsze zezwalaj” obejmuje uruchamianie dowolnych skryptów w {host}, we wszystkich czatach.",
       history: "„Zawsze zezwalaj” obejmuje każdy wgląd w historię przeglądania w tym czacie, do ponownego załadowania Unsloth.",
       browser: "„Zawsze zezwalaj” obejmuje każdą podobną prośbę na {host} w tym czacie, do ponownego załadowania Unsloth.",
+      browserNamed: "„Zawsze zezwalaj” obejmuje w tym czacie każdą prośbę tego rodzaju na {host} z tą samą nazwą przycisku lub pola, dokądkolwiek prowadzi, do ponownego załadowania Unsloth.",
     },
   },
   networkRequest: {

@@ -932,11 +932,12 @@ export const nl = {
       computerApp: "‘Altijd toestaan’ geldt voor {app} in alle chats.",
       paid: "‘Altijd toestaan’ zet deze vraag voor betaalde afbeeldingen uit in alle chats.",
       site: "‘Altijd toestaan’ geldt voor {host} en de subdomeinen ervan in alle chats.",
-      widget: "‘Altijd toestaan’ geldt voor elke aanroep van {tool} door een app in deze chat, tot Unsloth opnieuw laadt.",
+      widget: "‘Altijd toestaan’ geldt voor elke aanroep van {tool} in deze chat, tot Unsloth opnieuw laadt.",
       script: "‘Altijd toestaan’ geldt voor het openen van {host} en elk script daar, in alle chats.",
       scriptOnly: "‘Altijd toestaan’ geldt voor elk script op {host}, in alle chats.",
       history: "‘Altijd toestaan’ geldt voor elke blik in je browsegeschiedenis in deze chat, tot Unsloth opnieuw laadt.",
       browser: "‘Altijd toestaan’ geldt voor elk soortgelijk verzoek op {host} in deze chat, tot Unsloth opnieuw laadt.",
+      browserNamed: "‘Altijd toestaan’ geldt in deze chat voor elk verzoek van dit soort op {host} met dezelfde knop- of veldnaam, waar het ook heen gaat, tot Unsloth opnieuw laadt.",
     },
   },
   networkRequest: {

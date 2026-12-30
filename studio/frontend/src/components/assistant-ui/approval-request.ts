@@ -41,8 +41,9 @@ function without(args: Args, ...shown: string[]): string {
   return left.length > 0 ? json(Object.fromEntries(left)) : "";
 }
 
+/** The server reads CRLF in an edit as a plain line end. */
 const prefixed = (sign: string, text: string) =>
-  text === "" ? [] : text.split("\n").map((line) => `${sign} ${line}`);
+  text === "" ? [] : text.replace(/\r\n/g, "\n").split("\n").map((line) => `${sign} ${line}`);
 
 /** Null when an edit holds anything a diff would not show. */
 function editDiff(edits: unknown): string | null {
@@ -77,9 +78,9 @@ function namesFile(target: string): boolean {
   return FILE_NAME.test(first) || (rest.join("") !== "" && !/[.:]/.test(first));
 }
 
-/** Parsing rounds long numbers; the text the server runs does not. */
+/** Parsing rounds long numbers; the text the server runs does not. An unclosed string runs to the end, or each quote in it rescans the rest. */
 function roundsNumbers(argsText: string): boolean {
-  const numbers = argsText.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [];
+  const numbers = argsText.replace(/"(?:[^"\\]|\\[\s\S])*(?:"|\\?$)/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [];
   return numbers.some((number) => String(Number(number)) !== number);
 }
 

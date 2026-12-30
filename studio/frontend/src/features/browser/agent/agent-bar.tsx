@@ -21,6 +21,9 @@ import { type AgentStep, IDLE_AGENT, answerQuestion, stopBrowserAgent, useBrowse
 
 const NAMED_STEPS = new Set<AgentStep["kind"]>(["open", "find", "click", "type", "select", "press"]);
 
+/** "Always allow" remembers the button or field name for these, not where the form goes. */
+const BY_NAME = new Set(["signIn", "submit", "click"]);
+
 export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   const t = useT();
   const scopeId = useId();
@@ -110,7 +113,9 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
                       : "approvalCard.always.script"
                     : question.ask === "history"
                       ? "approvalCard.always.history"
-                      : "approvalCard.always.browser"
+                      : BY_NAME.has(question.ask)
+                        ? "approvalCard.always.browserNamed"
+                        : "approvalCard.always.browser"
                 }
                 values={{ host: scope }}
               />

@@ -928,11 +928,12 @@ export const tr = {
       computerApp: "“Her zaman izin ver”, tüm sohbetlerde {app} uygulamasını kapsar.",
       paid: "“Her zaman izin ver”, ücretli görseller için bu soruyu tüm sohbetlerde kapatır.",
       site: "“Her zaman izin ver”, tüm sohbetlerde {host} adresini ve alt alan adlarını kapsar.",
-      widget: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette bir uygulamanın tüm {tool} çağrılarını kapsar.",
+      widget: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette tüm {tool} çağrılarını kapsar.",
       script: "“Her zaman izin ver”, tüm sohbetlerde {host} adresini açmayı ve orada her betiği çalıştırmayı kapsar.",
       scriptOnly: "“Her zaman izin ver”, tüm sohbetlerde {host} adresinde her betiği çalıştırmayı kapsar.",
       history: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette tarama geçmişinize her bakışı kapsar.",
       browser: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette {host} üzerindeki tüm benzer istekleri kapsar.",
+      browserNamed: "“Her zaman izin ver”, Unsloth yeniden yüklenene kadar bu sohbette {host} üzerindeki, aynı düğme veya alan adına sahip bu türden tüm istekleri, nereye giderse gitsin kapsar.",
     },
   },
   networkRequest: {
