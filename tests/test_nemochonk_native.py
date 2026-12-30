@@ -778,22 +778,77 @@ def test_the_release_name_loads_its_tokenizer(checkpoint, tmp_path, monkeypatch)
 
 
 def test_full_finetuning_is_refused_before_the_weights_are_read(checkpoint, monkeypatch):
+    from unsloth.models import vision
     from unsloth.models.loader import FastLanguageModel, FastModel
-    from unsloth.models.nemochonk import convert
+    from unsloth.models.nemochonk import convert, modeling
 
-    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
     monkeypatch.setattr(convert, "convert_checkpoint", lambda *a, **k: pytest.fail("converted"))
     released, converted = checkpoint[:2]
     refused = pytest.raises(NotImplementedError, match = "NemoChonk cannot be fully finetuned")
-    for loader in (FastLanguageModel, FastModel):
-        with refused:
-            loader.from_pretrained(released, load_in_4bit = False, full_finetuning = True)
-    # A copy converted earlier: the loaders set this switch before they build the model.
+    with monkeypatch.context() as patch:
+        patch.setattr(modeling.NemoChonkModel, "__init__", lambda *a: pytest.fail("built"))
+        patch.setattr(vision, "get_device_stats", lambda *a, **k: ("GPU", "GPU", 24.0))
+        for loader in (FastLanguageModel, FastModel):
+            for path in (released, converted):
+                with refused:
+                    loader.from_pretrained(
+                        path,
+                        load_in_4bit = False,
+                        full_finetuning = True,
+                        use_gradient_checkpointing = False,
+                    )
+    # An earlier full finetuning load of another model leaves this set.
     monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "1")
-    with refused:
-        load(converted)
-    monkeypatch.setenv("UNSLOTH_ENABLE_FULL_FINETUNING", "0")
     load(converted)
+
+
+def test_the_cpu_loader_refuses_full_finetuning_before_converting(checkpoint, tmp_path):
+    code = """
+import sys, unsloth
+try:
+    unsloth.FastLanguageModel.from_pretrained(sys.argv[1], full_finetuning = True)
+except NotImplementedError as error:
+    assert "NemoChonk cannot be fully finetuned" in str(error)
+else:
+    raise SystemExit("loaded")
+"""
+    cache = tmp_path / "cache"
+    env = dict(
+        os.environ,
+        CUDA_VISIBLE_DEVICES = "",
+        UNSLOTH_FORCE_CPU = "1",
+        UNSLOTH_NEMOCHONK_CACHE = str(cache),
+    )
+    for name in ("UNSLOTH_ALLOW_CPU", "UNSLOTH_DISABLE_CPU_FALLBACK"):
+        env.pop(name, None)
+    root = os.path.dirname(os.path.dirname(os.path.abspath(unsloth.__file__)))
+    env["PYTHONPATH"] = os.pathsep.join([root, env.get("PYTHONPATH", "")])
+    command = [sys.executable, "-c", code, checkpoint[0]]
+    run = subprocess.run(command, env = env, capture_output = True, text = True)
+    assert run.returncode == 0, run.stderr[-2000:]
+    assert not cache.exists()
+
+
+def test_full_finetuning_takes_a_copy_without_packed_experts(checkpoint, monkeypatch):
+    from transformers import AutoConfig
+
+    from unsloth.models.nemochonk import convert
+
+    config = AutoConfig.from_pretrained(checkpoint[1])
+    stacks = [
+        f"model.layers.{i}.mlp.experts.{name}_proj"
+        for i, block in enumerate(config.blocks)
+        if block.endswith("E")
+        for name in ("gate_up", "down")
+    ]
+    dense = list(stacks)
+    monkeypatch.setattr(convert, "dense_expert_stacks", lambda name, **hub: dense)
+    convert.refuse_full_finetuning("merged", config)
+    dense.pop()
+    with pytest.raises(NotImplementedError, match = "cannot be fully finetuned"):
+        convert.refuse_full_finetuning("merged", config)
+    del config.unsloth_experts_format
+    convert.refuse_full_finetuning("merged", config)
 
 
 def test_the_download_options_reach_the_hub(monkeypatch):

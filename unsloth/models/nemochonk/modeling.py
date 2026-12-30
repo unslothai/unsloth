@@ -518,9 +518,6 @@ class NemoChonkExperts(nn.Module):
                     f"{name}_proj", nn.Parameter(torch.empty(E, rows, cols).zero_())
                 )
                 continue
-            if os.environ.get("UNSLOTH_ENABLE_FULL_FINETUNING", "0") == "1":
-                from .convert import FULL_FINETUNING_REFUSED
-                raise NotImplementedError(FULL_FINETUNING_REFUSED)
             for kind, shape in (
                 ("blocks", (E, rows, cols // 32, 16)),
                 ("scales", (E, rows, cols // 32)),

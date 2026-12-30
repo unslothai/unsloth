@@ -317,6 +317,15 @@ FULL_FINETUNING_REFUSED = (
 )
 
 
+def refuse_full_finetuning(name, config, **hub):
+    """A merged copy whose expert stacks are all plain tensors still trains."""
+    if getattr(config, "unsloth_experts_format", None) != "mxfp4":
+        return
+    stacks = 2 * sum(block.endswith("E") for block in config.blocks)
+    if len(dense_expert_stacks(name, **hub)) < stacks:
+        raise NotImplementedError(FULL_FINETUNING_REFUSED)
+
+
 def ensure_converted(name, **hub):
     path = _released_folder(name, ["*.json", "consolidated*.safetensors", "*.jinja"], **hub)
     if path is None:

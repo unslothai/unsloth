@@ -6217,6 +6217,17 @@ class FastBaseModel:
                     "Unsloth: QLoRA and full finetuning all not selected. Switching to 16bit LoRA."
                 )
 
+        if full_finetuning and getattr(auto_config, "model_type", None) == "nemochonk":
+            from .nemochonk.convert import refuse_full_finetuning
+            refuse_full_finetuning(
+                model_name,
+                auto_config,
+                token = token,
+                revision = kwargs.get("revision"),
+                cache_dir = kwargs.get("cache_dir"),
+                local_files_only = local_files_only,
+            )
+
         bfloat16_mixed_precision = False
         if full_finetuning:
             os.environ["UNSLOTH_ENABLE_FULL_FINETUNING"] = "1"
