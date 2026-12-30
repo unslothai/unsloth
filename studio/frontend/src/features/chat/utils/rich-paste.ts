@@ -304,20 +304,24 @@ function resolve(node: PasteNode, parent: Ctx): Ctx {
   return space === parent.space ? parent : { ...parent, space };
 }
 
-// Chromium can omit the TeX annotation. Only reconstruct simple MathML shapes
-// whose grouping we can preserve, so a power or fraction never becomes "12".
+// Chromium can omit the TeX annotation. Only reconstruct MathML shapes whose
+// grouping we can preserve, so a power or fraction never becomes "12".
 function simpleMath(node: PasteNode): string | null {
   const tag = node.nodeName.toUpperCase();
   const parts = elements(node);
-  if (tag === "MN" || tag === "MI") return parts.length ? null : text(node).trim();
-  if (tag === "MROW" && parts.length === 1) return simpleMath(parts[0]);
-  if ((tag !== "MSUP" && tag !== "MFRAC") || parts.length !== 2) return null;
-  const left = simpleMath(parts[0]);
-  const right = simpleMath(parts[1]);
+  if (/^M(?:N|I|O|TEXT|SPACE)$/.test(tag))
+    return parts.length ? null : text(node).replaceAll("\u2212", "-").replaceAll("\u2061", " ");
+  const inner = parts.map(simpleMath);
+  if (inner.includes(null)) return null;
+  const [left, right, power] = inner as string[];
+  if (tag === "MROW" || tag === "MSTYLE") return inner.join("");
+  if (tag === "MSQRT") return `\\sqrt{${inner.join("")}}`;
   if (!left || !right) return null;
   if (tag === "MFRAC") return `\\frac{${left}}{${right}}`;
   const base = left.length === 1 ? left : `{${left}}`;
-  return `${base}^{${right}}`;
+  if (tag === "MSUP") return `${base}^{${right}}`;
+  if (tag === "MSUB") return `${base}_{${right}}`;
+  return tag === "MSUBSUP" && power ? `${base}_{${right}}^{${power}}` : null;
 }
 
 // A complete KaTeX span has parallel MathML and visual renderings.
@@ -335,9 +339,11 @@ function katex(node: PasteNode): string | null {
   const tex = annotation?.nodeName.toUpperCase() === "ANNOTATION" && attr(annotation, "encoding") === "application/x-tex"
     ? text(annotation).trim()
     : "";
-  const value = tex || simpleMath(expression);
+  const value = tex || simpleMath(expression)?.trim();
   if (!value) return null;
-  return /^\d+$/.test(value) ? value : `$${value}$`;
+  // As when an answer is copied: simple formulas as shown, the rest as TeX.
+  if (!/[\^_\\{]/.test(value)) return value;
+  return `$${tex || value.replace(/[%#&$]/g, "\\$&")}$`;
 }
 
 function convert(node: PasteNode, parent: Ctx): string {

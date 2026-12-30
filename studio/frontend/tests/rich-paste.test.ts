@@ -77,6 +77,31 @@ test("a KaTeX fraction keeps its operands separate and TeX is cleaned like other
   assert.equal(htmlNodeToMarkdown(katex(fraction, "12", "\u0001\\tfrac12")), "$\\tfrac12$");
 });
 
+test("everyday KaTeX formulas paste once when Chromium drops the TeX", () => {
+  const mi = (value: string) => el("mi", value);
+  const mn = (value: string) => el("mn", value);
+  const mo = (value: string) => el("mo", value);
+  const row = (...parts: PasteNode[]) => el("mrow", ...parts);
+  const square = (value: string) => el("msup", mi(value), mn("2"));
+  for (const [shown, ...parts] of [
+    ["x+1=5", mi("x"), mo("+"), mn("1"), mo("="), mn("5")],
+    ["-5", mo("\u2212"), mn("5")],
+    ["10.5", mn("10.5")],
+    ["50%", mn("50"), mi("%")],
+    ["10 kg", mn("10"), el("mtext", " kg")],
+    ["$E=mc^{2}$", mi("E"), mo("="), mi("m"), square("c")],
+    ["$x_{i}$", el("msub", mi("x"), mi("i"))],
+    ["$x_{1}^{2}$", el("msubsup", mi("x"), mn("1"), mn("2"))],
+    ["$\\sqrt{x+1}$", el("msqrt", row(mi("x"), mo("+"), mn("1")))],
+    ["$\\frac{x^{2}}{50\\%}$", el("mfrac", square("x"), row(mn("50"), mi("%")))],
+  ] as [string, ...PasteNode[]][]) {
+    assert.equal(htmlNodeToMarkdown(katex(row(...parts), "drawn")), shown);
+  }
+  assert.equal(htmlNodeToMarkdown(katex(mn("10.5"), "10.5", "10.5")), "10.5");
+  const matrix = el("mtable", el("mtr", el("mtd", mn("1"))));
+  assert.equal(htmlNodeToMarkdown(katex(matrix, "1")), "11");
+});
+
 test("partial KaTeX and unrelated spans still use normal rich paste", () => {
   const visible = el("span", { class: "katex-html", "aria-hidden": "true" }, el("strong", "10"));
   assert.equal(htmlNodeToMarkdown(el("span", { class: "katex" }, visible)), "**10**");
