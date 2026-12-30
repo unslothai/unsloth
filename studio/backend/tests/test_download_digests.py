@@ -213,10 +213,15 @@ def test_a_load_through_the_real_folder_of_a_linked_cache_finds_them(root, tmp_p
     _check(tmp_path / "linked" / snapshot.relative_to(root))
 
 
+def _damage(path):
+    data = path.read_bytes()
+    path.write_bytes(data[:-1] + bytes([data[-1] ^ 0xFF]))
+
+
 def test_a_damaged_download_is_kept_and_reported_by_the_load(root):
     snapshot = _model(root)
     damaged = snapshot / NAMES[1]
-    damaged.write_bytes(damaged.read_bytes()[:-1] + b"\xff")
+    _damage(damaged)
     _finish_download(root)
     _wait_for_digests()
     assert damaged.is_file()
@@ -229,7 +234,7 @@ def test_a_file_changed_after_the_download_is_read_again(root):
     _finish_download(root)
     _wait_for_digests()
     changed = snapshot / NAMES[2]
-    changed.write_bytes(changed.read_bytes()[:-1] + b"\xff")
+    _damage(changed)
     with pytest.raises(DamagedModelFile, match = "mmproj"):
         _check(snapshot)
 
@@ -240,7 +245,7 @@ def test_a_file_changed_while_its_digest_is_stored_is_read_again(root, monkeypat
 
     def damage(path):
         if path.name == changed.name:
-            path.write_bytes(path.read_bytes()[:-1] + b"\xff")
+            _damage(path)
 
     monkeypatch.setattr(snapshot_reuse, "_flush", damage)
     _finish_download(root)
