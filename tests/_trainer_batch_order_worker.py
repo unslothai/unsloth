@@ -107,6 +107,7 @@ common = dict(
     bf16 = False,
     per_device_train_batch_size = 2,
     gradient_accumulation_steps = 2,
+    gradient_checkpointing = False,
     max_steps = 4,
     learning_rate = 1e-3,
     report_to = "none",
