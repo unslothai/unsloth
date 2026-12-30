@@ -89,9 +89,6 @@ def _is_out_of_memory(exc: BaseException) -> bool:
 
 def _build_driver() -> None:
     """Raises when no kernel could start."""
-    from utils.torch_native_fallback import triton_without_compiler  # noqa: PLC0415
-
-    triton_without_compiler()
     from triton.runtime import driver  # noqa: PLC0415
 
     utils = getattr(driver.active, "utils", None)
@@ -335,6 +332,9 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
             _CHECKED = True
             return True
         _load_triton_compiler()
+        from utils.torch_native_fallback import triton_without_compiler  # noqa: PLC0415
+
+        triton_without_compiler()  # first: it would drop a compiler that is still to be downloaded
         if sys.platform.startswith("linux"):
             from ._linux_cc import ensure_linux_c_compiler  # noqa: PLC0415
             ensure_linux_c_compiler(log, warn = False)

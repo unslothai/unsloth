@@ -274,7 +274,7 @@ out(on = {check}, refused = guard.refused_before(), warnings = records)
 
 
 @pytest.mark.parametrize("card", ["amd", "none"])
-@pytest.mark.parametrize("check", ["guard._build_driver()", "env._triton_driver_builds()"])
+@pytest.mark.parametrize("check", ["guard.ensure_triton_builds()", "env._triton_driver_builds()"])
 def test_only_nvidia_cards_get_the_replacement(card, check):
     got = _run(
         _STUB_TRITON
@@ -286,11 +286,40 @@ torch.version.hip = "7.2" if {card!r} == "amd" else None
 torch.cuda.is_available = lambda: {card!r} == "amd"
 from core import _msvc_env as env
 {check}
-out(own = make._compile_so is own, built = len(builds) > 0, loaded = [n for n in sys.modules if n.startswith("_unsloth_t")])
+out(own = make._compile_so is own, loaded = [n for n in sys.modules if n.startswith("_unsloth_t")])
 """,
         {"PYTHONPATH": str(_BACKEND.parents[1])},
     )
-    assert got == {"own": True, "built": True, "loaded": []}
+    assert got == {"own": True, "loaded": []}
+
+
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux"), reason = "Studio downloads a compiler on Linux only"
+)
+def test_the_replacement_waits_for_studios_compiler_download(tmp_path):
+    got = _run(
+        _STUB_TRITON
+        + _NO_COMPILED_HELPER.format(error = "RuntimeError('Failed to find C compiler')")
+        + """
+torch.version.hip = None
+del os.environ["CC"]
+_linux_cc.ziglang_binary, _linux_cc._may_download = lambda: None, lambda: True
+pending = []
+def _compile_so(*a, **kw):
+    pending.append(_linux_cc.compiler_is_pending())
+    raise RuntimeError("the download failed")
+make._compile_so = _compile_so
+out(on = guard.ensure_triton_builds(), pending = pending)
+""",
+        {
+            "CC": "",
+            "PATH": str(tmp_path),
+            "UNSLOTH_STUDIO_HOME": str(tmp_path),
+            "UNSLOTH_TRITON_HELPER": "",
+            "PYTHONPATH": str(_BACKEND.parents[1]),
+        },
+    )
+    assert got == {"on": True, "pending": [True]}
 
 
 def test_every_holder_of_triton_is_switched_off_and_the_reason_is_logged_once():
