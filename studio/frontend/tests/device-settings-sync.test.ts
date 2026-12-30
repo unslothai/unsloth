@@ -818,6 +818,39 @@ for (const conflict of [false, true]) {
   });
 }
 
+test("a late migration cannot acknowledge another window's pending reset", async () => {
+  freshBrowser();
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let migrating = false;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method !== "PUT") return Response.json(empty);
+    migrating = true;
+    await reply;
+    return Response.json({ ...empty, globalSystemPrompt: original });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await settle();
+    assert.equal(migrating, true);
+    store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+    markPending(["globalSystemPrompt"], true);
+    fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY, newValue: null });
+    await elapse(1);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
+    release();
+    await settle();
+    assert.equal(readPending().globalSystemPrompt, true);
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
 test("a debounced migration cannot overwrite a direct save awaiting its reply", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");

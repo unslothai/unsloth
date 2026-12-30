@@ -299,7 +299,7 @@ async function writeGlobalPrompt(
     confirmed = await migratePrompt(snapshot.before, pending);
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
   }
-  if (confirmed && snapshot.current()) {
+  if (confirmed && snapshot.current() && (!promptMigration || readPending().promptMigration)) {
     if (pending && promptMigration) clearSent({ globalSystemPrompt: pending });
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
@@ -342,8 +342,11 @@ export function startClientPreferencesSync(): () => void {
       saving = saving
         .then(async () => {
           const sent = edits;
-          if (touched.globalSystemPrompt && !readPending().globalSystemPrompt)
-            touched.globalSystemPrompt = false;
+          if (touched.globalSystemPrompt) {
+            const pending = readPending();
+            if (!pending.globalSystemPrompt || !!pending.promptMigration === promptEdited)
+              touched.globalSystemPrompt = false;
+          }
           const edited = PENDING_SECTIONS.filter(
             (section) => touched[section] !== false,
           );
@@ -358,13 +361,17 @@ export function startClientPreferencesSync(): () => void {
             ]),
           );
           const migrate = !promptEdited && masks.globalSystemPrompt;
-          const snapshot = migrate ? promptSnapshot() : null;
+          const snapshot = masks.globalSystemPrompt ? promptSnapshot() : null;
           const saved = migrate && snapshot
             ? await migratePrompt(snapshot.before, migrate, changes)
             : await saveClientPreferences(changes);
           if (edits === sent && !switched()) {
-            if (saved.globalSystemPrompt && snapshot?.current())
-              useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+            if (snapshot) {
+              if (!snapshot.current() || !!readPending().promptMigration !== !!migrate)
+                delete masks.globalSystemPrompt;
+              else if (migrate && saved.globalSystemPrompt)
+                useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+            }
             promptEdited = false;
             for (const section of edited) touched[section] = false;
             clearSent(masks);
