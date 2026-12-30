@@ -37,9 +37,10 @@ def digest_download_soon(repo_id: str, variant: Optional[str], hub_cache: Option
         _jobs.append(_Job(repo_id, variant, hub_cache))
         if len(_jobs) > 1:
             return
-        try:
-            threading.Thread(target = _work, name = "download-digests", daemon = True).start()
-        except RuntimeError:
+    try:
+        threading.Thread(target = _work, name = "download-digests", daemon = True).start()
+    except RuntimeError:
+        with _lock:
             _jobs.clear()
 
 
@@ -60,8 +61,6 @@ def stop_digests(repo_id: Optional[str] = None, variant: Optional[str] = None) -
 
 
 def _work() -> None:
-    from core.inference.page_read_ahead import _lowest_priority
-    _lowest_priority()
     while True:
         with _lock:
             if not _jobs:
@@ -78,6 +77,7 @@ def _work() -> None:
 
 
 def _digest(job: _Job) -> None:
+    from core.inference.page_read_ahead import _lowest_priority
     from hub.utils.download_manifest import expected_path_is_safe, read_manifest
     from hub.utils.snapshot_reuse import digest_in_background, digest_kind, repo_cache_dir
 
@@ -86,6 +86,7 @@ def _digest(job: _Job) -> None:
     record = read_manifest("model", job.repo_id, job.variant, hub_cache = job.hub_cache)
     if record is None or not record.commit_hash:
         return
+    _lowest_priority()  # of this thread
     snapshot = repo_cache_dir("model", job.repo_id, job.hub_cache) / "snapshots"
     for item in record.expected_files:
         if (
