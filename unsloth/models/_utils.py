@@ -17929,31 +17929,55 @@ def set_processor_padding_side(tokenizer, side):
         inner.padding_side = side
 
 
+def padding_sides(model, processors_only = False):
+    found, m = {}, model
+    while m is not None and id(m) not in found:
+        found[id(m)] = m.__dict__.get("_saved_temp_tokenizer")
+        m = getattr(m, "model", None)
+    tokenizers = [getattr(t, "tokenizer", None) for t in found.values()]
+    if not processors_only:
+        tokenizers.extend(found.values())
+    return [
+        (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
+        for t in {id(t): t for t in tokenizers if hasattr(t, "padding_side")}.values()
+    ]
+
+
+def put_back_padding_sides(sides):
+    for t, side, training_side in sides:
+        t.padding_side = side
+        vars(t).pop(_TRAINING_SIDE, None)
+        if training_side is not None:
+            setattr(t, _TRAINING_SIDE, training_side)
+
+
 def keep_processor_padding_side(generate):
     """generate() runs for_inference, but the batches after it (a callback inside of training) keep their side."""
 
     @functools.wraps(generate)
     def keeping(self, *args, **kwargs):
-        found, m = {}, self
-        while m is not None and id(m) not in found:
-            inner = getattr(m.__dict__.get("_saved_temp_tokenizer"), "tokenizer", None)
-            found[id(m)] = inner if hasattr(inner, "padding_side") else None
-            m = getattr(m, "model", None)
-        before = [
-            (t, t.padding_side, vars(t).get(_TRAINING_SIDE))
-            for t in found.values()
-            if t is not None
-        ]
+        sides = padding_sides(self, processors_only = True)
         try:
             return generate(self, *args, **kwargs)
         finally:
-            for t, side, training_side in before:
-                t.padding_side = side
-                vars(t).pop(_TRAINING_SIDE, None)
-                if training_side is not None:
-                    setattr(t, _TRAINING_SIDE, training_side)
+            put_back_padding_sides(sides)
 
     return keeping
+
+
+_TRAINING_WRAPPERS = {
+    "DataParallel": "module",
+    "DeepSpeedEngine": "module",
+    "DistributedDataParallel": "module",
+    "FullyShardedDataParallel": "module",
+    "OptimizedModule": "_orig_mod",
+}
+
+
+def without_training_wrappers(model):
+    while type(model).__name__ in _TRAINING_WRAPPERS:
+        model = getattr(model, _TRAINING_WRAPPERS[type(model).__name__])
+    return model
 
 
 def eval_generate_state(model):

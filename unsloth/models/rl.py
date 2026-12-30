@@ -406,7 +406,17 @@ def PatchRL(FastLanguageModel):
 
     @contextmanager
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
-        was_training = getattr(model, "training", None)
+        from unsloth.models._utils import (
+            padding_sides,
+            put_back_padding_sides,
+            without_training_wrappers,
+        )
+
+        # The evaluation of a Trainer switches the bare model to eval, its wrapper stays in training.
+        bare = without_training_wrappers(model)
+        was_training = getattr(bare, "training", None)
+        wrapper_was_training = getattr(model, "training", None)
+        sides = padding_sides(bare) if was_training is False else []
         # Snapshot before TRL's unwrap turns checkpointing off; keep the mode, not a bool, to restore it.
         use_gradient_checkpointing = next(
             (
@@ -472,7 +482,8 @@ def PatchRL(FastLanguageModel):
                 )
                 # TRL's RLOO keys its rollout buffer on model.training, so restore eval after for_training().
                 if was_training is False:
-                    model.eval()
+                    (bare if wrapper_was_training else model).eval()
+                    put_back_padding_sides(sides)
 
     from transformers import Trainer
     from transformers.trainer_pt_utils import nested_detach
@@ -1564,6 +1575,9 @@ def _wrap_grpo_generate_and_score(trainer_cls):
 
     def wrapped(self, *args, **kwargs):
         was_training = getattr(getattr(self, "model", None), "training", None)
+        if was_training is False:
+            from unsloth.models._utils import padding_sides, put_back_padding_sides
+            sides = padding_sides(self.model)
         parking = _start_rollout_parking(self)
         try:
             return original(self, *args, **kwargs)
@@ -1573,6 +1587,7 @@ def _wrap_grpo_generate_and_score(trainer_cls):
                 # Not for_inference(): it also switches gradient checkpointing off, and a step that
                 # reuses a rollout would train without it.
                 self.model.eval()
+                put_back_padding_sides(sides)
 
     wrapped._unsloth_restore_training_wrapped = True
     trainer_cls._generate_and_score_completions = wrapped
