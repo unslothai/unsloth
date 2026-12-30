@@ -27,7 +27,9 @@ import logging
 import math
 import os
 import platform
+import random
 import re
+import statistics
 import struct
 from core.inference.inference_gate import holds_inference
 from core.inference.answer_stops import AnswerStops, usage_at_answer_stop
@@ -6253,6 +6255,33 @@ def _snapshot_variant(path: str) -> Optional[str]:
     )
 
 
+# A hard disk needs 4 to 12 ms to move its head; an SSD less than 1 ms, a file in RAM nothing.
+_HARD_DISK_SEEK_MS = 4.0
+
+
+def _seek_ms(paths: Sequence[Path], budget_s: float = 0.2) -> Optional[float]:
+    """Median of small random reads; None when they fail. What a drive says about itself is no sign:
+    virtual disks call themselves hard disks."""
+    from core.inference.page_read_ahead import _open_shared
+
+    times: list[float] = []
+    try:
+        ends = time.perf_counter() + budget_s
+        for index in range(12):
+            with _open_shared(str(paths[index % len(paths)])) as file:
+                if hasattr(os, "posix_fadvise"):
+                    os.posix_fadvise(file.fileno(), 0, 0, os.POSIX_FADV_RANDOM)
+                file.seek(random.randrange(max(1, os.fstat(file.fileno()).st_size)))
+                began = time.perf_counter()
+                file.read(4096)
+                times.append((time.perf_counter() - began) * 1000)
+            if time.perf_counter() > ends:
+                break
+    except OSError:
+        return None
+    return statistics.median(times)
+
+
 def _set_check_priority(thread: int, low: bool) -> None:
     """Processor time only: with a low disk priority any other program could hold up the check for minutes."""
     with contextlib.suppress(Exception):
@@ -6303,6 +6332,7 @@ class _FileCheck:
         self._ended = 0.0
         self.awaited = False
         self.pending = False
+        self._reads_alone = False
         self._yielding: set[int] = set()
 
     def add(
@@ -6345,6 +6375,14 @@ class _FileCheck:
         self._refuse_damaged()
         if not unread:
             return
+        if not self._sizes:  # later the check itself keeps the drive busy
+            seek = _seek_ms(unread)
+            self._reads_alone = seek is not None and seek >= _HARD_DISK_SEEK_MS
+            logger.info(
+                "llama-server starts %s the file check (random reads: %s)",
+                "after" if self._reads_alone else "beside",
+                "not measured" if seek is None else f"median {seek:.2f} ms",
+            )
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
         readers = digest_workers(unread)
         with self._changed:
@@ -6362,7 +6400,7 @@ class _FileCheck:
 
     def _read(self) -> None:
         from hub.utils.snapshot_reuse import _remember_digests, cached_file_digest, digest_kind
-        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES:
+        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES and not self._reads_alone:
             with self._changed:
                 _set_check_priority(threading.get_native_id(), True)
                 self._yielding.add(threading.get_native_id())
@@ -6454,6 +6492,11 @@ class _FileCheck:
             self.pending = False
         self.awaited = False
         return waited
+
+    def before_server(self) -> None:
+        """On a hard disk the check ends first: two readers make it seek, and the load took up to four times as long."""
+        if self._reads_alone:
+            self.wait()
 
     def log_times(self, server_began: float, server_ended: float) -> None:
         if self._began is not None:
@@ -52168,6 +52211,7 @@ class LlamaCppBackend:
                 )
                 _say_held_lines()
                 with self._lock:
+                    self._file_check.before_server()
                     if _load_cancelled():
                         logger.info("Load cancelled before diffusion server start")
                         return False
@@ -66439,6 +66483,7 @@ class LlamaCppBackend:
                         _engram_skip_shard,
                         hf_variant or _snapshot_variant(model_path),
                     )
+                    self._file_check.before_server()
                 if _load_cancelled():
                     logger.info("Load cancelled before llama-server started")
                     return False

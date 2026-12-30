@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
+import itertools
 import os
 import socket
 import sys
@@ -401,6 +403,7 @@ def slow_read(cache, backend, monkeypatch):
     """A cached model whose file is read only after ``read`` is set, beside a server that is healthy at once."""
     snapshot = cache(MAIN)
     _hub_lists(monkeypatch, MAIN)
+    monkeypatch.setattr(lc, "_seek_ms", lambda _paths: 0.1)
     real, events = snapshot_reuse.file_digest, []
     state = SimpleNamespace(
         path = snapshot / MAIN, events = events, read = threading.Event(), up = threading.Event()
@@ -665,8 +668,71 @@ def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, readers):
     assert most == [readers]
 
 
+def test_on_a_hard_disk_the_server_starts_after_the_check(backend, monkeypatch, slow_read):
+    monkeypatch.setattr(lc, "_seek_ms", lambda _paths: 9.0)
+    thread, result = _load_in_thread(backend, monkeypatch)
+    deadline = time.monotonic() + 20
+    while (backend.load_progress() or {}).get("phase") != "check":
+        assert thread.is_alive() and time.monotonic() < deadline
+        time.sleep(0.01)
+    assert not slow_read.up.is_set()
+    slow_read.read.set()
+    thread.join(20)
+    assert "cmd" in result and backend.is_loaded
+    assert slow_read.events.index("read ends") < slow_read.events.index("server up")
+
+
+@pytest.mark.parametrize(
+    "reads, alone",
+    [
+        ([10], True),
+        ([4], True),
+        ([3.9], False),
+        ([0], False),
+        ([0, 0, 10], False),
+        ([90], True),
+        ([OSError()], False),
+    ],
+    ids = [
+        "hard-disk",
+        "fast-hard-disk",
+        "slow-ssd",
+        "ram",
+        "mostly-in-ram",
+        "network-drive",
+        "unreadable",
+    ],
+)
+def test_only_measured_seeks_make_the_server_wait(cache, monkeypatch, reads, alone):
+    """Whatever the drive says about itself: a virtual disk with an SSD behind it calls itself a hard disk."""
+    import core.inference.page_read_ahead as ahead
+
+    snapshot, now, count = cache(MAIN), [0.0], itertools.count()
+
+    class Disk(io.FileIO):
+        def read(self, size = -1):
+            took = reads[next(count) % len(reads)]
+            if isinstance(took, OSError):
+                raise took
+            now[0] += took / 1000
+            return super().read(size)
+
+    path = snapshot / MAIN
+    with monkeypatch.context() as patched:
+        patched.setattr(ahead, "_open_shared", Disk)
+        patched.setattr(lc.time, "perf_counter", lambda: now[0])
+        seek = lc._seek_ms([path])
+    assert now[0] <= 0.3
+    monkeypatch.setattr(lc, "_seek_ms", lambda _paths: seek)
+    check = lc._FileCheck(lambda: False)
+    check.add([str(path)], None, VARIANT)
+    assert check._reads_alone is alone
+    check.wait()
+
+
 @pytest.mark.parametrize("cores, yields", [(2, True), (4, False)])
 def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, yields):
+    monkeypatch.setattr(lc, "_seek_ms", lambda _paths: 0.1)
     snapshot, calls = cache(MAIN), []
     monkeypatch.setattr(lc, "_set_check_priority", lambda thread, low: low and calls.append(thread))
     monkeypatch.setattr(lc.os, "cpu_count", lambda: cores)
