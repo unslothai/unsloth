@@ -2055,6 +2055,8 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
     if not usage:
         return None
     inference = _run_inference_request(run)
+    provider_id = inference.get("providerId")
+    saved = providers_db.get_provider(provider_id) if provider_id else None
     return {
         # Prefer the served id, as chat replies do: a request can name a route, a path or a quant.
         "modelId": usage.get("model") or inference.get("externalModel") or inference.get("model"),
@@ -2062,7 +2064,8 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
         "completionTokens": usage.get("completion_tokens"),
         "totalTokens": usage.get("total_tokens"),
         "cachedTokens": usage.get("cached_tokens"),
-        "providerId": inference.get("providerId"),
+        "providerId": provider_id,
+        "providerName": (saved or {}).get("display_name"),
         "providerType": inference.get("providerType"),
     }
 
@@ -4867,7 +4870,8 @@ class ResearchSupervisor:
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
-            _count_undelivered(run, synthesis_usage if take_recovery else recovery_usage)
+            discarded = synthesis_usage if take_recovery else recovery_usage
+            await asyncio.to_thread(_count_undelivered, run, discarded)
             if take_recovery:
                 report = recovered
                 synthesis_finish_reason = recovery_finish_reason
@@ -4891,7 +4895,7 @@ class ResearchSupervisor:
                 ).rstrip(".")
         delivered = _delivered(report)
         if not delivered:
-            _count_undelivered(run, synthesis_usage)
+            await asyncio.to_thread(_count_undelivered, run, synthesis_usage)
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
@@ -4931,8 +4935,9 @@ class ResearchSupervisor:
             reasoning,
             self.worker_id,
         )
+        report_usage = await asyncio.to_thread(_report_usage, run, synthesis_usage)
         actual_status = await self._finish_terminal(
-            run["id"], "completed", None, report, _report_usage(run, synthesis_usage)
+            run["id"], "completed", None, report, report_usage
         )
         if actual_status is None:
             raise LeaseLost()

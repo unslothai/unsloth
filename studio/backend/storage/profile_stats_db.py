@@ -507,7 +507,7 @@ def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
         details.update(provider, **({"modelId": picked} if picked else {}))
     if "researchUsage" in usage:
         report = metadata["researchUsage"]
-        for key in ("modelId", "providerId", "providerType"):
+        for key in ("modelId", "providerId", "providerName", "providerType"):
             usage["researchUsage"][key] = _clean_str(report.get(key))
     return json.dumps(usage, separators = (",", ":"))
 

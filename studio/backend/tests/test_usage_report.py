@@ -280,11 +280,12 @@ def test_a_stopped_reply_is_filed_under_the_model_that_was_asked():
     assert _report() == before
 
 
-def test_a_research_report_is_filed_under_the_provider_that_wrote_it():
+@pytest.mark.parametrize("named", [{"providerName": "Claude"}, {}], ids = ["named", "unnamed"])
+def test_a_research_report_is_filed_under_the_provider_that_wrote_it(named):
     report = {**_spent(500, 50), "modelId": "claude-opus-5"}
     report |= {"providerId": "p1", "providerType": "anthropic"}
     providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
-    chat = _reply(NOW, _spent(10, 1, modelId = "m"), researchUsage = report)
+    chat = _reply(NOW, _spent(10, 1, modelId = "m"), researchUsage = {**report, **named})
     before = _report()
     assert [(m["provider"], m["detail"], m["totalTokens"]) for m in before["models"]] == [
         ("p1", "claude-opus-5", 550),
@@ -292,6 +293,11 @@ def test_a_research_report_is_filed_under_the_provider_that_wrote_it():
     ]
     _delete_chat(chat)
     assert _report() == before
+    providers_db.delete_provider("p1")
+    after = _report()
+    assert after["totals"] == before["totals"] and after["totals"]["cost"]["total"] > 0
+    label = named.get("providerName", "Removed provider")
+    assert {p["id"]: p["label"] for p in after["providers"]}["p1"] == label
 
 
 def test_a_reply_gains_its_tokens_after_it_was_first_saved():

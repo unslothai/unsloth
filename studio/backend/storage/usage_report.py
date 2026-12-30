@@ -324,7 +324,9 @@ class _Reader:
                 continue
             provider = self.providers.get(reply.provider.id)
             if provider is None:
-                provider = reply.provider if reply.provider.label else _GONE
+                provider = reply.provider
+                if not provider.label:
+                    provider = provider._replace(label = _GONE.label) if provider.id else _GONE
                 self.providers[provider.id] = provider
             tokens = _Tokens(
                 1,

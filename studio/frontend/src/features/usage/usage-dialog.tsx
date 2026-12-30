@@ -345,14 +345,28 @@ function UsageReportView({
 
   if (totals.requests === 0) {
     return (
-      <p
+      <div
         className={cn(
-          "py-24 text-center text-sm text-muted-foreground transition-opacity",
+          "flex flex-col items-center gap-3 py-24 text-center text-sm text-muted-foreground transition-opacity",
           stale && "opacity-60",
         )}
       >
-        {`No usage in the last ${period}. Chats and requests to this server's API are counted here.`}
-      </p>
+        <p>
+          {report.provider
+            ? `No usage from this provider in the last ${period}.`
+            : `No usage in the last ${period}. Chats and requests to this server's API are counted here.`}
+        </p>
+        {report.provider ? (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            onClick={() => onProvider(undefined)}
+          >
+            Show all providers
+          </Button>
+        ) : null}
+      </div>
     );
   }
   return (
