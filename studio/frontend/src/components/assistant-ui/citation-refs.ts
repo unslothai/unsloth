@@ -267,6 +267,7 @@ function phrases(text: string): string[][] {
 
 type Amounts = {
   units: readonly string[];
+  subject: readonly string[];
   /** The words before the amount, or undefined when the sentence does not give it. */
   before: (amount: number | string) => string[][] | undefined;
 };
@@ -279,6 +280,7 @@ function indexAmounts(sentence: string, found: ReadonlySet<string>): Amounts {
   const seen = new Map<string, string[][]>();
   return {
     units: units(sentence),
+    subject: subject(sentence),
     before: (amount) => {
       const term = written.get(amount);
       if (term === undefined) return undefined;
@@ -334,6 +336,7 @@ function givesAnotherNumber(
     const before = amounts().before(amount);
     if (!before) return false;
     if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(amounts().subject[0]!)) return true;
     // "Family plan" stands where the claim has "Basic plan".
     return !before.some((phrase) =>
       phrase

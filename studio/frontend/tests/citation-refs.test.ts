@@ -333,6 +333,8 @@ test("an amount the passage gives to something else is not cited", () => {
     cited("The Basic plan provides 100 Mbps of bandwidth.", "The Basic plan provides 100Mbps of bandwidth. The Family plan provides 100 Mbps of bandwidth."),
     " [1]",
   );
+  assert.equal(cited(basic, "The Basic plan costs $25 for the first month. The plan after the first month costs $45 per month."), " [1]");
+  assert.equal(cited(basic, "The Basic plan costs $25 per month. The cost of the Family plan is $45 per month."), "");
   const wage = "Alice earns $45 per hour on the weekends.";
   for (const text of ["She earns $45 per hour on weekends.", "Her weekend rate is $45 per hour."])
     assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. " + text), " [1]");
