@@ -264,3 +264,27 @@ def test_an_adapter_in_ram_does_not_follow_its_file(files):
     assert all(torch.equal(held[n], before[0][n]) for n in held)
     assert {n: float(alpha) for n, alpha in alphas.items()} == strengths
     assert all(torch.equal(raw[k], before[1][k]) for k in raw)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "reads /proc")
+@pytest.mark.parametrize("released", [True, False])
+def test_a_released_lora_takes_no_ram_of_its_own(tmp_path, released):
+    """A clone of the 8.9 GB LTX-2.5 file is memory that Linux cannot take back; its file view is."""
+    from safetensors.torch import save_file
+
+    def own_mib():
+        status = Path("/proc/self/status").read_text(encoding = "utf-8")
+        return int(status.split("RssAnon:")[1].split()[0]) / 1024
+
+    repo = tmp_path / "models--Lightricks--LTX-2.5"
+    blob = repo / "blobs" / "deadbeef"
+    path = repo / "snapshots" / ("a" * 40) / "loras" / "style.safetensors"
+    for folder in (blob.parent, path.parent):
+        folder.mkdir(parents = True)
+    save_file({"w": torch.ones(64, 1 << 20, dtype = torch.bfloat16)}, blob if released else path)
+    if released:
+        path.symlink_to(blob)
+    before = own_mib()
+    state = lf.read_lora_file(str(path))
+    assert int(state["w"][:, ::1024].sum()) == 64 * 1024
+    assert (own_mib() - before < 32) is released

@@ -6,6 +6,8 @@ from __future__ import annotations
 import contextlib
 import os
 import re
+import sys
+from pathlib import Path
 from typing import Any, Iterator, Optional
 
 from loggers import get_logger
@@ -67,15 +69,25 @@ _IDEOGRAM4_KOHYA_PATHS = {
 }
 
 
+def _stays_as_it_is(path: str) -> bool:
+    """A blob of the Hub cache: another version gets another name. Windows cannot delete a mapped file."""
+    if sys.platform == "win32":
+        return False
+    folder = Path(path).resolve().parent
+    return folder.name == "blobs" and folder.parent.name.startswith("models--")
+
+
 def read_lora_file(path: str) -> dict:
-    """Not mapped: an adapter in RAM must not follow the file that the next checkpoint overwrites."""
+    """Mapped only from the Hub cache: an adapter in RAM must not follow a file that the next checkpoint overwrites."""
     from safetensors.torch import load_file
 
     from .safetensors_pread import shared_memory_backend
 
     backend = shared_memory_backend()
     state = load_file(str(path), **backend)
-    return state if backend else {k: v.clone() for k, v in state.items()}
+    if backend or _stays_as_it_is(path):
+        return state
+    return {k: v.clone() for k, v in state.items()}
 
 
 # "0": a rewritten file ignores its diffusers lora_adapter_metadata.
