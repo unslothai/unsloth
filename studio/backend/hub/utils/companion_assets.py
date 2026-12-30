@@ -150,6 +150,8 @@ _WEIGHT_SUFFIXES = (".safetensors", ".bin", ".ckpt", ".pt", ".pth", ".gguf")
 
 
 _HOSTED_DENOISER = "denoiser"
+# Read only by a pipeline whose own vae/ folder is not on disk.
+_HOSTED_SPARE_VAE = "spare_vae"
 
 
 def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]:
@@ -252,10 +254,18 @@ def _hosted_component_table() -> dict[str, dict[str, set[tuple[str, str, str]]]]
             if h3_te_quant_source(scheme) == H3_TE_QUANT_REPO
             for n in (name, name.replace("/official/", "/"))
         ]
-        for owner in by_name.get("minimax-h3", ()):
-            add(H3_TE_QUANT_REPO, names, owner, "text_encoder")
+        # The image model reads the video model's encoder.
+        for family in ("minimax-h3", "minimax-h3-image"):
+            for owner in by_name.get(family, ()):
+                add(H3_TE_QUANT_REPO, names, owner, "text_encoder")
     except Exception as exc:  # noqa: BLE001
         logger.debug("H3 conditioner table unavailable: %s", exc)
+    try:
+        from core.inference.video_minimax_h3 import H3_VIDEO_VAE, h3_component_source
+        for owner in by_name.get("minimax-h3", ()):
+            add(h3_component_source(H3_VIDEO_VAE), [H3_VIDEO_VAE], owner, _HOSTED_SPARE_VAE)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("H3 video VAE table unavailable: %s", exc)
     try:
         from core.inference.video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
         for owner in by_name.get("ltx-2.5", ()):
@@ -823,6 +833,7 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
     }
     bases = _base_families()
     dependents: dict[str, tuple[str, set[tuple[str, str]], bool]] = {}
+    own_vaes: set[str] = set()
 
     def depend(key: str, repo_id: str, families: set, reads_denoisers: bool) -> None:
         shown, known, reads = dependents.get(key, (repo_id, set(), False))
@@ -853,6 +864,9 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
                 if families & in_view and not families & denoisers:
                     continue
                 depend(key, repo_id, families, True)
+                names = [n.lower() for n in _snapshot_relative_names(repo)]
+                if any(n.startswith("vae/") and n.endswith(_WEIGHT_SUFFIXES) for n in names):
+                    own_vaes.add(key)
                 if families & denoisers:
                     required.setdefault(key, set()).add(dependents[key][0])
             except Exception:  # noqa: BLE001
@@ -862,7 +876,9 @@ def _add_hosted_dependents(required, cache_scans, checkpoints, pick_names, ignor
             if repo_key == own:
                 continue
             if any(
-                (r, f) in families and (reads_denoisers or k != _HOSTED_DENOISER)
+                (r, f) in families
+                and (reads_denoisers or k != _HOSTED_DENOISER)
+                and (own not in own_vaes or k != _HOSTED_SPARE_VAE)
                 for r, f, k in (cached[repo_key] if repo_key in cached else owners)
             ):
                 required.setdefault(repo_key, set()).add(repo_id)

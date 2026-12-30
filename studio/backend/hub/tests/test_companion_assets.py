@@ -1129,6 +1129,55 @@ def test_h3_cleanup_preserves_unknown_weights_alongside_sidecars(monkeypatch, na
     assert excinfo.value.status_code == 409
 
 
+H3_IMAGE = "MiniMaxAI/MiniMax-H3-Image"
+H3_GGUF = "unsloth/MiniMax-H3-GGUF"
+H3_HOSTED_VAE = ("vae/official/minimax_h3_video_vae_fp16.safetensors", 5_207_808_496)
+
+
+@pytest.mark.parametrize("video", [False, True])
+def test_the_h3_image_model_keeps_the_encoder_it_shares_with_the_video_model(monkeypatch, video):
+    denoiser = ("MiniMax-H3-Image-INT8-ConvRot.safetensors", 20_300_000_000)
+    base = [("vae/diffusion_pytorch_model.safetensors", 2_000_000_000), denoiser]
+    repos = [_repo(H3_IMAGE, base), _repo(H3_QUANT, H3_ASSETS[1:])]
+    if video:
+        repos.append(_repo(H3_BASE, [("vae/diffusion_pytorch_model.safetensors", 11_100)]))
+    _install(monkeypatch, *repos)
+    assert H3_IMAGE in companion_cleanup.companion_dependents(H3_QUANT)
+    assert H3_QUANT not in _offered()
+
+
+@pytest.mark.parametrize("own_vae", [False, True])
+def test_the_h3_pipeline_keeps_the_video_vae_of_the_gguf_repo(monkeypatch, own_vae):
+    gguf = ("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000)
+    base = [("model_index.json", 400), ("audio_vae/diffusion_pytorch_model.safetensors", 700)]
+    if own_vae:
+        base.append(("vae/diffusion_pytorch_model.safetensors", 11_100))
+    repos = (
+        _repo(H3_BASE, base),
+        _repo(H3_QUANT, H3_ASSETS),
+        _repo(H3_GGUF, [gguf, H3_HOSTED_VAE]),
+    )
+    _install(monkeypatch, *repos)
+    if own_vae:
+        assert companion_cleanup.companion_dependents(H3_GGUF) == []
+        return
+    assert companion_cleanup.companion_dependents(H3_GGUF) == [H3_BASE]
+    with pytest.raises(HTTPException) as excinfo:
+        deletion._delete_cached_model_blocking(H3_GGUF, None, None)
+    assert excinfo.value.status_code == 400
+    assert H3_GGUF not in _offered()
+
+
+def test_the_h3_video_vae_alone_is_offered_and_a_gguf_beside_it_is_not(monkeypatch):
+    _install(monkeypatch, _repo(H3_GGUF, [H3_HOSTED_VAE]))
+    assert _offered() == {H3_GGUF: H3_HOSTED_VAE[1]}
+    _install(
+        monkeypatch, _repo(H3_GGUF, [("minimax_h3_fl2va_pruned-Q4_K.gguf", 99_000), H3_HOSTED_VAE])
+    )
+    assert _offered() == {}
+    assert companion_cleanup.companion_dependents(H3_GGUF) == []
+
+
 def test_h3_metadata_only_pipeline_does_not_pin_orphan_sidecars(monkeypatch):
     _install(monkeypatch, _repo(H3_BASE, [("model_index.json", 400)]), _repo(H3_QUANT, H3_ASSETS))
     assert companion_cleanup.companion_dependents(H3_QUANT) == []
@@ -1499,7 +1548,11 @@ def test_nothing_an_install_reads_is_offered_while_it_is_cached(monkeypatch, sha
     _install(monkeypatch, *repos)
     assert _offered() == {}
     for repo in repos:
-        if repo.repo_id.lower() in companion_assets._hosted_component_table():
+        # The GGUF repo is the install itself: its own delete stays possible.
+        if (
+            repo.repo_id != H3_GGUF
+            and repo.repo_id.lower() in companion_assets._hosted_component_table()
+        ):
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 
@@ -1541,7 +1594,7 @@ def test_nothing_an_install_reads_is_offered_across_two_roots(monkeypatch, shape
     hosted = companion_assets._hosted_component_table()
     assert not {r.lower() for r in _offered()} & set(hosted)
     for repo in repos:
-        if repo.repo_id.lower() in hosted:
+        if repo.repo_id != H3_GGUF and repo.repo_id.lower() in hosted:
             assert companion_cleanup.companion_dependents(repo.repo_id) != []
 
 
