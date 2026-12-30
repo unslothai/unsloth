@@ -4178,6 +4178,8 @@ def _fetch_installer(installer_name: str, *, verbose: bool = False) -> Optional[
     if not _is_allowed_installer_url(url):
         typer.echo(f"  refresh-launcher  refusing to fetch {installer_name} from {url}")
         return None
+    with contextlib.suppress(Exception):
+        import studio.prebuilt_core  # noqa: F401  its import lets Windows and macOS check certificates
     try:
         opener = _build_installer_opener()
         request = urllib.request.Request(url, headers = {"User-Agent": "unsloth-studio-update"})

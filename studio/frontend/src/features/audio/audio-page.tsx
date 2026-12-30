@@ -178,7 +178,7 @@ import {
   toolsOf,
   toolsOfLoaded,
 } from "./model-tools";
-import { useAudioCatalog, useAudioSearch } from "./hooks/use-audio-catalog";
+import { searchAudioAgain, useAudioCatalog, useAudioSearch } from "./hooks/use-audio-catalog";
 import {
   referenceTranscript,
   useAudioCloneStore,
@@ -2037,12 +2037,18 @@ export function AudioPage({
       ],
       onSearch: setPickerQuery,
       searching: audioSearch.searching,
+      error: audioSearch.error,
+      onRetry: () => {
+        if (pickerQuery !== null) searchAudioAgain(pickerQuery);
+      },
     };
   }, [
     audioCatalog.rows,
     audioCatalog.runtimeSpecs,
     audioSearch.rows,
     audioSearch.searching,
+    audioSearch.error,
+    pickerQuery,
     toolKey,
     pagePrefs,
   ]);
