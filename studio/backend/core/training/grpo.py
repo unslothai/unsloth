@@ -2092,7 +2092,8 @@ def hold_out_problems(
     """The split (train, held) of mapped, without a problem in both.
 
     One problem can fill many rows, each with its own solution. The other rows of an evaluated problem leave training,
-    up to 5% of all rows (or as many as are held out); a problem with too many leaves the evaluation instead.
+    up to 5% of all rows (or as many as are held out) and half of training; a problem with too many leaves the
+    evaluation instead.
     """
 
     def keys(dataset):
@@ -2109,7 +2110,8 @@ def hold_out_problems(
     repeats = {}
     for row, key in zip(rows, keys(train.select(rows))):
         repeats.setdefault(key, []).append(row)
-    kept, left_out, most = [], set(), max(len(held), len(mapped) // 20)
+    most = min(max(len(held), len(mapped) // 20), len(train) // 2)
+    kept, left_out = [], set()
     for i, key in enumerate(keys(held)):
         if len(kept) < limit and len(left_out) + len(repeats.get(key, ())) <= most:
             kept.append(i)

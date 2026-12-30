@@ -3931,6 +3931,16 @@ def test_problems_with_too_many_rows_stay_in_training():
     assert [w for w in warnings if "no evaluation" in w and "separate evaluation file" in w]
 
 
+@pytest.mark.parametrize("problems", [1, 2, 4, 7, 16])
+def test_a_small_dataset_keeps_half_of_its_training_rows(problems):
+    # 16 of 32 rows are held out, so the 16 others could all repeat them.
+    train, evaluation, _ = _split_grpo(
+        [{"question": f"q{i % problems}", "answer": str(i)} for i in range(32)]
+    )
+    assert len(train) >= 8
+    assert not _problems(train) & _problems(evaluation or [])
+
+
 def test_an_evaluation_file_of_the_user_is_not_changed():
     rows = [{"question": f"q{i % 50}", "answer": "4"} for i in range(200)]
     train, evaluation, warnings = _split_grpo(rows, eval_dataset = _dataset(rows[:20]))
