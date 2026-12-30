@@ -7228,8 +7228,7 @@ class _LaunchFacts(NamedTuple):
         ours, theirs = (dict(f.launch[1:2] and f.launch[1]) for f in (self, own))
         # Room for a prompt is no gain of the user's plan: Auto's may need none.
         return (
-            self.resident >= own.resident
-            and theirs.keys() - set(_PROMPT_ROOM_ENVS) <= ours.keys()
+            self.resident >= own.resident and theirs.keys() - set(_PROMPT_ROOM_ENVS) <= ours.keys()
         )
 
     def same_server(self, own: "_LaunchFacts") -> bool:
@@ -18806,9 +18805,7 @@ def _prompt_free_floor_launch(
         return False
     if row.small_ubatch and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) not in (None, "512"):
         return False
-    if row.low_rest and not _prompt_rest_too_low(
-        cmd, env, row.floor_mib, row.graph_reserve_mib
-    ):
+    if row.low_rest and not _prompt_rest_too_low(cmd, env, row.floor_mib, row.graph_reserve_mib):
         return False
     if row.launch is not None:
         ctx, ubatch, kv, spec = row.launch
