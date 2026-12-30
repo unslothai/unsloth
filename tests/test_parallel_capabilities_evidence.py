@@ -725,7 +725,7 @@ def test_deepseek_v41_lora_under_pp_follows_its_gloo_evidence(memory, expert_lor
     assert set(ids) <= set(parity.CELLS) and any("gc" in i for i in ids), ids
     assert all(parity.CELLS[i]["mode"] == "pp" for i in ids)
     for extra in (
-        {"mode": "qlora"},
+        {"mode": "qlora", "pp": 4},
         {"mode": "full"},
         {"attention": "sdpa"},
         {"memory": "unsloth_gc"},
