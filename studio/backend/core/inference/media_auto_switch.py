@@ -268,6 +268,7 @@ async def _start_load(
     text_encoder_quant: Optional[str] = None,
     loras: Optional[list[dict]] = None,
     picked: Optional[dict] = None,
+    engine: Optional[str] = None,
 ) -> None:
     """``picked``: a person chose this image model; takes load_token and refuse_if_busy."""
     from core.inference.diffusion_families import retired_copy_loads_from_disk
@@ -298,6 +299,7 @@ async def _start_load(
                 text_encoder_quant = text_encoder_quant,
                 hf_token = hf_token,
                 loras = loras,
+                engine = engine,
                 **(
                     {"load_token": picked["load_token"], "local_files_only": True} if picked else {}
                 ),

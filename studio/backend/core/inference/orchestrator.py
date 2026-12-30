@@ -458,6 +458,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
     """Parent's view of a worker-held model: a field not copied here can never be reported by the API."""
     return {
         "is_vision": model_info.get("is_vision", False),
+        "vision_needs_gpu": model_info.get("vision_needs_gpu", False),
         "is_lora": model_info.get("is_lora", False),
         "model_type": model_info.get("model_type"),
         "is_mlx": model_info.get("is_mlx", False),

@@ -32,6 +32,24 @@ _EXACT_ROPE_SCALING = {
 _OLD_LAYER_TYPES = {"linear_attention": "mamba", "full_attention": "attention"}
 _LAYER_TYPE_FIELDS = ("layer_types", "layers_block_type", "mtp_layers_block_type")
 _LAYER_TYPE_MODELS = ("granitemoehybrid", "nemotron_h")
+# transformers 5.16 reads the tie of text_config for these, 5.0 to 5.15 in part or not at all.
+_TIED_BY_THE_TEXT_PART = (
+    "deepseek_vl",
+    "deepseek_vl_hybrid",
+    "glm4v",
+    "glm4v_moe",
+    "glm_ocr",
+    "got_ocr2",
+    "internvl",
+    "janus",
+    "llava_next_video",
+    "llava_onevision",
+    "ovis2",
+    "perception_lm",
+    "qwen2_5_vl",
+    "qwen2_vl",
+    "video_llama_3",
+)
 
 
 def _is_per_layer(parameters):
@@ -279,13 +297,27 @@ def _csm_tie(config, defaults):
     return True
 
 
+def _tie_of_the_text_part(config, cls):
+    """Transformers 4 writes the tie only in text_config; without it a file that has no lm_head gets a random one."""
+    text, name = config.get("text_config"), "tie_word_embeddings"
+    if config.get("model_type") not in _TIED_BY_THE_TEXT_PART or name in config:
+        return False
+    if not isinstance(text, dict) or text.get(name) is not True:
+        return False
+    if _is_foreign(cls or _config_class(config, (None, None))):
+        return False
+    config[name] = True
+    return True
+
+
 def fix_transformers_configs_of_other_versions():
     try:
         import transformers
         from transformers import configuration_utils as cu
 
         base = getattr(cu, "PreTrainedConfig", None) or cu.PretrainedConfig
-        transformers_4 = int(transformers.__version__.split(".")[0]) < 5
+        version = tuple(int(part) for part in transformers.__version__.split(".")[:2])
+        transformers_4 = version < (5,)
     except Exception as e:
         logger.info(f"Unsloth: Skipping the config version fix ({e})")
         return
@@ -301,6 +333,8 @@ def fix_transformers_configs_of_other_versions():
             if isinstance(config, dict):
                 reader = None if cls is base else cls
                 changed = _translate(config, transformers_4, reader = reader)
+                if (5,) <= version < (5, 16) and _tie_of_the_text_part(config, reader):
+                    changed.append(str(config.get("model_type")))
                 own = reader is None or not _is_foreign(reader)
                 if (
                     transformers_4

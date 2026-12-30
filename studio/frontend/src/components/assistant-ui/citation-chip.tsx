@@ -26,7 +26,10 @@ export type MessageCitations = {
   numbers: number[];
   passages: NumberedPassage[];
   byNumber: ReadonlyMap<number, Citation>;
+  bracketed?: boolean;
 };
+
+const OLD_REMINDER = "in square brackets, like [";
 
 const CitationsContext = createContext<MessageCitations | null>(null);
 
@@ -51,9 +54,8 @@ export function useMessageCitations(
   // biome-ignore lint/correctness/useExhaustiveDependencies: another reply in this place has the same signature
   return useMemo(() => {
     if (!signature) return null;
-    const byNumber = citationsByNumber(
-      numberedCitations(aui.message().getState().parts as MessageParts),
-    );
+    const parts = aui.message().getState().parts as MessageParts;
+    const byNumber = citationsByNumber(numberedCitations(parts));
     if (byNumber.size === 0) return null;
     return {
       numbers: [...byNumber.keys()],
@@ -61,6 +63,12 @@ export function useMessageCitations(
         .filter(([, citation]) => isPassage(citation))
         .map(([number, { text }]) => ({ number, text })),
       byNumber,
+      bracketed: parts.some(
+        ({ toolName, result }) =>
+          toolName === "search_knowledge_base" &&
+          typeof result === "string" &&
+          result.includes(OLD_REMINDER),
+      ),
     };
   }, [signature, messageId, aui]);
 }

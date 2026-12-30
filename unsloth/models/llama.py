@@ -84,6 +84,7 @@ from ._utils import (
     raise_if_expert_lora_shortfall,
 )
 from .loader_utils import (
+    _float8_tensor_lora_add,
     _resolved_revision,
     _checkpoint_config_kwargs,
     _checkpoint_tokenizer_dir,
@@ -6499,7 +6500,7 @@ class FastLlamaModel:
             # matmul_lora's rule: narrow FP8 layers train faster in the old order.
             add = module.__dict__.get("_unsloth_lora_add")
             if (
-                getattr(add, "__name__", None) == "_float8_tensor_lora_add"
+                getattr(add, "__func__", None) is _float8_tensor_lora_add
                 and module.in_features < _FP8_ADD_MIN_WIDTH
             ):
                 del module._unsloth_lora_add

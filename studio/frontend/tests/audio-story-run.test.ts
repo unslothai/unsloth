@@ -10,12 +10,15 @@ import type { VoiceCard } from "../src/features/audio/records/voice-cards.ts";
 import * as storyLines from "../src/features/audio/story/story-lines.ts";
 import * as storyVoices from "../src/features/audio/story/story-voices.ts";
 import type { StoryJob } from "../src/features/audio/story/story-run.ts";
+import { settleEach } from "../src/lib/settle-each.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 type Asked = { workflow: string; text: string; options: object; inputs?: { reference: object }; part?: boolean };
 let asked: Asked[] = [];
 let joined: { lines: { clip_id: string; text: string }[]; title: string; kind: string }[] = [];
 let deleted: string[] = [];
+let session = 0;
+const deletes = { open: 0, peak: 0 };
 let greeted: string[] = [];
 let failing: (text: string) => string | null = () => null;
 let refusedWith: number | undefined;
@@ -36,6 +39,8 @@ const load = () => loadWithStubs<typeof import("../src/features/audio/story/stor
         removeItem: (name: string) => void disk.delete(name),
       },
     },
+    "@/features/auth": { getAuthSessionEpoch: () => session },
+    "@/lib/settle-each": { settleEach },
     "./story-lines": storyLines,
     "./story-voices": storyVoices,
     "../api": {
@@ -47,7 +52,13 @@ const load = () => loadWithStubs<typeof import("../src/features/audio/story/stor
         if (problem) throw Object.assign(new Error(problem), { status: refusedWith });
         return { clips: [{ id, url: `/${id}` }] };
       },
-      deleteAudioClip: async (id: string) => void deleted.push(id),
+      deleteAudioClip: async (id: string) => {
+        deleted.push(id);
+        deletes.open += 1;
+        deletes.peak = Math.max(deletes.peak, deletes.open);
+        await Promise.resolve();
+        deletes.open -= 1;
+      },
       fetchAudioBlob: async () => new Blob(["x"]),
     },
     "../records/sound-tools-api": {
@@ -307,6 +318,29 @@ test("starting over deletes the parts", async () => {
   startOver();
   assert.equal(deleted.length, 1);
   assert.equal(state().phase, "idle");
+});
+
+test("the parts of a long story are deleted a few at a time", async () => {
+  joinFails = () => "The disk is full.";
+  readTheStory(job(Array.from({ length: 300 }, (_, i) => line(`l${i}`, `Line ${i}.`))));
+  await until("stopped");
+  deletes.peak = 0;
+  startOver();
+  await until("idle");
+  while (deletes.open > 0 || deleted.length < 300) await new Promise((go) => setTimeout(go, 1));
+  assert.equal(new Set(deleted).size, 300);
+  assert.ok(deletes.peak <= 16, `${deletes.peak} at once: a browser drops requests past about a thousand`);
+});
+
+test("parts still waiting at a sign-out are not deleted for the next account", async () => {
+  joinFails = () => "The disk is full.";
+  readTheStory(job(Array.from({ length: 300 }, (_, i) => line(`l${i}`, `Line ${i}.`))));
+  await until("stopped");
+  deleted = [];
+  startOver();
+  session += 1;
+  await new Promise((go) => setTimeout(go, 20));
+  assert.ok(deleted.length <= 16, `${deleted.length} deleted`);
 });
 
 test("a stopped story keeps its lines while another is read", async () => {

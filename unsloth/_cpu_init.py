@@ -1093,6 +1093,9 @@ def _cpu_from_pretrained(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         _register_cpu_text_only_class(config)
+        _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
+            config.get("model_type")
+        )
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
@@ -1925,6 +1928,14 @@ for _kind in ("GRPO", "RLOO"):
     _install_cpu_repeat_sampler_resume(getattr(_module, f"{_kind}Trainer", None))
     _install_cpu_single_bos_prompts(getattr(_module, f"{_kind}Trainer", None))
 del _kind, _module
+try:
+    # The defaults above import it only with TRL >= 1.18; TRL < 1.10 has none.
+    from trl.trainer.distillation_trainer import DistillationTrainer as _distillation_trainer
+except Exception:
+    pass
+else:
+    _install_cpu_repeat_sampler_resume(_distillation_trainer)
+    del _distillation_trainer
 
 
 from ._kto_row_order import shuffle_rows_of_trl_kto
