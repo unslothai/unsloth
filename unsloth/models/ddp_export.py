@@ -1,0 +1,150 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Exports under DDP and context parallel, where every process holds the whole model.
+
+Process 0 writes. The others that ask for the same folder wait, and get its result or its error. Process 0 waits for
+nobody, so `if rank == 0: model.save_pretrained_gguf(...)` works. A folder process 0 does not ask for within
+_GRACE_SECONDS is written by the first process that does."""
+
+import contextlib
+import hashlib
+import json
+import os
+import socket
+import time
+
+from . import _store_codec
+
+_SEEN = {}  # export and folder -> the last one this process wrote or waited for
+_GRACE_SECONDS = 10.0
+_READERS_SECONDS = 30.0
+
+
+def _identity(target, what, local):
+    """Two machines writing the same path may have a disk each; a Hub repo is one place for all of them."""
+    if not local:
+        return [what, "hub", str(target)]
+    return [what, socket.gethostname(), os.path.realpath(os.path.abspath(os.fspath(target)))]
+
+
+def _alive(pid):
+    try:
+        import psutil
+        return psutil.pid_exists(pid)
+    except Exception:
+        return True
+
+
+@contextlib.contextmanager
+def _transformers_writes_here(rank):
+    """Transformers 5 saves on process 0 only, without a word on the others."""
+    from transformers import PreTrainedModel
+
+    name = "should_save_on_this_rank"
+    if rank == 0 or not hasattr(PreTrainedModel, name):
+        yield
+        return
+    own = PreTrainedModel.__dict__.get(name)
+    setattr(PreTrainedModel, name, lambda self, is_main_process: is_main_process)
+    try:
+        yield
+    finally:
+        if own is None:
+            delattr(PreTrainedModel, name)
+        else:
+            setattr(PreTrainedModel, name, own)
+
+
+def _write(store, base, what, call, model):
+    from . import tp_replica
+    from .qat_expert_stacks import bake_out_of_place
+
+    payload = ("error", "it did not finish")
+    # The replicas that wait keep their model, so this one gets its own back after an export that changes it.
+    kept = tp_replica._keep_tree(model)
+    tp_replica._ACTIVE.append(what)
+    try:
+        with bake_out_of_place(), _transformers_writes_here(tp_replica._rank()):
+            result = call()
+        payload = ("ok", result)
+        return result
+    except BaseException as error:
+        payload = ("error", f"{type(error).__name__}: {error}")
+        raise
+    finally:
+        tp_replica._ACTIVE.pop()
+        tp_replica._restore_tree(kept)
+        try:
+            store.set(base + "/result", _store_codec.encode(payload))
+            # This process may hold the store and exit now: let those who already wait read the result first.
+            waiting, deadline = store.add(base + "/waiting", 0), time.monotonic() + _READERS_SECONDS
+            while store.add(base + "/read", 0) < waiting and time.monotonic() < deadline:
+                time.sleep(0.05)
+        except Exception:
+            pass
+
+
+def _wait(store, base, what, local):
+    store.add(base + "/waiting", 1)
+    pause, writer = 0.05, None
+    while not store.check([base + "/result"]):
+        if writer is None and store.check([base + "/writer"]):
+            writer = json.loads(bytes(store.get(base + "/writer")))
+        if local and writer is not None and not _alive(writer["pid"]):
+            time.sleep(1.0)  # it may have left its result as its last act
+            if store.check([base + "/result"]):
+                break
+            raise RuntimeError(
+                f"Unsloth: `{what}` runs on one process for all, and process {writer['rank']}, which was writing the "
+                "files, has ended before it finished. Look at its output for the reason."
+            )
+        time.sleep(pause)
+        pause = min(pause * 1.5, 1.0)
+    payload = _store_codec.decode(store.get(base + "/result"))
+    writer = writer or json.loads(bytes(store.get(base + "/writer")))
+    store.add(base + "/read", 1)
+    if payload[0] != "ok":
+        raise RuntimeError(f"Unsloth: `{what}` failed on process {writer['rank']}: {payload[1]}")
+    return payload[1]
+
+
+def export_once(
+    target,
+    what,
+    call,
+    model = None,
+    local = True,
+):
+    """Runs `call` on one process that asks for `target`; the others that ask for it return its result."""
+    from . import tp_replica
+
+    dist = tp_replica._dist()
+    if tp_replica._ACTIVE or dist is None or dist.get_world_size() == 1:
+        return call()
+    store = tp_replica._store()
+    if store is None:
+        return tp_replica.tp_world_push(what, call)
+    name = hashlib.sha256(json.dumps(_identity(target, what, local)).encode()).hexdigest()[:24]
+    root = f"unsloth_export/{name}"
+    try:
+        seen, latest = _SEEN.get(name, 0), store.add(root + "/latest", 0)
+        deadline = time.monotonic() + (_GRACE_SECONDS if dist.get_rank() else 0)
+        while latest <= seen and time.monotonic() < deadline:
+            time.sleep(0.05)
+            latest = store.add(root + "/latest", 0)
+        turn = latest if latest > seen else seen + 1
+        base = f"{root}/{turn}"
+        mine = latest <= seen and store.add(base + "/claim", 1) == 1
+        if mine:
+            store.set(base + "/writer", json.dumps({"rank": dist.get_rank(), "pid": os.getpid()}))
+            store.add(root + "/latest", 1)
+    except (
+        Exception
+    ):  # the process that held the store has left, so nobody else is exporting with us
+        return call()
+    _SEEN[name] = turn
+    if mine:
+        return _write(store, base, what, call, model)
+    print(f"Unsloth: `{what}`: another process writes {target}, waiting for it.")
+    return _wait(store, base, what, local)

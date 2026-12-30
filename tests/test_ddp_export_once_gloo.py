@@ -1,0 +1,274 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""Exports in a DDP script: called by every process or by one, one folder is written once and nobody waits for ever."""
+
+import multiprocessing
+import os
+
+if multiprocessing.parent_process() is not None or getattr(
+    multiprocessing.current_process(), "_inheriting", False
+):
+    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+
+import sys  # noqa: E402
+import tempfile  # noqa: E402
+import time  # noqa: E402
+
+import pytest  # noqa: E402
+import torch  # noqa: E402
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from test_tp_native_gloo import _free_port, _import_checkout_unsloth  # noqa: E402
+
+# As llama.cpp's converter: the file is there a while before the process ends.
+_CONVERTER = """import os, sys, time
+out = sys.argv[sys.argv.index("--outfile") + 1]
+if os.path.exists(os.environ["CONVERTER_FAILS"]):
+    sys.exit("the disk is full")
+time.sleep(0.3)
+with open(out, "wb") as f:
+    f.write(b"GGUF")
+with open(os.environ["CONVERTER_CALLS"], "a") as f:
+    f.write("one\\n")
+time.sleep(0.7)
+"""
+
+
+def _model(tmp):
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM, PreTrainedTokenizerFast
+
+    base = os.path.join(tmp, "base")
+    torch.manual_seed(0)
+    config = LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"], init_lora_weights = False)
+    model = get_peft_model(AutoModelForCausalLM.from_pretrained(base), config)
+    return model, PreTrainedTokenizerFast.from_pretrained(base)
+
+
+def _checkpoint(tmp):
+    from tokenizers import Tokenizer, models, pre_tokenizers
+    from transformers import LlamaConfig, LlamaForCausalLM, PreTrainedTokenizerFast
+
+    config = LlamaConfig(
+        vocab_size = 64,
+        hidden_size = 32,
+        intermediate_size = 64,
+        num_hidden_layers = 2,
+        num_attention_heads = 4,
+        num_key_value_heads = 2,
+    )
+    base = os.path.join(tmp, "base")
+    LlamaForCausalLM(config).save_pretrained(base)
+    words = Tokenizer(models.WordLevel({"<unk>": 0, "</s>": 1, "a": 2}, unk_token = "<unk>"))
+    words.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object = words, unk_token = "<unk>", eos_token = "</s>", pad_token = "</s>"
+    ).save_pretrained(base)
+
+
+def _cases(rank, world, tmp):
+    error = _import_checkout_unsloth()
+    if error is not None:
+        return {"skip": error}
+    import torch.distributed as dist
+    from unsloth import save
+
+    llama = os.path.join(tmp, f"llama{rank}")
+    os.makedirs(llama)
+    with open(os.path.join(llama, "convert_lora_to_gguf.py"), "w") as f:
+        f.write(_CONVERTER)
+    calls, fails = os.path.join(tmp, "calls"), os.path.join(tmp, "fails")
+    os.environ.update(CONVERTER_CALLS = calls, CONVERTER_FAILS = fails)
+    save.LLAMA_CPP_DEFAULT_DIR = llama
+    save.install_llama_cpp = lambda *a, **k: None
+    save._newer_lora_gguf_converter = lambda converter, *a, **k: converter
+    model, tokenizer = _model(tmp)
+    trainable = [n for n, p in model.named_parameters() if p.requires_grad]
+    out = {}
+
+    def converted():
+        """Conversions since the last call, once every process is here."""
+        dist.barrier()
+        count = 0
+        if os.path.exists(calls):
+            with open(calls) as f:
+                count = len(f.read().split())
+        dist.barrier()
+        if rank == 0 and count:
+            os.unlink(calls)
+        dist.barrier()
+        return count
+
+    def gguf(folder, **kwargs):
+        return save.unsloth_save_pretrained_gguf(
+            model, os.path.join(tmp, folder), tokenizer, save_method = "lora", **kwargs
+        )
+
+    def stand_in(name, seconds = 0.5):
+        """Replaces the slow part of an export by one that writes a file and counts."""
+
+        def write(*args, **kwargs):
+            time.sleep(seconds)
+            with open(calls, "a") as f:
+                f.write(f"{name}\n")
+
+        return write
+
+    one = gguf("same")
+    out["same"] = (os.path.basename(one), os.path.isfile(one), converted())
+    out["files"] = sorted(os.listdir(os.path.join(tmp, "same")))
+    # The same folder again is a new export, not the old result.
+    out["again"] = (os.path.isfile(gguf("same")), converted())
+    out["two folders"] = (os.path.isfile(gguf(f"own{rank}")), converted())
+    if rank == 0:
+        gguf("guarded")
+    out["guarded"] = converted()
+    out["main process flag"] = (gguf("flag", is_main_process = rank == 0) is not None, converted())
+    if rank == 0:
+        open(fails, "w").close()
+    dist.barrier()
+    try:
+        gguf("broken")
+        out["broken"] = "no error"
+    except Exception as e:
+        out["broken"] = str(e)
+    dist.barrier()
+    if rank == 0:
+        os.unlink(fails)
+    dist.barrier()
+    out["after an error"] = (os.path.isfile(gguf("broken")), converted())
+
+    from transformers import AutoModelForCausalLM
+
+    # Transformers 5 saves nothing on process 1 by itself.
+    plain, own = AutoModelForCausalLM.from_pretrained(os.path.join(tmp, "base")), f"whole{rank}"
+    save.unsloth_generic_save_pretrained_merged(plain, os.path.join(tmp, own), tokenizer)
+    out["own whole model"] = sorted(os.listdir(os.path.join(tmp, own)))
+    merged = os.path.join(tmp, "merged")
+    if rank == 0:
+        model.save_pretrained(merged)
+    dist.barrier()
+    save.unsloth_generic_save_pretrained_merged(model, merged, tokenizer)
+    out["merged"] = sorted(os.listdir(merged))
+    dist.barrier()
+    out["merged gives the trained model back"] = trainable == [
+        n for n, p in model.named_parameters() if p.requires_grad
+    ]
+
+    convert = stand_in("merged_gguf")
+
+    def save_to_gguf(*args, **kwargs):
+        convert()
+        return [os.path.join(tmp, "merged.gguf")], False, False
+
+    save.save_to_gguf = save_to_gguf
+    save.unsloth_save_pretrained_gguf(
+        model, os.path.join(tmp, "merged_gguf"), tokenizer, quantization_method = "q8_0"
+    )
+    out["merged gguf"] = converted()
+    save.require_torchao = lambda *a, **k: None
+    from unsloth import import_fixes
+
+    import_fixes.require_torchao = lambda *a, **k: None
+    save.savable_torchao_config = lambda config: config
+    save._unsloth_save_torchao_with_given_config = stand_in("torchao")
+    save.unsloth_save_pretrained_torchao(
+        model, os.path.join(tmp, "torchao"), tokenizer, torchao_config = object()
+    )
+    out["torchao"] = converted()
+    save._unsloth_save_lora_gguf = stand_in("push")
+    save.unsloth_push_to_hub_gguf(model, "someone/model", tokenizer, save_method = "lora", token = "x")
+    out["push"] = converted()
+    return out
+
+
+def _worker(rank, world, port, tmp):
+    os.environ.update(
+        MASTER_ADDR = "127.0.0.1",
+        MASTER_PORT = str(port),
+        RANK = str(rank),
+        WORLD_SIZE = str(world),
+        LOCAL_RANK = str(rank),
+        LOCAL_WORLD_SIZE = str(world),
+    )
+    import datetime
+
+    import torch.distributed as dist
+
+    torch.set_num_threads(2)
+    dist.init_process_group(
+        "gloo", rank = rank, world_size = world, timeout = datetime.timedelta(seconds = 60)
+    )
+    try:
+        torch.save(_cases(rank, world, tmp), os.path.join(tmp, f"result_{rank}.pt"))
+    finally:
+        dist.destroy_process_group()
+
+
+def test_exports_under_ddp():
+    ctx = multiprocessing.get_context("spawn")
+    port = _free_port()
+    with tempfile.TemporaryDirectory() as tmp:
+        _checkpoint(tmp)
+        procs = [ctx.Process(target = _worker, args = (r, 2, port, tmp)) for r in range(2)]
+        for p in procs:
+            p.start()
+        for p in procs:
+            p.join(300)
+        codes = [p.exitcode for p in procs]
+        for p in procs:
+            if p.is_alive():
+                p.kill()
+        assert codes == [0, 0]
+        results = [torch.load(os.path.join(tmp, f"result_{r}.pt")) for r in range(2)]
+    if "skip" in results[0]:
+        pytest.skip(f"import unsloth failed on this host: {results[0]['skip']}")
+    for rank, res in enumerate(results):
+        assert res["same"] == ("base-lora-f16.gguf", True, 1)
+        assert not [f for f in res["files"] if f.endswith(".tmp")], res["files"]
+        assert res["again"] == (True, 1)
+        assert res["two folders"] == (True, 2)
+        assert res["guarded"] == 1
+        assert res["main process flag"] == (rank == 0, 1)
+        assert res["after an error"] == (True, 1)
+        assert "model.safetensors" in res["own whole model"], res["own whole model"]
+        aside = [f for f in res["merged"] if f.startswith("lora_adapter_before_merge")]
+        assert aside == ["lora_adapter_before_merge"], res["merged"]
+        assert any(f.endswith(".safetensors") for f in res["merged"])
+        assert res["merged gives the trained model back"]
+        assert (res["merged gguf"], res["torchao"], res["push"]) == (1, 1, 1)
+    # Process 0 had the error; the other stops too and says whose it was.
+    texts = [res["broken"] for res in results]
+    assert all("conversion failed (exit 1)" in t for t in texts), texts
+    assert "failed on process 0" in texts[1] and "failed on process" not in texts[0], texts
+
+
+class _Store(dict):
+    def add(self, key, n):
+        self[key] = self.get(key, 0) + n
+        return self[key]
+
+    def set(self, key, value):
+        self[key] = value.encode() if isinstance(value, str) else value
+
+    def check(self, keys):
+        return all(k in self for k in keys)
+
+
+def test_a_writer_that_was_killed_does_not_leave_the_others_waiting(monkeypatch):
+    from types import SimpleNamespace
+
+    from unsloth.models import ddp_export, tp_replica
+
+    store, dist = _Store(), SimpleNamespace(get_world_size = lambda: 2, get_rank = lambda: 1)
+    monkeypatch.setattr(tp_replica, "_dist", lambda: dist)
+    monkeypatch.setattr(tp_replica, "_store", lambda: store)
+    monkeypatch.setattr(ddp_export, "_alive", lambda pid: False)
+    monkeypatch.setattr(ddp_export, "_SEEN", {})
+    monkeypatch.setattr(ddp_export, "_GRACE_SECONDS", 0.1)
+    monkeypatch.setattr(ddp_export, "_write", lambda *a: "written")
+    assert ddp_export.export_once("folder", "save", None) == "written"
+    monkeypatch.setattr(ddp_export, "_SEEN", {})  # now as the second process
+    with pytest.raises(RuntimeError, match = "has ended before it finished"):
+        ddp_export.export_once("folder", "save", None)
