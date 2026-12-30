@@ -547,6 +547,9 @@ class ProviderModelReasoningInfo(BaseModel):
     default_effort: Optional[str] = None
     default_enabled: Optional[bool] = None
     preserve_thinking_default: Optional[bool] = None
+    supports_preserve_thinking: Optional[bool] = Field(
+        None, description = "Custom connections: whether a request can keep earlier thoughts"
+    )
 
 
 class ProviderSpeechModelInfo(BaseModel):
@@ -583,6 +586,14 @@ class ProviderModelCapabilityInfo(BaseModel):
     reasoning: Optional[ProviderModelReasoningInfo] = None
     max_output_tokens: Optional[int] = None
     supported_parameters: Optional[list[str]] = None
+
+
+class CustomEngineInfo(BaseModel):
+    """What a Custom connection's server says about itself, to pre-fill its reasoning settings."""
+
+    engine: Optional[str] = Field(None, description = "Null when the server was not recognised")
+    style: Optional[str] = Field(None, description = "The reasoning style this engine reads")
+    reasoning: bool = Field(False, description = "It says at least one of its models can think")
 
 
 class ModelCatalogResponse(BaseModel):

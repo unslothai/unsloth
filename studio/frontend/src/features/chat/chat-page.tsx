@@ -3117,7 +3117,7 @@ function connectionPreserveThinking(
   provider: ExternalProviderConfig | null | undefined,
   modelId: string | null | undefined,
 ) {
-  const supported = providerSupportsPreserveThinking(provider?.providerType);
+  const supported = providerSupportsPreserveThinking(provider?.providerType, modelId, provider);
   return {
     supportsPreserveThinking: supported,
     preserveThinking: resolvePreserveThinkingOnLoad({

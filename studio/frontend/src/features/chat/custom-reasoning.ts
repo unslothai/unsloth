@@ -76,6 +76,17 @@ export function normalizeCustomReasoningConfig(
   };
 }
 
+/** Reasoning settings for a server the form recognised; only a new, untouched form is filled in. */
+export function detectedReasoningConfig(
+  current: CustomReasoningConfig | null,
+  found: { style: string | null; reasoning: boolean },
+  untouched: boolean,
+): CustomReasoningConfig | null {
+  if (!untouched) return current;
+  const style = CUSTOM_REASONING_STYLES.find((known) => known === found.style);
+  return found.reasoning ? { enabled: true, style: style ?? "reasoning_effort" } : null;
+}
+
 export function customSendsEffort(value: unknown): boolean {
   const config = normalizeCustomReasoningConfig(value);
   return config?.enabled === true && styleSendsEffort(config.style);

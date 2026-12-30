@@ -6365,7 +6365,11 @@ export function createOpenAIStreamAdapter(
         uncapped: !isExternalRequest && compactingLlamaCppChat(runtime),
       });
       const replayReasoning = !isExternalRequest || (
-        providerSupportsPreserveThinking(externalProvider?.providerType) &&
+        providerSupportsPreserveThinking(
+          externalProvider?.providerType,
+          externalSelection?.modelId,
+          externalProvider,
+        ) &&
         runtime.preserveThinking
       ) || providerModelReplaysReasoning(
         externalProvider?.providerType,
@@ -7584,15 +7588,16 @@ export function createOpenAIStreamAdapter(
         reasoningEffortDefault,
       );
       const externalReasoningFields: ReasoningRequestFields =
-        externalProvider?.providerType === "custom" &&
-        externalProvider.apiType !== "responses"
-          ? customReasoningRequestFields(
-              externalProvider.reasoningConfig,
-              externalReasoningEnabled,
-              selectedExternalEffort,
-            )
-          : externalReasoningCaps.supportsReasoning
-            ? externalReasoningCaps.reasoningStyle === "reasoning_effort"
+        !externalReasoningCaps.supportsReasoning
+          ? {}
+          : externalProvider?.providerType === "custom" &&
+              externalProvider.apiType !== "responses"
+            ? customReasoningRequestFields(
+                externalProvider.reasoningConfig,
+                externalReasoningEnabled,
+                selectedExternalEffort,
+              )
+            : externalReasoningCaps.reasoningStyle === "reasoning_effort"
               ? externalReasoningEnabled
                 ? { reasoning_effort: selectedExternalEffort }
                 : externalReasoningCaps.supportsReasoningOff
@@ -7602,8 +7607,7 @@ export function createOpenAIStreamAdapter(
                   thinking: {
                     type: externalReasoningEnabled ? "enabled" : "disabled",
                   },
-                }
-            : {};
+                };
       const localReasoningFields: ReasoningRequestFields = supportsReasoning
         ? reasoningStyle === "enable_thinking_effort"
           ?
@@ -8001,7 +8005,11 @@ export function createOpenAIStreamAdapter(
               ...studioToolHistoryRequestFieldsAfterReplay(
                 survivingMessages as unknown as ToolHistoryMessage[],
               ),
-              ...(providerSupportsPreserveThinking(externalProvider?.providerType)
+              ...(providerSupportsPreserveThinking(
+                externalProvider?.providerType,
+                externalSelection.modelId,
+                externalProvider,
+              )
                 ? { preserve_thinking: runtime.preserveThinking }
                 : {}),
               ...(externalProvider?.providerType === REMOTE_UNSLOTH_PROVIDER_TYPE
