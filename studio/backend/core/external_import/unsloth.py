@@ -602,6 +602,11 @@ def _copy_chat_files(
     previous = {}
     used = {}
     local_refs = set()
+
+    def unavailable(old):
+        # An empty scope of its own: without one, links open a local file of the same name.
+        return f"{thread_id}@{stable_id('workspace', old, 'unavailable')}"
+
     if stored:
         by_id = {message["id"]: message for message in stored}
         for message in original:
@@ -616,6 +621,7 @@ def _copy_chat_files(
                 if (
                     names
                     and i in local
+                    and local[i] != unavailable(result["sessionId"])
                     and studio_db.split_import_session(local[i])[0] == thread_id
                 ):
                     previous[result["sessionId"]] = local[i]
@@ -630,9 +636,7 @@ def _copy_chat_files(
         return f"{thread_id}@{stable_id('workspace', old)}"
 
     def remap(record: dict, fallback = None) -> Optional[str]:
-        old = record.get("sessionId")
-        if not isinstance(old, str):
-            return None
+        old = record["sessionId"]
         if not old.startswith(prefix) or old == session_id:
             refs.setdefault(old, []).append(record)
             record.pop("folder", None)
@@ -657,7 +661,7 @@ def _copy_chat_files(
             if entry and not entry.get("unsure") and not entry.get("workingFolder"):
                 refs.setdefault(old, []).append(record)
                 return old
-        record.pop("sessionId")
+        record["sessionId"] = unavailable(old)
         return None
 
     for message in messages:
@@ -677,7 +681,7 @@ def _copy_chat_files(
                         if late_details:
                             refs[old].append(late_details)
                 files.setdefault(old, set()).update(names)
-            elif "sessionId" not in result:
+            else:
                 summary.missing_documents.extend(sorted(names))
     for old, records in refs.items():
         downloads = files.get(old, set())

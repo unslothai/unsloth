@@ -1880,11 +1880,21 @@ def test_unsloth_project_downloads_only_from_the_selected_install(
     saved = parts[0]["result"]
     assert parts[1]["text"] == "[plan](plan.csv)"
     assert "folder" not in saved
-    if linked:
-        assert "sessionId" not in saved
-        assert not list(Path(tools.managed_workdir(tid)).rglob("plan.csv"))
-        return
     assert studio_db.split_import_session(saved["sessionId"])[0] == tid
+    if linked:
+        # Neither a local file nor a later copy may answer for the one left behind.
+        (Path(tools.get_sandbox_workdir(tid)) / "plan.csv").write_bytes(b"unrelated")
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+            m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
+            managed = {**call, "toolCallId": "b", "result": {**result, "folder": 0}}
+            message = _msg("t1", 4, "t1-m3", "assistant", [managed])
+            studio_db.sync_chat_messages("t1", [message], prune_missing = False)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+        later = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]["sessionId"]
+        assert (Path(tools.reply_workdir(later)) / "plan.csv").read_bytes() == b"one"
+        assert not (Path(tools.reply_workdir(saved["sessionId"])) / "plan.csv").exists()
+        return
     local = Path(tools.reply_workdir(saved["sessionId"])) / "plan.csv"
     if included and not linked:
         assert local.read_bytes() == b"one"
