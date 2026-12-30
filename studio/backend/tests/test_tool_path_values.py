@@ -109,6 +109,8 @@ _ASKED_BEFORE = [
         )
     ),
     f"paths = ['{_FILE}']\ndef clear(): paths.clear()\ndef leave(): pass\nf = clear if flag else leave\nf()\nfor p in paths: open(p)",
+    f"paths = ['a.txt']\nsame = paths\nsame += ['{_FILE}']\nfor p in paths: open(p)",
+    f"paths = {{'a': 'a.txt'}}\nsame = paths\nsame |= {{'b': '{_FILE}'}}\nfor p in paths.values(): open(p)",
     f"paths = ['{_FILE}']\nregister(lambda: paths.clear())\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\npaths.clear() if flag else None\nfor p in paths: open(p)",
     f"paths = ['{_FILE}']\nflag and paths.clear()\nfor p in paths: open(p)",

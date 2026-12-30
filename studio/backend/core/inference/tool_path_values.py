@@ -458,7 +458,14 @@ class _Walk:
             self._guarded_value(node.msg)
 
     def _do_AugAssign(self, node) -> None:
-        self._bind(node.target, self._value(ast.BinOp(node.target, node.op, node.value)))
+        held = _options(self._value(node.target))
+        shared = all(isinstance(v, _Obj) and v.kind in ("list", "dict") for v in held)
+        if shared and isinstance(node.op, (ast.Add, ast.BitOr)):
+            # Other names for the same list or dict see the change too.
+            more = [self._value(node.value)]
+            self._on_each(held, lambda each: self._method(each, "update", more, {}))
+        else:
+            self._bind(node.target, self._value(ast.BinOp(node.target, node.op, node.value)))
 
     def _do_Delete(self, node) -> None:
         for target in node.targets:
