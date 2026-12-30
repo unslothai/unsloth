@@ -1246,6 +1246,10 @@ export const uk = {
     title: "Модель працює повільніше",
     description:
       "Інша програма використовує пам’ять відеокарти. Закрийте її, щоб повернути повну швидкість.",
+    ownDescription:
+      "Інша модель Unsloth, наприклад голосова, займає пам'ять відеокарти. Вивантажте її або запустіть на процесорі, а потім завантажте модель чату знову.",
+    reloadDescription:
+      "Пам'ять відеокарти знову вільна, але частина моделі досі в оперативній пам'яті. Завантажте модель знову, щоб повернути повну швидкість.",
   },
   chatMenu: {
     more: "Параметри чату",
@@ -4160,6 +4164,8 @@ export const uk = {
         title: "Пристрої GPU",
         memory: "Пам’ять GPU",
         sharedWithSystemRam: "Спільна із системною RAM",
+        noGgufKernels:
+          "Моделі GGUF не використовують цю відеокарту: у встановленому рушії llama.cpp немає коду для неї.",
         estimatedAvailable: "Орієнтовно доступно: {value}",
         alsoSystemRam: "Може додатково позичити до {value} системної RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, збірка {backend}",
@@ -7768,6 +7774,7 @@ export const uk = {
     selectItem: "Вибрати: {name}",
     selection: {
       startChat: "Почати чат",
+      joinClips: "Об’єднати кліпи",
       move: "Перемістити",
       selectAll: "Вибрати все",
       countOfTotal: "Вибрано: {count} із {total}",
@@ -7779,6 +7786,7 @@ export const uk = {
       chatWithModel: "Почати чат із цією моделлю",
       editImage: "Редагувати зображення",
       makeVideo: "Створити відео",
+      joinBefore: "Об’єднати з попереднім кліпом",
       addToFavorites: "Додати до вибраного",
       regenerateTitle: "Згенерувати назву повторно",
       removeFromFavorites: "Вилучити з вибраного",

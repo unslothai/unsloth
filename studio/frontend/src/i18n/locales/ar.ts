@@ -1143,6 +1143,10 @@ export const ar = {
     title: "النموذج يعمل ببطء",
     description:
       "يستخدم برنامج آخر ذاكرة بطاقة الرسومات. أغلقه لاستعادة السرعة الكاملة.",
+    ownDescription:
+      "يستخدم نموذج آخر من Unsloth، مثل نموذج الصوت، ذاكرة بطاقة الرسومات. ألغِ تحميله أو شغّله على المعالج، ثم حمّل نموذج الدردشة من جديد.",
+    reloadDescription:
+      "أصبحت ذاكرة بطاقة الرسومات متاحة من جديد، لكن جزءًا من النموذج ما زال في ذاكرة النظام. حمّل النموذج من جديد لاستعادة السرعة الكاملة.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -3933,6 +3937,8 @@ export const ar = {
         title: "أجهزة GPU",
         memory: "ذاكرة GPU",
         sharedWithSystemRam: "مشتركة مع ذاكرة النظام",
+        noGgufKernels:
+          "لا تستخدم نماذج GGUF هذه البطاقة: محرك llama.cpp المثبّت لا يحتوي على شيفرة لها.",
         estimatedAvailable: "المتاح تقديريًا: {value}",
         alsoSystemRam: "يمكنه أيضًا استعارة ما يصل إلى {value} من ذاكرة النظام",
         llamaCppBuild: "إصدار Unsloth optimized llama.cpp لـ {backend}",
@@ -7358,6 +7364,7 @@ export const ar = {
     selectItem: "تحديد {name}",
     selection: {
       startChat: "بدء محادثة",
+      joinClips: "دمج المقاطع",
       move: "نقل",
       selectAll: "تحديد الكل",
       countOfTotal: "{count} من {total} محددة",
@@ -7369,6 +7376,7 @@ export const ar = {
       chatWithModel: "الدردشة مع هذا النموذج",
       editImage: "تعديل الصورة",
       makeVideo: "إنشاء فيديو",
+      joinBefore: "دمج مع المقطع السابق",
       addToFavorites: "إضافة إلى المفضلة",
       regenerateTitle: "إعادة إنشاء العنوان",
       removeFromFavorites: "إزالة من المفضلة",

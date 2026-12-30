@@ -6,6 +6,8 @@
 import base64
 import codecs
 import hashlib
+import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -181,6 +183,19 @@ def test_corrupt_documents_fail_then_valid_upload_succeeds(
         scope, None, "corrupt", path.name, str(path), background = False
     )
     assert ingestion.get_job_status(retry)["status"] == "completed"
+
+
+@pytest.mark.parametrize("read", [parsers.parse, parsers.mupdf_document_text])
+def test_a_broken_pdf_is_closed_while_its_error_is_kept(tmp_path, read):
+    path = tmp_path / "broken.pdf"
+    path.write_bytes(b"not a document archive")
+    with pytest.raises(Exception, match = "Failed to open file") as kept:
+        read(str(path))
+    if sys.platform == "linux":
+        targets = [os.path.realpath(f"/proc/self/fd/{fd}") for fd in os.listdir("/proc/self/fd")]
+        assert str(path.resolve()) not in targets
+    path.unlink()
+    assert kept.value.__cause__ is not None
 
 
 @pytest.mark.parametrize(
