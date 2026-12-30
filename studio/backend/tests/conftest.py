@@ -28,6 +28,7 @@ import functools
 import itertools
 import os
 import shutil
+import socketserver
 import sys
 import tempfile
 import types
@@ -98,6 +99,9 @@ except ImportError:
 from mkl_first_call import install as _settle_mkl_vector_math  # noqa: E402
 
 _settle_mkl_vector_math()
+
+# A stand-in server looks for shutdown() every 0.5 s by default, so each test that stops one waited for that.
+socketserver.BaseServer.serve_forever.__defaults__ = (0.02,)
 
 if os.environ.get("UNSLOTH_BACKEND_READS"):
     pytest_plugins = ("backend_reads",)
@@ -708,12 +712,24 @@ def _forget_queued_media_requests():
     _forget()
 
 
+def _loaded_modules(*parts):
+    """Loaded modules with a part in "\\n<name>\\n". One text search: a loop over 4,000 names took a millisecond per test."""
+    names = "\n" + "\n".join(sys.modules) + "\n"
+    found = []
+    for part in parts:
+        at = names.find(part)
+        while at >= 0:
+            end = names.index("\n", at + 1)
+            found.append(sys.modules.get(names[names.rfind("\n", 0, at + 1) + 1 : end]))
+            at = names.find(part, end)
+    return found
+
+
 @pytest.fixture(autouse = True)
 def _forget_load_budget_snapshots():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            getattr(module, "_LOAD_BUDGET_FRACTIONS", {}).clear()
 
     _forget()
     yield
@@ -723,12 +739,11 @@ def _forget_load_budget_snapshots():
 @pytest.fixture(autouse = True)
 def _forget_wsl2_pin_switches():
     def _forget():
-        for name, module in list(sys.modules.items()):
-            if name.endswith("core.inference.diffusion_memory"):
-                for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
-                    event = getattr(module, switch, None)
-                    if event is not None:
-                        event.clear()
+        for module in _loaded_modules("core.inference.diffusion_memory\n"):
+            for switch in ("_WSL2_PIN_REFUSED", "_WSL2_VIDEO_LOAD"):
+                event = getattr(module, switch, None)
+                if event is not None:
+                    event.clear()
 
     _forget()
     yield
@@ -908,8 +923,8 @@ def _isolate_studio_home(_studio_home_root, monkeypatch):
     home = _studio_home_root / f"home-{next(_studio_home_counter)}"
     home.mkdir()
     monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(home))
-    for name, module in tuple(sys.modules.items()):
-        if name.startswith(("storage.", "hub.storage.")) and hasattr(module, "_schema_ready"):
+    for module in _loaded_modules("\nstorage.", "\nhub.storage."):
+        if hasattr(module, "_schema_ready"):
             monkeypatch.setattr(module, "_schema_ready", set())
 
 
@@ -1114,10 +1129,25 @@ def _isolate_auth_wal_keeper():
         auth_storage.close_auth_readers()
 
 
+@pytest.fixture(scope = "session")
+def _audio_home_root(tmp_path_factory):
+    return tmp_path_factory.mktemp("audio_homes")
+
+
+_audio_home_counter = itertools.count()
+
+
 @pytest.fixture(autouse = True)
-def _isolate_audio_gallery(monkeypatch, tmp_path):
+def _isolate_audio_gallery(monkeypatch, request, _audio_home_root):
     from core.inference import audio_gallery
-    monkeypatch.setattr(audio_gallery, "studio_root", lambda: tmp_path)
+
+    if "tmp_path" in request.fixturenames:
+        home = request.getfixturevalue("tmp_path")
+    else:
+        # A tmp_path for every test is quadratic, as each one lists all others.
+        home = _audio_home_root / f"h{next(_audio_home_counter)}"
+        home.mkdir()
+    monkeypatch.setattr(audio_gallery, "studio_root", lambda: home)
     yield
 
 
@@ -1874,13 +1904,28 @@ def _nvfp4_diffusion_enabled_for_nvfp4_tests(request, monkeypatch):
     yield
 
 
+_installers_among = ({}, [])
+
+
+def _loaded_installers():
+    """Only modules that came since the last test are looked into; there are thousands."""
+    global _installers_among
+    loaded = {id(module): module for module in list(sys.modules.values())}
+    before, installers = _installers_among
+    installers = [module for module in installers if id(module) in loaded]
+    for key in loaded.keys() - before.keys():
+        # __dict__: hasattr would trip a lazy __getattr__.
+        if "_rocm_torch_preferred" in (getattr(loaded[key], "__dict__", None) or {}):
+            installers.append(loaded[key])
+    _installers_among = loaded, installers
+    return installers
+
+
 @pytest.fixture(autouse = True)
 def pin_installer_torch_vendor(monkeypatch):
     monkeypatch.delenv("UNSLOTH_FORCE_ROCM_TORCH", raising = False)
-    for module in list(sys.modules.values()):
-        # __dict__: hasattr would trip a lazy __getattr__.
-        if "_rocm_torch_preferred" in (getattr(module, "__dict__", None) or {}):
-            monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
+    for module in _loaded_installers():
+        monkeypatch.setattr(module, "_installed_torch_is_rocm", lambda: None)
 
 
 @pytest.fixture(autouse = True)
