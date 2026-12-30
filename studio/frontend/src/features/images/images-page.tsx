@@ -118,6 +118,7 @@ import {
   catalogToModelOptions,
   curatedArtifactTakesDenseQuant,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -186,6 +187,7 @@ import {
   MediaWall,
   PictureStrip,
   WallViewer,
+  WallDownload,
   RatioGlyph,
   RatioTiles,
   StopRing,
@@ -209,7 +211,6 @@ import {
   PanelSwitch,
   SizeBoxes,
   type WallPending,
-  readPicture,
   showComposer,
   panelShown,
   useCreateView,
@@ -231,7 +232,7 @@ import {
   ComposerSlot,
   thumbClass,
 } from "@/features/create";
-import type { LibraryItem } from "@/features/library";
+import { LibraryFileTooLarge, type LibraryItem, libraryItemFile } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { translate, useT } from "@/i18n";
@@ -254,7 +255,9 @@ import { type ImageEditTool, useImageEditHandoffStore } from "@/stores/image-edi
 import { isWorkflowEnabled, useImageWorkflowStore } from "./stores/image-workflow-store";
 import { useVideoDeployStore } from "@/features/video/video-deploy-store";
 import {
+  PICTURE_TOOLS,
   offeredWorkflows,
+  toolForPicture,
   WORKFLOW_PLACEHOLDERS,
   EXAMPLE_SLOTS,
   WORKFLOW_SLOTS,
@@ -329,6 +332,8 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
@@ -559,7 +564,8 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
+import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { downloadLibraryItems, galleryIdOf } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
@@ -646,6 +652,7 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import { getPromptUpsamplerStatus } from "./prompt-upsampler-api";
 import { recipeTimeLabel } from "./lib/recipe-time";
 import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
@@ -1238,6 +1245,28 @@ async function imageRecord(id: string): Promise<GalleryImage> {
   if (!found) throw new Error("This image is no longer in the gallery");
   return found;
 }
+
+const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
+  const original = await libraryItemFile(item, maxBytes);
+  const src = URL.createObjectURL(original);
+  let stamped: File;
+  try {
+    const bytes = new Uint8Array(await original.arrayBuffer());
+    const image: GalleryImage = JSON.parse(pngRecipe(bytes).recipe!);
+    const blob = await encodeExport(src, bytes, image, "png", true);
+    stamped = new File([blob], original.name, { type: blob.type });
+  } catch {
+    return original;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  if (stamped.size > maxBytes) throw new LibraryFileTooLarge(item.name);
+  return stamped;
+};
+
+const stampReader = (item: LibraryItem) => (galleryIdOf(item) && !madeByHand(item.media ?? {}) ? stampedFile : undefined);
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampReader);
 
 function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
   const [image, setImage] = useState<GalleryImage | null>(null);
@@ -2235,6 +2264,7 @@ export function ImagesPage({
   const [busy, setBusy] = useState<Busy>(null);
   // A reload stops the backend upsampler; this re-warms it.
   const [loadEpoch, setLoadEpoch] = useState(0);
+  const [unenhancedRuns, setUnenhancedRuns] = useState(0);
   const wasLoading = useRef(false);
   useEffect(() => {
     if (wasLoading.current && busy !== "loading") setLoadEpoch((n) => n + 1);
@@ -3016,7 +3046,15 @@ export function ImagesPage({
       },
     [selected, selectedThumb],
   );
-  const [openingPicture, setOpeningPicture] = useState(false);
+  // Generate pressed while a picture is still read: drawn as pressed, with that picture.
+  const [pressedForm, setPressedForm] = useState<GenerateForm | null>(null);
+  const dropPress = useCallback(() => setPressedForm(null), []);
+  const arriving = useArrivingPictures(dropPress);
+  const { drop: dropArriving } = arriving;
+  const pictureComing = arriving.busy;
+  // An added picture lands after the one added before it and after the newest picture to work on.
+  const addedLanding = useRef<Promise<unknown>>(Promise.resolve());
+  const sourceLanding = useRef<Promise<unknown>>(Promise.resolve());
   const livePreviewShown = busy === "generating" && livePreview && hasPreview;
   const stagePreviewShown = livePreviewShown && !pickedDuringRun;
   const setViewing = useCreateView((s) => s.setViewing);
@@ -3198,8 +3236,10 @@ export function ImagesPage({
       try {
         const kept = await readImageSources(image.id, slots);
         if (epoch !== sourceEpoch.current) return;
-        handleInitChange(kept.init, image.sources?.init?.id);
-        if (kept.references.length > 0) setReferenceImages(kept.references);
+        flushSync(() => {
+          handleInitChange(kept.init, image.sources?.init?.id);
+          if (kept.references.length > 0) setReferenceImages(kept.references);
+        });
         const paint = kept.mask ?? kept.marks;
         if (kept.init && paint) {
           setPendingMask({ image: kept.init, dataUrl: paint, additive: false, marks: layer === "annotate" });
@@ -3329,6 +3369,8 @@ export function ImagesPage({
     setPromptFor(reopened, enhanceRestore.prompt);
     usedPrompts.current = { ...usedPrompts.current, [reopened]: enhanceRestore.prompt };
     if (enhanceRestore.enhance !== null) setEnhanceOverride(enhanceRestore.enhance);
+    dropArriving();
+    sourceLanding.current = Promise.resolve();
     handleInitChange(null);
     setReferenceImages(
       reopened === "create" ? [] : Array.from({ length: image.reference_image_count ?? 0 }, () => ""),
@@ -3359,7 +3401,7 @@ export function ImagesPage({
     // An imported file names images kept on the computer that made it, so only the gallery's own can be read back.
     const slots = via === "restore" ? restorableSlots(image) : null;
     if (slots) {
-      void restoreInputs(image, slots, rescaled);
+      sourceLanding.current = restoreInputs(image, slots, rescaled);
     } else if (conditioned) {
       toast.success(`Settings restored. Add ${conditioned} again to reproduce this image.`, rescaled);
     } else {
@@ -3387,7 +3429,7 @@ export function ImagesPage({
       toast.info(`This image was made with ${reloadModel}`, { description: recipeModelReloadNote(image, "image") });
     }
     return true;
-  }, [connectedImageModels, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
+  }, [connectedImageModels, dropArriving, externalModelId, handleInitChange, restoreInputs, showSnapback, setSupported, setExternalModelId, loadedConditioning, changeSamplerChoice, chooseSize, samplerOptions.length, sdCaps, setEnhanceOverride, setPromptFor, setShiftValue, showFastCfg, setWorkflow, sizeLimits, status, supported, detailerReady, cfgIntervalSupported, showPrecisionOf]);
 
   // Like dropping an image on ComfyUI: Unsloth's recipe first, else AUTOMATIC1111 / ComfyUI metadata.
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -4582,7 +4624,7 @@ export function ImagesPage({
         toast.info("The loaded model cannot do this. Pick another model.");
         return false;
       }
-      const target = tool ?? (["edit", "transform", "reference"] as const).find((id) => isWorkflowEnabled(id, supported));
+      const target = tool ?? PICTURE_TOOLS.find((id) => isWorkflowEnabled(id, supported));
       if (target) setWorkflow(target);
       if (instruction?.trim()) {
         const next = target ?? "edit";
@@ -4781,7 +4823,7 @@ export function ImagesPage({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const requestDownloadPlan = useCallback(
+  const downloadPlanBody = useCallback(
     (
       repoId: string,
       opts: ImageLoadOptions,
@@ -4795,7 +4837,7 @@ export function ImagesPage({
         engineSelection.current.forced,
         sendsEngine(opts.kind, opts.filename),
       );
-      return getDiffusionDownloadPlan({
+      return {
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
@@ -4819,9 +4861,13 @@ export function ImagesPage({
         // A Load anyway retry must send it on the plan too, or the plan refuses the pick.
         allow_oversized_load: advanced.allow_oversized_load,
         ...componentFileFields(opts.kind, advanced.text_encoder_file, advanced.vae_file),
-      });
+      };
     },
     [engineFor],
+  );
+  const requestDownloadPlan = useCallback(
+    (...picked: Parameters<typeof downloadPlanBody>) => getDiffusionDownloadPlan(downloadPlanBody(...picked)),
+    [downloadPlanBody],
   );
 
   const loadOrStage = useCallback(
@@ -5080,34 +5126,39 @@ export function ImagesPage({
 
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const opts = { kind: "gguf", filename: meta.ggufFilename } as const;
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().image);
+      if (!opts) return null;
       const advanced = currentLoadAdvanced(repoId, false, false, opts);
       const { files } = componentFilesForModel(
         { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() },
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await requestDownloadPlan(
-        repoId,
-        opts,
-        modelSelectionAction === "download"
-          ? advanced
-          : {
-              ...advanced,
-              text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-              vae_file: files.vaeFile || undefined,
-            },
+      const plan = await keptMediaDownloadPlan(
+        "images",
+        downloadPlanBody(
+          repoId,
+          opts,
+          modelSelectionAction === "download"
+            ? advanced
+            : {
+                ...advanced,
+                text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                vae_file: files.vaeFile || undefined,
+              },
+        ),
+        getInventoryVersion(),
       );
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes:
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, requestDownloadPlan, pickGuard, stage, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
@@ -6521,8 +6572,16 @@ export function ImagesPage({
           setSessionSeed(runSeed);
         }
         if (enhanceOn && exact === null && upsamplerCapability.supported) {
-          const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
-          if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+          const outcome = res.images[0]?.prompt_enhancement;
+          setUnenhancedRuns((n) => (outcome === "unavailable" ? n + 1 : 0));
+          const tell = (notice: ReturnType<typeof enhancementNotice>) => {
+            if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+          };
+          if (outcome === "unavailable") {
+            void getPromptUpsamplerStatus(undefined, status?.family)
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .catch(() => {});
+          } else tell(enhancementNotice(outcome));
         }
         if (res.images.some((image) => image.snapback === false)) {
           toast.info("Unchanged areas were not restored", {
@@ -6695,7 +6754,7 @@ export function ImagesPage({
   const noModel = status !== null && !status.loaded && !external && !rememberedModel && busy === null;
   const upscaled = workflow === "upscale" && sourceDims ? upscaledSize(sourceDims, upscaleFactor) : null;
   const needsPaint = workflow === "inpaint" && Boolean(initImage) && !maskImage;
-  const generateButton = generateGate({
+  const gateInput = {
     busy,
     presetsHydrated: imagePresets.hydrated,
     loaded: Boolean(status?.loaded),
@@ -6719,7 +6778,10 @@ export function ImagesPage({
           : prompt.trim()
             ? null
             : "",
-  });
+  };
+  const generateButton = generateGate(gateInput);
+  const pressGate = generateGate({ ...gateInput, missing: prompt.trim() ? null : "" });
+  const canPress = pictureComing && pressedForm === null && !pressGate.disabled && pressGate.action === "generate";
   const estimate = useMemo(() => {
     if (detailerOn || controlnetEngaged || workflow === "upscale" || workflow === "extend") return null;
     if (hiresRequest(hires, hiresCapability, workflow) !== undefined) return null;
@@ -6919,14 +6981,11 @@ export function ImagesPage({
     }
     pendingRecalledGeneration.current = null;
     if (externalModelId !== null) return;
-    const submitted = submittedForm(pending.form, generateForm);
-    const tab = WORKFLOW_TABS.find(
-      (candidate) => candidate.id === submitted.workflow,
-    );
-    if (
-      !tab ||
-      !(status.workflows ?? []).includes(tab.requires ?? "txt2img")
-    ) {
+    const asked = submittedForm(pending.form, generateForm);
+    const offered = offeredWorkflows(null, status.workflows ?? []) ?? [];
+    const tool = asked.initImage ? toolForPicture(asked.workflow, offered) : offered.find((id) => id === asked.workflow);
+    const submitted = tool && { ...asked, workflow: tool };
+    if (!submitted) {
       toast.info(
         "Choose a workflow supported by the loaded model before generating.",
       );
@@ -6950,10 +7009,11 @@ export function ImagesPage({
 
   useEffect(() => {
     if (supported === null || pageMode !== "create") return;
-    if (!supported.includes(workflow) && supported[0]) {
-      setWorkflow(supported[0]);
-    }
-  }, [supported, workflow, setWorkflow, pageMode]);
+    if (supported.includes(workflow)) return;
+    const tool = initImage ? toolForPicture(workflow, supported) : undefined;
+    if (tool) setPrompts((now) => (now[workflow].trim() ? { ...now, [workflow]: "", [tool]: now[workflow] } : now));
+    if (tool ?? supported[0]) setWorkflow(tool ?? supported[0]);
+  }, [supported, workflow, setWorkflow, pageMode, initImage]);
 
   const activeWorkflowTab =
     WORKFLOW_TABS.find((t) => t.id === workflow) ?? WORKFLOW_TABS[0];
@@ -7351,15 +7411,8 @@ export function ImagesPage({
     blocked: isWorkflowEnabled(id, supported) ? undefined : "The loaded model cannot do this. Pick another model.",
   })),
   ];
-  const takePicture = (picture: StagePicture) => {
-    const claimed = ++editRequest.current;
-    setOpeningPicture(true);
-    picture
-      .read()
-      .then((dataUrl) => claimed === editRequest.current && handleInitChange(dataUrl, picture.id))
-      .catch(() => toast.error("Could not read the image"))
-      .finally(() => setOpeningPicture(false));
-  };
+  const takePicture = (picture: StagePicture) =>
+    void readSource(picture.read, (dataUrl) => handleInitChange(dataUrl, picture.id));
   const stageButton = stagePicture &&
     offersStagePicture({ workflow, hasSource: Boolean(initImage), sourceOnStage, generating: busy === "generating" }) && (
       <Button
@@ -7411,6 +7464,7 @@ export function ImagesPage({
   }, [watched, shelved, initSourceId, olderVersion, workflow, handleInitChange]);
   const pickTool = (id: string) => {
     const next = id as WorkflowId;
+    dropPress();
     setWorkflow(next);
     pictureAwaited.current = next !== "create" && !stagePicture;
     const source = initImage ? { id: initSourceId, onStage: stageUpload !== null } : null;
@@ -7430,7 +7484,7 @@ export function ImagesPage({
   };
   const usesExtras = workflow === "reference" || (workflow === "edit" && (unifiedEdit || multiImageEdit));
   const onExample = Boolean(initImage) && stageExample?.dataUrl === initImage;
-  const takesMoreImages = usesExtras && !onExample && referenceImages.length < maxExtras;
+  const takesMoreImages = usesExtras && !onExample && referenceImages.filter(Boolean).length < maxExtras;
   const withTypedWords = (openTool: () => void) => {
     const { workflow: from } = useImageWorkflowStore.getState();
     openTool();
@@ -7456,15 +7510,58 @@ export function ImagesPage({
       },
     });
   };
-  const addSource = (dataUrl: string, galleryId?: string) => {
-    if (workflow === "create") withTypedWords(() => applyEditSource(dataUrl, galleryId));
-    else if (initImage && takesMoreImages) setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+  const addedLast = useRef(0);
+  const addSource = (
+    dataUrl: string,
+    galleryId: string | undefined,
+    { claimed, from, tool }: { claimed: number; from: WorkflowId; tool?: WorkflowId },
+  ) => {
+    const leftTool = workflow === "create" && from !== "create";
+    if (initImage && (takesMoreImages || leftTool) && (!tool || tool === workflow))
+      return setReferenceImages((prev) => [...prev.filter(Boolean), dataUrl]);
+    if (![claimed, addedLast.current].includes(editRequest.current)) return;
+    addedLast.current = ++editRequest.current;
+    if (tool)
+      withTypedWords(() => {
+        setWorkflow(tool);
+        workOn(dataUrl, galleryId);
+      });
+    else if (workflow === "create" && !leftTool) withTypedWords(() => applyEditSource(dataUrl, galleryId));
     else workOn(dataUrl, galleryId);
   };
-  const readFile = async (file: File, onRead: (dataUrl: string) => void) => {
+  const latestAddSource = useRef(addSource);
+  latestAddSource.current = addSource;
+  const pictureIdOf = (source: PictureSource) => (source instanceof File ? undefined : galleryIdOf(source));
+  const sourceLanded = async () => {
+    let seen;
+    do await (seen = sourceLanding.current);
+    while (seen !== sourceLanding.current);
+  };
+  const addPicture = (source: PictureSource, tool?: WorkflowId) => {
+    const claimed = editRequest.current;
+    const before = addedLanding.current;
+    addedLanding.current = arriving.pick(
+      null,
+      source,
+      // Drawn at once, so the next one sees this one in place.
+      (dataUrl) => flushSync(() => latestAddSource.current(dataUrl, pictureIdOf(source), { claimed, from: workflow, tool })),
+      () => before.then(sourceLanded),
+    );
+  };
+  const readSource = (source: PictureSource | (() => Promise<string>), onRead: (dataUrl: string, galleryId?: string) => void) => {
     const claimed = ++editRequest.current;
-    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
-    if (dataUrl && claimed === editRequest.current) onRead(dataUrl);
+    let arrived = false;
+    const read = arriving
+      .pick("source", source, (dataUrl) => {
+        arrived = true;
+        if (claimed === editRequest.current)
+          flushSync(() => onRead(dataUrl, typeof source === "function" ? undefined : pictureIdOf(source)));
+      })
+      .then(() => {
+        if (!arrived && claimed === editRequest.current) addedLast.current = claimed;
+      });
+    sourceLanding.current = read;
+    return read;
   };
   const readExample = async ({ src, name }: WallExample, onRead: (dataUrl: string) => void) => {
     const claimed = ++editRequest.current;
@@ -7472,7 +7569,7 @@ export function ImagesPage({
       const answer = await fetch(src);
       if (!answer.ok) throw new Error(answer.statusText);
       const file = new File([await answer.blob()], name, { type: "image/webp" });
-      if (claimed === editRequest.current) await readFile(file, onRead);
+      if (claimed === editRequest.current) await readSource(file, onRead);
     } catch {
       toast.error("Could not open the example");
     }
@@ -7485,14 +7582,10 @@ export function ImagesPage({
         onRead(dataUrl);
       })
     );
-  const readItem = (item: LibraryItem, onRead: (dataUrl: string, galleryId?: string) => void) => {
-    const claimed = ++editRequest.current;
-    void openLibraryImage(item, (dataUrl) => claimed === editRequest.current && onRead(dataUrl, galleryIdOf(item)));
-  };
   const previewRequest = useRef(0);
   const showItem = (item: LibraryItem) => {
     const galleryId = galleryIdOf(item);
-    if (!galleryId) return readItem(item, workOn);
+    if (!galleryId) return void readSource(item, workOn);
     const edit = editRequest.current;
     const claimed = ++previewRequest.current;
     pictureAwaited.current = false;
@@ -7505,12 +7598,11 @@ export function ImagesPage({
       () => toast.error("Could not open the image"),
     );
   };
-  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : readItem(item, workOn));
-  const addPicture = (file: File) => readFile(file, addSource);
+  const pickStripItem = (item: LibraryItem) => (stripPickShowsOnly(workflow) ? showItem(item) : void readSource(item, workOn));
   useEffect(() => {
     takeDrop.current = (file, onComposer) => {
-      if (onComposer) void addPicture(file);
-      else if (stageShown) void readFile(file, workOn);
+      if (onComposer) addPicture(file);
+      else if (stageShown) void readSource(file, workOn);
       return onComposer || stageShown;
     };
   });
@@ -7539,13 +7631,13 @@ export function ImagesPage({
   latestIdeas.current = ideas;
   const describe = (picture: string) => void ideas.write({ picture });
   const [adding, setAdding] = useState<string | null>(null);
-  const missingPicture = workflow !== "create" && !initImage && !openingPicture;
+  const missingPicture = workflow !== "create" && !initImage && !pictureComing;
   const addChoices: AddChoice[] = [
     {
       id: "upload",
       label: composerImages.length > 0 && !takesMoreImages ? "Upload another picture" : "Upload a picture",
       icon: ImageAdd01Icon,
-      file: { accept: "image/*", onFile: (file) => void addPicture(file) },
+      file: { accept: "image/*", onFile: (file) => addPicture(file) },
     },
     {
       id: "picture",
@@ -7554,8 +7646,8 @@ export function ImagesPage({
       blocked: noPictures || undefined,
       grid: {
         title: workflow === "create" ? "Start from a picture" : "Add a picture",
-        onFile: (file) => void addPicture(file),
-        onItem: (item) => readItem(item, addSource),
+        onFile: (file) => addPicture(file),
+        onItem: (item) => addPicture(item),
       },
     },
     {
@@ -7606,23 +7698,17 @@ export function ImagesPage({
           { id: "describe", label: "Write its prompt", icon: ScanImageIcon },
         ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
-    const use = (dataUrl: string, id?: string) => {
-      if (target === "add") addSource(dataUrl, id);
-      else if (target === "video") {
+    const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
+    const source = item || file;
+    if (!source) return;
+    if (target === "add") addPicture(source);
+    else if (target === "video")
+      void openPicture(source, (dataUrl) => {
         useVideoStartHandoffStore.getState().offer({ dataUrl });
         void navigateSelf({ to: "/video" });
-      } else if (target === "describe") {
-        void ideas.offer(dataUrl);
-      } else {
-        withTypedWords(() => {
-          setWorkflow(target as WorkflowId);
-          workOn(dataUrl, id);
-        });
-      }
-    };
-    const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
-    if (item) readItem(item, use);
-    else if (file) void readFile(file, use);
+      });
+    else if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
+    else addPicture(source, target as WorkflowId);
   };
   const extending =
     workflow === "extend" && initImage && sourceDims && sourceOnStage && busy !== "generating" ? sourceDims : null;
@@ -7634,7 +7720,16 @@ export function ImagesPage({
   const starting = useRef(false);
   const queueAnother = () => {
     const doubled = isSecondClick(startedAt.current, performance.now());
-    if (!doubled && imagePresets.hydrated && prompt.trim()) void handleQueue();
+    if (!doubled && !pictureComing && imagePresets.hydrated && prompt.trim()) void handleQueue();
+  };
+  const startGenerate = (submitted?: GenerateForm) => {
+    if (starting.current) return;
+    starting.current = true;
+    startedAt.current = performance.now();
+    startRun("image");
+    void handleGenerateWithRecall(submitted).finally(() => {
+      starting.current = false;
+    });
   };
   const generateNow = () => {
     if (ideas.writing) return;
@@ -7649,16 +7744,16 @@ export function ImagesPage({
         toast.info("One run at a time with this model. Start the next when this one is ready.", { id: "one-run" });
       return;
     }
-    if (generateButton.disabled) return;
+    if (canPress) return setPressedForm(generateForm);
+    if (generateButton.disabled || pictureComing) return;
     if (generateButton.action === "queue") return void handleQueue();
-    if (starting.current) return;
-    starting.current = true;
-    startedAt.current = performance.now();
-    startRun("image");
-    void handleGenerateWithRecall().finally(() => {
-      starting.current = false;
-    });
+    startGenerate();
   };
+  useEffect(() => {
+    if (!pressedForm || pictureComing || busy !== null) return;
+    setPressedForm(null);
+    startGenerate({ ...pressedForm, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages });
+  });
   const canEnhance = !external && busy === null && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
   const [enhanceQueued, setEnhanceQueued] = useState<{ count: number; batchSize: number } | null>(null);
   const enhanceDraft = async (image: GalleryImage) => {
@@ -7878,7 +7973,7 @@ export function ImagesPage({
     </>
   );
 
-  return (
+  const content = (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
@@ -7989,7 +8084,7 @@ export function ImagesPage({
                 }
                 examples={IMAGE_EXAMPLES}
                 onExample={(example) => workOnExample(example)}
-                onFile={(file) => void readFile(file, workOn)}
+                onFile={(file) => void readSource(file, workOn)}
                 onPick={pickStripItem}
                 onReorder={() => {
                   // The stage shows the first picture until one is picked: keep it there, not the moved one.
@@ -8299,7 +8394,7 @@ export function ImagesPage({
                       const picture = e.clipboardData.files[0];
                       if (picture?.type.startsWith("image/")) {
                         e.preventDefault();
-                        void addPicture(picture);
+                        addPicture(picture);
                         return;
                       }
                       const text = e.clipboardData.getData("text/plain");
@@ -8354,8 +8449,8 @@ export function ImagesPage({
                     </ComposerChip>
                     <IdeasButton
                       ideas={ideas}
-                      onFile={workflow === "edit" ? undefined : (file) => void readFile(file, describe)}
-                      onItem={(item) => readItem(item, describe)}
+                      onFile={workflow === "edit" ? undefined : (file) => void openPicture(file, describe)}
+                      onItem={(item) => void openPicture(item, describe)}
                       onChange={
                         workflow === "create" && canUse("edit")
                           ? (words) => {
@@ -8366,6 +8461,13 @@ export function ImagesPage({
                       }
                     />
                   </div>
+                  <ArrivingNote
+                    note={arriving.note && pressedForm ? `${arriving.note} Your image is made after that.` : arriving.note}
+                    onCancel={() => {
+                      arriving.drop();
+                      sourceLanding.current = Promise.resolve();
+                    }}
+                  />
                   {generateButton.notice ? (
                     <p role="status" data-testid="images-generate-notice" title={generateButton.notice} className={COMPOSER_NOTE}>
                       {generateButton.notice}
@@ -8402,7 +8504,7 @@ export function ImagesPage({
                           {stopButtonLabel({ stopping, done: genDone, count })}
                         </Button>
                         {canQueue && compareRun === null && (
-                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim()} />
+                          <RunArrow label="Queue" onClick={queueAnother} disabled={!imagePresets.hydrated || !prompt.trim() || pictureComing} />
                         )}
                       </>
                     ) : choosing ? null : (
@@ -8428,7 +8530,7 @@ export function ImagesPage({
                         )}
                         <RunArrow
                           type="submit"
-                          disabled={generateButton.disabled || ideas.writing}
+                          disabled={(pictureComing ? !canPress : generateButton.disabled) || ideas.writing}
                           label={runLabel}
                           hint={needsPaint ? "Paint an area first" : undefined}
                         />
@@ -8967,6 +9069,7 @@ export function ImagesPage({
                     enabled={enhanceOn}
                     onEnabledChange={changeEnhancePrompt}
                     modelKey={`${status?.repo_id ?? ""}|${status?.gguf_filename ?? ""}|${loadEpoch}`}
+                    unenhancedRuns={unenhancedRuns}
                     family={status?.family ?? null}
                     prompt={prompt}
                     previewRequest={() => {
@@ -9287,5 +9390,10 @@ export function ImagesPage({
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
+  );
+  return (
+    <WallDownload.Provider value={imageInfoStamp ? downloadStamped : undefined}>
+      {content}
+    </WallDownload.Provider>
   );
 }

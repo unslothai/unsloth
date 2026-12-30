@@ -25,6 +25,7 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -79,6 +80,7 @@ import {
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
 import { shownTaskTag } from "../lib/own-media-model";
+import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -703,7 +705,11 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaPage =
     runsAudio || audioUnsupported
       ? undefined
-      : studioPageForTask(mediaTask ?? undefined);
+      : mediaTask
+        ? studioPageForTask(mediaTask)
+        : model.isGguf
+          ? undefined
+          : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -737,6 +743,12 @@ export const ModelInspector = memo(function ModelInspector({
             selection,
             audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
           )
+      : undefined;
+  // The inventory may not list a model whose weights lie in another repository; the card's plan knows.
+  const mediaRunPage = audioPage ? "audio" : mediaPage;
+  const plannedRunAction =
+    onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
+      ? () => onRun({}, mediaRunPage)
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -937,6 +949,7 @@ export const ModelInspector = memo(function ModelInspector({
               foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
+              onRunPlanned={plannedRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}

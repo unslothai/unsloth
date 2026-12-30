@@ -82,13 +82,11 @@ interface ComposerOnScreen {
 }
 
 const SOURCE = Symbol("dictation for a chat the user left");
-let onScreen: ComposerOnScreen | null = null;
+const onScreen = new Set<ComposerOnScreen>();
 
 export function setDictationComposer(composer: ComposerOnScreen): () => void {
-  onScreen = composer;
-  return () => {
-    if (onScreen === composer) onScreen = null;
-  };
+  onScreen.add(composer);
+  return () => void onScreen.delete(composer);
 }
 
 export function appendTranscript(text: string, transcript: string): string {
@@ -101,9 +99,11 @@ function deliver(
   draftKey: string,
   transcript: string,
 ): void {
-  if (!transcript || onScreen?.id === composerId) return;
-  if (onScreen?.draftKey() === draftKey) {
-    onScreen.append(transcript);
+  const composers = [...onScreen];
+  if (!transcript || composers.some(({ id }) => id === composerId)) return;
+  const shown = composers.find((composer) => composer.draftKey() === draftKey);
+  if (shown) {
+    shown.append(transcript);
     return;
   }
   const text = appendTranscript(latestDraft(draftKey), transcript);

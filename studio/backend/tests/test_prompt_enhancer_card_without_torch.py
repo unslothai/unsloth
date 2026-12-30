@@ -332,3 +332,72 @@ def test_with_pytorch_the_render_asks_nothing(host, monkeypatch):
     monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
     monkeypatch.setattr(pup, "_sidecar", SimpleNamespace())
     pup.make_room_for_render(1024 * 1024, threading.Event())
+
+
+@pytest.mark.parametrize("download", [False, True], ids = ["downloaded", "to_download"])
+@pytest.mark.parametrize("free, fits", [(3703, False), (4685, False), (4800, True), (7000, True)])
+def test_the_page_is_told_before_the_download_what_the_start_will_do(
+    host, monkeypatch, free, fits, download
+):
+    from core.inference import h3_image_prompt_enhancer as h3pe
+
+    host.vulkan, host.cards = True, [(8192, free)]
+    size = 5690 << 20
+    for module, name in ((pup, "UPSAMPLER"), (h3pe, "ENHANCER")):
+        file = getattr(module, f"{name}_MODEL_FILE")
+        monkeypatch.setitem(getattr(module, f"{name}_FILE_SIZES"), file, size)
+        monkeypatch.setattr(module, "model_path", lambda: None if download else host.model)
+        monkeypatch.setattr(module, "mmproj_path", lambda: None)
+        monkeypatch.setattr(
+            module, "download_status", lambda: {"downloading": False, "model": None, "error": None}
+        )
+        memory = module.status()["memory"]
+        assert memory["fits"] is fits and memory["free_bytes"] == free << 20
+    assert (_enhance(host)[0] is not None) is fits
+    host.sidecar.unload()
+    host.cards = [(8192, 7000)]
+    assert pup.status()["memory"]["fits"] is True
+
+
+def test_nothing_is_said_while_a_picture_or_a_model_load_uses_the_card(host):
+    host.cards = [(8192, 1500)]
+    engine = diffusion_engine_router.get_active_diffusion_engine()
+    assert pup.memory_status(5690 << 20)["fits"] is False
+    with engine._generate_lock:
+        assert pup.memory_status(5690 << 20) == {"fits": None}
+    engine._loading = object()
+    assert pup.memory_status(5690 << 20) == {"fits": None}
+
+
+def test_nothing_is_said_about_memory_that_is_unknown_or_in_use(host, monkeypatch):
+    host.cards = []
+    assert pup.memory_status(5690 << 20) == {"fits": None}
+    monkeypatch.setattr(pup, "get_sidecar", lambda: host.sidecar)
+    host.cards = [(16384, 15360)]
+    assert _enhance(host)[1] is True
+    assert pup.memory_status(5690 << 20) == {"fits": None}
+
+
+def test_nothing_is_said_when_free_memory_is_not_what_decides(host, monkeypatch):
+    host.cards = [(8192, 1500)]
+    assert pup.memory_status(5690 << 20)["fits"] is False
+    for owner in (gpu_arbiter.CHAT, None):
+        with monkeypatch.context() as patch:
+            patch.setattr(gpu_arbiter, "_owner", owner)
+            assert pup.memory_status(5690 << 20) == {"fits": None}
+    with monkeypatch.context() as patch:
+        patch.setattr(stt_sidecar, "_training_active", lambda: True)
+        assert pup.memory_status(5690 << 20) == {"fits": None}
+
+
+def test_a_running_download_does_not_read_the_card_every_second(host, monkeypatch):
+    from core.inference import h3_image_prompt_enhancer as h3pe
+
+    monkeypatch.setattr(pup, "_plan_start", lambda *_a: pytest.fail("read the card"))
+    busy = {"downloading": True, "model": None, "error": None}
+    for module in (pup, h3pe):
+        monkeypatch.setattr(module, "model_path", lambda: None)
+        monkeypatch.setattr(module, "mmproj_path", lambda: None)
+        monkeypatch.setattr(module, "download_status", lambda: busy)
+        monkeypatch.setattr(pup, "download_status", lambda: {**busy, "downloading": module is pup})
+        assert module.status()["memory"] == {"fits": None}

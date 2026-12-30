@@ -35,7 +35,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { type ReactNode, memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import type { DateRange } from "react-day-picker";
 import { hostOf } from "./address";
 import { BookmarkEditPopover, bookmarkTitle, removeBookmarkWithUndo } from "./bookmarks";
@@ -860,7 +860,11 @@ function DownloadsPage() {
   );
 }
 
-function BookmarkRow({ bookmark, tabId, time }: { bookmark: Bookmark; tabId: string; time: string }) {
+const BookmarkRow = memo(function BookmarkRow({
+  bookmark,
+  tabId,
+  time,
+}: { bookmark: Bookmark; tabId: string; time: string }) {
   const t = useT();
   const [editing, setEditing] = useState(false);
   const editChosen = useRef(false);
@@ -904,14 +908,15 @@ function BookmarkRow({ bookmark, tabId, time }: { bookmark: Bookmark; tabId: str
       />
     </BookmarkEditPopover>
   );
-}
+});
 
 function BookmarksPage({ tabId }: { tabId: string }) {
   const t = useT();
   const locale = useLocale();
   const bookmarks = useBrowserBookmarksStore((state) => state.bookmarks);
   const [query, setQuery] = useState("");
-  const terms = useMemo(() => searchTerms(query), [query]);
+  const searched = useDeferredValue(query);
+  const terms = useMemo(() => searchTerms(searched), [searched]);
   const needle = terms.length > 0;
   const groups = useMemo(() => {
     const matches = needle
