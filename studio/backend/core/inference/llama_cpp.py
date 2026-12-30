@@ -6247,6 +6247,49 @@ def _cached_file_checksum(
     return blob if os.path.lexists(blobs / blob) else None
 
 
+# A load without an answer in this time goes on without the check.
+_HUB_CHECKSUM_TIMEOUT_S = 5.0
+
+
+def _hub_checksums(
+    files: Mapping[Path, Path], hf_token: Optional[str], known: Mapping[str, str]
+) -> dict[Path, str]:
+    """For files with no link and no download record: what a load itself downloads on Windows. Answers are kept."""
+    from hub.utils.hf_tokens import call_with_anonymous_retry
+    from hub.utils.snapshot_reuse import _remember_digests, digest_kind, hub_remote_digests
+
+    found: dict[Path, str] = {}
+    wanted: dict[tuple[str, str], dict[str, Path]] = {}
+    for path, snapshot in files.items():
+        repo = hf_cache_repo_id(str(snapshot))
+        if not repo or not re.fullmatch("[0-9a-f]{40}", snapshot.name):
+            continue
+        name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+        kept = known.get(f"hub|{repo}|{snapshot.name}|{name}")
+        if digest_kind(kept) == "sha256":
+            found[path] = kept
+        else:
+            wanted.setdefault((repo, snapshot.name), {})[name] = path
+    learned: dict[str, str] = {}
+    try:
+        with _hf_offline_if_unreachable() if wanted else contextlib.nullcontext() as offline:
+            for (repo, commit), paths in {} if offline else wanted.items():
+                answer = _hub_read_with_deadline(
+                    lambda: call_with_anonymous_retry(
+                        lambda token: hub_remote_digests("model", repo, token)(commit, list(paths)),
+                        hf_token,
+                    ),
+                    _HUB_CHECKSUM_TIMEOUT_S,
+                )
+                for name, path in paths.items():
+                    if digest_kind(answer.get(name)) == "sha256":
+                        found[path] = learned[f"hub|{repo}|{commit}|{name}"] = answer[name]
+    except Exception as exc:  # noqa: BLE001 - no answer is no verdict on the file
+        logger.info("The Hub named no checksum for the model files: %s", exc)
+    _remember_digests(learned)
+    return found
+
+
 def _snapshot_variant(path: str) -> Optional[str]:
     from utils.models.model_config import _gguf_variant_key
     snapshot = _snapshot_dir_of(path)
@@ -6317,8 +6360,14 @@ class _FileCheck:
     It begins before the server and reads each file from its start, so on a slow disk the server follows from the
     page cache. Nothing is announced ready before ``wait`` returns."""
 
-    def __init__(self, cancelled: Callable[[], bool]):
+    def __init__(
+        self,
+        cancelled: Callable[[], bool],
+        hf_token: Optional[str] = None,
+    ):
         self._cancelled = cancelled
+        self._hf_token = hf_token
+        self._unlisted: set[Path] = set()
         self._closed = False
         self._changed = threading.Condition()
         self._expected: dict[Path, str] = {}
@@ -6352,7 +6401,7 @@ class _FileCheck:
         files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
         known = functools.cache(_load_digest_cache)
         read_record = functools.cache(read_manifest)
-        unread = []
+        unread, checksums, unlisted = [], {}, {}
         with scan_memo():
             for path in map(Path, dict.fromkeys(files)):
                 if path in self._expected or (
@@ -6361,6 +6410,14 @@ class _FileCheck:
                     continue
                 snapshot = _snapshot_dir_of(str(path))
                 checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
+                if checksum:
+                    checksums[path] = checksum
+                elif snapshot and path not in self._unlisted and path.is_file():
+                    unlisted[path] = snapshot
+            if unlisted:
+                self._unlisted.update(unlisted)
+                checksums.update(_hub_checksums(unlisted, self._hf_token, known()))
+            for path, checksum in checksums.items():
                 kind = digest_kind(checksum)
                 if kind in (None, "git-sha1"):
                     continue
@@ -6526,7 +6583,8 @@ def _with_gguf_load_marker(load: Callable):
         check = _FILE_CHECK.now = _FileCheck(
             lambda: self._cancel_event.is_set()
             or bool(load_cancel_event is not None and load_cancel_event.is_set())
-            or self._spawn_is_stale()
+            or self._spawn_is_stale(),
+            intent.hf_token,
         )
         # Must not leak: polling outside a load needs LIVE VRAM, never this snapshot.
         with (

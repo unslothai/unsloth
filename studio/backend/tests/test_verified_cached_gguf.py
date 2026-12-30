@@ -46,6 +46,7 @@ def cache(tmp_path, monkeypatch):
         hf_cache_settings, "get_hf_cache_paths", lambda: SimpleNamespace(hub_cache = root)
     )
     monkeypatch.setattr(lc, "_hf_offline_if_unreachable", nullcontext)
+    monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", lambda *_a: lambda *_b: {})
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_LAST_KNOWN", OrderedDict())
     monkeypatch.setattr(gguf_variants, "_VARIANT_REQUIREMENT_FORGOTTEN", False)
     snapshot = root / f"models--{REPO.replace('/', '--')}" / "snapshots" / COMMIT
@@ -375,6 +376,63 @@ def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
             _check([str(path)], None, VARIANT, lambda: False)
     else:
         _check([str(path)], None, VARIANT, lambda: False)
+
+
+@pytest.fixture
+def without_record(cache, monkeypatch):
+    """What a load itself downloads where links are refused: no record and no blob."""
+    names = (*SHARDS, "mmproj-BF16.gguf")
+    snapshot = cache(*names, symlinks = False)
+    digests = {name: hashlib.sha256((snapshot / name).read_bytes()).hexdigest() for name in names}
+    monkeypatch.setattr(download_manifest, "read_manifest", lambda *_a, **_k: None)
+    asked = []
+
+    def ask(kind, repo, _token):
+        return lambda commit, paths: (
+            asked.append((kind, repo, commit, sorted(paths))) or {n: digests[n] for n in paths}
+        )
+
+    monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", ask)
+    return snapshot, asked
+
+
+def test_without_a_record_the_hub_names_the_checksum_once(without_record, backend, monkeypatch):
+    snapshot, asked = without_record
+    paths = [str(snapshot / SHARDS[0]), str(snapshot / "mmproj-BF16.gguf")]
+    _check(paths, None, VARIANT, lambda: False)
+    question = ("model", REPO, COMMIT, sorted([*SHARDS, "mmproj-BF16.gguf"]))
+    assert asked == [question]
+    monkeypatch.setattr(lc, "_hf_offline_if_unreachable", lambda: nullcontext(True))
+    _damage(snapshot / SHARDS[1])
+    with pytest.raises(DamagedModelFile, match = SHARDS[1]):
+        _launch(backend, paths[0], REPO, speculative_type = "off")
+    assert asked == [question]
+
+
+@pytest.mark.parametrize("hub", ["unreachable", "refuses", "silent"])
+def test_a_load_goes_on_when_the_hub_names_no_checksum(
+    without_record, backend, monkeypatch, hub, hashed
+):
+    snapshot, asked = without_record
+    asks = []
+
+    def ask(*_args):
+        asks.append(1)
+        if hub == "silent":
+            released.wait(30)
+        raise OSError("refused")
+
+    released = threading.Event()
+    monkeypatch.setattr(lc, "_HUB_CHECKSUM_TIMEOUT_S", 0.1)
+    if hub == "unreachable":
+        monkeypatch.setattr(lc, "_hf_offline_if_unreachable", lambda: nullcontext(True))
+    else:
+        monkeypatch.setattr(snapshot_reuse, "hub_remote_digests", ask)
+    _launch(backend, str(snapshot / SHARDS[0]), REPO, speculative_type = "off")
+    released.set()
+    assert backend.is_loaded
+    assert not hashed and not asked
+    assert len(asks) == (hub != "unreachable")
 
 
 def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
