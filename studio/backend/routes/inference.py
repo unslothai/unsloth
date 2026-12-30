@@ -26933,6 +26933,30 @@ async def _forward_remote_approval_call(
     return content
 
 
+@studio_router.get("/monitor/history")
+async def api_usage_history(
+    days: int = 30,
+    _subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    await auth_policy.require_owner()
+    if via_api_key:
+        raise HTTPException(status_code = 403, detail = "Use the installation owner's UI session.")
+    if days not in (7, 30, 90):
+        raise HTTPException(status_code = 422, detail = "Choose 7, 30, or 90 days.")
+    from storage.api_usage_db import summarize_api_usage
+    from utils.account_context import AccountContext
+
+    def read():
+        accounts = [
+            AccountContext(row["account_id"], row["username"], row["role"])
+            for row in auth_storage.list_accounts()
+        ]
+        return summarize_api_usage(days, int(time.time() * 1000), accounts)
+
+    return await asyncio.to_thread(read)
+
+
 def _monitor_additional_models() -> list[dict]:
     def describe() -> Optional[dict]:
         model = _monitor_active_model()

@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from utils.account_context import current_account_id
+from core.inference.api_failures import note_monitored
+from core.inference.llama_keepwarm import current_response_scope
 from storage.api_usage_db import (
     MAX_ENDPOINT_CHARS,
     MAX_STATUS_CHARS,
@@ -422,6 +424,7 @@ class ApiMonitor:
             started_monotonic = time.monotonic(),
             context_length = context_length,
         )
+        note_monitored(current_response_scope())
         with self._lock:
             self._entries.appendleft(entry)
             self._trim_terminal_locked()

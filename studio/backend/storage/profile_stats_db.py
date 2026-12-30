@@ -199,7 +199,7 @@ def _fold_api_usage(
         """
         SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at
         FROM api_usage_events
-        WHERE subject = ?
+        WHERE subject = ? AND (prompt_tokens > 0 OR completion_tokens > 0 OR total_tokens > 0)
         ORDER BY created_at
         """,
         (subject,),

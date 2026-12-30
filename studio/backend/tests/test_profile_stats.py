@@ -575,9 +575,10 @@ def test_api_fingerprint_invalidates_cache_for_independent_database_writers(stat
 def test_api_usage_filters_internal_and_zero_receipts_but_keeps_partial_failures(stats_db):
     now = datetime.now(timezone.utc)
     assert record_api_usage(_api_receipt("internal", now, via_api_key = False)) is False
-    assert (
-        record_api_usage(_api_receipt("zero", now, prompt = 0, completion = 0, total = 0, status = "error"))
-        is False
+    assert record_api_usage(_api_receipt("zero", now, prompt = 0, completion = 0, total = 0)) is False
+    # A failure without tokens is kept for usage history, and stays out of profile stats.
+    assert record_api_usage(
+        _api_receipt("failed", now, prompt = 0, completion = 0, total = 0, status = "error")
     )
     assert (
         record_api_usage(
@@ -597,6 +598,7 @@ def test_api_usage_filters_internal_and_zero_receipts_but_keeps_partial_failures
     assert stats["totals"]["apiPromptTokens"] == 3
     assert stats["totals"]["apiCompletionTokens"] == 4
     assert stats["totals"]["apiTokens"] == 9
+    assert [day["apiRequests"] for day in stats["daily"]] == [1]
     conn = studio_db.get_connection()
     try:
         columns = {row[1] for row in conn.execute("PRAGMA table_info(api_usage_events)")}

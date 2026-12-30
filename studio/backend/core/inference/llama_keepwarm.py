@@ -363,6 +363,10 @@ def current_request_counted() -> bool:
     )
 
 
+def current_response_scope() -> Optional[dict]:
+    return _current_response_scope.get()
+
+
 def set_current_response_scope(scope) -> None:
     _current_response_scope.set(scope if isinstance(scope, dict) else None)
 
@@ -772,7 +776,7 @@ class LlamaKeepWarmMiddleware:
         if scope.get("type") != "http" or scope.get("method") != "POST":
             await self.app(scope, receive, send)
             return
-        from core.inference import media_keepwarm
+        from core.inference import api_failures, media_keepwarm
 
         media_owner = media_keepwarm.owner_for_path(path)
         if media_owner is not None and not _carries_bearer_credentials(scope, path):
@@ -859,6 +863,15 @@ class LlamaKeepWarmMiddleware:
                 return
             _note_end(is_preview)
 
+        # The start of the body is kept to name the model if the request fails.
+        body = bytearray()
+
+        async def receive_wrapper():
+            message = await receive()
+            if message.get("type") == "http.request" and len(body) < api_failures.MAX_BODY_BYTES:
+                body.extend(message.get("body", b""))
+            return message
+
         async def send_wrapper(message):
             if message.get("type") == "http.response.start":
                 status["code"] = message.get("status")
@@ -871,10 +884,17 @@ class LlamaKeepWarmMiddleware:
                 completed["done"] = True
                 _finish()
 
+        crashed = False
         try:
-            await self.app(scope, receive, send_wrapper)
+            await self.app(scope, receive_wrapper if chat_tracked else receive, send_wrapper)
+        except Exception:
+            crashed = True
+            raise
         finally:
             _finish()
+            code = status["code"]
+            if chat_tracked and (crashed or (isinstance(code, int) and code >= 400)):
+                api_failures.record_unmonitored_failure(scope, bytes(body))
 
 
 def _loaded_identity(backend):

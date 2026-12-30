@@ -29,6 +29,7 @@ _WRITE_BUSY_TIMEOUT_SECONDS = 0.05
 _WRITE_RETRIES = 20
 _WORKER_BUSY_RETRY_SECONDS = 0.25
 _WORKER_DRAIN_TIMEOUT_SECONDS = 5.0
+_HISTORY_MODEL_ROWS = 20
 
 logger = logging.getLogger(__name__)
 
@@ -136,7 +137,10 @@ def record_api_usage(receipt: ApiUsageReceipt) -> bool:
     if receipt.kind != "request" or receipt.via_api_key is not True:
         return False
     counts = (receipt.prompt_tokens, receipt.completion_tokens, receipt.total_tokens)
-    if not all(_valid_token_count(value) for value in counts) or not any(counts):
+    if not all(_valid_token_count(value) for value in counts):
+        return False
+    # Most failures have no tokens; they are kept so usage history can count them.
+    if not any(counts) and receipt.status != "error":
         return False
     if (
         not isinstance(receipt.created_at, int)
@@ -280,3 +284,57 @@ def release_api_usage_writer(lease: str) -> None:
                     _writer = None
                 _writer_stopping = False
                 _writer_condition.notify_all()
+
+
+def summarize_api_usage(days: int, now_ms: int, accounts) -> dict:
+    """UTC calendar-day totals across the current installation's account databases."""
+    from storage.studio_db import studio_db_path
+
+    day_ms = 86_400_000
+    today = now_ms // day_ms
+    first = today - days + 1
+    daily = [
+        {"day": day, "requests": 0, "tokens": 0, "errors": 0} for day in range(first, today + 1)
+    ]
+    models = {}
+
+    def read():
+        if not studio_db_path().is_file():
+            return []
+        conn = get_connection(_manage_keeper = False)
+        try:
+            return conn.execute(
+                """
+                SELECT created_at / ? AS day, model, COUNT(*) AS requests,
+                       COALESCE(SUM(total_tokens), 0) AS tokens,
+                       SUM(CASE WHEN status = 'error' THEN 1 ELSE 0 END) AS errors
+                FROM api_usage_events WHERE created_at >= ? AND created_at <= ?
+                GROUP BY day, model
+                """,
+                (day_ms, first * day_ms, now_ms),
+            ).fetchall()
+        finally:
+            conn.close()
+
+    for account in accounts:
+        for row in run_as(account, read):
+            day_index = row["day"] - first
+            if day_index < 0 or day_index >= days:
+                continue
+            model_name = row["model"] or "unknown"
+            model = models.setdefault(
+                model_name, {"model": model_name, "requests": 0, "tokens": 0, "errors": 0}
+            )
+            for key in ("requests", "tokens", "errors"):
+                value = row[key] or 0
+                daily[day_index][key] += value
+                model[key] += value
+    ranked = sorted(models.values(), key = lambda row: (-row["tokens"], row["model"]))
+    rest = ranked[_HISTORY_MODEL_ROWS:]
+    other = {key: sum(row[key] for row in rest) for key in ("requests", "tokens", "errors")}
+    return {
+        "days": daily,
+        "models": ranked[:_HISTORY_MODEL_ROWS],
+        # Kept apart from `models` so no real model name can collide with the remainder.
+        "other": {"models": len(rest), **other} if rest else None,
+    }

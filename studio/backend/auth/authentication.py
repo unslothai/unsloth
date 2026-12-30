@@ -196,6 +196,14 @@ def _bind_owner(*, via_api_key: bool = False) -> None:
     bind_account(as_api_caller(OWNER) if via_api_key else OWNER)
 
 
+def _note_api_caller(subject: str) -> None:
+    """Lets usage history count this caller's request if it fails."""
+    from core.inference.api_failures import note_api_caller
+    from core.inference.llama_keepwarm import current_response_scope
+
+    note_api_caller(current_response_scope(), subject)
+
+
 def _get_secret_for_subject(subject: str) -> str:
     secret = get_jwt_secret(subject)
     if secret is None:
@@ -443,7 +451,9 @@ async def _get_current_credential(
     """Routes storing credentials must bind to this generation, or a mid-request reset blesses them."""
     if credentials.scheme == KEYLESS_SCHEME:
         _bind_owner(via_api_key = True)
-        return await run_in_threadpool(_admin_credential)
+        admin = await run_in_threadpool(_admin_credential)
+        _note_api_caller(admin[0])
+        return admin
 
     if credentials.scheme == KEYLESS_FALLBACK_SCHEME:
         from utils.keyless_api_access import APPROVED_DUMMY_BEARERS
@@ -454,7 +464,9 @@ async def _get_current_credential(
                 detail = "Invalid authentication credentials",
             )
         _bind_owner(via_api_key = True)
-        return await run_in_threadpool(_admin_credential)
+        admin = await run_in_threadpool(_admin_credential)
+        _note_api_caller(admin[0])
+        return admin
 
     token = credentials.credentials
 
@@ -500,6 +512,8 @@ async def _get_current_credential(
                 model_switch = bool(record.get("key_model_switch")),
             )
         )
+        if not record.get("key_internal"):
+            _note_api_caller(record["username"])
         return record["username"], generation
 
     claims = _decode_claims_without_verification(token)
