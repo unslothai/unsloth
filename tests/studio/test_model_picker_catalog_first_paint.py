@@ -16,7 +16,6 @@ def _source() -> str:
 
 
 def _arguments(call: str) -> dict[str, str]:
-    """Each argument of the `name({ ... })` a text starts with, on however many lines it is written."""
     text = re.sub(r"/\*.*?\*/|//[^\n]*", "", call, flags = re.S)
     parts, depth = [""], 0
     for char in text[text.index("({") + 2 :]:
@@ -58,7 +57,6 @@ def test_listing_takes_over_each_id_once_it_reports_it():
     rows = source[rows_start:rows_end]
 
     args = _arguments(rows[rows.index("orderRecommendedRows({") :])
-    # The seeds may be put in another order, but the listing must not be their source.
     seeds = args.get("seeds", "")
     assert re.search(r"\bcatalogSeedRows\b", seeds) and "recommendedSearch" not in seeds, args
     for name, value in {
