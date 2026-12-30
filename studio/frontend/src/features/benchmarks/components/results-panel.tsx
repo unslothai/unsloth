@@ -51,11 +51,14 @@ import {
   servedNote,
   sharedContext,
   footerLines,
+  groupReasons,
   headline,
   highlights,
   inSentence,
   modelShort,
+  outsideNote,
   rampingRows,
+  runDetails,
   runSeries,
   toCsv,
   toMarkdown,
@@ -63,9 +66,10 @@ import {
 } from "../lib/bench-math";
 import { BenchChart, type ChartKind, type PendingRow } from "./bench-chart";
 import { EmptyPanel, ResultsHeading, ScrollX } from "./bench-parts";
-import { BENCH_CARD, HAIRLINE } from "./bench-ui";
+import { BENCH_CARD, DETAILS_POPOVER, HAIRLINE } from "./bench-ui";
 import { svgToPng, svgToString } from "./chart-export";
 import { useFamilyColors } from "./family-colors";
+import { DetailRow, SettingsList } from "./run-preview";
 import { StatStrip, StatTile } from "./stat-tile";
 
 const CHART_KIND_LABEL: Record<ChartKind, string> = {
@@ -226,9 +230,10 @@ function ReasonList({
 }): ReactElement {
   return (
     <ul className="flex flex-col gap-1">
-      {rows.map((o) => (
-        <li key={o.label}>
-          <span className="text-foreground">{o.label}</span>: {o.reason}
+      {groupReasons(rows).map(({ labels, reason }) => (
+        <li key={reason}>
+          <span className="text-foreground">{labels.join(", ")}</span>
+          {reason && `: ${reason}`}
         </li>
       ))}
     </ul>
@@ -442,13 +447,31 @@ export function RunResults({
               Details
             </Button>
           </PopoverTrigger>
-          <PopoverContent align="end" className="w-96 max-w-[90vw] text-ui-12">
-            <p className="mb-1 font-medium text-foreground">{title}</p>
-            <ul className="flex flex-col gap-1 leading-relaxed text-muted-foreground">
-              {footer.map((line) => (
-                <li key={line}>{line}</li>
+          <PopoverContent
+            align="end"
+            className={cn(DETAILS_POPOVER, "w-96 max-w-[90vw]")}
+          >
+            <div className="flex flex-col gap-1">
+              {runDetails(run).map((d) => (
+                <DetailRow key={d.label} {...d} />
               ))}
-            </ul>
+            </div>
+            {outsideNote(run) && (
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {outsideNote(run)}.
+              </p>
+            )}
+            {run.base && run.base.length > 0 && (
+              <div className={cn("border-t pt-3", HAIRLINE)}>
+                <p className="mb-2 text-xs font-semibold">
+                  From chat's settings
+                </p>
+                <SettingsList
+                  settings={run.base}
+                  variants={run.config.variants}
+                />
+              </div>
+            )}
           </PopoverContent>
         </Popover>
       )}
@@ -550,10 +573,10 @@ export function RunResults({
           detail={
             !hl.baseline
               ? "Set a baseline to compare against"
-              : tie
-                ? `Within the noise of ${inSentence(hl.baseline.label)}`
-                : hl.speedup !== null && hl.speedup < 1
-                  ? `Nothing beat ${inSentence(hl.baseline.label)}`
+              : hl.best?.isBaseline || (hl.speedup !== null && hl.speedup < 1 && !tie)
+                ? `Nothing beat ${inSentence(hl.baseline.label)}`
+                : tie
+                  ? `Within the noise of ${inSentence(hl.baseline.label)}`
                   : `Over ${inSentence(hl.baseline.label)} at ${fmtRate(hl.baseline.mean)}`
           }
           detailTitle={

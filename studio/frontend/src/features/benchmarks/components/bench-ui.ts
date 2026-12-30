@@ -14,3 +14,7 @@ export const HAIRLINE = "border-border/60 dark:border-background";
 /** Train's start button. */
 export const RUN_BUTTON =
   "w-full justify-center rounded-full text-ui-13p5 font-semibold tracking-tight bg-action text-background shadow-sm hover:bg-action hover:opacity-90 disabled:bg-[color-mix(in_oklab,var(--foreground)_calc(8%*var(--contrast-wash-gain,1)),transparent)] disabled:text-muted-foreground disabled:shadow-none dark:disabled:bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] transition-colors duration-200";
+
+/** A long list in a popover scrolls instead of leaving the window. */
+export const DETAILS_POPOVER =
+  "max-h-[min(60vh,var(--radix-popover-content-available-height))] overflow-y-auto";

@@ -187,7 +187,7 @@ export function ChartFrame({
         ref={svgRef}
         viewBox={`0 0 ${width} ${height}`}
         width="100%"
-        className="block"
+        className="block overflow-visible"
         role="img"
         aria-label={title}
         style={{ fontFamily: FONT }}
