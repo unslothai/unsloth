@@ -20115,7 +20115,6 @@ _PROMPT_CHAIN_MAPPED_ENV = "LLAMA_MOE_PROMPT_CHAIN_MAPPED"
 def _mapped_experts_locked_for_card(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     return (
         _moe_cache_on_mapped(cmd, env)
-        # With less RAM than the experts take, Studio gives the cache a size of its own: not timed.
         and _argv_moe_cache_auto(cmd)
         and not resolve_effective_load_state(list(cmd), env)[0]
         and env.get(_MOE_CACHE_DEVICE_ENV) != "0"
