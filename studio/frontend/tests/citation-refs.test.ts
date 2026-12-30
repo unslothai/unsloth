@@ -171,6 +171,8 @@ test("a copied reply loses its source marks", () => {
     ["£950 【source:1】 [9]. £25 [9] 【source:2】. Due ([9]【source:1】【source:2】).", "£950 [9]. £25 [9]. Due ([9])."],
     ["<b>Rent 【source:1】</b>, the <code> tag 【source:2】.", "<b>Rent</b>, the <code> tag."],
     ["The fee【source:1】【source:2】is due.", "The fee is due."],
+    ["<div>Rent is £950 【source:1】.</div>", "<div>Rent is £950.</div>"],
+    ["<div>\n<code>【source:1】</code> Due 【source:2】.\n</div>", "<div>\n<code>【source:1】</code> Due.\n</div>"],
     ["It costs 5【source:1】, 【source:2】. Pay【source:1】; 【source:2】now.", "It costs 5. Pay now."],
     ["A <code>b</code> c 【source:1】, <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
@@ -229,6 +231,12 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "Read argv[1]. Use grid[1][2].",
   );
   assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
+});
+
+test("read aloud drops the marks of a reply split by a tool call", () => {
+  const parts = ["Rent is £950 【source:1】.", "The deposit is £1,200 【source:2】."];
+  parts.forEach((part) => rememberCitedReply(part, [1, 2]));
+  assert.equal(withoutCitationMarkers(parts.join("\n\n")), "Rent is £950.\n\nThe deposit is £1,200.");
 });
 
 test("explicit passage references preserve unrelated numbers and protected Markdown", () => {

@@ -130,8 +130,13 @@ export function withoutCitationMarkers(
   text: string,
   numbers?: readonly number[],
 ): string {
-  const known = numbers ?? citedReplies.get(text);
-  return known?.length
+  // Read aloud joins the parts of a reply, which are remembered one by one.
+  const known =
+    numbers ??
+    [...citedReplies].flatMap(([reply, cited]) =>
+      text.includes(reply.trim()) ? [...cited] : [],
+    );
+  return known.length
     ? withoutSourceMarks(
         text,
         known.map((number) => ({ number, text: "" })),
@@ -200,6 +205,7 @@ function bestSentence(
 }
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
+const HIDDEN_IN_HTML = /<[^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
 const UNBROKEN_TAG = /^<(\/?)(a|code|pre)(?=[\s/>])/i;
 
 function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
@@ -269,11 +275,12 @@ export function withoutSourceMarks(
       }
       node.children.forEach(visit);
     }
-    if (node.type !== "text" || !node.position) return;
+    if ((node.type !== "text" && node.type !== "html") || !node.position) return;
     const text = shown.slice(start, end);
     let last: [number, number] | undefined;
     for (const match of text.matchAll(SOURCE_REF)) {
       if (!known.has(Number(match[1]))) continue;
+      if (node.type === "html" && HIDDEN_IN_HTML.test(text.slice(0, match.index))) continue;
       const from = start + match.index;
       if (literal.some(([open, close]) => open < from && from < close))
         continue;
