@@ -171,7 +171,7 @@ class Int4PackedLinear(nn.Linear):
         return out if bias is None else out + bias.to(out.dtype)
 
     def _unsloth_lora_add(self, x):
-        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None where the fused kernel runs."""
+        """Returns fn(delta [M, N]) = delta + bias-free output, rounded once; None if it cannot or in eval mode."""
         packed = self._parameters["weight_packed"]
         if (
             not self.training

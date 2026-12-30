@@ -4246,7 +4246,7 @@ def _torchao_decode(weight, dtype):
 
 
 def _torchao_decodes(weight):
-    """torchao's own linear also decodes this integer weight and multiplies in the dtype of the input."""
+    """True for weight-only integer weights, which torchao's linear decodes in the input dtype."""
     return (
         type(weight).__name__ in ("Int8Tensor", "IntxUnpackedToInt8Tensor")
         and getattr(weight, "act_quant_kwargs", None) is None
