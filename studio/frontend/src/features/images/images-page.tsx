@@ -118,6 +118,7 @@ import {
   catalogToModelOptions,
   curatedArtifactTakesDenseQuant,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -186,6 +187,7 @@ import {
   MediaWall,
   PictureStrip,
   WallViewer,
+  WallDownload,
   RatioGlyph,
   RatioTiles,
   StopRing,
@@ -231,7 +233,7 @@ import {
   ComposerSlot,
   thumbClass,
 } from "@/features/create";
-import type { LibraryItem } from "@/features/library";
+import { LibraryFileTooLarge, type LibraryItem, libraryItemFile } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { translate, useT } from "@/i18n";
@@ -329,6 +331,8 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
@@ -559,7 +563,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
+import { downloadLibraryItems, galleryIdOf, openLibraryImage } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
@@ -1237,6 +1241,28 @@ async function imageRecord(id: string): Promise<GalleryImage> {
   if (!found) throw new Error("This image is no longer in the gallery");
   return found;
 }
+
+const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
+  const original = await libraryItemFile(item, maxBytes);
+  const src = URL.createObjectURL(original);
+  let stamped: File;
+  try {
+    const bytes = new Uint8Array(await original.arrayBuffer());
+    const image: GalleryImage = JSON.parse(pngRecipe(bytes).recipe!);
+    const blob = await encodeExport(src, bytes, image, "png", true);
+    stamped = new File([blob], original.name, { type: blob.type });
+  } catch {
+    return original;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  if (stamped.size > maxBytes) throw new LibraryFileTooLarge(item.name);
+  return stamped;
+};
+
+const stampReader = (item: LibraryItem) => (galleryIdOf(item) && !madeByHand(item.media ?? {}) ? stampedFile : undefined);
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampReader);
 
 function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
   const [image, setImage] = useState<GalleryImage | null>(null);
@@ -4780,7 +4806,7 @@ export function ImagesPage({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const requestDownloadPlan = useCallback(
+  const downloadPlanBody = useCallback(
     (
       repoId: string,
       opts: ImageLoadOptions,
@@ -4794,7 +4820,7 @@ export function ImagesPage({
         engineSelection.current.forced,
         sendsEngine(opts.kind, opts.filename),
       );
-      return getDiffusionDownloadPlan({
+      return {
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
@@ -4818,9 +4844,13 @@ export function ImagesPage({
         // A Load anyway retry must send it on the plan too, or the plan refuses the pick.
         allow_oversized_load: advanced.allow_oversized_load,
         ...componentFileFields(opts.kind, advanced.text_encoder_file, advanced.vae_file),
-      });
+      };
     },
     [engineFor],
+  );
+  const requestDownloadPlan = useCallback(
+    (...picked: Parameters<typeof downloadPlanBody>) => getDiffusionDownloadPlan(downloadPlanBody(...picked)),
+    [downloadPlanBody],
   );
 
   const loadOrStage = useCallback(
@@ -5079,34 +5109,39 @@ export function ImagesPage({
 
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const opts = { kind: "gguf", filename: meta.ggufFilename } as const;
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().image);
+      if (!opts) return null;
       const advanced = currentLoadAdvanced(repoId, false, false, opts);
       const { files } = componentFilesForModel(
         { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() },
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await requestDownloadPlan(
-        repoId,
-        opts,
-        modelSelectionAction === "download"
-          ? advanced
-          : {
-              ...advanced,
-              text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-              vae_file: files.vaeFile || undefined,
-            },
+      const plan = await keptMediaDownloadPlan(
+        "images",
+        downloadPlanBody(
+          repoId,
+          opts,
+          modelSelectionAction === "download"
+            ? advanced
+            : {
+                ...advanced,
+                text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                vae_file: files.vaeFile || undefined,
+              },
+        ),
+        getInventoryVersion(),
       );
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes:
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, requestDownloadPlan, pickGuard, stage, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
@@ -7865,7 +7900,7 @@ export function ImagesPage({
     </>
   );
 
-  return (
+  const content = (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
@@ -9274,5 +9309,10 @@ export function ImagesPage({
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
+  );
+  return (
+    <WallDownload.Provider value={imageInfoStamp ? downloadStamped : undefined}>
+      {content}
+    </WallDownload.Provider>
   );
 }

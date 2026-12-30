@@ -90,7 +90,7 @@ const { StoryStage } = loadWithStubs<{ StoryStage: (props: any) => unknown }>(
     "@hugeicons/core-free-icons": looks,
     "@hugeicons/react": { HugeiconsIcon: "Icon" },
     "@/components/ui/popover": { Popover: "Popover", PopoverContent: "PopoverContent", PopoverTrigger: "PopoverTrigger" },
-    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }) },
+    "@/features/library/audio-playback": { usePlayback: () => ({ playing: false, track: null }), usePlaybackOf: () => "off" },
     "@/features/native-intents/use-native-file-drop": { useNativeFileDrop: () => ({ ref: () => undefined, dragging: false, dragHandlers: {} }) },
     "@/lib/toast": { toast },
     "@/lib/utils": { cn: () => "" },

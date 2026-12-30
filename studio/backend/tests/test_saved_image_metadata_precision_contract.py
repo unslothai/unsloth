@@ -242,6 +242,7 @@ def test_generate_reports_the_engaged_scheme_when_it_differs_from_the_request(
     monkeypatch.setattr(
         diffusion_module, "quantize_transformer", lambda pipe, target, *, mode, **kw: engaged
     )
+    monkeypatch.setattr(diffusion_module, "gguf_is_released_model", lambda *a: True)
 
     status = _load(backend, tmp_path, monkeypatch, stub_runtime, transformer_quant = requested)
 

@@ -72,9 +72,21 @@ def probe(device: str, dtype_name: str, backend_name: str) -> str:
     return "available" if ran else "unavailable"
 
 
+def _leave() -> None:
+    # Past the parent's time limit the reply is lost.
+    try:
+        from pathlib import Path
+        sys.path.append(str(Path(__file__).resolve().parents[2]))
+        from utils.gpu_exit_drain import end_child_on_windows_rocm
+    except Exception:
+        return
+    end_child_on_windows_rocm()
+
+
 if __name__ == "__main__":
     try:
         result = probe(*sys.argv[1:])
     except Exception:
         result = "unknown"
     print(RESULT_PREFIX + json.dumps(result), flush = True)
+    _leave()
