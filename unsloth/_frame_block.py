@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Python 3.11 to 3.14 keeps call frames in blocks of 16 KB. A call that starts at the end of a block maps a new block and
-frees it on return, each time: 3 to 8 microseconds, a hundred times its normal cost. Training makes thousands of calls
-at the same depth, so one frame more or less, such as a callback or a notebook cell, could make each step 5 to 20% slower.
-A loop that runs inside `in_one_block` has room for all its frames in one block."""
+"""Python 3.11 to 3.14 keeps call frames in 16 KB blocks. A call that starts at the end of one maps a new block and frees it
+on return: 3 to 8 microseconds, thousands of times per training step at an unlucky stack depth. A loop inside
+`in_one_block` has room for all its frames in one block."""
 
 import functools
 import os
