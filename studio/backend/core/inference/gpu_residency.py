@@ -44,6 +44,7 @@ class MediaNeed(dict):
         companion_mib: Optional[int] = None,
         text_encoder_mib: Optional[int] = None,
         planner: Optional[dict] = None,
+        streams: bool = False,
     ):
         super().__init__({int(gpu): int(mib) for gpu, mib in per_gpu.items()})
         self.weights_mib = int(weights_mib)
@@ -52,6 +53,8 @@ class MediaNeed(dict):
         self.companion_mib = companion_mib
         self.text_encoder_mib = text_encoder_mib
         self.planner = planner
+        # sd.cpp keeps the weights in RAM with or without another model on the card.
+        self.streams = streams
 
 
 class ChatNeed(dict):
@@ -135,8 +138,14 @@ def _weights_place(owner: str) -> str:
 
 
 def _unallocated_when_loaded_mib(owner: str, need: dict, gpu: int) -> int:
-    pending = _weights_place(owner) == "pending"
-    return int(need[gpu] if pending else getattr(need, "headroom_mib", 0))
+    if _weights_place(owner) == "pending":
+        return int(need[gpu])
+    headroom = int(getattr(need, "headroom_mib", 0))
+    if getattr(need, "streams", False) and _weights_place(owner) == "card":
+        # A Vulkan card with room keeps the denoiser, which this headroom counts as passing through.
+        from core.inference.sd_cpp_backend import _CARD_RESIDENT_ROOM_MIB
+        return min(headroom, _CARD_RESIDENT_ROOM_MIB)
+    return headroom
 
 
 def _weights_on_card_mib(owner: str, need: dict, gpu: int) -> int:
@@ -151,7 +160,9 @@ def _read_card_weights_mib(owner: str, need: dict, gpu: int) -> int:
         return 0
     weights = max(0, int(need[gpu]) - int(getattr(need, "headroom_mib", 0)))
     state = getattr(_media_engine(owner), "_state", None)
-    if "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
+    if getattr(need, "streams", False):
+        weights = int(need[gpu])
+    elif "te=cpu" not in tuple(getattr(state, "offload_flags", None) or ()):
         return max(0, weights - _streamed_encoder_mib(state, need))
     from core.inference.diffusion_memory import file_size_mib
 
@@ -892,7 +903,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)
     if engine == ENGINE_SD_CPP and torch_absent():
-        return _native_image_need(request, fam)
+        return _native_image_need(request, fam, gpu_ordinal)
     if engine != ENGINE_DIFFUSERS:
         return None
     mib = 1024 * 1024
@@ -1064,18 +1075,26 @@ def _measured_image_activation(fam: Any, gpu_ordinal: Optional[int]) -> Any:
         return None
 
 
-def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
+def _cached_native_file(repo: str, filename: str) -> Optional[str]:
     from core.inference.diffusion_families import prefer_ungated_mirror
+    return _cached_pick(repo, filename) or _cached_pick(prefer_ungated_mirror(repo), filename)
+
+
+def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
     from core.inference.diffusion_memory import file_size_mib
 
-    paths = [_cached_pick(r, f) or _cached_pick(prefer_ungated_mirror(r), f) for r, f in files]
+    paths = [_cached_native_file(r, f) for r, f in files]
     sizes = [file_size_mib(p) if p else None for p in paths]
     return None if not sizes or None in sizes else sum(sizes)
 
 
-def _native_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
-    from core.inference.diffusion_memory import estimate_image_runtime_mib
-    from core.inference.sd_cpp_backend import SdCppDiffusionBackend, get_sd_cpp_backend
+def _native_image_need(request: Any, fam: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
+    from core.inference.diffusion_memory import estimate_image_runtime_mib, file_size_mib
+    from core.inference.sd_cpp_backend import (
+        SdCppDiffusionBackend,
+        get_sd_cpp_backend,
+        streamed_card_peak_mib,
+    )
 
     repo, name = request.model_path, request.gguf_filename
     inner_dim = SdCppDiffusionBackend._flux2_inner_dim(repo, name, fam, None, allow_network = False)
@@ -1083,7 +1102,17 @@ def _native_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
     specs = get_sd_cpp_backend()._asset_specs(repo, name, fam, inner_dim, local_only = offline)
     weights = _native_files_mib((r, f) for r, f, _kind in specs)
     headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
-    return None if weights is None else (weights, headroom)
+    if weights is None:
+        return None
+    files = SimpleNamespace(**{kind: _cached_native_file(r, f) for r, f, kind in specs})
+    peak = streamed_card_peak_mib(
+        files, getattr(request, "memory_mode", None), gpu_ordinal, fam.name
+    )
+    if peak is not None and peak < weights + headroom:
+        # Nothing but the VAE stays between two pictures: the rest is room for the next one.
+        vae = file_size_mib(files.vae) or 1
+        return vae, peak - vae, {"streams": True}
+    return weights, headroom
 
 
 def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
@@ -1351,6 +1380,8 @@ def _apu_media_memory(gpu: int):
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
     """The diffusion planner's verdict: "fits" never means streaming weights."""
+    if getattr(need, "streams", False):
+        return True
     from core.inference.diffusion_memory import (
         DeviceMemory,
         plan_diffusion_memory,
@@ -1828,14 +1859,48 @@ def settle_unpriced_chat_beside_media(policy: str, *, allow_evict: bool = True) 
         _evict_or_refuse_locked(media, policy, allow_evict, current_account_id(), None)
 
 
-def forget_media_price(owner: str, cancel: Any = None) -> None:
+def _lock_unless_cancelled(cancel: Any) -> None:
     """Gives up on cancel: a lock-holding evictor awaits our drain."""
     while not arb._lock.acquire(timeout = 0.05):
         if cancel is not None and cancel.is_set():
             from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
             raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+
+
+def forget_media_price(owner: str, cancel: Any = None) -> None:
+    _lock_unless_cancelled(cancel)
     try:
         arb._media_needs.pop(owner, None)
+    finally:
+        arb._lock.release()
+
+
+def unload_chat_for_picture(cancel: Any = None) -> bool:
+    """When they fit, without PyTorch: a picture ran out of memory beside an idle chat model, which makes room."""
+    from core.inference.load_policy import LoadPolicy, current_load_policy
+    from core.inference.torch_free import torch_absent
+    from state import active_generations
+    from utils.account_context import current_account_id
+
+    if (
+        not torch_absent()
+        or current_policy() != "fit"
+        or current_load_policy() is not LoadPolicy.ANY
+    ):
+        return False
+    _lock_unless_cancelled(cancel)
+    try:
+        arb._sync_from_view()
+        view = arb._view()
+        if arb.CHAT not in view or not _overlaps(view[arb.CHAT], view.get(arb.DIFFUSION)):
+            return False
+        if active_generations.count() or chat_load_in_flight():
+            return False
+        _evict_resident(arb.CHAT, current_account_id(), None, [])
+        return True
+    except Exception as exc:  # noqa: BLE001 - the picture's own error is the one to show
+        logger.warning("gpu_residency: could not unload the chat model for a picture: %s", exc)
+        return False
     finally:
         arb._lock.release()
 
@@ -1851,10 +1916,7 @@ def refuse_unless_fits(
     """Unloads no model; gives up on cancel: a lock-holding evictor awaits our drain."""
     from utils.account_context import current_account_id
 
-    while not arb._lock.acquire(timeout = 0.05):
-        if cancel is not None and cancel.is_set():
-            from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
-            raise RuntimeError(DIFFUSION_CANCELLED_MSG)
+    _lock_unless_cancelled(cancel)
     try:
         arb._sync_from_view()
         others = [name for name in arb._residents if name != owner]
