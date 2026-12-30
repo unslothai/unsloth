@@ -46,7 +46,7 @@ interface CardPlan {
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
-const NOTHING_PLANNED: DiffusionDownloadPlan = { entries: [], total_bytes: 0, required_bytes: 0 };
+const NOTHING_PLANNED: CardPlan = { plan: { entries: [], total_bytes: 0, required_bytes: 0 }, offers: null };
 const isUnknownFamily = (e: unknown): boolean =>
   e instanceof Error && UNKNOWN_FAMILY.test(e.message);
 
