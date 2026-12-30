@@ -203,16 +203,16 @@ function bestSentence(
   if (!best) return null;
   let support = 0;
   if (singleNumber && !best.found.has(singleNumber)) {
-    if (HAS_NUMBER.test(best.sentence) && (!subject || numberSubjects(best.sentence).includes(subject)))
+    if (numberSubjects(best.sentence).includes(subject ?? ""))
       return null;
   } else if (singleNumber && !subject) {
-    // Compare the subject, not trailing units such as "monthly" vs "per month".
+    // A different value must match the whole fact, including the billing period.
     if (most < wanted.length + 1 && !NEGATION.test(best.sentence)) {
-      const prefix = wanted.slice(0, wanted.indexOf(singleNumber));
-      const missing = prefix.filter((t) => !best.found.has(t));
-      if (missing.length && sentences.some(({ found, sentence }) =>
-        !found.has(singleNumber) && HAS_NUMBER.test(sentence) && !NEGATION.test(sentence) &&
-        prefix.every((t) => !best.found.has(t) || found.has(t)) && missing.some((t) => found.has(t))
+      const words = wanted.filter((t) => t !== singleNumber && t !== "per");
+      if (words.some((t) => !best.found.has(t)) && sentences.some(({ found, sentence }) =>
+        !found.has(singleNumber) && !NEGATION.test(sentence) &&
+        words.every((t) => found.has(t) || found.has(t + "ly")) &&
+        numberSubjects(sentence).includes("")
       )) return null;
     }
     support = 1;
@@ -221,8 +221,8 @@ function bestSentence(
 }
 
 function numberSubjects(text: string): string[] {
-  const labels = /(?<![\p{L}\p{M}])(?:[\p{L}\p{M}]+|(?:section|chapter|article|year|page|part)\s+)(?=\p{N})/gu;
-  return text.normalize("NFKC").toLowerCase().match(labels)?.map((s) => s.trim()) ?? [];
+  const labels = /(?<![\p{L}\p{M}\p{N}])([\p{L}\p{M}]+|(?:section|chapter|article|year|page|part)\s+)?\p{N}+/gu;
+  return Array.from(text.normalize("NFKC").toLowerCase().matchAll(labels), (m) => m[1]?.trim() ?? "");
 }
 
 const NEGATION =

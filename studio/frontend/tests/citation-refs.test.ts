@@ -276,6 +276,7 @@ test("direct evidence beats a numberless or negated sentence", () => {
   const direct = "Basic subscription plan. It costs $45 per month.";
   for (const extra of [
     "The Basic subscription plan includes 100 API calls per month.",
+    "The Basic subscription plan costs $100 to set up.",
     "This subscription never costs $25 per month.",
   ]) assert.equal(addMissingCitations(claim, [{ number: 1, text: direct + " " + extra }]), claim + " [1]");
   for (const wrong of [
@@ -300,6 +301,7 @@ test("a number naming the subject need not be repeated in the supporting sentenc
   for (const [claim, text] of [
     [qwen, description],
     [qwen, description.replace("windows.", "windows with up to 128K tokens.")],
+    ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly thanks to cloud subscriptions."],
