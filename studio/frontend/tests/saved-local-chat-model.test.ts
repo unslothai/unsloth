@@ -95,7 +95,7 @@ test("a model that the server lets go and loads again keeps the chat's Thinking"
 
 test("clearing the model never becomes the chat's saved Thinking", async () => {
   const { applyActiveModelStatusToStore } = await import("../src/features/chat/lib/apply-inference-status-to-store.ts");
-  const { sendThreadScopedSettingsBeacon, CHAT_REASONING_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+  const { beginThreadScopedPairing, sendThreadScopedSettingsBeacon, CHAT_REASONING_ENABLED_KEY } = await import("../src/features/chat/stores/chat-runtime-store.ts");
   const store = () => useChatRuntimeStore.getState();
   const model = "unsloth/Qwen3.5-2B-GGUF";
   const adopt = (extra = {}) => {
@@ -155,6 +155,19 @@ test("clearing the model never becomes the chat's saved Thinking", async () => {
     adopt({ reasoning_always_on: true });
     check("a model that always thinks", store().reasoningEnabled, true);
     check("a model that always thinks, written", await save("always-on"), false);
+
+    for (const [chat, turnOffFirst] of [["held-then-cleared", true], ["held-while-cleared", false]] as const) {
+      open(`before-${chat}`, { reasoningEnabled: true });
+      useChatRuntimeStore.setState({ activeThreadId: chat });
+      beginThreadScopedPairing(chat);
+      if (turnOffFirst) store().setReasoningEnabled(false);
+      store().clearCheckpoint();
+      if (!turnOffFirst) store().setReasoningEnabled(false);
+      store().applyThreadScopedSettings(chat, { reasoningEnabled: true });
+      check(`${chat}, written`, await save(chat), false);
+      adopt();
+      check(`${chat}, loaded again`, store().reasoningEnabled, false);
+    }
 
     for (const preference of ["true", "false"]) {
       storage.set(CHAT_REASONING_ENABLED_KEY, preference);

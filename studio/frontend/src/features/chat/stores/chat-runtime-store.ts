@@ -7042,6 +7042,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
           if (isThreadEditMarker(edit.field) && typeof edit.value === "boolean") {
             heldMarkers[edit.field] = edit.value;
           }
+          if (edit.field === "reasoningEnabled" && typeof edit.value === "boolean") {
+            heldMarkers.reasoningEnabled = edit.value;
+          }
           if (edit.field === "reasoningEffort" && edit.value !== undefined) {
             heldEffort = edit.value as ReasoningEffort;
           }
@@ -7157,6 +7160,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
             activeThreadScopedSettings = { ...activeThreadScopedSettings, reasoningEffort: heldEffort };
             if (pinOwnsLiveReasoningEffort(state)) effortDisplacedByPin = heldEffort;
             else nextState.reasoningEffort = heldEffort;
+          } else if (key === "reasoningEnabled" && heldMarkers.reasoningEnabled !== undefined) {
+            applied[key] = heldMarkers.reasoningEnabled;
+            nextState.reasoningEnabled = heldMarkers.reasoningEnabled;
           } else {
             applied[key] = readThreadScopedValue(state, key);
           }
