@@ -404,9 +404,9 @@ export function ArchivedMediaView({ kind }: { kind: ArchivedMediaKind }) {
     mutations.current += 1;
     pendingMutations.current += 1;
     try {
-      if (isImages) await deleteGalleryImage(row.id);
-      else if (isAudio) await deleteAudioClip(row.id);
-      else await deleteGalleryVideo(row.id);
+      if (isImages) await deleteGalleryImage(row.id, false, "archive");
+      else if (isAudio) await deleteAudioClip(row.id, "archive");
+      else await deleteGalleryVideo(row.id, false, "archive");
       dropRow(row.id);
       pendingMutations.current -= 1;
       return true;
