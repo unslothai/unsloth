@@ -139,7 +139,11 @@ def test_push_merges_into_a_folder_with_the_repo_name_and_removes_it(monkeypatch
         save_mod.unsloth_push_to_hub_gguf(object(), REPO, tokenizer = object())
     assert os.path.basename(seen[0]) == NAME
     assert os.path.realpath(seen[0]).startswith(os.path.realpath(temp) + os.sep)
-    assert os.listdir(temp) == []
+    # A failed upload keeps the finished files, and only those.
+    kept = [os.path.join(temp, name) for name in os.listdir(temp)]
+    assert len(kept) == (fails == "upload")
+    if fails == "upload":
+        assert sorted(os.listdir(kept[0])) == [".repo_id", NAME]
     if not fails:
         assert _Api.files[0] == "base.Q8_0.gguf"
 
