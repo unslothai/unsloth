@@ -54,9 +54,10 @@ model = FastLanguageModel.get_peft_model(
     **({"finetune_vision_layers": False} if wrapper else {}),
     **gc,
 )
-if wrapper:  # the processor's tokenizer
-    from transformers import AutoTokenizer
-    tok = AutoTokenizer.from_pretrained(path)
+if wrapper:  # the processor's tokenizer; AutoTokenizer takes Qwen3.5's own class, which finds none of these words
+    from transformers import PreTrainedTokenizerFast
+    tok = PreTrainedTokenizerFast.from_pretrained(path)
+    assert len(tok("t5 t9")["input_ids"]) == 2
 if os.environ.get("TEST_BLOCK_COMPILE") == "1" and not gpu:
     # Block compile on CPU ranks: aot_eager stands in for inductor behind an open CUDA gate.
     from unsloth.models import _block_compile as bc
@@ -449,7 +450,10 @@ def test_what_no_run_covers_stays_refused():
         {"compile": "block", "pp": 4},
         {"family": "glm4_moe"},
         {"mode": "full"},
-        {"tp": 2},
+        {"tp": 4},
+        {"tp": 2, "dp": 2},
+        {"tp": 2, "compile": "block"},
+        {"dp": 2, "fsdp2": True, "compile": "block"},
     ):
         caps, query = _query(**kw)
         with pytest.raises(NotImplementedError):

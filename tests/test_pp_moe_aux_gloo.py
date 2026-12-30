@@ -381,9 +381,11 @@ def _case_refusals(rank, world, tmp):
         catch("formula", lambda: ppn.apply_pipeline_parallel(build(), mesh))
     finally:
         module.load_balancing_loss_func = original
+    both = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))
     pp = ppn.apply_pipeline_parallel(build(), mesh)
-    dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
-    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, dp))
+    catch("pp_dp_other_mesh", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
+    pp = ppn.apply_pipeline_parallel(build(), both["pp"])
+    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
     return out
 
 
@@ -619,7 +621,8 @@ def test_pp2_moe_refusals_for_unproven_cases():
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):
         assert "'gpipe' / '1f1b'" in (out[key] or ""), (key, out[key])
-    assert "pp x dp" in (out["pp_dp"] or ""), out["pp_dp"]
+    assert "one init_device_mesh" in (out["pp_dp_other_mesh"] or ""), out["pp_dp_other_mesh"]
+    assert out["pp_dp"] is None, out["pp_dp"]
 
 
 def test_router_statistics_sum_over_stages_to_transformers_loss():
