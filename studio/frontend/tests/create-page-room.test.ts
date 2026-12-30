@@ -190,9 +190,13 @@ test("the page keeps room for one line of prompt, whatever is written; thumbnail
   const heights = (height: number, page: number) => {
     const set: Record<string, string> = {};
     const box = { offsetHeight: height };
+    const read = (size: number) => {
+      assert.deepEqual(set, {}, "a read after a write lays the whole page out again");
+      return size;
+    };
     new Function("dock", "stage", "getComputedStyle", "STRIP_ROOM", "uiSpaceScale", paint!)(
-      { offsetHeight: 84 + height, offsetWidth: 756, querySelector: () => box },
-      { clientWidth: page, style: { setProperty: (name: string, value: string) => (set[name] = value) } },
+      { get offsetHeight() { return read(84 + height); }, get offsetWidth() { return read(756); }, querySelector: () => box },
+      { get clientWidth() { return read(page); }, style: { setProperty: (name: string, value: string) => (set[name] = value) } },
       () => ({ minHeight: "42px" }),
       100,
       1,

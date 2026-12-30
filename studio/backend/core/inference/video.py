@@ -10485,12 +10485,15 @@ class VideoBackend:
             from .video_minimax_h3 import is_h3_native
 
             if is_h3_native(fam, kind):
-                self._run_load_h3_native(
-                    fam = fam,
-                    token = token,
-                    cancel_event = cancel_event,
-                    **kwargs,
-                )
+                from .sd_cpp_backend import install_stops_when
+
+                with install_stops_when(cancel_event.is_set):
+                    self._run_load_h3_native(
+                        fam = fam,
+                        token = token,
+                        cancel_event = cancel_event,
+                        **kwargs,
+                    )
                 with self._lock:
                     if self._load_token == token:
                         self._loading = None

@@ -564,6 +564,112 @@ def test_a_provider_that_does_not_answer_a_stop_still_delivers_the_clip(studio, 
     assert ended(studio, video_id)["phase"] == "completed"
 
 
+def _polled(
+    monkeypatch,
+    api,
+    answer,
+    stop_at = None,
+    handle = None,
+):
+    """The seconds at which Studio asks for one clip, on a clock that only its own waits move."""
+    now, asked = 0.0, []
+    spec = next(m for models in hosted_videos._MODELS.values() for m in models if m.api == api)
+    job = hosted_video_jobs.HostedVideoJob(
+        id = "c",
+        account_id = "owner",
+        spec = spec,
+        order = hosted_videos.Order(prompt = "x", duration = 4, ratio = "16:9", choices = {}),
+        provider = "P",
+        generator = "p/m",
+        connect = None,
+        handle = handle,
+    )
+
+    async def nothing(*_args):
+        return None
+
+    async def submit(*_args):
+        return "handle", None
+
+    async def poll(*_args):
+        asked.append(round(now, 3))
+        found = answer(len(asked), now)
+        if isinstance(found, Exception):
+            raise found
+        return hosted_videos.Report(done = found)
+
+    async def pause(_job, seconds):
+        nonlocal now
+        if stop_at is not None and now + seconds >= stop_at:
+            now = stop_at
+            job.stop.set()
+        else:
+            now += seconds
+
+    async def sleep(seconds):
+        nonlocal now
+        now += seconds
+
+    async def refuse(*_args):
+        return False
+
+    clock = SimpleNamespace(**{**vars(time), "monotonic": lambda: now})
+    loop = SimpleNamespace(**{**vars(asyncio), "sleep": sleep})
+    for name, value in (("time", clock), ("asyncio", loop), ("_pause", pause), ("_keep", nothing)):
+        monkeypatch.setattr(hosted_video_jobs, name, value)
+    monkeypatch.setattr(hosted_videos, "submit", submit)
+    monkeypatch.setattr(hosted_videos, "poll", poll)
+    monkeypatch.setattr(hosted_videos, "cancel", refuse)
+    monkeypatch.setattr(job, "connect", nothing)
+    monkeypatch.setattr(gallery, "get_record", lambda _id: None)
+    asyncio.run(hosted_video_jobs._make(job))
+    return asked
+
+
+@pytest.mark.parametrize(
+    "api, gap", [("gemini", 5), ("xai", 5), ("vercel", 5), ("minimax", 10), ("zai", 15)]
+)
+def test_a_clip_is_asked_for_as_often_as_its_provider_says(monkeypatch, api, gap):
+    asked = _polled(monkeypatch, api, lambda _count, now: now > 120)
+    gaps = [b - a for a, b in zip([0, *asked], asked)]
+    assert gaps[0] == 4 and max(gaps) == gap and set(gaps[4:]) == {gap}
+
+
+def test_openrouter_is_not_asked_more_often_than_before(monkeypatch):
+    asked = _polled(monkeypatch, "openrouter", lambda _count, now: now > 60)
+    assert asked == [4, 10, 19, 32.5, 47.5, 62.5]
+
+
+def test_a_clip_followed_after_a_restart_is_asked_for_as_often(monkeypatch):
+    asked = _polled(monkeypatch, "gemini", lambda _count, now: now > 30, handle = "h")
+    assert asked == [4, 9, 14, 19, 24, 29, 34]
+
+
+def test_after_too_many_requests_a_clip_keeps_the_longer_waits(monkeypatch):
+    busy = hosted_videos.Unreachable("too many requests")
+    busy.status = 429
+    asked = _polled(monkeypatch, "gemini", lambda count, _now: busy if count == 8 else count >= 12)
+    assert [b - a for a, b in zip(asked, asked[1:])] == [5] * 7 + [15] * 4
+
+
+def test_a_provider_that_fails_is_asked_less_often_until_it_answers(monkeypatch):
+    def answer(count, _now):
+        return hosted_videos.Unreachable("busy") if 8 <= count < 11 else count >= 13
+
+    asked = _polled(monkeypatch, "gemini", answer)
+    assert [b - a for a, b in zip(asked, asked[1:])] == [5] * 7 + [15] * 3 + [5] * 2
+
+
+def test_the_seconds_until_a_stop_is_given_up_did_not_shrink(monkeypatch):
+    late = []
+    monkeypatch.setattr(
+        hosted_video_jobs, "_too_late", lambda job: late.append(1) or job.stop.clear()
+    )
+    asked = _polled(monkeypatch, "gemini", lambda _count, _now: bool(late), stop_at = 61)
+    after = [at for at in asked if at >= 61][: hosted_video_jobs._STOP_TRIES]
+    assert after == [61, 76, 91, 106]
+
+
 def test_a_clip_stopped_too_late_is_still_known_as_that_after_a_restart(studio, monkeypatch):
     studio.cloud.finish = False
     connect("openrouter")
