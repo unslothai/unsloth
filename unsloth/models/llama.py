@@ -5964,11 +5964,15 @@ class FastLlamaModel:
             )
         elif hasattr(model, "_need_to_train_embeddings"):
             _embed_already_trained = train_embed_tokens or "embed_tokens" in final_modules
-            _lm_head_already_trained = train_lm_head or "lm_head" in final_modules
+            _has_lm_head = model.get_output_embeddings() is not None
+            _lm_head_already_trained = (
+                train_lm_head or "lm_head" in final_modules or not _has_lm_head
+            )
             if not _lm_head_already_trained or not _embed_already_trained:
                 print(
                     "Unsloth: You added new tokens but did not specify if you wanted to "
-                    "train the lm_head and embed_tokens.\nWe must turn it on for you."
+                    f"train the {'lm_head and ' if _has_lm_head else ''}embed_tokens.\n"
+                    "We must turn it on for you."
                 )
 
                 if not _embed_already_trained:

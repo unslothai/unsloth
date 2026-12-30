@@ -8586,6 +8586,8 @@ export const sv = {
         "Ett jämförelsesteg misslyckades; återstående uppmaningar skickades inte.",
       queueProgress: "Uppmaning {current} / {total}",
       queuePausedDescription: "Nästa uppmaning kunde inte skickas. Återuppta kön för att försöka igen.",
+      messageNotSent: "Meddelandet skickades inte",
+      documentFailedDescription: "{name} kunde inte bearbetas. Du kan fortfarande skicka utan filen.",
       messageNotQueued: "Meddelandet lades inte i kön",
       messageNotQueuedDescription: "Chatten eller inställningarna har ändrats. Skicka det igen.",
       queueStartFailed: "Det gick inte att starta uppmaningskön",

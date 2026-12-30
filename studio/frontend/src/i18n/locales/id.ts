@@ -8748,6 +8748,8 @@ export const id = {
         "Satu langkah perbandingan gagal; prompt yang tersisa tidak dikirim.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Prompt berikutnya tidak dapat dikirim. Lanjutkan antrean untuk mencoba lagi.",
+      messageNotSent: "Pesan tidak terkirim",
+      documentFailedDescription: "{name} tidak dapat diproses. Anda tetap dapat mengirim tanpanya.",
       messageNotQueued: "Pesan tidak dimasukkan ke antrean",
       messageNotQueuedDescription: "Obrolan atau pengaturan berubah. Kirim lagi.",
       queueStartFailed: "Tidak dapat memulai antrean prompt",
