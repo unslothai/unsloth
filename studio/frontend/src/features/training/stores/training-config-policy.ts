@@ -121,6 +121,7 @@ export const initialTrainingConfigState: TrainingConfigState = {
   drafterCapability: null,
   grpo: DEFAULT_GRPO_CONFIG,
   preference: DEFAULT_PREFERENCE_CONFIG,
+  targetModulesTyped: false,
   ...DEFAULT_HYPERPARAMS,
 };
 export function hasSeparateStreamingEvalSplit(

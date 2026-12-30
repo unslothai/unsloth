@@ -17,6 +17,7 @@ import {
   parallelRequestFields,
   showsGpuSection,
 } from "../lib/parallel-plan";
+import { loraTargetModules } from "../lib/training-methods";
 import { useTrainingConfigStore } from "../stores/training-config-store";
 import { useTrainingParallelStore } from "../stores/training-parallel-store";
 import type { ParallelOverride } from "../types/parallel";
@@ -86,7 +87,7 @@ export function useParallelPlan(systemGpuCount: number): void {
           s.batchSize,
           s.contextLength,
           s.loraRank,
-          s.targetModules,
+          loraTargetModules(s, false),
           s.gradientCheckpointing,
           s.optimizerType,
           s.offloadLayers,

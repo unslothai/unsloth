@@ -136,6 +136,8 @@ type ImageLoraSwitches = ImageLoraRun & Pick<
   | "finetuneLanguageLayers"
   | "finetuneAttentionModules"
   | "finetuneMLPModules"
+  | "targetModules"
+  | "targetModulesTyped"
 >;
 
 /** Image LoRA shows four switches in place of the target module list. */
@@ -150,9 +152,14 @@ export function showsImageLoraSwitches(config: ImageLoraRun): boolean {
   );
 }
 
+function isAllLinear(targetModules: readonly string[]): boolean {
+  return targetModules.length === 1 && targetModules[0] === "all-linear";
+}
+
 export function imageLoraTrainsNothing(config: ImageLoraSwitches): boolean {
   return (
     showsImageLoraSwitches(config) &&
+    !(config.targetModulesTyped && isAllLinear(config.targetModules)) &&
     ((!config.finetuneVisionLayers && !config.finetuneLanguageLayers) ||
       (!config.finetuneAttentionModules && !config.finetuneMLPModules))
   );
@@ -162,11 +169,8 @@ export function imageLoraTrainsNothing(config: ImageLoraSwitches): boolean {
  * list is sent, so the trainer picks the layers by the switches. MLX applies them to "all-linear" itself. */
 export function loraTargetModules(
   config: ImageLoraSwitches &
-    Pick<
-      TrainingConfigState,
-      "targetModules" | "isDatasetAudio" | "modelFormat"
-    >,
-  deviceBackend?: string | null,
+    Pick<TrainingConfigState, "isDatasetAudio" | "modelFormat">,
+  onMac: boolean,
 ): string[] {
   const allOn =
     config.finetuneVisionLayers &&
@@ -175,11 +179,11 @@ export function loraTargetModules(
     config.finetuneMLPModules;
   return showsImageLoraSwitches(config) &&
     !allOn &&
-    config.targetModules.length === 1 &&
-    config.targetModules[0] === "all-linear" &&
+    isAllLinear(config.targetModules) &&
+    !config.targetModulesTyped &&
     !config.isDatasetAudio &&
     config.modelFormat !== "adapter" &&
-    deviceBackend !== "mlx"
+    !onMac
     ? []
     : config.targetModules;
 }

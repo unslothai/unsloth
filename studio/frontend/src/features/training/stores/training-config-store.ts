@@ -686,6 +686,10 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               ...patch,
               ...cptOverrides,
               ...cptTargetOverrides,
+              ...(modelDefaultsPatch.targetModules !== undefined &&
+              (shouldApplyTrainingDefaults || shouldApplyCptTargetDefaults)
+                ? { targetModulesTyped: false }
+                : {}),
               ...deferredCompletionDefault,
               ...lateAdapterLearningRate,
               ...(isDecision ? { datasetStreaming: false } : {}),
@@ -1834,16 +1838,20 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
         setTensorboardDir: (tensorboardDir) => setUserEdit({ tensorboardDir }),
         setLogFrequency: (logFrequency) => setUserEdit({ logFrequency }),
         setFinetuneVisionLayers: (finetuneVisionLayers) =>
-          setUserEdit({ finetuneVisionLayers }),
+          setUserEdit({ finetuneVisionLayers, targetModulesTyped: false }),
         setFinetuneLanguageLayers: (finetuneLanguageLayers) =>
-          setUserEdit({ finetuneLanguageLayers }),
+          setUserEdit({ finetuneLanguageLayers, targetModulesTyped: false }),
         setFinetuneAttentionModules: (finetuneAttentionModules) =>
-          setUserEdit({ finetuneAttentionModules }),
+          setUserEdit({ finetuneAttentionModules, targetModulesTyped: false }),
         setFinetuneMLPModules: (finetuneMLPModules) =>
-          setUserEdit({ finetuneMLPModules }),
+          setUserEdit({ finetuneMLPModules, targetModulesTyped: false }),
         setTargetModules: (targetModules) => {
           _targetModulesEditGeneration += 1;
-          setUserEdit({ targetModules });
+          setUserEdit((state) => ({
+            targetModules,
+            targetModulesTyped:
+              state.trainingMethod !== "cpt" || state.targetModulesTyped,
+          }));
         },
         setS3Config: (s3Config) => setUserEdit({ s3Config }),
         restoreRunConfig: (config) => {
@@ -1860,6 +1868,9 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
           _trainOnCompletionsExplicitModel = selections.selectedModel;
           setUserEdit({
             ...hyperparameters,
+            targetModulesTyped:
+              hyperparameters.targetModules !== undefined &&
+              selections.trainingMethod !== "cpt",
             trainingToggleChoices: {
               ...(typeof config.packing === "boolean" ? { packing: config.packing } : {}),
               ...(typeof config.train_on_completions === "boolean" ? { trainOnCompletions: config.train_on_completions } : {}),
@@ -1935,6 +1946,11 @@ export const useTrainingConfigStore = create<TrainingConfigStore>()(
               patch.trainOnCompletions !== undefined;
             return {
               ...patch,
+              // An empty list is what a save writes when the switches pick the layers.
+              ...(config.lora?.target_modules !== undefined &&
+              state.trainingMethod !== "cpt"
+                ? { targetModulesTyped: patch.targetModules !== undefined }
+                : {}),
               ...(patch.packing !== undefined || patch.trainOnCompletions !== undefined
                 ? {
                     trainingToggleChoices: {
