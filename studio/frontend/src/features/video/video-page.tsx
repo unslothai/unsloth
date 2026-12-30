@@ -391,6 +391,7 @@ import {
 } from "@/lib/native-files";
 import { createMediaLoadToast } from "@/lib/media-load-toast";
 import { type RunProgress, createRunProgress, useRunProgress } from "@/lib/run-progress";
+import { showSlowerNotice } from "@/lib/slower-notice-toast";
 import { toast } from "@/lib/toast";
 import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
@@ -2615,6 +2616,7 @@ function VideoGenerator({
             duration: 15000,
           });
         }
+        showSlowerNotice("Videos take longer on this computer", loaded);
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,
