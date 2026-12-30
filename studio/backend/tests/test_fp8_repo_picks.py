@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The Hub page and the API may pick an FP8 / INT8 repo of unsloth by its name."""
-
 from __future__ import annotations
 
 import pytest
@@ -67,7 +65,6 @@ def test_a_file_of_an_fp8_repo_and_every_other_pick_stay_as_picked(tmp_path, mon
         "someone/My-Model-FP8",
     ):
         assert DiffusionLoadRequest(model_path = repo).model_path == repo
-    # A folder of one's own with the same name is the user's.
     monkeypatch.chdir(tmp_path)
     (tmp_path / "unsloth/Qwen-Image-2.1-FP8").mkdir(parents = True)
     (tmp_path / "unsloth/MiniMax-H3-FP8").mkdir(parents = True)
@@ -87,7 +84,6 @@ def test_an_fp8_video_repo_loads_the_model_it_belongs_to():
     )
     off = VideoLoadRequest(model_path = "unsloth/LTX-2.3-FP8", transformer_quant = "none")
     assert (off.model_path, off.display_repo_id) == ("Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8")
-    # Full models by themselves: nothing to swap.
     for repo in ("unsloth/LTX-2.5-FP8", "unsloth/LTX-2-FP8", "unsloth/Wan2.2-TI2V-5B-FP8"):
         assert VideoLoadRequest(model_path = repo).model_path == repo
 

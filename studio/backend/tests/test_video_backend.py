@@ -14350,7 +14350,6 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
                 _PlanSibling("LTX-2.3-FP8.pt", 19_057_628_489),
                 _PlanSibling("LTX-2.3-INT8.pt", 19_000_000_000),
             ],
-            # LTX-2.0's own hosted denoiser: never part of an LTX-2.3 load.
             "unsloth/LTX-2-FP8": [_PlanSibling("LTX-2-FP8.safetensors", 18_900_000_000)],
             "Lightricks/LTX-2": _LTX_BASE_SIBLINGS,
         },

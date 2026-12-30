@@ -1313,8 +1313,6 @@ def _ltx23_prequant_pick(
     pinned: Optional[str],
     checkpoint_repo: Optional[str] = None,
 ) -> bool:
-    """Fp8 on the official LTX-2.3 distilled single file, asked for as precision or by the name of the FP8 repo, uses
-    the hosted DiT; same-named others do not."""
     if (
         getattr(fam, "name", None) != "ltx-2"
         or model_kind != "single_file"
@@ -16364,7 +16362,6 @@ class VideoBackend:
                         else "the hosted fp8 DiT (unsloth/LTX-2.3-FP8) could not be loaded"
                         + (" from the local cache" if local_files_only else "")
                     )
-                    # The name of the FP8 repo asks for less than the setting: such a load goes on at 16 bit.
                     if (
                         normalize_transformer_quant(transformer_quant) == TQ_FP8
                         and not precision_fallback_allowed()

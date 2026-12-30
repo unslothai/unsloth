@@ -91,7 +91,6 @@ def resolve_inventory_handle(value: str) -> str:
 
 
 def fp8_repo_as_its_model(request: Any) -> Any:
-    """An FP8 / INT8 repo picked as a model loads the model its files belong to, with those files where they run."""
     if request.gguf_filename or request.model_kind not in (None, "pipeline"):
         return request
     if not request.model_path.strip().lower().endswith("-fp8"):
@@ -110,7 +109,6 @@ def fp8_repo_as_its_model(request: Any) -> Any:
         base = fp8_repo_model(request.model_path)
         found = (base, None) if base else None
     if found:
-        # Status, MCP and the pages know the load by the name that was picked.
         request.display_repo_id = request.display_repo_id or request.model_path.strip()
         request.model_path, filename = found
         if filename:

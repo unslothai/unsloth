@@ -3283,8 +3283,6 @@ def prequant_repo_role(
 
 
 def fp8_repo_model(repo_id: Optional[str]) -> Optional[str]:
-    """The full model an FP8 / INT8 repo belongs to. The repo holds only the shrunk files, which a load of the full
-    model takes by itself on cards that run them. None for every other pick."""
     key = (repo_id or "").strip()
     if not key.lower().endswith("-fp8") or key.lower() not in prequant_only_repo_ids():
         return None

@@ -1007,8 +1007,6 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
 )
 
 
-# These repos hold no model_index.json: the full model takes their files by itself on cards that run them. The single
-# file of LTX-2.3 lies in its FP8 repo, whose name asks for the hosted FP8 denoiser (video._ltx23_prequant_pick).
 _VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
     "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
     "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
@@ -1016,7 +1014,6 @@ _VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
 
 
 def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
-    """The full model of an FP8 / INT8 repo and its single file, if it has one. None for every other pick."""
     key = (repo_id or "").strip()
     found = _VIDEO_FP8_REPOS.get(key.lower())
     if found is None or os.path.exists(os.path.expanduser(key)):
