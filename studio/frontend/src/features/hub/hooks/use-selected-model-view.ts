@@ -34,6 +34,10 @@ const hubStats = (result: HfResult) =>
     ? {}
     : { downloads: result?.downloads, likes: result?.likes };
 
+function oneFileBytes(row: LocalInventoryRow | null): number | undefined {
+  return row?.totalBytes ?? (row?.oneFileReady ? (row.bytes ?? undefined) : undefined);
+}
+
 function ownFileFields(row: LocalInventoryRow) {
   return {
     task: row.task ?? null,
@@ -188,6 +192,7 @@ export function useSelectedModelView({
           selectedLocalRow?.capabilities.canChat ??
           false,
         isPartial: isResolvedPartial,
+        oneFileReady: !selectedCachedRow && selectedLocalRow?.oneFileReady === true,
         companionPrefetch: selectedCachedRow
           ? selectedCachedRow.companionPrefetch === true
           : selectedLocalRow?.source === "hf_cache" &&
@@ -212,7 +217,7 @@ export function useSelectedModelView({
         totalParams: selectedDiscoverRow.result.totalParams,
         estimatedSizeBytes: selectedDiscoverRow.result.estimatedSizeBytes,
         cachedBytes: selectedCachedRow?.bytes,
-        cachedTotalBytes: (selectedCachedRow ?? selectedLocalRow)?.totalBytes,
+        cachedTotalBytes: selectedCachedRow ? selectedCachedRow.totalBytes : oneFileBytes(selectedLocalRow),
         updatedAt: selectedDiscoverRow.result.updatedAt,
         createdAt: selectedDiscoverRow.result.createdAt,
         tags: selectedDiscoverRow.result.tags,
@@ -349,6 +354,7 @@ export function useSelectedModelView({
           isDownloaded: false,
           runtimeCanChat: selectedLocalRow.capabilities.canChat,
           isPartial: !isCompanionPrefetch,
+          oneFileReady: selectedLocalRow.oneFileReady === true,
           companionPrefetch: isCompanionPrefetch,
           partialTransport: selectedLocalRow.partialTransport ?? null,
           partialResumable: selectedLocalRow.partialResumable === true,
@@ -372,7 +378,7 @@ export function useSelectedModelView({
           likes: selectedHfResult?.likes,
           totalParams: selectedHfResult?.totalParams,
           estimatedSizeBytes: selectedHfResult?.estimatedSizeBytes,
-          cachedTotalBytes: selectedLocalRow.totalBytes,
+          cachedTotalBytes: oneFileBytes(selectedLocalRow),
           updatedAt: selectedHfResult?.updatedAt,
           createdAt: selectedHfResult?.createdAt,
           localUpdatedAt: selectedLocalRow.updatedAt,
