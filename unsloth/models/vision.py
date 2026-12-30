@@ -3516,9 +3516,6 @@ def _keep_whisper_added_ids(processor, name, **hub_kwargs):
         backend, "get_vocab"
     ):
         return
-    words = backend.get_vocab(with_added_tokens = False)
-    if not words or max(words.values()) < len(words):
-        return
     import json
     from transformers.utils import cached_file
 
@@ -3528,6 +3525,9 @@ def _keep_whisper_added_ids(processor, name, **hub_kwargs):
     ids = {token["content"]: int(i) for i, token in listed.items()}
     moved = {token: i for token, i in ids.items() if backend.token_to_id(token) != i}
     if not moved:
+        return
+    words = backend.get_vocab(with_added_tokens = False)
+    if not words or max(words.values()) < len(words):
         return
     # The file also gives five added tokens the id of a word: that word moves into a gap, so both can be read back.
     used, taken = set(words.values()) | set(ids.values()), set(moved.values())
