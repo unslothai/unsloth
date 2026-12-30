@@ -337,3 +337,85 @@ def test_metadata_records_stay_whole_across_reads(paragraphs, monkeypatch):
         assert [json.loads(line)["offer"] for line in found] == [
             f"{offer['price']} GBP" for offer in offers
         ]
+
+
+def _json_ld(data, **kwargs):
+    return f'<script type="application/ld+json">{json.dumps(data, **kwargs)}</script>'
+
+
+def _product(name, price, **offer):
+    return {
+        "@type": "Product",
+        "name": name,
+        "offers": {"price": price, "priceCurrency": "GBP", **offer},
+    }
+
+
+def test_text_inside_a_metadata_value_belongs_to_it():
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<h2 itemprop="name">Phone <span itemprop="model">X</span><template> old</template></h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<meta itemprop="priceCurrency" content="GBP"><b itemprop="price">1<i>2</i>.50</b></div>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<meta itemprop="priceCurrency" content="GBP">'
+        '<b itemprop="price"><i>89</i>.<i>99</i></b></div></div>'
+    )
+    # Digits split over elements can be pounds and pence, so that offer is not guessed.
+    assert re.findall('"product": "(.*?)".*"offer": "(.*?)"', out) == [("Phone X", "89.99 GBP")]
+
+
+def test_metadata_is_readable_in_any_script_and_can_be_sent():
+    page = _json_ld(_product("防水ブーツ", 89, availability = "https://schema.org/InStock"))
+    out = _read(page + _json_ld(_product("Pan \ud800", 12, availability = "In stock / ships today")))
+    assert '"product": "防水ブーツ", "availability": "InStock"' in out
+    assert '"product": "Pan ?", "availability": "In stock / ships today"' in out
+    assert out.encode("utf-8")
+
+
+@pytest.mark.parametrize("scope", ["", "<div itemscope>"])
+def test_a_deep_page_keeps_the_metadata_read_before(scope):
+    out = _read(_json_ld(_product("Boots", 89)) + scope + "<div>" * 200)
+    assert '"offer": "89 GBP"' in out
+
+
+def test_metadata_that_is_not_part_of_the_page_is_not_read():
+    old = _json_ld(_product("Old", 1))
+    out = _read(f"<!--{old}--><template>{old}</template>" + _json_ld(_product("Boots", 89)))
+    assert re.findall('"product": "(.*?)"', out) == ["Boots"]
+
+
+def test_metadata_far_into_a_long_page_is_read():
+    product = {**_product("Boots", 89), "description": "d" * 200_000}
+    out = _read("<!-- filler -->" * 60_000 + _json_ld(product))
+    assert '"offer": "89 GBP"' in out
+
+
+def test_a_price_specification_is_a_price_unless_it_has_conditions():
+    spec = {"@type": "UnitPriceSpecification", "priceCurrency": "GBP"}
+    offer = {
+        "priceSpecification": [
+            {**spec, "price": "18.00"},
+            {**spec, "price": "25.00", "priceType": "https://schema.org/ListPrice"},
+            {**spec, "price": "3.60", "referenceQuantity": {"value": "100", "unitCode": "GRM"}},
+            {**spec, "price": "15.00", "validForMemberTier": {"name": "Gold"}},
+        ]
+    }
+    out = _read(_json_ld({"@type": "Product", "name": "Coffee", "offers": offer}))
+    assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
+        ("price", "18.00 GBP"),
+        ("previousPrice", "25.00 GBP"),
+    ]
+
+
+def test_a_quoted_metadata_record_is_whole(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offer = _product("Zephyr trail. " + "n" * 100, "12345.67", sku = "s" * 110, color = "c" * 110)
+    page = "".join(f"<p>{i}. {PROSE}</p>" for i in range(60)) + _json_ld(offer)
+    token = tools._REQUEST_TEXT.set("price of the Zephyr trail")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", page), 16_000)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    quoted = out.split(tools._PAGE_MATCHES)[1]
+    assert "Zephyr" in quoted and '"offer": "12345.67 GBP"}' in quoted

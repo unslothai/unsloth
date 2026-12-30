@@ -20685,16 +20685,17 @@ _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
 _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
-_METADATA_RECORD_RE = re.compile(r'\{"source": "(?:JSON-LD|microdata)", ')
 
 
 def _between_lines(text: str, cut: int) -> int:
     """Moves cut back to the end of a line, sentence or word."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
+    from ._html_to_md import METADATA_RECORD  # noqa: PLC0415
+
     line = text.rfind("\n", 0, cut) + 1
     # A clipped offer can change its meaning, so a metadata record moves whole to the next read.
-    if line and _METADATA_RECORD_RE.match(text, line):
+    if line and METADATA_RECORD.match(text, line):
         return line
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
