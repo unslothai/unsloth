@@ -81,12 +81,12 @@ export type DictationEngine = "browser" | "model" | "custom";
 /** "model" attaches audio for an audio-input model, else uses "asr". */
 export type MicTarget = "asr" | "model";
 
-export type SttDevice = "auto" | "cpu";
+export type SttDevice = "auto" | "cpu" | "gpu";
 
 export const DEFAULT_STT_DEVICE: SttDevice = "auto";
 
 function normalizeSttDevice(value: unknown): SttDevice {
-  return value === "cpu" ? "cpu" : DEFAULT_STT_DEVICE;
+  return value === "cpu" || value === "gpu" ? value : DEFAULT_STT_DEVICE;
 }
 
 export type TtsEngine = "system" | "studio" | "custom";

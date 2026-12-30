@@ -630,3 +630,17 @@ def test_a_header_that_cannot_be_read_names_no_model(monkeypatch, tmp_path, erro
     monkeypatch.setattr("safetensors.safe_open", fail)
     monkeypatch.setattr("core.inference.diffusion_prequant_cache.read_header_bytes", fail)
     assert detect_family_for_pick(str(path.parent), path.name) is None
+
+
+def test_the_model_list_offers_a_renamed_flux3_file(tmp_path):
+    from hub.services.models.local_inventory import loose_diffusion_checkpoint_rows
+
+    base = "black-forest-labs/flux-3-image-klein-base"
+    for name in ("flux-3-image-klein-base-FP8.safetensors", "my model.safetensors"):
+        _write(tmp_path / name, base_model_id = base, family = "flux.3-klein-base")
+    _write(tmp_path / "other.safetensors", base_model_id = "someone/else")
+    rows = loose_diffusion_checkpoint_rows(tmp_path)
+    assert {Path(row.path).name for row in rows} == {
+        "flux-3-image-klein-base-FP8.safetensors",
+        "my model.safetensors",
+    }

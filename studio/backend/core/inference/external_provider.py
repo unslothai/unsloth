@@ -2539,7 +2539,7 @@ class ExternalProviderClient:
             def _refuses_thinking(line: str) -> bool:
                 nonlocal refusal
                 refusal = line
-                return '"error"' in line and _THINKING_REFUSAL.search(line) is not None
+                return '"thinking_refused": true' in line
 
             async def _without_refused_thinking():
                 return _ask_claude if replay.remember(refusal) else None
@@ -9580,6 +9580,8 @@ def _error_sse_line(
         error["retry_after"] = retry_after
     if sent_block and names_compacted_block(status_code, message):
         error["compaction_refused"] = True
+    if provider_type == "anthropic" and status_code == 400 and _THINKING_REFUSAL.search(message):
+        error["thinking_refused"] = True
     error.update(_stated_overflow_fields(message))
     return f"data: {json.dumps({'error': error})}"
 
