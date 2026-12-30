@@ -1559,6 +1559,10 @@ def encode_media_with_identity(images: list[bytes], *, model_name: str | None = 
                 raise
             backend = replacement
             vectors = backend.encode_media(images, model_name = model_name)
+        if images:
+            from storage.api_usage_db import note_app_usage
+            tokens = usage_cap._estimate_input({"prompt": images})[0]
+            note_app_usage("/v1/embeddings", name, {"prompt_tokens": tokens})
         return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
