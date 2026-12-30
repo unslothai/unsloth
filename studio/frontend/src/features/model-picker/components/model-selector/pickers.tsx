@@ -1331,6 +1331,8 @@ interface ModelRowProps {
   showVision?: boolean;
   quantChip?: string | null;
   tags?: string[];
+  /** The precision a repository stores its weights in, for the tooltip. */
+  stored?: string;
   note?: ReactNode;
   about?: string;
   alignMeta?: "device" | "hub";
@@ -1364,6 +1366,7 @@ const ModelRowView = memo(function ModelRowView({
   showVision,
   quantChip,
   tags,
+  stored,
   note,
   about,
   alignMeta,
@@ -1713,7 +1716,10 @@ const ModelRowView = memo(function ModelRowView({
 
   // Keyboard focus never reaches the dot's hover, so the row tooltip carries the format too.
   const formatLine = formatDot ? (
-    <span className="block text-ui-10 mt-1">{formatDot.label}</span>
+    <span className="block text-ui-10 mt-1">
+      {formatDot.label}
+      {stored ? `, stored as ${stored}` : ""}
+    </span>
   ) : null;
 
   const tooltipBody = vramTooltipText ? (
@@ -4863,7 +4869,7 @@ export function HubModelPicker({
     formatFilter === "mlx" || formatFilter === "safetensors";
 
   const curatedRow = useMemo(() => {
-    const labels = new Map<string, { name: string; tags: string[] }>();
+    const labels = new Map<string, { name: string; tags: string[]; stored?: string }>();
     return (id: string) => {
       let label = labels.get(id);
       if (!label) {
@@ -4872,11 +4878,15 @@ export function HubModelPicker({
           name: id,
           tags: [],
         };
+        // What the repository stores, not what runs: Auto mostly loads INT8 or FP8 files.
+        if (diffusionLoad && label.tags.includes("BF16")) {
+          label = { name: label.name, tags: label.tags.filter((tag) => tag !== "BF16"), stored: "BF16" };
+        }
         labels.set(id, label);
       }
       return label;
     };
-  }, [catalog, hostClass, denseQuantSchemes, slowRows]);
+  }, [catalog, hostClass, denseQuantSchemes, slowRows, diffusionLoad]);
 
   /** Browse rows only: whether the host can run a curated id at all, not whether it has room. */
   const curatedOfferable = useCallback(
@@ -7340,7 +7350,7 @@ export function HubModelPicker({
   ) => {
     const info = recommendedMeta.get(id);
     const more = moreById.get(id.toLowerCase());
-    const { name, tags } = curatedRow(id);
+    const { name, tags, stored } = curatedRow(id);
     const isG = isKnownGgufRepo(id);
     const optionKey = makeModelOptionKey(list, id);
     const expanded = expandedGguf === id;
@@ -7351,6 +7361,7 @@ export function HubModelPicker({
           <ModelRow
             label={more?.name ?? name}
             tags={tags}
+            stored={stored}
             note={rowNote?.(id)}
             hubUrl={hubRepoUrl(id)}
             tooltipText={

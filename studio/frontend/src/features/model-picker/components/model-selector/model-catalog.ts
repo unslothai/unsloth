@@ -1097,7 +1097,7 @@ export function curatedDisplayNameFor(
 }
 
 const LABEL_PART_SEPARATOR = " - ";
-const GGUF_SUFFIX_RE = /-gguf$/i;
+const GGUF_SUFFIX_RE = /[- ]gguf$/i;
 const RESOLUTION_RE = /^\d{3,4}p$/i;
 
 export function curatedArtifactTakesDenseQuant(
@@ -1236,8 +1236,14 @@ export function curatedRowLabelFor(
             artifact.repoId.split("/").pop()?.toLowerCase() === leaf.toLowerCase(),
         ),
       );
+    const name =
+      hit.group.scope !== "audio"
+        ? `${hit.group.displayName.replace(/ distilled$/, "")} GGUF`
+        : GGUF_SUFFIX_RE.test(leaf)
+          ? leaf
+          : `${leaf}-GGUF`;
     return {
-      name: qualify(GGUF_SUFFIX_RE.test(leaf) ? leaf : `${leaf}-GGUF`),
+      name: qualify(name),
       tags: twin ? ["llama.cpp"] : [],
     };
   }
