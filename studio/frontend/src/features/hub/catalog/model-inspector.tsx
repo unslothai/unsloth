@@ -947,7 +947,7 @@ export const ModelInspector = memo(function ModelInspector({
               cachePath={model.path}
               knownBytes={model.cachedBytes}
               knownTotalBytes={model.cachedTotalBytes}
-              onRun={runAction ?? (model.oneFileReady ? plannedRunAction : undefined)}
+              onRun={runAction ?? (model.oneFileReady && plannedRunAction ? () => plannedRunAction() : undefined)}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
               onConfigurePrecision={precisionConfigureAction}
