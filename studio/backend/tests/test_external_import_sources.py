@@ -719,6 +719,16 @@ def _indexed_documents(scope):
     raise AssertionError("indexing did not finish in time")
 
 
+def test_import_can_index_while_another_worker_loads_numpy(monkeypatch):
+    import struct
+    import sys
+    from types import ModuleType
+    from core.rag import store
+
+    monkeypatch.setitem(sys.modules, "numpy", ModuleType("numpy"))
+    assert store._f32([0.5]) == struct.pack("f", 0.5)
+
+
 def test_unsloth_import_keeps_project_and_chat_documents(
     other, monkeypatch, client, stub_embeddings
 ):
@@ -1450,6 +1460,37 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
 
+@pytest.mark.parametrize("included", [True, False])
+def test_unsloth_project_downloads_only_from_the_selected_install(other, monkeypatch, included):
+    from core.inference import tools
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        if included:
+            m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
+        project = studio_db.upsert_chat_project(
+            {"id": "p3", "name": "Plans", "createdAt": 1, "updatedAt": 1}
+        )
+        studio_db.update_chat_thread("t1", {"projectId": "p3"})
+        session = tools.project_session_id("p3")
+        folder = Path(tools.managed_workdir(session))
+        assert folder == Path(project["sandboxPath"])
+        (folder / "plan.csv").write_bytes(b"one")
+        result = {"sessionId": session, "folder": 0, "files": [{"name": "plan.csv"}]}
+        call = {"type": "tool-call", "toolCallId": "a", "toolName": "python", "result": result}
+        _add_source_reply(other, monkeypatch, "t1-m2", [call])
+    summary = run_import(unsloth.SOURCE, home = other)
+    assert summary.missing_documents == ([] if included else ["plan.csv"])
+    tid = _thread(unsloth.SOURCE, "t1")["id"]
+    saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
+    assert saved["sessionId"] == tid and "folder" not in saved
+    local = Path(tools.managed_workdir(tid)) / "plan.csv"
+    if included:
+        assert local.read_bytes() == b"one"
+    else:
+        assert not local.exists()
+
+
 @pytest.mark.parametrize(
     "bad",
     [{"value": "Fact"}, {"value": "", "updated_at": 1}, {"value": "x" * 17000, "updated_at": 1}],
@@ -1486,6 +1527,16 @@ def test_unsloth_leaves_a_deleted_empty_project_deleted(other, monkeypatch):
         )
         assert studio_db.get_chat_project(deleted) is None
         assert studio_db.get_chat_project(kept)
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_thread(
+            {"id": "new", "projectId": "p2", "title": "First", "modelType": "base", "createdAt": 1}
+        )
+        studio_db.sync_chat_messages("new", [_msg("new", 1, None, "user", _text("hello"))])
+    run_import(unsloth.SOURCE, home = other, lift_tombstones = False)
+    assert studio_db.get_chat_project(deleted) is None
+    assert not _thread(unsloth.SOURCE, "new")
 
     for thread in studio_db.list_chat_threads():
         studio_db.delete_chat_threads([thread["id"]])

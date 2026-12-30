@@ -393,25 +393,48 @@ def copy_documents(
 
 
 def _copy_chat_files(
-    db: Path, session_id: str, thread_id: str, messages: list[dict], summary: ImportSummary
+    db: Path,
+    session_id: str,
+    thread_id: str,
+    project_id: Optional[str],
+    messages: list[dict],
+    summary: ImportSummary,
 ) -> None:
-    files = set()
+    from core.inference import tools
+
+    project_session = tools.project_session_id(project_id) if project_id else None
+    files: dict[str, set[str]] = {}
     for message in messages:
         for part in message["content"] or []:
             if not isinstance(part, dict) or part.get("type") != "tool-call":
                 continue
             result = part.get("result")
-            if not isinstance(result, dict) or result.get("sessionId") != session_id:
+            if not isinstance(result, dict) or not isinstance(result.get("sessionId"), str):
                 continue
-            if isinstance(result.get("files"), list):
+            old = result["sessionId"]
+            if old in (session_id, project_session) and isinstance(result.get("files"), list):
                 result["sessionId"] = thread_id
-                files.update(
+                result.pop("folder", None)
+                files.setdefault(old, set()).update(
                     file["name"]
                     for file in result["files"]
                     if isinstance(file, dict) and isinstance(file.get("name"), str)
                 )
-    if not files:
-        return
+    for old, names in files.items():
+        if names:
+            _copy_downloads(
+                db, old, project_id if old == project_session else None, thread_id, names, summary
+            )
+
+
+def _copy_downloads(
+    db: Path,
+    session_id: str,
+    project_id: Optional[str],
+    thread_id: str,
+    files: set[str],
+    summary: ImportSummary,
+) -> None:
     from core import library
     from core.backup import contents, restore
     from core.inference import tools
@@ -419,7 +442,20 @@ def _copy_chat_files(
     from routes.inference import _sandbox_listing_names
 
     try:
-        folder = db.parent.resolve() / contents.CHAT_FILES / tools._sandbox_name(session_id)
+        home = db.parent.resolve()
+        folder = home / contents.CHAT_FILES / tools._sandbox_name(session_id)
+        if project_id:
+            with read_only_db(db) as conn:
+                row = conn.execute(
+                    "SELECT * FROM chat_projects WHERE id=?", (project_id,)
+                ).fetchone()
+            # A copied install may include Projects. Never follow paths supplied by its database.
+            root = dict(row).get("root_path") if row else None
+            leaf = PureWindowsPath(root).name if isinstance(root, str) else ""
+            if contents.is_plain_name(leaf):
+                managed = home / "Projects" / leaf / "sandbox"
+                if managed.is_dir():
+                    folder = managed
         if folder.resolve() != folder:
             raise OSError("Linked chat directory")
         names = set(_sandbox_listing_names(str(folder)))
@@ -500,7 +536,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
         on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
-        on_messages = partial(_copy_chat_files, db, session_id, thread_id),
+        on_messages = partial(_copy_chat_files, db, session_id, thread_id, thread["projectId"]),
     )
 
 

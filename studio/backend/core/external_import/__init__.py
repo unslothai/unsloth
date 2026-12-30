@@ -847,7 +847,7 @@ def _import_project(
         project.studio_db is not None
         and studio_db.get_external_import_mark(source.key, mark) is not None
     )
-    if standalone and marked and not existing and not revive:
+    if marked and not existing and not revive:
         return
     if project_id and not existing and not standalone and _all_filed(source, project):
         project_id = None
