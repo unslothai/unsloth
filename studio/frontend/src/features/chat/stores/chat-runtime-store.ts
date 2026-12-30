@@ -76,7 +76,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults, resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { type RagSource, parseRagSource } from "../utils/rag-source";
 import {
   type ChatPresetSource,
@@ -3041,30 +3041,45 @@ function modelMemory(state: ModelPage, checkpoint: string): PersistedInferencePa
   return (state.rememberParamsPerModel && state.paramsByModel[checkpoint]) || {};
 }
 
-export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string) => InferenceParams;
+export type InheritedParams = (live: ChatRuntimeStore, checkpoint: string, queuedThinking?: boolean) => InferenceParams;
 
 function inheritedParams(sent: ChatRuntimeStore): InheritedParams {
   const chat = chatsBegunDuringLoad.get(threadScopedSettingsThreadId ?? "");
   const globalEdits = sent.rememberParamsPerModel ? null : { ...inferenceParamMutationVersions() };
   let defaults: ThreadScopedSettings | undefined;
-  return (live, checkpoint) => {
+  return (live, checkpoint, queuedThinking = live.reasoningEnabled) => {
+    const cap = loadedContextFor(checkpoint) ?? undefined;
+    const thinking = live.reasoningAlwaysOn || queuedThinking;
+    const sampling = live.supportsReasoning
+      ? resolveQwenThinkingParams(checkpoint, thinking, live.activeGgufVariant)
+      : null;
+    const recommended = {
+      ...live.loadedSampling,
+      maxTokens: cap ?? sent.params.maxTokens,
+      ...sampling,
+    };
     const own = getReplayedParams(
       sent.rememberParamsPerModel,
       rowsForQuant(live, sent.paramsByModel, checkpoint),
-      { ...sent.params, ...recommendedValuesForPick(live.loadedSampling, sent.activePresetSource, sent.presetEditedKeys) },
+      { ...sent.params, ...recommendedValuesForPick(recommended, sent.activePresetSource, sent.presetEditedKeys) },
       checkpoint,
       true,
-      loadedContextFor(checkpoint) ?? undefined,
+      cap,
     );
     defaults ??= chat?.resolved ?? newChatParams(chat?.state ?? sent, checkpoint);
     if (live.params.checkpoint !== checkpoint) return { ...own, ...defaults };
     const [before, now] = [modelMemory(sent, checkpoint), modelMemory(live, checkpoint)];
     const base = loadedModelParams(live.params);
+    const otherMode: Partial<InferenceParams> | null =
+      sampling && thinking !== (live.reasoningAlwaysOn || live.reasoningEnabled)
+        ? resolveQwenThinkingParams(checkpoint, !thinking, live.activeGgufVariant)
+        : null;
     const params = { ...base, maxTokens: live.params.maxTokens };
     for (const key of [...THREAD_SCOPED_PARAM_KEYS, "maxTokens" as const]) {
       const slider = editedSamplingKey(key);
       const held = slider && (sent.activePresetSource === "custom" || sent.presetEditedKeys.includes(slider));
       if (held || before[key] !== now[key] || sent.activePreset !== live.activePreset ||
+          (otherMode && key in otherMode && base[key] === otherMode[key]) ||
           (globalEdits && globalEdits[key] !== inferenceParamMutationVersions()[key])) {
         setInferenceParam(params, key, own[key]);
       }
@@ -3122,10 +3137,11 @@ export function withLoadedModelOverrides<T extends ChatRuntimeStore>(run: T, liv
 }
 
 export function withModelMemory(
-  { params, inheritedParamKeys = [], inheritedParams: inherited }: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams">,
+  settings: Pick<QueuedChatRunSettings, "params" | "inheritedParamKeys" | "inheritedParams" | "reasoningEnabled">,
   checkpoint: string,
 ): InferenceParams {
-  const own = inherited?.(useChatRuntimeStore.getState(), checkpoint);
+  const { params, inheritedParamKeys = [], inheritedParams, reasoningEnabled } = settings;
+  const own = inheritedParams?.(useChatRuntimeStore.getState(), checkpoint, reasoningEnabled);
   return own ? { ...params, ...Object.fromEntries(inheritedParamKeys.map((key) => [key, own[key]])) } : params;
 }
 
