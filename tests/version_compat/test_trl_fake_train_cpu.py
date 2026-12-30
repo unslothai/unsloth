@@ -18,7 +18,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from hub_once import from_hub
 
 
 # daily-fresh-fetch installs only pytest here.
@@ -29,7 +28,9 @@ if importlib.util.find_spec("torch") is None:
 
 _SPOOF_DIR = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(_SPOOF_DIR))
+sys.path.insert(0, str(_SPOOF_DIR / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 

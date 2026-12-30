@@ -16,7 +16,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from hub_once import from_hub
 
 
 if importlib.util.find_spec("torch") is None:
@@ -25,7 +24,9 @@ if importlib.util.find_spec("trl") is None or importlib.util.find_spec("unsloth"
     pytest.skip("trl or unsloth not installed", allow_module_level = True)
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "_shared"))
 import _zoo_aggressive_cuda_spoof as _spoof  # noqa: E402
+from hub_once import from_hub  # noqa: E402
 
 _spoof.apply()
 
