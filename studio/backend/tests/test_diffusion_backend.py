@@ -6542,7 +6542,7 @@ def test_auto_never_swaps_a_fine_tuned_gguf_for_the_released_weights(
 ):
     _stub_hosted_prequant(monkeypatch, cached = True)
     calls = _spy_dense_quant(monkeypatch)
-    (tmp_path / filename).write_bytes(b"gguf")
+    write_whole(tmp_path / filename)
     backend = _cuda_backend(tmp_path, monkeypatch)
 
     status = backend.load_pipeline(
