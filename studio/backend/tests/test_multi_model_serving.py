@@ -265,6 +265,25 @@ def test_a_load_picks_its_slot(backends):
     assert _selected(alongside) is None
 
 
+def test_dropped_files_with_the_same_name_pick_their_own_slot(backends, monkeypatch):
+    primary, extra = backends
+    primary.model_identifier = "/a/model.gguf"
+    extra.llama.model_identifier = "/b/model.gguf"
+    primary._native_display_label = extra.llama._native_display_label = "model.gguf"
+
+    def verify(path, **kwargs):
+        assert kwargs["operation"] == "load-model" and not kwargs["consume"]
+        return SimpleNamespace(canonical_path = path, display_label = "model.gguf")
+
+    monkeypatch.setattr(inf, "verify_native_path_lease", verify)
+    request = LoadRequest(
+        model_path = "model.gguf", native_path_lease = "/c/model.gguf", alongside = True
+    )
+    assert _selected(request) not in (None, extra)
+    assert _selected(request.model_copy(update = {"native_path_lease": "/b/model.gguf"})) is extra
+    assert request.model_path == "model.gguf"
+
+
 def test_alongside_is_off_until_settings_turns_it_on(backends, monkeypatch, kept_saves):
     _, extra = backends
     monkeypatch.setattr(multi_model_settings, "get_multi_model_enabled", lambda: False)

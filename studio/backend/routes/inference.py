@@ -11133,6 +11133,7 @@ def _resolve_model_identifier_for_request(
     *,
     operation: str,
     resolved_ollama_path: Optional[str] = None,
+    consume: bool = True,
 ) -> tuple[str, str, bool]:
     if is_ollama_manifest_ref(request.model_path):
         if resolved_ollama_path is None:
@@ -11154,6 +11155,7 @@ def _resolve_model_identifier_for_request(
             expected_kind = "model",
             expected_path_type = "file",
             allowed_suffixes = (".gguf",),
+            consume = consume,
         )
     except NativePathLeaseError as exc:
         # Keep the actionable lease error, but redact paths.
@@ -22922,6 +22924,12 @@ async def _select_load_slot(request: LoadRequest) -> Optional[_ExtraSlot]:
     from utils.multi_model_settings import get_multi_model_enabled
 
     keeps = await asyncio.to_thread(get_multi_model_enabled)
+    if request.native_path_lease and not is_ollama_manifest_ref(request.model_path):
+        # A display label is not unique. Only the load itself consumes the lease.
+        path, _, _ = await asyncio.to_thread(
+            _resolve_model_identifier_for_request, request, operation = "load-model", consume = False
+        )
+        request = request.model_copy(update = {"model_path": path})
     requested = _model_key(request)
     slot = await _route_to_extra_slot(requested)
     beside = keeps and request.alongside and not _replaces_its_repo.get()
