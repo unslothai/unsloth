@@ -37579,32 +37579,47 @@ class LlamaCppBackend:
         return (
             f"Loaded in slower mode: {free_mib / 1024:.1f} GB of RAM free, about "
             f"{math.ceil(needed_mib / 102.4) / 10:.1f} GB needed to keep the model's experts in RAM. "
-            "Close other programs and reload for full speed."
+            "Close other programs and pages in the Unsloth browser, or choose a file about "
+            f"{max(1, math.ceil((needed_mib - free_mib) / 1024))} GB smaller, and reload for full speed."
         )
 
     def _pinned_moe_ram_notice(
         self, probes: Iterable[tuple[Mapping[str, Any], int]]
     ) -> Optional[str]:
         """Notice for a RAM-refused MoE pin; None if more free RAM, as much as closing programs gives, won't admit it."""
+        probes = list(probes)
+        saved = self._rocm_pin_past_share
+
+        def keeps(avail: int) -> bool:
+            try:
+                return any(
+                    self._pinned_load_mode_keeps(
+                        {**kwargs, "avail_mib": int(avail)}, growth, announce = False
+                    )
+                    for kwargs, growth in probes
+                )
+            finally:
+                self._rocm_pin_past_share = saved
+
+        return self._moe_ram_notice(keeps, "pinned load")
+
+    def _mapped_moe_ram_notice(self, fit_kwargs: Mapping[str, Any]) -> Optional[str]:
+        return self._moe_ram_notice(
+            lambda avail: (
+                self._fit_derived_load_mode(
+                    **{**fit_kwargs, "avail_mib": int(avail), "announce": False}
+                )
+                == self._FIT_LOAD_MODE
+            ),
+            "expert cache",
+        )
+
+    def _moe_ram_notice(self, keeps: Callable[[int], bool], what: str) -> Optional[str]:
         try:
             free = self._available_system_memory_mib()
             total = self._host_memory_capacity_mib()
             if not free or not total or free >= total:
                 return None
-            probes = list(probes)
-            saved = self._rocm_pin_past_share
-
-            def keeps(avail: int) -> bool:
-                try:
-                    return any(
-                        self._pinned_load_mode_keeps(
-                            {**kwargs, "avail_mib": int(avail)}, growth, announce = False
-                        )
-                        for kwargs, growth in probes
-                    )
-                finally:
-                    self._rocm_pin_past_share = saved
-
             # The live verdict must reproduce, and the RAM closing programs can free must admit the pin.
             reachable = int(total * (1 - _WIN_MOE_PIN_FREE_FRAC))
             if free >= reachable or keeps(free) or not keeps(reachable):
@@ -37617,10 +37632,11 @@ class LlamaCppBackend:
                 else:
                     lo = mid
         except Exception as e:  # noqa: BLE001
-            logger.debug(f"Load mode: RAM notice for the refused pinned load unpriced ({e})")
+            logger.debug(f"Load mode: RAM notice for the refused {what} unpriced ({e})")
             return None
         logger.info(
-            "Load mode: the pinned load needs about %.1f GB of RAM free; %.1f GB is free.",
+            "Load mode: the %s needs about %.1f GB of RAM free; %.1f GB is free.",
+            what,
             hi / 1024,
             free / 1024,
         )
@@ -61323,6 +61339,36 @@ class LlamaCppBackend:
                             _moe_cache_refused_need = _moe_cache_host_expert_bytes(
                                 _moe_expert_bytes, _paging_short
                             ) + int(_fit_load_mode_kwargs.get("host_only_bytes") or 0)
+                            if (
+                                _lowram_fixed
+                                and _cache_mmap_left
+                                and _moe_map_for_cache
+                                and _moe_expert_bytes > 0
+                                and _moe_prompt_cache_bytes is not None
+                                and _moe_switch(_MOE_CACHE_MMAP_ENV) != "off"
+                                and _moe_switch(_MOE_CACHE_ENV) != "off"
+                                # Other builds may drop the cache at launch even with the named RAM free.
+                                and self._moe_cache_pageable_admits(
+                                    binary,
+                                    rocm = _moe_on_rocm,
+                                    is_vulkan_backend = is_vulkan_backend,
+                                    host_expert_bytes = 0,
+                                    growth_bytes = 0,
+                                    env = {**_fit_env, _MOE_CACHE_DEVICE_ENV: "0"},
+                                )
+                            ):
+                                _pin_ram_notice = self._mapped_moe_ram_notice(
+                                    {
+                                        **_rocm_copy_fit(_fit_load_mode_kwargs, _moe_expert_bytes),
+                                        "host_only_bytes": max(
+                                            0,
+                                            _fit_load_mode_kwargs["host_only_bytes"]
+                                            - _moe_table_bytes,
+                                        )
+                                        + _moe_expert_bytes
+                                        + _cache_growth_floor,
+                                    }
+                                )
                         elif _cache_mmap_left:
                             # Dropped here, not at launch, so the micro-batch and MTP floor below see it.
                             _moe_cache_ram_ok = _moe_cache_lazy_table = False
@@ -61372,7 +61418,9 @@ class LlamaCppBackend:
                         and _fit_load_mode != self._FIT_LOAD_MODE
                         and _pin_ram_probes
                     ):
-                        _pin_ram_notice = self._pinned_moe_ram_notice(_pin_ram_probes)
+                        _pin_ram_notice = (
+                            self._pinned_moe_ram_notice(_pin_ram_probes) or _pin_ram_notice
+                        )
                     if _raise_rides_cache and not (_moe_cache_candidate and _moe_cache_ram_ok):
                         # Without the cache, residency decides the raise again; weak-link CPU experts keep the raise that fits.
                         if _borrowed_flat is not None:
