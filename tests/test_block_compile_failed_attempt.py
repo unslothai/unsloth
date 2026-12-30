@@ -104,3 +104,49 @@ def test_a_failed_attempt_does_not_change_the_loss(graphs_that_work, dropout, mo
     assert stats["fallback"] == 3 and ran, stats
     assert len(got.router_logits) == len(want.router_logits) == 3
     assert float(got.loss) == pytest.approx(float(want.loss), abs = 1e-6)
+
+
+@pytest.mark.usefixtures("compile_enabled")
+@pytest.mark.parametrize("graphs_that_work", [0, 1])
+def test_a_layer_that_cannot_compile_trains_on_under_checkpointing(graphs_that_work, monkeypatch):
+    """A batch without padding: the attempt runs on a made-up mask, which the recompute of the plain layer lacks."""
+    pytest.importorskip("transformers.models.qwen4_moe")
+    from tests import _tiny_mm
+    from unsloth.models import _block_compile as bc
+
+    plain = _tiny_mm.build("qwen4_moe", 4, lora = False).train()
+    model = copy.deepcopy(plain)
+    for m in (plain, model):
+        m.gradient_checkpointing_enable({"use_reentrant": False})
+    ids = torch.randint(4, 128, (2, 24), generator = torch.Generator().manual_seed(0))
+    real, built = torch.compile, []
+
+    def refuses(graph, inputs):
+        built.append(1)
+        if len(built) > graphs_that_work:
+            raise RuntimeError("no kernel for this layer")
+        return graph
+
+    def compile_with_it(fn = None, **kwargs):
+        kwargs.pop("options", None)
+        return real(fn, **{**kwargs, "backend": refuses})
+
+    plain(input_ids = ids, labels = ids).loss.backward()
+    monkeypatch.setattr(torch, "compile", compile_with_it)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    bc.reset_block_compile_stats()
+    layer = type(model.model.language_model.layers[0])
+    stock = layer.forward
+    try:
+        assert bc.patch_block_compile(model)
+        monkeypatch.undo()
+        model(input_ids = ids, labels = ids).loss.backward()
+    finally:
+        layer.forward = stock
+        torch._dynamo.reset()
+    [stats] = bc.get_block_compile_stats().values()
+    assert stats["fallback"], stats
+    for (name, got), want in zip(model.named_parameters(), plain.parameters()):
+        if want.grad is None:
+            continue
+        torch.testing.assert_close(got.grad, want.grad, msg = lambda text: f"{name}: {text}")

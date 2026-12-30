@@ -7474,6 +7474,8 @@ def _wrap(
             elif _GDN_OP[0]:
                 _check_gdn_dense_at_trace(self, hidden_states, kwargs)
             return _inline(self, hidden_states, args, kwargs, mode)
+        # What a recompute of a layer that fell back receives: no mask made below, whose product would be saved too.
+        asked = hidden_states, args, kwargs
         if (keep_order[0] or _in_nonreentrant_checkpoint()) and _auto_world() > 1:
             hidden_states, args, kwargs = _without_gaps((hidden_states, args, kwargs))
         if hidden_states.requires_grad and not torch.is_grad_enabled():
@@ -7561,6 +7563,7 @@ def _wrap(
                     _IN_TRIAL[0] = False
             mode = self.__dict__["_unsloth_block_mode"]
             if mode == _OFF:
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
             checked = self.__dict__.get("_unsloth_block_checked", 0)
         skip_down = bit == 4
@@ -7626,6 +7629,7 @@ def _wrap(
                         f"{cls.__name__} layers of this kind run the stock (eager) forward, without "
                         "the compiled speedup. UNSLOTH_BLOCK_COMPILE_DEBUG=1 prints the traceback."
                     )
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
 
     forward._unsloth_block_original = decorated
