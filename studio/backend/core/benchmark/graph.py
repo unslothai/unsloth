@@ -4,6 +4,7 @@
 """Generate benchmark comparison charts using matplotlib."""
 
 import io
+import threading
 from typing import Any, Optional
 
 import matplotlib
@@ -179,16 +180,20 @@ def _resolve_theme_context(theme: str):
     return [theme]
 
 
+# pyplot's style is global to the process, so two themes can't be drawn at once.
+_PYPLOT_LOCK = threading.Lock()
+
+
 def _render_chart(
     fn, runs: list[dict[str, Any]], metric_name: str, width: float, height: float, theme: str
 ) -> bytes:
     ctx = _resolve_theme_context(theme)
-    with plt.style.context(ctx):
-        fig, result = fn(runs, metric_name, width, height, theme)
-
     buf = io.BytesIO()
-    fig.savefig(buf, format = "png", dpi = 150, bbox_inches = "tight")
-    plt.close(fig)
+    with _PYPLOT_LOCK:
+        with plt.style.context(ctx):
+            fig, _ = fn(runs, metric_name, width, height, theme)
+        fig.savefig(buf, format = "png", dpi = 150, bbox_inches = "tight")
+        plt.close(fig)
     buf.seek(0)
     return buf.read()
 

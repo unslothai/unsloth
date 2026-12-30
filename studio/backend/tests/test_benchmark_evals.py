@@ -1611,3 +1611,32 @@ def test_a_new_run_never_shows_another_accounts_log(monkeypatch):
     backend.release(refused)
     assert backend._result_account == alice
     assert [e["line"] for e in backend.get_logs_since(0)[0]] == ["alice's score"]
+
+
+def test_two_graph_exports_do_not_share_a_theme():
+    from concurrent.futures import ThreadPoolExecutor
+
+    import matplotlib.pyplot as plt
+    from core.benchmark import graph
+
+    both_in = threading.Barrier(2)
+    seen = {}
+
+    def draw(runs, metric_name, width, height, theme):
+        # Wait for the other render: without the lock both are in here, one theme over the other.
+        try:
+            both_in.wait(timeout = 0.5)
+        except threading.BrokenBarrierError:
+            pass
+        else:
+            seen["overlap"] = True
+        seen[theme] = plt.rcParams["axes.facecolor"]
+        return plt.subplots(figsize = (width, height))
+
+    with ThreadPoolExecutor(2) as pool:
+        renders = [
+            pool.submit(graph._render_chart, draw, [], "acc", 2, 2, theme)
+            for theme in ("ggplot", "classic")
+        ]
+        assert all(r.result().startswith(b"\x89PNG") for r in renders)
+    assert seen == {"ggplot": "#E5E5E5", "classic": "w"}
