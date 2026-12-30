@@ -44,6 +44,8 @@ import { useFamilyColors } from "./family-colors";
 export type ChartKind = "bars" | "runs" | "depth";
 
 const LINE_H = 280;
+/** Leaves the axis's unit a line above its top tick. */
+const LINE_TOP = TOP + 14;
 const LEFT_AXIS = 40;
 const END_FS = 11.5;
 /** From a line's last point to its name, spanned by a leader since crowded names are pushed apart. */
@@ -75,6 +77,14 @@ function spreadLabels(
   const over = out.length ? Math.max(...out) - hi : 0;
   if (over > 0) for (const i of idx) out[i] -= over;
   return out;
+}
+
+function AxisUnit({ fill }: { fill: string }): ReactElement {
+  return (
+    <text x={LEFT_AXIS - 10} y={11} fontSize={11} textAnchor="end" fill={fill}>
+      tok/s
+    </text>
+  );
 }
 
 function EndLabel({
@@ -124,6 +134,7 @@ export const BenchChart = memo(function BenchChart({
   footer,
   svgRef,
   pending = [],
+  picked = null,
   bare = false,
 }: {
   kind: ChartKind;
@@ -135,6 +146,8 @@ export const BenchChart = memo(function BenchChart({
   footer: string[];
   svgRef?: RefObject<SVGSVGElement | null>;
   pending?: PendingRow[];
+  /** The row Auto-tune chose, which need not be the fastest. */
+  picked?: string | null;
   bare?: boolean;
 }): ReactElement {
   const palette = useFamilyColors();
@@ -161,7 +174,9 @@ export const BenchChart = memo(function BenchChart({
             high: r.max,
             color: palette[r.family],
             quiet: r.isBaseline,
-            tail: vsBaselineText(r),
+            tail: [vsBaselineText(r), r.label === picked && "picked"]
+              .filter(Boolean)
+              .join(" · "),
             tip: [
               r.label,
               `${fmtRate(r.mean)}${r.perStream !== null ? " across all streams" : ""}${r.n > 1 ? ` · ${r.min.toFixed(1)}–${r.max.toFixed(1)} over ${r.n} runs` : " · 1 run"}`,
@@ -202,7 +217,7 @@ export const BenchChart = memo(function BenchChart({
       />
     );
   } else if (kind === "runs") {
-    plotH = TOP + LINE_H + AXIS_H;
+    plotH = LINE_TOP + LINE_H + AXIS_H;
     const maxSeq = Math.max(
       2,
       ...series.flatMap((s) => s.points.map((p) => p.seq)),
@@ -213,12 +228,12 @@ export const BenchChart = memo(function BenchChart({
     const endW = endColumn(series.map((s) => s.label), width);
     const plotW = width - LEFT_AXIS - endW;
     const x = (seq: number) => LEFT_AXIS + ((seq - 1) / (maxSeq - 1)) * plotW;
-    const y = (v: number) => TOP + LINE_H - (v / maxVal) * LINE_H;
+    const y = (v: number) => LINE_TOP + LINE_H - (v / maxVal) * LINE_H;
     const endYs = spreadLabels(
       series.map((s) => y(s.points[s.points.length - 1].value)),
       15,
-      TOP,
-      TOP + LINE_H,
+      LINE_TOP,
+      LINE_TOP + LINE_H,
     );
     for (const s of series)
       for (const p of s.points)
@@ -232,6 +247,7 @@ export const BenchChart = memo(function BenchChart({
         });
     body = (
       <g>
+        <AxisUnit fill={muted} />
         {ticks(maxVal).map((t) => (
           <g key={t}>
             <line
@@ -257,7 +273,7 @@ export const BenchChart = memo(function BenchChart({
           <text
             key={seq}
             x={x(seq)}
-            y={TOP + LINE_H + 20}
+            y={LINE_TOP + LINE_H + 20}
             fontSize={11}
             textAnchor="middle"
             fill={muted}
@@ -267,7 +283,7 @@ export const BenchChart = memo(function BenchChart({
         ))}
         <text
           x={LEFT_AXIS + plotW / 2}
-          y={TOP + LINE_H + 40}
+          y={LINE_TOP + LINE_H + 40}
           fontSize={11}
           textAnchor="middle"
           fill={muted}
@@ -275,7 +291,11 @@ export const BenchChart = memo(function BenchChart({
           Run, in order (hollow = warm-up)
         </text>
         {series.map((s, si) => (
-          <g key={s.label}>
+          <g
+            key={s.label}
+            opacity={tip && tip.lines[0] !== s.label ? 0.2 : 1}
+            className="transition-opacity"
+          >
             <path
               d={s.points
                 .map(
@@ -311,7 +331,7 @@ export const BenchChart = memo(function BenchChart({
       </g>
     );
   } else {
-    plotH = TOP + LINE_H + AXIS_H;
+    plotH = LINE_TOP + LINE_H + AXIS_H;
     const ns = [
       ...new Set(depth.flatMap((s) => s.points.map((p) => p.n))),
     ].sort((a, b) => a - b);
@@ -334,12 +354,16 @@ export const BenchChart = memo(function BenchChart({
     const plotW = width - LEFT_AXIS - endW;
     const x = (n: number) =>
       LEFT_AXIS + 24 + ((n - lo) / Math.max(1, hi - lo)) * (plotW - 48);
-    const y = (v: number) => TOP + LINE_H - (v / maxVal) * LINE_H;
+    const y = (v: number) => LINE_TOP + LINE_H - (v / maxVal) * LINE_H;
+    // The baseline's name is spread with the others: it can land on any of them.
     const endYs = spreadLabels(
-      depth.map((s) => y(s.points[s.points.length - 1].mean)),
+      [
+        ...depth.map((s) => y(s.points[s.points.length - 1].mean)),
+        ...(baseline ? [y(baseline.mean)] : []),
+      ],
       15,
-      TOP,
-      TOP + LINE_H,
+      LINE_TOP,
+      LINE_TOP + LINE_H,
     );
     for (const s of depth)
       for (const p of s.points)
@@ -353,6 +377,7 @@ export const BenchChart = memo(function BenchChart({
         });
     body = (
       <g>
+        <AxisUnit fill={muted} />
         {ticks(maxVal).map((t) => (
           <g key={t}>
             <line
@@ -378,7 +403,7 @@ export const BenchChart = memo(function BenchChart({
           <text
             key={n}
             x={x(n)}
-            y={TOP + LINE_H + 20}
+            y={LINE_TOP + LINE_H + 20}
             fontSize={11}
             textAnchor="middle"
             fill={muted}
@@ -388,7 +413,7 @@ export const BenchChart = memo(function BenchChart({
         ))}
         <text
           x={LEFT_AXIS + plotW / 2}
-          y={TOP + LINE_H + 40}
+          y={LINE_TOP + LINE_H + 40}
           fontSize={11}
           textAnchor="middle"
           fill={muted}
@@ -406,14 +431,14 @@ export const BenchChart = memo(function BenchChart({
               strokeWidth={1.5}
               strokeDasharray="5 4"
             />
-            <text
-              x={LEFT_AXIS + plotW + 10}
-              y={y(baseline.mean) + 4}
-              fontSize={END_FS}
-              fill={muted}
-            >
-              {fitText(baseName, endW - 12, END_FS)}
-            </text>
+            <EndLabel
+              x={LEFT_AXIS + plotW - 24}
+              from={y(baseline.mean)}
+              y={endYs[depth.length]}
+              color={muted}
+              ink={muted}
+              text={fitText(baseName, endW, END_FS)}
+            />
           </g>
         )}
         {depth.map((s, si) => (

@@ -66,6 +66,8 @@ export interface BarRowsProps {
   tickFormat?: (tick: number) => string;
   axisLabel: string;
   marker?: number | null;
+  /** Labels of the chart above or below, so both start their bars at the same place. */
+  alignWith?: string[];
   width: number;
   ink: Ink;
   onTip: (tip: Tip | null) => void;
@@ -96,6 +98,7 @@ export function BarRows({
   tickFormat = tickText,
   axisLabel,
   marker = null,
+  alignWith = [],
   width,
   ink: { ink, muted, grid, card },
   onTip,
@@ -115,12 +118,15 @@ export function BarRows({
         Math.max(
           0,
           ...rows.map((r) => textWidth(r.label, FS)),
+          ...alignWith.map((l) => textWidth(l, FS)),
           ...pending.map((p) => textWidth(p.label, FS)),
         ),
         Math.max(0, ...rows.map(valueW)),
       );
   const plotW = width - left - right;
   const x = (v: number) => left + (v / max) * plotW;
+  // A heading over the first row sits above the plot, so the lines start under it.
+  const plotTop = (layout.headTops[0] != null ? (layout.rowTops[0][0] ?? TOP) : TOP) - 4;
   const cap = (v: number) => Math.min(max, Math.max(0, v));
   /** A row's name: beside its bar, or on the line above it next to a value this wide. */
   const name = (rowTop: number, besides: number) =>
@@ -149,7 +155,7 @@ export function BarRows({
           <line
             x1={x(t)}
             x2={x(t)}
-            y1={TOP - 4}
+            y1={plotTop}
             y2={bottom + 4}
             stroke={grid}
             strokeWidth={1}
@@ -251,7 +257,7 @@ export function BarRows({
         // Stacked, it crosses the bars only: the names sit in its way.
         (stacked
           ? layout.rowTops.flat().map((t) => [t + barDy - 3, t + barDy + BAR_H + 3])
-          : [[TOP - 4, bottom + 4]]
+          : [[plotTop, bottom + 4]]
         ).map(([y1, y2]) => (
           <line
             key={y1}

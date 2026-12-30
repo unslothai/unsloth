@@ -18,6 +18,7 @@ import {
   SESSION_TURNS,
   SWEEP_TITLE,
   acceptText,
+  chatFeaturesShort,
   chatFeaturesText,
   drafterNote,
   runProgress,
@@ -55,6 +56,7 @@ import {
   servedMismatch,
   switchVariant,
   servedNote,
+  sharedContext,
   sweepVariants,
   osShort,
   toMarkdown,
@@ -1005,9 +1007,9 @@ test("a row inside the baseline's spread reads as a tie, not a win", () => {
   const pair = rows.find((r) => r.label === PAIR2.label);
   const off = rows.find((r) => r.label === OFF.label);
   assert.equal(pair?.tie, true);
-  assert.equal(vsBaselineText(pair as AggRow), "tie (-3%)");
+  assert.equal(vsBaselineText(pair as AggRow), "tie (\u22123%)");
   assert.equal(off?.tie, false);
-  assert.equal(vsBaselineText(off as AggRow), "-37%");
+  assert.equal(vsBaselineText(off as AggRow), "\u221237%");
 });
 
 test("auto-tune and the fastest tile take the simpler row when the faster one is inside its spread", () => {
@@ -1113,9 +1115,9 @@ test("the markdown export carries the tie, the combined-row note and the idle no
     results: r9700Results(),
   };
   const md = toMarkdown(run, aggregate(run.results, run.config.variants, MTP2.label));
-  assert.match(md, /\| MTP \+ ngram · 2 draft tokens \| [\d.]+ tok\/s \(109\.0–117\.0\) \| tie \(-3%\) \|/);
+  assert.match(md, /\| MTP \+ ngram · 2 draft tokens \| [\d.]+ tok\/s \(109\.0–117\.0\) \| tie \(\u22123%\) \|/);
   assert.match(md, /this row measures MTP plus the ngram lookup cost/);
-  assert.match(md, /ngram drafted nothing in this sweep/);
+  assert.match(md, /Ngram drafted nothing in this sweep/);
 });
 
 test("off and ngram rows drop chat's draft model, so llama.cpp can't infer a drafter from it", () => {
@@ -1300,4 +1302,24 @@ test("time left waits for a tenth of the run, then rounds", () => {
   assert.equal(timeLeft(120_000, 0.25), "About 6 min left");
   assert.equal(timeLeft(3_600_000, 0.4), "About 1.5 hr left");
   assert.equal(timeLeft(60_000, 1), null);
+});
+
+test("a context every row was served with is said once, over the table", () => {
+  const same = { a: "256K ctx \u00b7 MTP \u00d72", b: "256K ctx \u00b7 no drafting" };
+  assert.deepEqual(sharedContext(same), {
+    context: "256K ctx",
+    notes: { a: "MTP \u00d72", b: "no drafting" },
+  });
+  // A context sweep differs per row, and a row that is only its context keeps it.
+  const differs = { a: "4K ctx \u00b7 MTP", b: "8K ctx \u00b7 MTP" };
+  assert.deepEqual(sharedContext(differs), { context: null, notes: differs });
+  const bare = { a: "8K ctx", b: "8K ctx" };
+  assert.deepEqual(sharedContext(bare), { context: null, notes: bare });
+});
+
+test("the setup card counts chat's tools, and the export names them", () => {
+  const f = { tools: ["python", "web_search"], mcp: true, rag: false, reasoning: "on", systemPrompt: false, permissionMode: null };
+  assert.equal(chatFeaturesShort(f), "2 tools \u00b7 MCP \u00b7 thinking on");
+  assert.match(chatFeaturesText(f), /tools python, web_search/);
+  assert.equal(chatFeaturesShort({ ...f, tools: [], mcp: false, reasoning: null }), "No tools");
 });

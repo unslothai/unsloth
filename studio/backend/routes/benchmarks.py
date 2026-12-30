@@ -363,8 +363,8 @@ LOAD_PATHS = (
     "/models/load",
     "/models/unload",
 )
-# Matched by _is_inference_path but never generate on the server.
-_NOT_GENERATIONS = ("/count_tokens", "/embeddings")
+# Matched by _is_inference_path but only tokenizes, so it takes nothing from the GPU.
+_COUNTS_TOKENS = "/count_tokens"
 # Chat's durable turn (a thread is open): generates on the same server, outside _is_inference_path.
 CHAT_RUN_PATH = "/api/inference/chat-runs"
 
@@ -410,7 +410,8 @@ def admit_chat_eviction() -> Callable[[], None]:
     holder = _request_holder.get()
     admitted, refused = _admit_load(holder)
     if admitted is False:
-        raise RuntimeError(refused)
+        from core.inference.gpu_arbiter import SweepRunningError
+        raise SweepRunningError(refused)
     return (lambda: _load_done(holder)) if admitted else (lambda: None)
 
 
@@ -508,7 +509,7 @@ def admit_swap(request) -> Optional[Callable[[], None]]:
 
 
 def note_inference_request(holder: Optional[str]) -> None:
-    """Count a generation that is not the sweep's own while a sweep holds the server. One whose lease
+    """Count a request that is not the sweep's own while a sweep holds the server. One whose lease
     ran out counts too: its tab may only be suspended, and renews without another check."""
     with _lease_lock:
         if _lease and _lease["kind"] == "sweep" and _lease["holder"] != holder:
@@ -610,7 +611,7 @@ class BenchmarkTrafficMiddleware:
                     detached_work_hold.reset(token)
                     release()
                 return
-            if (_is_inference_path(path) and not path.endswith(_NOT_GENERATIONS)) or path.rstrip(
+            if (_is_inference_path(path) and not path.endswith(_COUNTS_TOKENS)) or path.rstrip(
                 "/"
             ) == CHAT_RUN_PATH:
                 receive = _recount_after_body(receive, holder)
