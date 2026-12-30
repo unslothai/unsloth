@@ -306,7 +306,7 @@ const wording = (text: string): string =>
     .normalize("NFKC")
     .replace(/\p{N}+(?:[.,]\p{N}+)*/gu, "#")
     .split(/\s+/)
-    .map((word) => word.replace(/^["'“‘]+|[.,;:!…"'”’]+$/gu, "").replace(/['’]s$/, ""))
+    .map((word) => word.replace(/[.,;:!…]+$/, "").replace(/['’]s$/, ""))
     .filter((word) => word && !HARMLESS.has(word))
     .join(" ");
 
