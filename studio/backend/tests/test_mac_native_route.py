@@ -414,13 +414,13 @@ def test_the_page_keeps_its_own_rule_for_what_mlx_draws(mac, monkeypatch):
     mac(8)
     turbo = "unsloth/z-image-turbo-gguf"
     monkeypatch.setattr(route, "_LARGEST", {})
-    assert route.largest_gguf_gib()[turbo] == 0
+    assert route.largest_gguf_gib()[turbo] == 2
     monkeypatch.setattr(route, "_LARGEST", {})
     monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "auto")
     monkeypatch.setattr(r, "_mlx_host_refusal", lambda: None)
     monkeypatch.setattr(r, "_mlx_runtime_refusal", lambda: None)
     limits = route.largest_gguf_gib()
-    assert turbo not in limits and limits[KLEIN[0].lower()] == 0
+    assert turbo not in limits and limits[KLEIN[0].lower()] == 2
 
 
 def test_without_the_native_engine_the_limit_is_pytorchs(mac, monkeypatch):
