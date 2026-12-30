@@ -23,6 +23,19 @@ test("both response types carry the raw disable_vision echo", () => {
   );
 });
 
+test("a text-only load for want of a GPU says so, and the next model's status clears it", () => {
+  const reason = (visionNeedsGpu: boolean) =>
+    getImageInputUnavailableReason({
+      isExternalModel: false,
+      loadedIsMultimodal: false,
+      modelLoaded: true,
+      visionNeedsGpu,
+    });
+  assert.match(reason(true) ?? "", /only on a GPU.*GGUF version/);
+  assert.doesNotMatch(reason(false) ?? "", /GPU/);
+  assert.equal(APPLIER.match(/loadedVisionNeedsGpu: (resp|status)\.vision_needs_gpu \?\? false,/g)?.length, 2);
+});
+
 test("the applier seeds the switch from status, through the seed resolver", () => {
   assert.match(
     APPLIER,

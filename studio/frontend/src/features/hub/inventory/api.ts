@@ -562,13 +562,15 @@ export interface LocalDeletePlan {
   kept: string[];
   kept_count: number;
   refusal: string | null;
+  foreign?: [string, number | null][];
+  foreign_count?: number;
 }
 
-export async function fetchLocalDeletePlan(path: string, id?: string): Promise<LocalDeletePlan> {
+export async function fetchLocalDeletePlan(path: string, id?: string, trained?: boolean): Promise<LocalDeletePlan> {
   const response = await authFetch("/api/hub/local/delete-plan", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ path, id }),
+    body: JSON.stringify({ path, id, trained }),
   });
   return parseJsonOrThrow<LocalDeletePlan>(response);
 }

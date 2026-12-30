@@ -3446,12 +3446,21 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
-    from ._utils import _nested_qwen3_5_key_mapping
+    from ._utils import (
+        RaiseUninitialized,
+        _has_split_qwen3_5_experts,
+        _nested_qwen3_5_key_mapping,
+        _qwen3_5_split_experts,
+    )
 
+    split_experts = _qwen3_5_split_experts(config, model_name, token = token, revision = revision)
     nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
     if nested_names:
         # Copies made without the renames hold random weights.
         cache_name += "-renamed"
+    if _has_split_qwen3_5_experts(config, model_name, token = token, revision = revision) != False:
+        # Copies made without the check below, on Transformers 5.5.2 to 5.6.0, may hold random experts.
+        cache_name += "-checked"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3522,14 +3531,23 @@ def _offline_quantize_to_fp8(
         from .onthefly_quant import no_expert_packing
 
         # The copy keeps the experts in 16 bit: a merged save and other settings read them from it.
-        with sync_load_when_quantizing(qconfig, config), to_host as held, no_expert_packing():
-            model = auto_model.from_pretrained(
-                model_name,
-                config = config,
-                revision = revision,
-                token = token,
-                **load_kwargs,
-            )
+        with (
+            sync_load_when_quantizing(qconfig, config),
+            to_host as held,
+            no_expert_packing(),
+            split_experts,
+        ):
+            check = RaiseUninitialized(unused = False)
+            try:
+                model = auto_model.from_pretrained(
+                    model_name,
+                    config = config,
+                    revision = revision,
+                    token = token,
+                    **load_kwargs,
+                )
+            finally:
+                check.remove()
         _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
