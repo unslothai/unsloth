@@ -43,8 +43,10 @@ USAGE_CSV_COLUMNS = (
     "cached_tokens",
 )
 
-# (created_at_ms, source, model_id, prompt, completion, total, cached, reply metadata) per response.
-UsageSink = Callable[[int, str, str, int, int, int, int, dict[str, Any]], None]
+# ((prompt, completion, total, cached), metadata) of one model call.
+UsageCall = tuple[tuple[int, int, int, int], dict[str, Any]]
+# (created_at_ms, source, model_id, prompt, completion, total, cached, its calls) per response.
+UsageSink = Callable[[int, str, str, int, int, int, int, list[UsageCall]], None]
 
 _cache_lock = threading.Lock()
 _cache: dict[str, dict[str, Any]] = {}
@@ -242,7 +244,7 @@ def _fold_api_usage(
                 completion_tokens,
                 total_tokens,
                 _as_int(row["cached_tokens"]),
-                {},
+                [],
             )
         if model_id:
             model_id = _row_model_id(model_id)
@@ -534,33 +536,21 @@ def _token_counts(usage, server, timing):
     return prompt, completion, total, cached
 
 
-def _usage_parts(
-    metadata: dict[str, Any],
-) -> list[tuple[str, tuple[int, int, int, int], dict[str, Any]]]:
+def _usage_parts(metadata: dict[str, Any]) -> list[tuple[str, tuple[int, ...], list[UsageCall]]]:
+    """Calls to one model share a part, but keep their own counts: each is priced by itself."""
     model = _reply_model_id(metadata)
     names = ("contextUsage", "serverTimings", "timing", "researchUsage")
     *reply, report = (_metadata_dict(metadata, name) for name in names)
-    counts = _token_counts(*reply)
+    call = (_token_counts(*reply), metadata)
     if not report:
-        return [(model, counts, metadata)]
+        return [(model, call[0], [call])]
     report_model = _clean_str(report.get("modelId"))
-    report_counts = _token_counts(report, {}, {})
-    if _row_model_id(model) == _row_model_id(report_model):
-        both = {
-            key: _as_int(reply[0].get(key)) + _as_int(report.get(key))
-            for key in ("cacheWriteTokens", "cacheWriteHourTokens")
-        }
-        context = max(_as_int(reply[0].get("contextTokens")) or counts[0], report_counts[0])
-        billed = {**reply[0], **both, "contextTokens": context, "speed": report.get("speed")}
-        return [
-            (
-                report_model,
-                tuple(map(sum, zip(counts, report_counts))),
-                {**metadata, "contextUsage": billed},
-            )
-        ]
     details = {"contextUsage": report, "responseDetails": {**report, "modelId": ""}}
-    return [(model, counts, metadata), (report_model, report_counts, details)]
+    report_call = (_token_counts(report, {}, {}), details)
+    if _row_model_id(model) == _row_model_id(report_model):
+        counts = tuple(map(sum, zip(call[0], report_call[0])))
+        return [(report_model, counts, [call, report_call])]
+    return [(model, call[0], [call]), (report_model, report_call[0], [report_call])]
 
 
 def _better_usage(first, second):
@@ -841,7 +831,7 @@ def _fold_messages(
             timing = timing if isinstance(timing, dict) else {}
             fold.tool_calls += _as_int(timing.get("toolCallCount"))
             parts = _usage_parts(metadata)
-            for model_id, counts, details in parts:
+            for model_id, counts, calls in parts:
                 prompt_tokens, completion_tokens, total_tokens, cached_tokens = counts
                 fold.prompt_tokens += prompt_tokens
                 fold.completion_tokens += completion_tokens
@@ -851,7 +841,7 @@ def _fold_messages(
                 if model_id:
                     fold.note_model(model_id, total_tokens)
                 if on_usage is not None:
-                    on_usage(created_at, "chat", model_id, *counts, details)
+                    on_usage(created_at, "chat", model_id, *counts, calls)
 
             speed = _as_float(timing.get("tokensPerSecond"))
             # llama.cpp reports absurd rates on no-op turns.

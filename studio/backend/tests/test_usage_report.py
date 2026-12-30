@@ -324,6 +324,19 @@ def test_a_research_reports_cache_writes_are_priced(asked_with):
     assert _report() == before
 
 
+def test_a_reply_and_its_research_report_are_priced_by_themselves():
+    providers_db.create_provider("p1", "openai", "OpenAI", "https://api.openai.com/v1")
+    details = _claude("gpt-5.5", providerType = "openai")
+    report = {**_spent(300_000, 0), "modelId": "gpt-5.5", "providerId": "p1"}
+    report["providerType"] = "openai"
+    chat = _reply(NOW, _spent(100_000, 0), details, researchUsage = report)
+    before = _report()
+    assert before["totals"]["cost"]["total"] == 0.1 * 5 + 0.3 * 10
+    assert [m["detail"] for m in before["models"]] == ["gpt-5.5"]
+    _delete_chat(chat)
+    assert _report() == before
+
+
 def test_a_reply_gains_its_tokens_after_it_was_first_saved():
     chat = _reply(NOW, None)
     assert _report()["totals"]["requests"] == 0

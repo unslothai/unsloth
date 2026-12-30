@@ -234,29 +234,32 @@ def _dict(value: Any) -> dict[str, Any]:
 def _read_replies(conn) -> list[_Reply]:
     found: list[_Reply] = []
 
-    def collect(at_ms, _source, model, prompt, output, total, cached, metadata) -> None:
-        if not total:
-            return
-        usage = _dict(metadata.get("contextUsage"))
-        provider, wrote = _ON_THIS_COMPUTER, reply_provider(metadata)
-        if wrote:
-            name = wrote.get("providerName", "")
-            provider = _Provider(wrote.get("providerId") or name, name, wrote.get("providerType"))
-        found.append(
-            _Reply(
-                at_ms,
-                provider,
-                _reply_model(model, picked_model_id(metadata)),
-                prompt,
-                output,
-                total,
-                min(cached, prompt),
-                min(_as_int(usage.get("cacheWriteTokens")), prompt),
-                _as_int(usage.get("cacheWriteHourTokens")),
-                usage.get("speed") == "fast",
-                _as_int(usage.get("contextTokens")) or prompt,
+    def collect(at_ms, _source, model, _prompt, _output, _total, _cached, calls) -> None:
+        for (prompt, output, total, cached), metadata in calls:
+            if not total:
+                continue
+            usage = _dict(metadata.get("contextUsage"))
+            provider, wrote = _ON_THIS_COMPUTER, reply_provider(metadata)
+            if wrote:
+                name = wrote.get("providerName", "")
+                provider = _Provider(
+                    wrote.get("providerId") or name, name, wrote.get("providerType")
+                )
+            found.append(
+                _Reply(
+                    at_ms,
+                    provider,
+                    _reply_model(model, picked_model_id(metadata)),
+                    prompt,
+                    output,
+                    total,
+                    min(cached, prompt),
+                    min(_as_int(usage.get("cacheWriteTokens")), prompt),
+                    _as_int(usage.get("cacheWriteHourTokens")),
+                    usage.get("speed") == "fast",
+                    _as_int(usage.get("contextTokens")) or prompt,
+                )
             )
-        )
 
     _fold_messages(conn, timezone.utc, on_usage = collect)
     return found
