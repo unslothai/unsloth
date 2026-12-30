@@ -9,7 +9,6 @@ import json
 import threading
 import time
 from datetime import date, datetime, timedelta, timezone
-from itertools import pairwise
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import Any, Callable, Optional
 
@@ -402,13 +401,12 @@ def _reply_finish(metadata: Any, created_at: int) -> int:
     if not isinstance(details, dict) or created_at <= 0:
         return 0
     finish = _as_int(details.get("finishedAt"))
-    # Old or resumed replies can span an idle break. Never bridge one with a finish.
-    if not 0 < finish - created_at <= SESSION_GAP_SECONDS * 1000:
-        return 0
-    # A continued reply keeps its first start, which is before this message.
-    if _as_int(details.get("startedAt")) > finish:
-        return 0
-    return finish
+    # A resumed reply can span an idle break. startedAt can predate a continued reply's row.
+    valid = (
+        0 < finish - created_at <= SESSION_GAP_SECONDS * 1000
+        and _as_int(details.get("startedAt")) <= finish
+    )
+    return finish if valid else 0
 
 
 def _usage_json(raw: Optional[str], created_at: int) -> Optional[str]:
@@ -618,15 +616,13 @@ def _restored_usage(conn, clones, kept):
 
 
 class _ChatDuration:
-    """Track coverage in creation order, including replies queued before they finish."""
-
     def __init__(self) -> None:
         self.previous: Optional[int] = None
         self.covered_until = 0
         self.milliseconds = 0
 
     def add(self, created_at: int, finish: int) -> None:
-        # Keep the original creation-gap boundary even if the previous reply ran long.
+        # Sessions still split on creation gaps, even after a long reply.
         if self.previous is None or created_at - self.previous > SESSION_GAP_SECONDS * 1000:
             self.covered_until = created_at
         self.previous = created_at
@@ -715,7 +711,7 @@ def _fold_messages(
             if raw_metadata:
                 try:
                     metadata = json.loads(raw_metadata)
-                except (json.JSONDecodeError, TypeError):
+                except (ValueError, TypeError, RecursionError):
                     metadata = None
 
         finish = _reply_finish(metadata, created_at)
