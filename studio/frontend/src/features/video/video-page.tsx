@@ -3769,7 +3769,7 @@ function VideoGenerator({
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "gguf", filename } as const;
         void loadOrStage(dir, opts, meta.source, token).then((started) => {
-          if (!started) {
+          if (!started && pickGuard.holds(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }
@@ -3788,7 +3788,7 @@ function VideoGenerator({
         applyVideoModelDefaults(id, nextFamilyOverride);
         const opts = { kind: "single_file", filename } as const;
         void loadOrStage(dir, opts, meta.source, token).then((started) => {
-          if (!started) {
+          if (!started && pickGuard.holds(token)) {
             revertPick(revert);
             quantRevert.current = null;
           }

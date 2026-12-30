@@ -88,6 +88,8 @@ function setup(
   const taken: DownloadOffer[] = [];
   const agreedOffer = { current: options.agreed ?? null };
   const pendingStagedLoad = { current: null as { advanced: Settings } | null };
+  const pendingDeploy = { current: null as object | null };
+  const keptOnOffer: (object | null)[] = [];
   const pickGuard = createPickGuard();
   const noOp = () => {};
   const scope = {
@@ -96,6 +98,8 @@ function setup(
     pendingConsent: { current: null },
     pickSeq: { current: 0 },
     pendingStagedLoad,
+    pendingDeploy,
+    dropDeploy: () => { pendingDeploy.current = null; },
     pendingLoadEntries: { current: null },
     stagedLoadDeferred: { current: false },
     stagedQuantRevert: { current: null },
@@ -145,7 +149,7 @@ function setup(
     canChooseImageEncoder,
     needsOnlyAssets,
     agreedOffer,
-    takeOfferRef: { current: (offer: DownloadOffer) => { taken.push(offer); } },
+    takeOfferRef: { current: (offer: DownloadOffer) => { keptOnOffer.push(pendingDeploy.current); taken.push(offer); } },
     offersOf: (pick: { kind?: string }, planOf: NonNullable<Consent["offers"]>["planOf"]) => ({
       offers: [FAST, GGUF],
       picked: pick.kind === "gguf" ? "gguf" : "fast_fp8",
@@ -169,7 +173,7 @@ function setup(
     } },
   };
   const run = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
-  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
+  return { run, loads, plans, targets, prompts, staged, errors, notifications, refusals, engines, taken, agreedOffer, pendingStagedLoad, pendingDeploy, keptOnOffer, pickGuard, consent: scope.pendingConsent as { current: AbortController | null } };
 }
 
 test("a fully cached Images pick still offers the verified encoder choice before loading", async () => {
@@ -229,8 +233,13 @@ test("another build taken in the window is picked instead, and its own files are
     second: async () => ({ entries: [dense], total_bytes: 10 }),
     choose: async ({ offers }) => ({ ...await offers!.planOf(FAST), upgrade: false, offer: FAST }),
   });
-  assert.equal(await flow.run(repo, gguf), true);
+  const running = flow.run(repo, gguf);
+  const deploy = {};
+  flow.pendingDeploy.current = deploy;
+  assert.equal(await running, true);
   assert.deepEqual(flow.taken, [FAST]);
+  assert.deepEqual(flow.keptOnOffer, [null], "the pick of the other build must not drop the trained adapter");
+  assert.equal(flow.pendingDeploy.current, deploy);
   assert.deepEqual([flow.staged.length, flow.loads.length, flow.pendingStagedLoad.current], [0, 0, null]);
   const agreed = flow.agreedOffer.current;
   assert.ok(agreed);

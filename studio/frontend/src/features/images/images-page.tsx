@@ -2466,12 +2466,14 @@ export function ImagesPage({
   const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
-  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[]; undo: () => void } | null>(
+  const pendingDeploy = useRef<{ loraId: string; family: string; families: string[]; loras: LoraSpecInput[]; before: LoraSpecInput[] } | null>(
     null,
   );
   const dropDeploy = useCallback(() => {
-    pendingDeploy.current?.undo();
+    const deploy = pendingDeploy.current;
     pendingDeploy.current = null;
+    // Only its own selection: one made since stays.
+    if (deploy) setLoras((now) => (now === deploy.loras ? deploy.before : now));
   }, []);
   const [pickGuard] = useState(createPickGuard);
 
@@ -4772,8 +4774,10 @@ export function ImagesPage({
         return;
       }
       const owned = stagedQuantRevert.current;
+      const deploy = pendingDeploy.current;
       void handleLoadRef.current(pending.repoId, pending.opts, pending.advanced, pending.toastId).then((started) => {
         if (started) return;
+        if (pendingDeploy.current === deploy) dropDeploy();
         if (quantRevert.current && quantRevert.current === owned) {
           revertPick(quantRevert.current);
           quantRevert.current = null;
@@ -4782,7 +4786,7 @@ export function ImagesPage({
         if (stagedQuantRevert.current === owned) stagedQuantRevert.current = null;
       });
     },
-    [pickGuard, revertPick, pickToast],
+    [pickGuard, revertPick, pickToast, dropDeploy],
   );
   const downloadOnlyPlans = useRef<StagedDownloadEntry[][]>([]);
   const pendingLoadEntries = useRef<StagedDownloadEntry[] | null>(null);
@@ -4970,7 +4974,7 @@ export function ImagesPage({
       };
       // A download-only pick must not retire a staged load, or that model never loads.
       if (!downloadSnapshot && !downloadOnly) {
-        if (pendingStagedLoad.current) dropDeploy();
+        dropDeploy();
         pendingStagedLoad.current = null;
         pendingLoadEntries.current = null;
         stagedLoadDeferred.current = false;
@@ -5101,7 +5105,11 @@ export function ImagesPage({
               }
               if (offer.kind !== offers.picked) {
                 agreedOffer.current = planKey(choice.entries);
+                // Another build of the same model still takes the trained adapter.
+                const deploy = pendingDeploy.current;
+                pendingDeploy.current = null;
                 takeOfferRef.current(offer);
+                pendingDeploy.current = deploy;
                 return true;
               }
             }
@@ -5277,13 +5285,14 @@ export function ImagesPage({
   const beginPick = useCallback(() => {
     pendingRecalledGeneration.current = null;
     pickSeq.current += 1;
+    dropDeploy();
     pendingStagedLoad.current = null;
     pendingLoadEntries.current = null;
     stagedLoadDeferred.current = false;
     stagedQuantRevert.current = null;
     pickToast.dismissAll();
     dismissLoadAnyway();
-  }, [pickToast, dismissLoadAnyway]);
+  }, [pickToast, dismissLoadAnyway, dropDeploy]);
 
   const loadGgufRepoPick = useCallback(
     async (
@@ -5829,19 +5838,21 @@ export function ImagesPage({
       applyImageModelDefaults(args.baseRepo, "auto", true);
       // int8 / fp8 builds take adapters only at load time.
       const deployLoras: LoraSpecInput[] = [{ id: stem, weight: 1 }];
-      const prevLoras = loras;
+      const replaced = pendingDeploy.current;
+      const before = replaced?.loras === loras ? replaced.before : loras;
       setLoras(deployLoras);
       const deploy = {
         loraId: stem,
         family: args.family,
         families: args.families?.length ? args.families : [args.family],
-        undo: () => setLoras(prevLoras),
+        loras: deployLoras,
+        before,
       };
       const loading = loadOrStage(args.baseRepo, { kind: "pipeline" }, "hub", undefined, false, undefined, true, {
         ...currentLoadAdvanced(args.baseRepo),
         loras: deployLoras,
       });
-      // After the call: it drops the adapter of a pick that is still downloading.
+      // After the call, which drops the deploy it replaces.
       pendingDeploy.current = deploy;
       void loading.then((started) => {
         if (!started) {
