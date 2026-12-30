@@ -42,7 +42,7 @@ test("content drawn afresh is not taken for the same", () => {
 });
 
 test("a note built again from the same data keeps the row's drawing", () => {
-  const Abilities = (_: { steps: number; onOpen?: () => void }) => null;
+  const Abilities = (props: { steps: number; onOpen?: () => void }) => String(props.steps);
   const Other = Abilities.bind(null);
   const row = (note: ReactNode) => ({ label: "unsloth/a", note });
   const note = (steps: number, onOpen = onClick) =>
