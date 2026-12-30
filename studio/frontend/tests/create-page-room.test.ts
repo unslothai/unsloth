@@ -11,26 +11,29 @@ import { readSrc } from "./helpers/kit.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { view, store, load } = createShell();
-const { placedLeft } = load<typeof import("../src/components/media-zoom.tsx")>("../../components/media-zoom.tsx");
 const { migrateCreateView, panelShown } = store;
 const now = () => panelShown(view.getState());
 
-test("a page seen for the first time opens on one large picture, and on the wall once that was chosen", () => {
-  assert.deepEqual(view.getState().single, { image: true, video: true });
-  view.getState().setSingle("image", false);
-  assert.deepEqual(view.getState().single, { image: false, video: true });
+test("the pages open on the wall, and on one large picture only where that was chosen", () => {
+  assert.deepEqual(view.getState().single, { image: false, video: false });
+  view.getState().setSingle("image", true);
+  assert.deepEqual(view.getState().single, { image: true, video: false });
 });
 
-test("what an older version stored unasked is dropped once; what was chosen stays", () => {
-  const old = { panelOpen: false, single: { image: false, video: false }, toolMenu: "closed", tileHeight: 300 };
-  assert.deepEqual(migrateCreateView(old, 3), { toolMenu: "closed", tileHeight: 300 });
-  assert.deepEqual(migrateCreateView({ ...old, panelOpen: true }, 3), { toolMenu: "closed", tileHeight: 300, panelOpen: true });
-  assert.deepEqual(migrateCreateView(old, 2), { toolMenu: "closed" });
+test("what a release stored is kept; what version 4 turned on for everyone is not", () => {
+  const old = { panelOpen: false, single: { image: true, video: false }, toolMenu: "closed", tileHeight: 300 };
+  const { panelOpen: _, ...chosen } = old;
+  assert.deepEqual(migrateCreateView(old, 3), chosen);
+  assert.deepEqual(migrateCreateView({ ...old, panelOpen: true }, 3), { ...chosen, panelOpen: true });
+  assert.equal("tileHeight" in migrateCreateView(old, 2), false);
   assert.deepEqual(migrateCreateView(undefined, 0), {});
-  assert.match(readSrc("features/create/create-store.ts"), /version: 4,\s*migrate: migrateCreateView,/);
+  assert.deepEqual(
+    migrateCreateView({ ...old, toolMenu: "hidden", audioToolMenu: "hidden", stripHidden: true }, 4),
+    { panelOpen: false, tileHeight: 300 },
+  );
 });
 
-test("the wall and closed settings chosen after the update are kept by the next visit", async () => {
+test("the view and closed settings chosen after the update are kept by the next visit", async () => {
   const stored = new Map<string, string>();
   const localStorage = {
     getItem: (key: string) => stored.get(key) ?? null,
@@ -52,13 +55,20 @@ test("the wall and closed settings chosen after the update are kept by the next 
     return { single, panelOpen };
   };
   const key = "unsloth_create_view";
-  stored.set(key, JSON.stringify({ state: { single: { image: false, video: false }, panelOpen: false }, version: 3 }));
-  assert.deepEqual(seen(), { single: { image: true, video: true }, panelOpen: null });
+  stored.set(key, JSON.stringify({ state: { single: { image: true, video: true }, panelOpen: null }, version: 4 }));
+  assert.deepEqual(seen(), { single: { image: false, video: false }, panelOpen: null });
+  assert.equal(visit().rounded, true);
   const page = visit();
-  page.setSingle("image", false);
+  page.setSingle("image", true);
   page.setPanelOpen(false);
-  for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: false, video: true }, panelOpen: false });
-  assert.equal(JSON.parse(stored.get(key)!).version, 4);
+  page.setRounded(false);
+  for (const _ of [1, 2]) assert.deepEqual(seen(), { single: { image: true, video: false }, panelOpen: false });
+  assert.equal(visit().rounded, false);
+  assert.equal(JSON.parse(stored.get(key)!).version, 5);
+});
+
+test("the settings open by themselves from a page 1920px wide", () => {
+  assert.match(readSrc("features/create/create-layout.tsx"), /const WIDE_REM = 120;/);
 });
 
 test("the settings stand open on a wide page until they are closed, and stay as they were left", () => {
@@ -100,7 +110,7 @@ function composer() {
   };
   Object.assign(globalThis, { window, getComputedStyle: () => styles, document: { hasFocus: () => true } });
   let text = "";
-  const page = open(ComposerPrompt, () => ({ save: { text, kind: "image" }, children: null }));
+  const page = open(ComposerPrompt, () => ({ text, children: null }));
   const frame = () => page.find("div").find(({ props }) => "data-prompt-size" in props)!.props;
   const settle = async () => {
     await page.settle();
@@ -184,6 +194,14 @@ test("a long prompt can be opened tall, and Escape closes that first", async () 
   assert.equal(frame()["data-prompt-size"], "writing");
 });
 
+test("a short prompt has the whole width: nothing sits beside it", async () => {
+  const { box, settle, button } = composer();
+  box.scrollHeight = 40;
+  await settle();
+  assert.equal(button(), undefined);
+  assert.match(readSrc("features/create/ideas.tsx"), /\{prompt\.trim\(\) && \(\s*<SaveThisPrompt text=\{prompt\} kind=\{saveAs\} \/>/);
+});
+
 test("the page keeps room for one line of prompt, whatever is written; thumbnails it would cover end above it", () => {
   const dock = readSrc("features/create/create-layout.tsx");
   const paint = /const paint = \(\) => \{([\s\S]*?)\n {4}\};/.exec(dock)?.[1].replace("<HTMLElement>", "");
@@ -209,19 +227,16 @@ test("the page keeps room for one line of prompt, whatever is written; thumbnail
   }
 });
 
-test("an opened picture has its prompt where the page's is and its thumbnails where the strip is", () => {
-  const box = (left: number, width: number, bottom = 1080) => ({ left, width, right: left + width, bottom });
-  const at = viewerPlace(box(280, 1304), box(452, 960), 12, { width: 1920, height: 1080 });
-  assert.deepEqual(at?.bar, { left: 452, width: 960, bottom: 12 });
-  assert.equal(at?.rail, 1920 - 1584 + 18);
-  assert.equal(at?.railBottom, 0);
-  assert.equal(viewerPlace(box(280, 804, 768), box(304, 756, 768), 12, { width: 1366, height: 768 })?.railBottom, 76);
-  assert.equal(at?.middle, 280 + 652);
-  const room = { top: 0, bottom: 0, left: at!.left, right: at!.right, middle: at!.middle };
-  assert.equal(placedLeft(600, 1920, room), 932 - 300);
-  assert.equal(placedLeft(1000, 1920, room), 1920 - at!.right - 1000);
-  assert.equal(placedLeft(600, 1920, { ...room, left: 0, right: 0, middle: undefined }), 660);
-  assert.equal(viewerPlace(box(0, 390, 800), box(8, 374, 800), 8, { width: 390, height: 800 }), null);
-  const noPrompt = viewerPlace(box(280, 1640), box(0, 0, 0), 0, { width: 1920, height: 1080 });
-  assert.deepEqual(noPrompt?.bar, { left: 690, width: 820, bottom: 16 });
+test("an opened picture, its prompt and its thumbnails go by the window, not by the page beside the settings", () => {
+  const at = viewerPlace(1920);
+  assert.deepEqual(at?.bar, { left: 628, width: 664, bottom: 16 });
+  assert.deepEqual([at?.side, at?.rail, at?.arrow], [166, 18, 98]);
+  const small = viewerPlace(800)!;
+  assert.equal(small.bar.left + small.bar.width / 2, 400);
+  assert.ok(small.bar.left + small.bar.width <= 800 - small.rail - 80, "the prompt ends before the thumbnails");
+  assert.equal(viewerPlace(390), null);
+  assert.equal(viewerPlace(600, 0.8), null, "a phone's thumbnails are a strip below at any interface size");
+  assert.ok(viewerPlace(640, 0.8));
+  const large = viewerPlace(1920, 4 / 3)!;
+  assert.ok(large.arrow >= large.rail + 80 * (4 / 3) - 1, "the next arrow clears larger thumbnails");
 });

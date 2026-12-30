@@ -13,6 +13,7 @@ import {
   matchedCanvas,
   matchedCanvasAtSize,
   nearestPresetCanvas,
+  pictureShapeRefused,
   requestCanvas,
   stretchFactor,
 } from "../src/features/video/keyframe-canvas.ts";
@@ -239,6 +240,20 @@ test("a family that declares no first size starts at its first preset when the h
     [480, 832],
   );
   assert.equal(familyFirstRenderResolution({}, [], [768, 512]), null);
+});
+
+test("a picture too tall or too wide for LTX-2.5 sends no size, so the server refuses it instead of making a landscape clip", () => {
+  for (const picture of [[1080, 4800], [2400, 400]] as const) {
+    assert.equal(matchedCanvas(picture[0], picture[1], ltx25), null);
+    assert.equal(pictureShapeRefused(picture, ltx25), true);
+  }
+  assert.deepEqual(requestCanvas(true, null, [768, 512], false), { width: undefined, height: undefined });
+  assert.deepEqual(requestCanvas(false, null, [704, 1280], false), { width: 704, height: 1280 });
+  assert.equal(pictureShapeRefused([1080, 1920], ltx25), false);
+  assert.equal(pictureShapeRefused([1080, 4800], { ...ltx25, canvas_from_presets: true }), false);
+  assert.equal(pictureShapeRefused([1080, 4800], { ...h3, keyframe_keeps_canvas: true }), false);
+  assert.equal(pictureShapeRefused(null, ltx25), false);
+  assert.equal(pictureShapeRefused([1080, 4800], null), false);
 });
 
 test("the page applies the first-render size when the family loads, behind the model-defaults gate", async () => {

@@ -822,6 +822,8 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "edited": False,
         "workflow": None,
         "sourceId": None,
+        "continuedFrom": None,
+        "joined": False,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200

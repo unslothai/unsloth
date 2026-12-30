@@ -480,3 +480,18 @@ export const PersonalizationIcon: IconSvgElement = [
     },
   ],
 ];
+
+export const UsageIcon: IconSvgElement = [
+  "M6 13V19",
+  "M12 5V19",
+  "M18 10V19",
+].map((d) => [
+  "path",
+  {
+    d,
+    stroke: "currentColor",
+    strokeLinecap: "round",
+    strokeWidth: "1.5",
+    key: d,
+  },
+]);

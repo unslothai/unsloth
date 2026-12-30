@@ -159,7 +159,7 @@ async function page(text: string) {
     onMade: () => undefined,
   }));
   await view.settle();
-  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined });
+  view.find("section")[0].props.ref({ clientWidth: 1200, clientHeight: 900, querySelector: () => null, focus: () => undefined, contains: () => false });
   await view.settle();
   const buttons = (label: string) => view.find("button").filter(({ props }) => [props.children].flat().join("") === label);
   const press = async (label: string) => {

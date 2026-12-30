@@ -21,6 +21,7 @@ import {
 import {
   type HostClass,
   curatedArtifactIsOfferable,
+  curatedArtifactNeedsPyTorch,
   densePerfSuffix,
   h3PerfSuffix,
   hostIsAccelerated,
@@ -1153,12 +1154,14 @@ function curatedPerfSuffix(
   ) {
     return slowRowSuffix(hit.artifact, host, hit.group.artifacts.length > 1, slowRows);
   }
-  if (artifactUsesDenseQuant(hit.group, hit.artifact, host)) {
+  // Listed without PyTorch as it will run with it; which format this card takes is not known yet.
+  const runsOn = host === "torch-free" ? "dense-quant" : host;
+  if (artifactUsesDenseQuant(hit.group, hit.artifact, runsOn)) {
     return densePerfSuffix(denseQuantSchemes);
   }
   return (
-    h3PerfSuffix(hit.artifact.repoId, host, denseQuantSchemes) ??
-    videoDensePerfSuffix(hit.artifact.repoId, host, denseQuantSchemes)
+    h3PerfSuffix(hit.artifact.repoId, runsOn, denseQuantSchemes) ??
+    videoDensePerfSuffix(hit.artifact.repoId, runsOn, denseQuantSchemes)
   );
 }
 
@@ -1275,11 +1278,15 @@ export function catalogToModelOptions(
   host: HostClass = "unknown",
   denseQuantSchemes: readonly string[] = [],
   slowRows?: SlowMediaRows,
+  withPyTorchRows = false,
 ): ModelOption[] {
   const options: ModelOption[] = [];
   for (const group of catalog) {
     for (const artifact of group.artifacts) {
-      if (!curatedArtifactIsOfferable(artifact.repoId, host, group)) continue;
+      if (
+        !curatedArtifactIsOfferable(artifact.repoId, host, group) &&
+        !(withPyTorchRows && curatedArtifactNeedsPyTorch(artifact.repoId, host, group))
+      ) continue;
       const name =
         curatedDisplayNameFor(artifact.repoId, catalog, host, denseQuantSchemes, slowRows) ??
         group.displayName;

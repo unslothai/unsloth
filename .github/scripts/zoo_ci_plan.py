@@ -70,10 +70,10 @@ class Git(shared.Git):
             }
         return self._trees[commit]
 
-    def run(self, *args: str) -> str:
-        if args[0] == "cat-file" and self.tests() and args[2] in self._paths:
-            return (self.zoo / self._paths[args[2]]).read_text(encoding = "utf-8", errors = "replace")
-        return super().run(*args)
+    def text(self, blob: str) -> str:
+        if self.tests() and blob in self._paths:
+            return (self.zoo / self._paths[blob]).read_text(encoding = "utf-8", errors = "replace")
+        return super().text(blob)
 
     def changed(self, base: str, head: str) -> list:
         # core_ci_plan.ZOO_SUITE_INPUTS answers for everything outside unsloth/.
@@ -143,9 +143,7 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
     """The test files to run in the setup of the record, or shared.Everything."""
     now = git.tests()
     current = {path for path in now if re.search(r"/test_[^/]*\.py$", path)}
-    words = {
-        path: set(re.findall(r"\w+", git.run("cat-file", "blob", now[path]))) for path in current
-    }
+    words = {path: set(re.findall(r"\w+", git.text(now[path]))) for path in current}
     by_zoo = mentions(git.zoo, {**git.tree(base), **git.tree(head)})
     stems = {shared._module(path) for path in git.tree(head) if path.startswith("unsloth/")}
 
@@ -301,7 +299,7 @@ def join(setups: list) -> None:
 
 def merge(folder: str, zoo: str, out: str) -> None:
     """Joins FOLDER/<setup>/*.json.gz, one of each shard, with its *.versions.json."""
-    shared.Git = lambda: Git(zoo)
+    shared.Git = lambda layout = None: Git(zoo)
     Path(out).mkdir(parents = True, exist_ok = True)
     git = Git(zoo)
     uses = {path: sorted(by) for path, by in _uses(mentions(zoo, git.tree("HEAD"))).items()}

@@ -53,6 +53,7 @@ from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_m
 from utils.account_context import account_thread, current_account_id
 from utils.hardware import clear_gpu_cache, lost_card
 
+from .damaged_files import damaged_load_message
 from .diffusion_content import (
     assert_local_pick_is_dit,
     content_variant_hint,
@@ -67,7 +68,14 @@ from .diffusion_pickle_guard import install_diffusers_pickle_guard, torch_pickle
 from .diffusion_rocm_discrete import rocm_discrete_streams_int8
 from .diffusion_step_noise import edit_row_seeds, seeded_scheduler_step
 from .image_color import condition_srgb
-from . import diffusion_memory, finished_images, hub_reachability, hub_replay, numpy_huge_pages
+from . import (
+    diffusion_memory,
+    finished_images,
+    hub_reachability,
+    hub_replay,
+    numpy_huge_pages,
+    pin_pace,
+)
 from .diffusion_families import (
     SMALL_DIT_BF16_WHEN_RESIDENT,
     small_dit_rule_excludes,
@@ -348,6 +356,8 @@ from .diffusion_memory import (
     finish_encoder_pins_at_load,
     trim_host_heap_after_load,
     finish_background_pins,
+    paused_pin_mib,
+    resume_background_pins,
     start_background_pins,
     stop_background_pins,
     refine_balanced_plan_for_components,
@@ -10264,6 +10274,14 @@ class DiffusionBackend:
                             exc, had_token = _hf_token_in_play(kwargs.get("hf_token"))
                         )
                         or dynamo_partial_init_message(exc)
+                        or damaged_load_message(
+                            exc,
+                            local_pick_file(kwargs.get("repo_id"), kwargs.get("gguf_filename"))
+                            or kwargs.get("repo_id"),
+                            *(kwargs.get("text_encoder_files") or ()),
+                            kwargs.get("vae_file"),
+                            kwargs.get("base_repo"),
+                        )
                         or str(exc)
                     )
                 except Exception:  # noqa: BLE001
@@ -13590,6 +13608,7 @@ class DiffusionBackend:
                         cancel_event = _h3_cancel_event,
                         resolved_loras = _h3_baked_loras,
                         staged_base_root = _h3_staged_root,
+                        transformer_cache = transformer_cache,
                         pre_staged = _h3_pre_staged,
                     )
 
@@ -17962,6 +17981,7 @@ class DiffusionBackend:
         cancel_event: Optional[threading.Event] = None,
         resolved_loras: Optional[tuple] = None,
         staged_base_root: Optional[Path] = None,
+        transformer_cache: Optional[str] = None,
         pre_staged: bool = False,
     ) -> dict[str, Any]:
         from .diffusion_minimax_h3_image import (
@@ -18065,6 +18085,19 @@ class DiffusionBackend:
                     }
                 ),
             }
+            if normalize_transformer_cache(transformer_cache) in (TC_FBCACHE, TC_STATIC):
+                resolved.update(
+                    build_resolved_record(
+                        {
+                            "transformer_cache": (
+                                transformer_cache,
+                                "off",
+                                "MiniMax-H3-Image does not support step caching",
+                                RESOLVED_UNSUPPORTED,
+                            )
+                        }
+                    )
+                )
             int8_annotate_resolved(resolved, int8_policy, pipe)
             annotate_attention_resolved(resolved, pipe)
             state = _LoadState(
@@ -20681,9 +20714,11 @@ class DiffusionBackend:
 
             if streams:
                 # the ControlNet's pin limit reads free RAM, so the denoiser's pins must finish first
-                finish_background_pins(state.pipe, cancel)
+                finish_background_pins(state.pipe, cancel, limit = pin_pace.wait_limit_s())
             # A split's resident fit also priced the base pipeline alone.
-            if streams and _offload_controlnet_module(cn_model, state.device, logger):
+            if streams and _offload_controlnet_module(
+                cn_model, state.device, logger, paused_pin_mib(state.pipe)
+            ):
                 pass
             elif calibrated or is_split(state.pipe):
                 del cn_model
@@ -24300,6 +24335,8 @@ class DiffusionBackend:
                                         te_bg_left()
                     except Exception as exc:  # noqa: BLE001 - the groups keep streaming
                         logger.warning("diffusion.memory: re-residency failed: %s", exc)
+                if state is not None:
+                    resume_background_pins(state.pipe)
                 if state is not None and not kick_bg:
                     start_host_copy_build(
                         state.pipe,
@@ -25987,7 +26024,12 @@ def _hf_base_model(repo_id: str, hf_token: Optional[str]) -> Optional[str]:
     return base if isinstance(base, str) and base.strip() else None
 
 
-def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
+def _offload_controlnet_module(
+    cn_model: Any,
+    device: str,
+    logger: Any,
+    owed_mib: int = 0,
+) -> bool:
     """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier."""
     try:
         import inspect
@@ -26030,7 +26072,7 @@ def _offload_controlnet_module(cn_model: Any, device: str, logger: Any) -> bool:
         if use_stream and "low_cpu_mem_usage" in params:
             # page-locked only within the free host RAM, as the denoiser beside it
             pin = _streamed_pin_plan(
-                _module_pin_mib(cn_model),
+                _module_pin_mib(cn_model) + owed_mib,
                 0,
                 device = onload,
                 commit_credit_mib = _mapped_commit_mib((cn_model,)),

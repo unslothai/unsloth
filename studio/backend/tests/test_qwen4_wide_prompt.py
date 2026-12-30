@@ -164,7 +164,8 @@ def test_the_wide_prompt_keeps_the_context(plans):
 
 def test_a_slightly_shorter_context_leaves_room_for_the_widest_step(plans):
     off, room = _info(plans["room_off"]), _info(plans["room"])
-    assert off["c"] == 221184 and off["ub"] is None
+    # Without the wide step a typed context still gets 1024 on a 24 GB RTX 40 card.
+    assert off["c"] == 221184 and off["ub"] == "1024"
     assert room == {**off, "ub": "2048", "draft_ub": "512"}
 
 
