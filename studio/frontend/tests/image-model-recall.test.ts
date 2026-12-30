@@ -14,6 +14,7 @@ import {
   rememberImageModel,
   loadedElsewhere,
 } from "../src/features/images/image-model-recall.ts";
+import { submittedForm } from "../src/features/images/lib/submitted-form.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
@@ -35,7 +36,11 @@ test("recalling a quantized model carries the selected adapters into its load", 
     "handleGenerateWithRecall",
   ]);
   const declarations: string[] = [];
+  let resume = "";
   function visit(node: ts.Node) {
+    if (ts.isCallExpression(node) && node.expression.getText(tree) === "useEffect" &&
+        node.getText(tree).includes("const pending = pendingRecalledGeneration.current;"))
+      resume = node.getText(tree);
     if (ts.isVariableDeclaration(node) && names.has(node.name.getText(tree)))
       declarations.push(`const ${node.getText(tree)};`);
     ts.forEachChild(node, visit);
@@ -74,8 +79,10 @@ test("recalling a quantized model carries the selected adapters into its load", 
       forgetStaleImageComponents,
       busy: null,
       external: null,
+      externalModelId: null,
       imagePresets: { hydrated: true },
       prompt: "a teapot",
+      generateForm: { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 9, seed: "47", loras: [] },
       pendingRecalledGeneration: { current: null },
       oversizedOnce: { current: false },
       loadSeq: { current: 3 },
@@ -122,6 +129,47 @@ test("recalling a quantized model carries the selected adapters into its load", 
     await callbacks.handleGenerateWithRecall();
     const pending = scope.pendingRecalledGeneration.current as { allowOversized?: boolean } | null;
     assert.equal(pending?.allowOversized, false);
+
+    const sent: unknown[] = [];
+    const next = { ...scope.generateForm, workflow: "edit", prompt: "a lighthouse", negativePrompt: "", seed: "" };
+    const render = (over: Record<string, unknown>) => {
+      const page: Record<string, unknown> = {
+        ...scope,
+        loadSeq: { current: scope.loadSeq.current + 1 },
+        offeredWorkflows: (_: null, loaded: string[]) => loaded.map((id) => (id === "txt2img" ? "create" : id)),
+        toolForPicture: () => assert.fail("no picture"),
+        matchesRememberedModel,
+        submittedForm,
+        useEffect: (run: () => void) => run(),
+        handleGenerate: async (...args: unknown[]) => { sent.push(args); },
+        ...over,
+      };
+      const code = ts.transpileModule(resume, { compilerOptions: { target: ts.ScriptTarget.ES2022 } });
+      new Function(...Object.keys(page), code.outputText)(...Object.values(page));
+    };
+    render({ busy: "loading", generateForm: next });
+    assert.deepEqual(sent, []);
+    const ready = {
+      generateForm: { ...next, steps: 4 },
+      status: { loaded: true, repo_id: model.repoId, model_kind: model.kind, gguf_filename: model.filename, workflows: ["txt2img"] },
+    };
+    const waiting = scope.pendingRecalledGeneration.current;
+    render({ ...ready, externalModelId: "connected/model" });
+    assert.deepEqual([sent, scope.pendingRecalledGeneration.current], [[], null], "never sent to a connected model");
+    scope.pendingRecalledGeneration.current = waiting;
+    render(ready);
+    assert.deepEqual(sent, [
+      [false, { workflow: "create", prompt: "a teapot", negativePrompt: "letters", steps: 4, seed: "47", loras: [] }],
+    ]);
+    const refused = { ...scope.generateForm, loras: [{ id: "org/refused", weight: 1 }] };
+    const drawn: unknown[] = [];
+    await recall({
+      rememberedModel: model,
+      loraReload: "Load it again",
+      status: { loaded: true, repo_id: null },
+      handleGenerate: async (...args: unknown[]) => { drawn.push(args); },
+    }).callbacks.handleGenerateWithRecall(refused);
+    assert.deepEqual(drawn, [[false, refused]]);
     assert.equal(loads.length, 1);
     assert.equal(loads[0][0], model.repoId);
     assert.deepEqual(loads[0][1], {

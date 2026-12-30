@@ -192,9 +192,11 @@ export function compareBySort<T extends Sortable>(
   { key, desc }: LibrarySortState,
   nameOf: (entry: T) => string = ({ name }) => name,
 ): (a: T, b: T) => number {
+  // One for the whole sort: localeCompare with options builds one per comparison.
+  const names = key === "name" ? new Intl.Collator(undefined, { numeric: true }) : null;
   const ascending =
-    key === "name"
-      ? (a: T, b: T) => nameOf(a).localeCompare(nameOf(b), undefined, { numeric: true })
+    names !== null
+      ? (a: T, b: T) => names.compare(nameOf(a), nameOf(b))
       : key === "size"
         ? (a: Sortable, b: Sortable) => (a.sizeBytes ?? -1) - (b.sizeBytes ?? -1)
         : (a: Sortable, b: Sortable) => a.updatedAt - b.updatedAt;

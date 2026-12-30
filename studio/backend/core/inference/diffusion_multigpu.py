@@ -745,6 +745,20 @@ def _smi_util_pct(ordinal: int) -> Optional[float]:
         return None
 
 
+def working_for_others(ordinals: Sequence[int]) -> tuple[int, ...]:
+    """The cards that compute, read twice: a reading covers up to the last second. Unknown counts as idle."""
+    from .diffusion_device import smi_rows_snapshot
+
+    busy = tuple(ordinals)
+    for wait_s in (0.0, _UTIL_SETTLE_S):
+        if not busy:
+            break
+        time.sleep(wait_s)
+        with smi_rows_snapshot():
+            busy = tuple(o for o in busy if (_smi_util_pct(o) or 0.0) > idle_util_limit_pct())
+    return busy
+
+
 def best_secondary(
     selection: MultiGpuSelection,
     probes: Optional[dict[int, DeviceProbe]] = None,

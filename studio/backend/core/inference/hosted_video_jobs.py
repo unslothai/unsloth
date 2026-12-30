@@ -554,11 +554,14 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
             raise Held(f"{exc} {_at_provider(job)}") from None
     waited = unreached = 0.0
     last, wait, stops = time.monotonic(), _FIRST_POLL_S, 0
+    # After one "too many requests" the clip keeps the longer waits, or every second request is refused.
+    refused = False
     while report is None or not report.done:
         if stops:
             await asyncio.sleep(wait)
         elif not job.stop.is_set():
-            await _pause(job, wait)
+            slow = refused or unreached
+            await _pause(job, wait if slow else min(wait, hosted_videos.poll_gap(job.spec)))
         if job.stop.is_set():
             if await hosted_videos.cancel(job.client, job.spec, job.handle):
                 raise HostedVideoError(VIDEO_CANCELLED_MSG)
@@ -575,6 +578,7 @@ async def _make(job: HostedVideoJob) -> dict[str, Any]:
                 job.phase, job.percent = report.phase, report.progress
         except Unreachable as exc:
             unreached += gap
+            refused = refused or exc.status == 429
             if unreached > _OUT_OF_REACH_S:
                 raise _lost(job, f"Studio lost track of this clip: {exc}") from None
         if report is not None and report.done:

@@ -14,7 +14,11 @@ import time
 from typing import Any
 
 from core.inference.message_content import content_to_text
-from core.inference.web_access_policy import check_url_access, named_sites, normalize_website_policy
+from core.inference.web_access_policy import (
+    check_url_access,
+    normalize_website_policy,
+    selected_sites,
+)
 from storage.chat_generation_runs_db import API_MONITOR_ORIGIN_FIELD
 from storage.studio_db import get_connection as _studio_connection, insert_server_chat_message
 
@@ -270,28 +274,18 @@ def _bind_assistant_locked(
 def _initial_config(conn, thread_id, user_message_id, config, handoff_via_api_key):
     if handoff_via_api_key:
         config = {**config, "viaApiKey": True}
-    # Freeze consent with the run: earlier turns can be edited while the plan waits.
+    # A previous turn's one-time selection cannot authorize a new request.
+    row = conn.execute(
+        """SELECT content_json, metadata_json FROM chat_messages
+           WHERE thread_id=? AND id=? AND role='user'""",
+        (thread_id, user_message_id),
+    ).fetchone()
+    text, metadata = "", {}
+    if row:
+        text = content_to_text(_loads(row[0], [])).strip()
+        metadata = _loads(row[1], {}) or {}
     if not config.get("viaApiKey"):
-        rows = conn.execute(
-            """WITH RECURSIVE branch(id) AS (
-                   SELECT ? UNION
-                   SELECT m.parent_id FROM chat_messages m JOIN branch b ON m.id=b.id
-                   WHERE m.thread_id=?
-               )
-               SELECT content_json, metadata_json FROM chat_messages JOIN branch USING(id)
-               WHERE thread_id=? AND role='user'""",
-            (user_message_id, thread_id, thread_id),
-        )
-        sites = set()
-        for content, metadata in rows:
-            named = named_sites(content_to_text(_loads(content, [])).strip())
-            if named:
-                typed = (_loads(metadata, {}) or {}).get("typedSites")
-                if typed is None:
-                    sites.update(named)
-                elif isinstance(typed, list):
-                    sites.update(site for site in named if site in typed)
-        config = {**config, "namedSites": sorted(sites)}
+        config = {**config, "namedSites": sorted(selected_sites(text, metadata))}
     return json.dumps(config, ensure_ascii = False)
 
 
@@ -1105,6 +1099,22 @@ def is_cancel_requested(run_id: str) -> bool:
         conn.close()
 
 
+def _save_report_usage_locked(
+    conn: sqlite3.Connection, message_id: str | None, usage: dict[str, Any]
+) -> None:
+    message = conn.execute(
+        "SELECT metadata_json FROM chat_messages WHERE id=?", (message_id,)
+    ).fetchone()
+    if message is None:
+        return
+    # Not contextUsage: the report prompt is not the chat context.
+    metadata = {**_loads(message["metadata_json"], {}), "researchUsage": usage}
+    conn.execute(
+        "UPDATE chat_messages SET metadata_json=? WHERE id=?",
+        (json.dumps(metadata, ensure_ascii = False), message_id),
+    )
+
+
 def finish(
     run_id: str,
     worker_id: str,
@@ -1112,6 +1122,7 @@ def finish(
     error: str | None = None,
     event_payload: dict[str, Any] | None = None,
     allow_expired: bool = False,
+    report_usage: dict[str, Any] | None = None,
 ) -> str | None:
     if status not in TERMINAL_STATUSES:
         raise ValueError(status)
@@ -1120,7 +1131,7 @@ def finish(
         conn.execute("BEGIN IMMEDIATE")
         now = now_ms()
         row = conn.execute(
-            "SELECT status, cancel_requested, lease_expires_at "
+            "SELECT status, cancel_requested, lease_expires_at, assistant_message_id "
             "FROM research_runs WHERE id=? AND lease_owner=?",
             (run_id, worker_id),
         ).fetchone()
@@ -1151,6 +1162,8 @@ def finish(
             "lease_owner=NULL, lease_expires_at=NULL WHERE id=? AND lease_owner=?",
             (actual_status, actual_error, report_text, now, now, run_id, worker_id),
         )
+        if actual_status == "completed" and report_usage:
+            _save_report_usage_locked(conn, row["assistant_message_id"], report_usage)
         payload = {"status": actual_status, "error": actual_error}
         if event_payload and actual_status == status:
             payload.update(event_payload)

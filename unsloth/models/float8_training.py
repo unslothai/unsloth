@@ -1232,8 +1232,8 @@ def _int8_masters_back_to_host(moved):
 
 _STREAMED_INT8_OFF = "_unsloth_int8_lora_streamed_off"
 _STREAMED_INT8_RUN = "_unsloth_int8_lora_micro_batches"
-# Measured (RTX 3060, Qwen4-35B-A3B, 28 of 40 layers offloaded): 6 to 21 s more compiles, 0.08 s a step won at 1,024 tokens, 0.21 s at 2,048.
-_STREAMED_INT8_RUN_TOKENS = 1 << 18
+# Measured (RTX 3060, Qwen4-35B-A3B, 28 of 40 layers offloaded): 11 to 32 s more compiles, 0.07 s a step won at 1,024 tokens, 0.19 s at 2,048.
+_STREAMED_INT8_RUN_TOKENS = 1 << 19
 
 
 def _settle_streamed_int8(owner, bases, tokens, hidden, device):

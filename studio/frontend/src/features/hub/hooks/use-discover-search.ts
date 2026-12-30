@@ -7,7 +7,7 @@ import { toast } from "@/lib/toast";
 import type { ModelSearchFilters } from "../lib/model-search-filters";
 import {
   clearRemoteBackoff,
-  hubAuthFailure,
+  hubResponseFailure,
   type HubFailure,
 } from "../lib/network";
 import { useHubAvailability } from "./use-online-status";
@@ -179,7 +179,7 @@ export function useDiscoverSearch({
   const searchFailure = useMemo(
     () =>
       isDiscoverTab
-        ? (failure ?? hubAuthFailure({ message: rawSearchError }))
+        ? (failure ?? hubResponseFailure({ message: rawSearchError }))
         : null,
     [isDiscoverTab, failure, rawSearchError],
   );

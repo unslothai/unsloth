@@ -527,6 +527,8 @@ export interface ApiMonitorEntry {
   endpoint: string;
   method: string;
   model: string;
+  server_model?: string | null;
+  generates_text?: boolean;
   prompt?: string;
   reply?: string;
   via_api_key: boolean;
@@ -580,7 +582,24 @@ export interface ApiMonitorModel {
   queue?: ApiMonitorQueue | null;
 }
 
+export interface MonitorActivity {
+  sampled_at: number;
+  since: number | null;
+  window_seconds: number;
+  truncated: boolean;
+  models: Array<{
+    model: string;
+    completed: number;
+    output_tokens: number;
+    missing: number;
+    live: number;
+    settled: number;
+    unmeasured: boolean;
+  }>;
+}
+
 export interface ApiMonitorResponse {
+  activity?: MonitorActivity;
   status: "idle" | "ready" | "generating";
   server_time?: number;
   active_model?: string | null;

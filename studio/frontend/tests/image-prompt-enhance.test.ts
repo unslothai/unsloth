@@ -15,6 +15,7 @@ import {
   previewSignature,
   hasEnhancedPrompt,
   parsePromptUpsamplerStatus,
+  upsamplerMemoryNote,
   PROMPT_UPSAMPLER_ROUTES,
   promptUpsamplerCapability,
   readEnhanceChoices,
@@ -297,4 +298,28 @@ test("the upsampler warms only while Enhance is on and its files are ready", () 
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /modelKey=\{`\$\{status\?\.repo_id \?\? ""\}\|\$\{status\?\.gguf_filename \?\? ""\}\|\$\{loadEpoch\}`\}/);
   assert.match(page, /if \(wasLoading\.current && busy !== "loading"\) setLoadEpoch/);
+});
+
+test("too little free GPU memory is said before the download and after a picture", () => {
+  const short = { fits: false, needs_free_bytes: 5_010_000_000, free_bytes: 3_880_000_000 };
+  const status = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory: short });
+  const note = upsamplerMemoryNote(status);
+  assert.match(note ?? "", /needs about 5\.0 GB of free GPU memory and 3\.9 GB is free now/);
+  assert.equal(enhancementNotice("unavailable", status)?.description, note);
+  const roomy = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory: { ...short, fits: true } });
+  assert.equal(upsamplerMemoryNote(roomy), null);
+  assert.match(enhancementNotice("unavailable", roomy)?.description ?? "", /could not start/);
+  for (const memory of [undefined, { fits: null }]) {
+    const quiet = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory });
+    assert.equal(upsamplerMemoryNote(quiet), null);
+    assert.equal(enhancementNotice("unavailable", quiet), null);
+  }
+  assert.equal(enhancementNotice("unavailable", parsePromptUpsamplerStatus({ supported: true, memory: short })), null);
+  assert.equal(enhancementNotice("unavailable"), null);
+});
+
+test("the free memory is read again after a load, a switch and a picture without the upsampler", () => {
+  const panel = readSrc("features/images/prompt-enhance-panel.tsx");
+  assert.match(panel, /usePromptUpsamplerStatus\(true, family, `\$\{modelKey\}\|\$\{enabled\}\|\$\{unenhancedRuns\}`\)/);
+  assert.match(panel, /\[active, tick, family, readKey\]/);
 });
