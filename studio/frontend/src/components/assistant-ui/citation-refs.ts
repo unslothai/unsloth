@@ -223,8 +223,8 @@ const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|ho
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less)|about|around|approximately|approx|roughly|nearly|almost)\b/i;
 const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
 const COST = /\b(?:cost|price)s?\b/i;
-/** Any other word can change an amount: "$45 more", "if", "will", "from $45". */
-const HARMLESS = new Set("a an the is are of at cost costs price prices".split(" "));
+/** Any other word can change an amount: "$45 more", "if", "will", "Cost Plus". */
+const HARMLESS = new Set("A An The a an the is are of at cost costs price prices".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -285,7 +285,7 @@ const wording = (text: string): string =>
     .replace(/\p{N}+(?:[.,]\p{N}+)*/gu, "#")
     .split(/\s+/)
     .map((word) => word.replace(/^["'“‘]+|[.,;:!…"'”’]+$/gu, "").replace(/['’]s$/, ""))
-    .filter((word) => word && !HARMLESS.has(word.toLowerCase()))
+    .filter((word) => word && !HARMLESS.has(word))
     .join(" ");
 
 type Amounts = {
