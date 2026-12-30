@@ -160,7 +160,11 @@ def _validate_projects_home(value: str) -> Path:
         if root and is_path_within(str(candidate), os.path.realpath(root), allow_root = True):
             raise ValueError("Choose a projects folder outside existing project workspaces.")
     # The Studio data volume does not protect a custom folder elsewhere in the container.
-    if detect_install_source() == "docker" and lost_with_container(str(candidate)):
+    if (
+        detect_install_source() == "docker"
+        and lost_with_container(str(candidate))
+        and not lost_with_container(str(_default_projects_home()))
+    ):
         raise ValueError(
             "Docker will lose this folder when the container is replaced. "
             "Choose a folder on a persistent volume or use the default."

@@ -635,5 +635,11 @@ def test_docker_requires_a_persistent_custom_projects_folder(client, tmp_path, m
     assert settings.owner_project_workspaces_roots() == before
     assert client.put(url, json = {"projects_home": None}).json()["source"] == "default"
 
+    with monkeypatch.context() as unmounted:
+        # Without a data volume the default is lost too.
+        unmounted.setattr(docker_data, "lost_with_container", lambda _path: True)
+        assert client.put(url, json = {"projects_home": str(disposable)}).status_code == 200
+        assert client.put(url, json = {"projects_home": None}).status_code == 200
+
     monkeypatch.setattr(update_status, "detect_install_source", lambda: "local")
     assert client.put(url, json = {"projects_home": str(disposable)}).status_code == 200
