@@ -7836,12 +7836,11 @@ class FastBaseModel:
             kwargs.get("alpha_pattern"),
             use_rslora,
         )
-        # Copies: PEFT adds its own entries for fused experts to them.
         if _rank_pattern is not None:
             kwargs["rank_pattern"] = dict(_rank_pattern)
         if _alpha_pattern is not None:
             kwargs["alpha_pattern"] = dict(_alpha_pattern)
-        if isinstance(modules_to_save, list):  # PEFT adds a tied embedding's full name to it
+        if isinstance(modules_to_save, list):
             modules_to_save = list(modules_to_save)
 
         local_variables = {

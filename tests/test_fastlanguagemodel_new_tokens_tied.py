@@ -81,7 +81,6 @@ def test_new_tokens_train_one_tied_embedding(monkeypatch, modules_to_save, ensur
 @pytest.mark.parametrize("asked", [[], ["lm_head"]])
 @pytest.mark.parametrize("tie", [False, True])
 def test_new_tokens_leave_the_callers_list_alone(monkeypatch, tie, asked):
-    # The next model gets the same list: it must not train tables that only this one needs.
     saved = list(asked)
     config = _lora_config_for(_tiny_llama(tie = tie), monkeypatch, modules_to_save = saved)
     assert "embed_tokens" in _leaves(config.modules_to_save)
@@ -235,7 +234,6 @@ def test_new_tokens_list_indices_skip_lora_head(monkeypatch, entry):
 
 @pytest.mark.parametrize("entry", [_lora_config_for, _base_lora_config_for])
 def test_peft_edits_none_of_the_callers_settings(monkeypatch, entry):
-    # PEFT adds a tied embedding's full name to modules_to_save, and the ranks of fused experts to the patterns.
     asked = {
         "modules_to_save": ["embed_tokens"],
         "rank_pattern": {},

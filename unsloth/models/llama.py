@@ -5911,7 +5911,6 @@ class FastLlamaModel:
         )
         model.config.update({"unsloth_version": __version__})
 
-        # New tokens append to it below: the caller may pass the same list to the next model.
         if isinstance(modules_to_save, (list, tuple)):
             modules_to_save = list(modules_to_save)
 
