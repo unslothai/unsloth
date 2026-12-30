@@ -176,9 +176,18 @@ function phrasing(text: string) {
     .replace(/^the /, "").replace(/\. it /g, " ").replace(/[.!?]$/, "");
 }
 
+const QUANTITY = /\p{N}+(?:[.,]\p{N}+)*/u;
+
 function fact(phrase: string) {
-  return phrase.replace(/\bcurrently /g, "").replace(/\bper (week|month|year)\b/g, "$1ly")
-    .replace(/\p{N}+(?:[.,]\p{N}+)*/u, "#");
+  const amount = (phrase.match(QUANTITY)?.[0] ?? "").replace(/^0+(?=\d)/, "");
+  const decimal = amount.replace(/[.,](?=\d{3}[.,])/g, "").replace(",", ".");
+  const value = decimal.replace(/(\.\d*[1-9])0+$|\.0+$/, "$1");
+  return {
+    pattern: phrase.replace(/\bcurrently /g, "").replace(/\bper (week|month|year)\b/g, "$1ly")
+      .replace(QUANTITY, "#"),
+    // A final group of three digits can be either decimals or thousands.
+    values: /\.\d{3}$/.test(decimal) ? [value, decimal.replace(".", "")] : [value],
+  };
 }
 
 const indexSentences = (passage: string): IndexedSentence[] =>
@@ -244,20 +253,26 @@ function numericSupport(
 ) {
   const match = bestSentence(wanted, passage.sentences());
   if (!match || NEGATION.test(match.sentence)) return -1;
-  if (!/\p{Sc}/u.test(phrase)) {
-    if (match.found.has(single) || !HAS_NUMBER.test(match.sentence)) return 0;
-    return fact(phrasing(match.sentence)) === fact(phrase) ? -1 : 0;
-  }
-  // A price can belong to another product or appear in a price history.
-  if (phrasing(passage.text) === phrase) return 1;
-  const amount = wanted.indexOf(single);
-  if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
+  const currency = /\p{Sc}/u.test(phrase);
+  if (currency) {
+    if (phrasing(passage.text) === phrase) return 1;
+    const amount = wanted.indexOf(single);
+    if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
+  } else if (match.found.has(single) || !HAS_NUMBER.test(match.sentence)) return 0;
 
-  const pattern = fact(phrase);
-  return passage.sentences().some((other) =>
-    !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
-    fact(phrasing(other.sentence)) === pattern
-  ) ? -1 : 0;
+  const claim = fact(phrase);
+  const evidence = currency ? passage.sentences() : [match];
+  const conflict = evidence.some((other) => {
+    if (other.found.has(single) || !HAS_NUMBER.test(other.sentence)) return false;
+    const source = fact(phrasing(other.sentence));
+    return source.pattern === claim.pattern && !source.values.some((v) => claim.values.includes(v));
+  });
+  if (!conflict) return 0;
+  if (!currency && passage.sentences().some((other) =>
+    other !== match && !NEGATION.test(other.sentence) &&
+    wanted.every((term) => term === single || other.found.has(term))
+  )) return 0;
+  return -1;
 }
 
 function passageMatcher(

@@ -272,6 +272,10 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   const family = "Family costs $45 per month.";
   const old = basic.replace("$45", "$25");
   const current = basic.replace("costs", "currently costs");
+  const cents = basic.replace("$45", "$45.00");
+  assert.equal(addMissingCitations(cents, [
+    { number: 1, text: basic + " Monthly total: $45.00." },
+  ]), cents + " [1]");
   assert.equal(addMissingCitations(basic, [
     { number: 1, text: current },
     { number: 2, text: "Previous pricing\n" + basic + "\nCurrent pricing\n" + current.replace("$45", "$25") },
@@ -349,6 +353,7 @@ test("a number naming the subject need not be repeated in the supporting sentenc
   ]), qwen + " [1]");
   for (const [claim, text] of [
     [qwen, description],
+    ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
     [qwen, description.replace("windows.", "windows with up to 128K tokens.")],
     ["GPT-4 supports tool calling and long context windows.", "GPT-4 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
     ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
