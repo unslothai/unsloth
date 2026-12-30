@@ -351,9 +351,8 @@ def _generate_per_adapter(generate):
                     rows = _rows_per_adapter(self, args, kwargs, only_if_faster = False)
                     if rows is None:
                         raise
-                _set_random_states(
-                    *random
-                )  # one-token prompts are refused only after the first sample
+                # One-token prompts are refused only after the first sample.
+                _set_random_states(*random)
                 STATS["split"] += 1
             return _generate_split(generate, self, rows, args, kwargs)
 
