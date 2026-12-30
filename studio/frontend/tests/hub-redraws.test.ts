@@ -93,7 +93,6 @@ test("another page of results keeps the rows already listed", () => {
   assert.equal(both[1], page[1]);
   assert.deepEqual(both, buildDiscoverRows(more, cached(false), []));
   assert.deepEqual(both.map((row) => row.isAvailableOnDevice), [true, false, false]);
-  // The page drops `built` with the inventory it was made from.
   assert.equal(buildDiscoverRows(first, cached(true), [], new WeakMap())[0].isPartialOnDevice, true);
   assert.match(
     readSrc("features/hub/hub-page.tsx"),

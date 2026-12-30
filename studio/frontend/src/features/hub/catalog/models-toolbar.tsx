@@ -112,7 +112,6 @@ interface ToolbarControlsProps {
   npuAvailable?: boolean;
 }
 
-/** Apart from the search field, so a key press does not draw the menus again. */
 const ToolbarControls = memo(function ToolbarControls({
   tab,
   sortBy,

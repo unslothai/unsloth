@@ -377,7 +377,6 @@ export function DeleteConfirmDialog({
   onConfirm: () => void;
 }) {
   const t = useT();
-  // Every row owns one: build it at its first opening, then keep it for the closing animation.
   const [opened, setOpened] = useState(open);
   if (open && !opened) setOpened(true);
   if (!opened) return null;

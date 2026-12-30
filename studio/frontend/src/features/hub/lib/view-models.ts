@@ -253,7 +253,7 @@ function rowsByRepo<T extends { repoId?: string | null }>(
   return byRepo;
 }
 
-/** `built` keeps the rows of earlier pages; it must be dropped when the inventory signature changes. */
+/** `built` caches rows across pages; drop it when the inventory signature changes. */
 export function buildDiscoverRows(
   results: HfModelResult[],
   cachedRows: CachedInventoryRow[],

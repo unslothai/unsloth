@@ -58,7 +58,6 @@ export interface ModelsCatalogState {
   downloadedReady: boolean;
   inventoryError: boolean;
   inventoryWarning: boolean;
-  /** The search field holds more than spaces. */
   queryTyped: boolean;
   searchError: string | null;
   searchFailure?: HubFailure | null;
