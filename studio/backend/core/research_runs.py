@@ -118,6 +118,7 @@ from state import network_requests
 from state.tool_policy import get_tool_policy, tools_off_message
 from storage import characters_db, credential_secrets, providers_db
 from storage import research_runs_db as db
+from storage.api_usage_db import note_app_usage
 from storage.studio_db import (
     get_chat_message,
     get_chat_project,
@@ -2064,6 +2065,18 @@ def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | N
         "providerId": inference.get("providerId"),
         "providerType": inference.get("providerType"),
     }
+
+
+def _count_undelivered(run: dict, usage: dict[str, Any] | None) -> None:
+    """The report keeps the usage of one call only."""
+    if spent := _report_usage(run, usage):
+        cached = {"cached_tokens": usage.get("cached_tokens")}
+        note_app_usage(
+            "research",
+            spent["modelId"],
+            {**usage, "prompt_tokens_details": cached},
+            spent["providerId"],
+        )
 
 
 def _update_assistant(
@@ -4854,6 +4867,7 @@ class ResearchSupervisor:
             )
             take_recovery = recovered_whole or len(comparable_recovered) >= len(comparable_report)
             requested_max_tokens = recovery_max_tokens
+            _count_undelivered(run, synthesis_usage if take_recovery else recovery_usage)
             if take_recovery:
                 report = recovered
                 synthesis_finish_reason = recovery_finish_reason
@@ -4877,6 +4891,7 @@ class ResearchSupervisor:
                 ).rstrip(".")
         delivered = _delivered(report)
         if not delivered:
+            _count_undelivered(run, synthesis_usage)
             raise ValueError(
                 "Local model returned no safely identifiable final report. Disable thinking or "
                 "use a compatible chat template and retry."
