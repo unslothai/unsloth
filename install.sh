@@ -8026,8 +8026,7 @@ _rfi_newest() {
     sed -n "s/^$1==\([0-9][0-9A-Za-z.+!-]*\).*/\1/p" "$_rfi_out"
     rm -f "$_rfi_out"
 }
-# uv reuses a package list for 10 minutes. With an unsloth-zoo list from before a release, it keeps the
-# old unsloth and reports success. Through Python for the time limit: macOS has no timeout command.
+# uv reuses a package list for 10 minutes, so keep --refresh-package. Python, not timeout(1): macOS lacks it.
 _read_newest_unsloth() {
     _newest_unsloth=""
     [ "${PACKAGE_NAME:-unsloth}" = unsloth ] && [ "${STUDIO_LOCAL_INSTALL:-false}" != true ] || return 0

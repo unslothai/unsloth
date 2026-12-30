@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-or-later
 # Copyright 2023-present Daniel Han-Chen, Michael Han-Chen & the Unsloth team. All rights reserved.
 
-"""uv reuses a package list for 10 minutes, as PyPI allows. A release needs a newer unsloth-zoo, so with an old list
-of it uv kept the old unsloth, and the update reported success."""
-
 from __future__ import annotations
 
 import http.server
@@ -50,7 +47,6 @@ def _wheel(
 
 @pytest.fixture
 def index(tmp_path, monkeypatch):
-    """A package index with PyPI's cache header, and an empty environment."""
     files = tmp_path / "index"
     files.mkdir()
 
@@ -117,7 +113,6 @@ def _update(tmp_path) -> str:
 
 @pytest.fixture(params = ["python", "sh", "powershell"])
 def installer(request, tmp_path, monkeypatch):
-    """(newest(), warning(installed, newest)) of each installer."""
     if request.param == "python":
         monkeypatch.setattr(ips, "USE_UV", True)
         monkeypatch.setattr(sys, "executable", _python(tmp_path))

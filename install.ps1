@@ -10111,7 +10111,6 @@ print(*pair)
         }
     }
 
-    # Twins of install.sh's _read_newest_unsloth and _warn_if_unsloth_stayed_behind.
     function Get-NewestUnsloth {
         if ($PackageName -ne "unsloth" -or $StudioLocalInstall) { return "" }
         $probeIn = Join-Path $VenvDir ".unsloth-index-probe.in"

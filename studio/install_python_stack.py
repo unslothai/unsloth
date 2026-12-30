@@ -8868,7 +8868,6 @@ def _no_torch_pair(
 
 
 def _read_newest_unsloth() -> "str | None":
-    """Twin of install.sh's _read_newest_unsloth: reads both package lists again, which uv reuses for 10 minutes."""
     argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps"]
     argv += ["--resolution", "highest", "--no-header", "--no-annotate", "--quiet"]
     argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
