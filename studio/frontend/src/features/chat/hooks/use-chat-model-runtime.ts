@@ -3537,7 +3537,7 @@ export function useChatModelRuntime() {
               id: toastId,
               ...modelLoadToastOptions(
                 renderLoadDescription(
-                  "Starting model…",
+                  checking ? "Checking the model file…" : "Starting model…",
                   checking
                     ? "Checking the model file for damage. This happens once per file."
                     : "Loading model weights.",
