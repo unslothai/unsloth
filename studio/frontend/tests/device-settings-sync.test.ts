@@ -728,3 +728,38 @@ test("focusing Studio refreshes just the prompt without writing it back", async 
   stop();
   assert.deepEqual(puts, [{ chat: { showReplyTimes: true } }]);
 });
+
+test("a delayed initial read cannot roll back a confirmed prompt save", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  const original = { systemPrompt: "Before", systemVariables: "" };
+  const updated = { ...original, systemPrompt: "After" };
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const gate = new Promise<void>((resolve) => (release = resolve));
+  globalThis.fetch = async (_, init) => {
+    const saving = init?.method === "PUT";
+    if (!saving) await gate;
+    return Response.json({ ...empty, globalSystemPrompt: saving ? updated : original });
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await saveGlobalPrompt(updated, original);
+    release();
+    await settle();
+    assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "After");
+  } finally {
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
+test("a restored account without a Translate selection uses the default instead of seeding a stale pick", async () => {
+  freshBrowser();
+  const { loadTranslateModel } = await import("../src/features/translate/history-api.ts");
+  const { DEFAULT_TRANSLATE_MODEL } = await import("../src/features/translate/models.ts");
+  account = empty;
+  assert.equal(await loadTranslateModel(), null);
+  account = { ...empty, restoreId: "restored" };
+  assert.deepEqual(await loadTranslateModel(), { modelId: DEFAULT_TRANSLATE_MODEL });
+});

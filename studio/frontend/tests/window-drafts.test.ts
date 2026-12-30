@@ -69,7 +69,12 @@ function makeWorld() {
     "../utils/draft-project-pick": draftPick,
     "../hooks/use-device-settings-sync": {
       refreshGlobalPrompt: async () => {},
-      saveGlobalPrompt: async (value: Props) => { writes.push(value); Object.assign(global, value); return null; },
+      saveGlobalPrompt: async (value: Props) => {
+        writes.push(value);
+        await server.writing;
+        Object.assign(global, value);
+        return null;
+      },
     },
     "./learned-memory-section": {},
     "./schedule": schedule,
@@ -852,6 +857,22 @@ test("a persona whose portrait failed is not created a second time", async () =>
   await view.save();
   await view.esc();
   assert.equal((await show("new")).find("Input", { id: "persona-name" })[0].props.value, "");
+});
+
+test("finishing a prompt save keeps a newer draft in reopened Settings", async () => {
+  const { show } = CASES["global system prompt"];
+  const first = await show("");
+  let finish!: () => void;
+  world.server.writing = new Promise((done) => { finish = done; });
+  await first.type("submitted");
+  await first.save();
+  first.close();
+  const reopened = await show("");
+  await reopened.type("new edit");
+  finish();
+  await reopened.settle();
+  await reopened.esc();
+  assert.equal(reopened.text(), "new edit");
 });
 
 test("the global prompt's box and window show the same text and save the same variables", async () => {

@@ -66,7 +66,11 @@ export function GlobalSystemPromptSection() {
       if (
         submitted.systemPrompt !== current.systemPrompt ||
         submitted.systemPromptEditor !== current.systemPromptEditor
-      ) return;
+      ) {
+        if (!conflict && current.promptBase && current.promptBase === submitted.promptBase)
+          setDrafts({ promptBase: value });
+        return;
+      }
       if (conflict) {
         setDrafts({ promptBase: conflict, promptConflict: true });
         if (editorOpen) {
@@ -168,8 +172,8 @@ export function GlobalSystemPromptSection() {
         systemVariables={savedVariables}
         draft={{ systemPrompt: text, systemVariables }}
         onDraftChange={(next) => {
-          if (next === null) discardDrafts();
-          else setDrafts({
+          if (!next) return;
+          setDrafts({
             promptBase: base ?? next.over ?? original,
             systemPromptEditor: next.systemPrompt === undefined && draft !== null
               ? { ...next, systemPrompt }

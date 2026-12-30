@@ -15,7 +15,11 @@ import {
 // eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
-import { type GlobalSystemPrompt, isEditingGlobalPrompt, useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
+import {
+  type GlobalSystemPrompt,
+  isEditingGlobalPrompt,
+  useGlobalSystemPromptStore,
+} from "@/features/chat/stores/global-system-prompt-store";
 // eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
 import {
@@ -204,17 +208,20 @@ function savedPrompt(value: Prefs | null): GlobalSystemPrompt {
   };
 }
 
+let promptRevision = 0;
+
 export async function refreshGlobalPrompt(): Promise<void> {
   if (readPending().globalSystemPrompt || accountTransitionPending()) return;
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   const before = useGlobalSystemPromptStore.getState();
   const remote = await loadClientPreferences();
   if (
-    !accountTransitionPending() && sameBrowserAccount(account) &&
-    before === useGlobalSystemPromptStore.getState() && !readPending().globalSystemPrompt
-  ) {
-    useGlobalSystemPromptStore.setState(savedPrompt(remote.globalSystemPrompt));
-  }
+    accountTransitionPending() || !sameBrowserAccount(account) ||
+    before !== useGlobalSystemPromptStore.getState() || readPending().globalSystemPrompt
+  ) return;
+  const current = savedPrompt(remote.globalSystemPrompt);
+  if (before.systemPrompt !== current.systemPrompt || before.systemVariables !== current.systemVariables)
+    useGlobalSystemPromptStore.setState(current);
 }
 
 export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
@@ -234,6 +241,7 @@ export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSy
   }
   if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
   const current = savedPrompt(saved.globalSystemPrompt);
+  promptRevision++;
   useGlobalSystemPromptStore.setState(current);
   return conflict ? current : null;
 }
@@ -247,6 +255,7 @@ export function startClientPreferencesSync(): () => void {
   const touched = readPending();
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
+  const initialRevision = promptRevision;
   const duringLoad: Partial<Pending> = {};
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
@@ -330,7 +339,10 @@ export function startClientPreferencesSync(): () => void {
         if (localStorage.getItem(restoreKey) !== remote.restoreId) writePending(touched);
       }
       const shared = readPending();
-      for (const section of PENDING_SECTIONS) {
+      const sectionsToLoad = initialRevision === promptRevision
+        ? PENDING_SECTIONS
+        : PENDING_SECTIONS.filter((section) => section !== "globalSystemPrompt");
+      for (const section of sectionsToLoad) {
         const saved = remote[all[section].field];
         const fallback = all[section].fallback;
         const value = !restored
@@ -352,14 +364,13 @@ export function startClientPreferencesSync(): () => void {
         }
         last[section] = all[section].read();
       }
-      if (remote.restoreId && restored) localStorage.setItem(restoreKey, remote.restoreId);
       applying = false;
-      for (const section of PENDING_SECTIONS) {
+      if (restored && remote.restoreId) localStorage.setItem(restoreKey, remote.restoreId);
+      for (const section of sectionsToLoad) {
         const value = remote[all[section].field];
         if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
       }
-      for (const section of PENDING_SECTIONS) {
-        if (remote.restoreId) break;
+      for (const section of remote.restoreId ? [] : sectionsToLoad) {
         const value = remote[all[section].field];
         const local = last[section];
         const fallback = all[section].fallback;
