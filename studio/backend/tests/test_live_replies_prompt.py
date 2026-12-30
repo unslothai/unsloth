@@ -185,6 +185,7 @@ _OWN_PROMPT_TEMPLATE = (
         ("{{ $sys := .System }}{{ if $sys }}{{ $sys }}{{ else }}Use German.{{ end }}", None),
         ("{{ $a := .System }}{{ $b := $a }}{{ if not $b }}Use German.{{ end }}", None),
         ("{{ $sys := .System }}{{ if $sys }}{{ $sys }}{{ end }}", ""),
+        ("{{ $missing := not .System }}{{ if $missing }}Help.{{ end }}", None),
         (
             '{{ $fallback := "Use French." }}{{ if .System }}{{ .System }}{{ else }}{{ $fallback }}{{ end }}',
             None,
@@ -240,6 +241,18 @@ _OWN_PROMPT_TEMPLATE = (
         (
             '{{ range $i, $m := .Messages }}{{ if and (eq $i 0) (ne $m.Role "system") }}Answer in German.{{ end }}{{ end }}',
             None,
+        ),
+        (
+            '{{ range $i, $m := .Messages }}{{ $first := eq $i 0 }}{{ if and $first (ne $m.Role "system") }}Answer in French.{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ range $i, $m := .Messages }}{{ $first := not $i }}{{ $user := eq $m.Role "user" }}{{ $default := and $first $user }}{{ if $default }}Help.{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ range $i, $m := .Messages }}{{ $user := eq $m.Role "user" }}{{ if $user }}User: {{ $m.Content }}{{ end }}{{ end }}',
+            "",
         ),
         (
             '{{ range $n, $msg := $.Messages }}{{ if not $n }}{{ if eq .Role "user" }}Help.{{ end }}{{ end }}{{ end }}',

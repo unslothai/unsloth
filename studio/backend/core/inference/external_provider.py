@@ -1148,21 +1148,23 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
         code = re.sub(r"\bindex\s+(?:\$?\.Messages|\.)\s+0\b", ".FirstMessage", code)
         code = re.sub(r"\(\s*\$?\.(FirstMessage|Messages|Tools)\s*\)", r".\1", code)
         active = "skip" not in blocks
-        if (
-            active
-            and assignment
-            and code.removeprefix("$") in (".FirstMessage", ".Messages", ".Tools")
-        ):
-            aliases[assignment[2]] = code.removeprefix("$")
         if "first" in blocks:
             code = re.sub(r"(?<!\w)\.Role\b", ".SystemRole", code)
         code = code.replace(".FirstMessage.Role", ".SystemRole")
         system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
+        first = ".FirstIndex" in code or any(i in blocks for i in _FIRST_INDEX.findall(code))
+        role = ".Role" in code
         prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))
-        if active and assignment and (system or prose):
-            # Never expand the literal itself: a template can repeatedly double a variable.
-            value = ".System" if system else '"prompt"'
-            if aliases.setdefault(assignment[2], value) != value:
+        if active and assignment:
+            # Save fixed-size tags, never the expression: a template can repeatedly double it.
+            value = code.removeprefix("$")
+            if system:
+                value = ".System" if _GO_HAS_SYSTEM_RE.fullmatch(code) else "(.System)"
+            elif first or role:
+                value = (".FirstIndex" if first else "") + (".Role" if role else "")
+            elif value not in (".FirstMessage", ".Messages", ".Tools"):
+                value = '"prompt"' if prose else ""
+            if value and aliases.setdefault(assignment[2], value) != value:
                 return True
         if active and system and prose and re.search(r"\bor\s", code):
             return True
@@ -1201,8 +1203,6 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
                 blocks.append("maybe")
             else:
                 # In a message loop only the first role changes when a system turn is prepended.
-                first = any(index in blocks for index in _FIRST_INDEX.findall(condition))
-                role = ".Role" in condition
                 if (first and (role or "role" in blocks)) or (role and "first" in blocks):
                     blocks.append("maybe")
                 else:
