@@ -6221,7 +6221,9 @@ def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) ->
 def _snapshot_variant(path: str) -> Optional[str]:
     from utils.models.model_config import _gguf_variant_key
     snapshot = _snapshot_dir_of(path)
-    return snapshot and _gguf_variant_key(Path(path).relative_to(snapshot).as_posix())
+    return snapshot and _gguf_variant_key(
+        Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+    )
 
 
 def _check_cached_files(
@@ -6259,6 +6261,8 @@ def _check_cached_files(
         learned: dict = {}
 
         def read(path: Path) -> Optional[str]:
+            if cancelled():
+                return None
             return cached_file_digest(path, "sha256", learned = learned, cancel = cancelled)[0]
 
         with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:

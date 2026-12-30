@@ -156,8 +156,10 @@ def test_a_damaged_file_is_named(cache, backend, monkeypatch, damaged, symlinks)
         _reload(backend, **settings)
 
 
-def test_a_load_by_path_uses_the_download_record(cache, backend):
+def test_a_load_by_path_uses_the_download_record(cache, backend, monkeypatch):
     snapshot = cache(MAIN, "mmproj-BF16.gguf", symlinks = False)
+    monkeypatch.chdir(snapshot)
+    _launch(backend, MAIN, REPO, speculative_type = "off")
     paths = [str(snapshot / MAIN), str(snapshot / "mmproj-BF16.gguf")]
     intent = GgufLoadIntent(REPO, gguf_path = paths[0], speculative_type = "off")
     _launch(backend, paths[0], REPO, speculative_type = "off")
@@ -216,6 +218,12 @@ def test_an_unchanged_file_is_read_once(cache, backend, monkeypatch, hashed):
         with pytest.raises(DamagedModelFile):
             _reload(backend)
     assert hashed == [MAIN, MAIN]
+
+
+def test_a_cancelled_check_opens_no_further_file(cache, hashed):
+    snapshot = cache(*SHARDS)
+    lc._check_cached_files([str(snapshot / SHARDS[0])], None, VARIANT, lambda: True)
+    assert hashed == []
 
 
 @pytest.mark.parametrize("stop", ["request", "unload"])
