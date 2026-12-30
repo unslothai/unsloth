@@ -897,7 +897,6 @@ def _pin_in_request(
     state: dict,
     logger: Any = None,
 ) -> None:
-    """The first use of a module that no background pass pinned. A slow pin ends early and is tried once more."""
     if state.pop("pin_pass", False):
         return
     stop = pin_pace.PinStop(_kept_bytes(mod))
@@ -954,7 +953,6 @@ class _ModulePinner:
         self._settled = {id(m): threading.Event() for m in modules}
         self._lock = threading.Lock()
         self._stop = threading.Event()
-        # Set by a request that waited: the pass ends, the modules left pin on a later use.
         self._slow = threading.Event()
         self.pace = pin_pace.PinPace()
         self._thread: Optional[threading.Thread] = None
@@ -12236,7 +12234,6 @@ class _GroupPinner:
             self._run()
 
     def wait(self, group: Any) -> None:
-        """Returns once the group is pinned, or paused: then its host copy stays as it is until ``resume``."""
         import threading
 
         event = self._done.get(id(group))
@@ -12256,7 +12253,6 @@ class _GroupPinner:
         self._request_waited_s += waited
 
     def settle(self, group: Any) -> None:
-        """Before the group's weights change: waits for its pin, or takes the group from a paused pass."""
         event = self._done.get(id(group))
         while event is not None and not event.is_set():
             with self.pace.swap:
@@ -12266,7 +12262,6 @@ class _GroupPinner:
             self.wait(group)
 
     def pause(self) -> None:
-        """For the length of a render: no host copy changes place until ``resume``."""
         if self.pace.paused or (self._started and not self._thread.is_alive()):
             return
         rate, left = self.pace.rate(), self.pace.left_bytes()
@@ -12715,7 +12710,6 @@ def finish_background_pins(
     include_late: bool = True,
     limit: Optional[float] = None,
 ) -> float:
-    """With ``limit`` (a request waits): pauses the pins once the rest would take longer, until ``resume_background_pins``."""
     import time
 
     start = time.perf_counter()
@@ -12731,7 +12725,6 @@ def finish_background_pins(
             if cancel is not None and cancel.is_set():
                 return time.perf_counter() - start
             waited = time.perf_counter() - start
-            # A LoRA of this request may have paused them already.
             if limit is not None and (pinner.pace.paused or pinner.pace.too_long(waited, limit)):
                 pause_background_pins(pipe)
                 return waited
@@ -12740,13 +12733,12 @@ def finish_background_pins(
 
 def pause_background_pins(pipe: Any) -> None:
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
-        pause = getattr(pinner, "pause", None)  # whole modules: their first use decides
+        pause = getattr(pinner, "pause", None)
         if pause is not None:
             pause()
 
 
 def resume_background_pins(pipe: Any) -> None:
-    """At the end of a request, whether it paused them or not."""
     for pinner in list(getattr(pipe, _PENDING_PINS_ATTR, None) or ()):
         resume = getattr(pinner, "resume", None)
         if resume is not None:
@@ -12754,7 +12746,6 @@ def resume_background_pins(pipe: Any) -> None:
 
 
 def paused_pin_mib(pipe: Any) -> int:
-    """RAM that paused pins still take after the render."""
     pinners = list(getattr(pipe, _PENDING_PINS_ATTR, None) or ())
     paused = (p for p in pinners if isinstance(p, _GroupPinner) and p.pace.paused)
     return sum(p.outstanding_bytes() for p in paused) >> 20

@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request does not wait for weights that page-lock slowly: a clip waited 17 minutes for 11 GiB."""
-
 import threading
 import time
 import types
@@ -42,7 +40,7 @@ def _pace(
 
 
 def test_a_quick_pass_is_waited_for():
-    _, pace = _pace(16 * 1024, 1300, 4)  # 11 GiB left: 8.6 s
+    _, pace = _pace(16 * 1024, 1300, 4)
     assert not pace.too_long(4, 15)
 
 
@@ -88,7 +86,6 @@ def test_the_switch(monkeypatch, value, limit):
 
 @pytest.fixture
 def slow(monkeypatch):
-    """Eight groups; a copy takes ``delay[0]`` seconds and gives a new tensor."""
     monkeypatch.setattr(pin_pace, "_MEASURE_S", 0.2)
     monkeypatch.setattr(pin_pace, "WAIT_S", 1.0)
     monkeypatch.delenv(pin_pace.PIN_WAIT_ENV, raising = False)
@@ -121,11 +118,11 @@ def test_a_request_draws_with_what_is_pinned_and_the_rest_pins_after_it(slow):
     before = _copies(slow.groups)
     began = time.monotonic()
     dm.finish_background_pins(slow.pipe, limit = pin_pace.wait_limit_s())
-    assert time.monotonic() - began < 1.6  # the whole pass: 3.2 s
+    assert time.monotonic() - began < 1.6
     during = _copies(slow.groups)
     assert any(a is b for a, b in zip(before, during))
     for group in slow.groups:
-        slow.pinner.wait(group)  # an onload
+        slow.pinner.wait(group)
     time.sleep(1.0)
     assert all(a is b for a, b in zip(during, _copies(slow.groups)))
     slow.delay[0] = 0
@@ -152,7 +149,7 @@ def test_a_picture_that_waits_per_block_stops_waiting_too(slow):
 
 
 def test_the_waits_of_one_picture_add_up(slow, monkeypatch):
-    monkeypatch.setattr(slow.pinner.pace, "rest_s", lambda: 0.9)  # always nearly done
+    monkeypatch.setattr(slow.pinner.pace, "rest_s", lambda: 0.9)
     began = time.monotonic()
     for group in slow.groups:
         slow.pinner.wait(group)
@@ -312,14 +309,13 @@ def test_the_first_use_leaves_a_slow_background_pass_of_whole_modules(monkeypatc
     pinner.start()
     began = time.monotonic()
     pinner.wait(module)
-    dm._pin_in_request(module, state)  # as the same onload does next
+    dm._pin_in_request(module, state)
     assert time.monotonic() - began < 2.0
     assert pinner.join(10) and not state["pin_tried"]
 
 
 @pytest.fixture
 def vmstat(monkeypatch):
-    """[failed searches, large pages given]"""
     seen = [1000, 5000]
     monkeypatch.setattr(host_huge_pages.sys, "platform", "linux")
     monkeypatch.setattr(host_huge_pages, "_counters", lambda: seen[0] and tuple(seen))

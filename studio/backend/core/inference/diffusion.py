@@ -25891,8 +25891,7 @@ def _offload_controlnet_module(
     logger: Any,
     owed_mib: int = 0,
 ) -> bool:
-    """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier.
-    ``owed_mib``: free RAM that the denoiser's paused pins still take."""
+    """Group-offloads one ControlNet; on False the caller must place it resident, or refuse on a calibrated tier."""
     try:
         import inspect
 

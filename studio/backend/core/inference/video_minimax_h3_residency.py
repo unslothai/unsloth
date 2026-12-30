@@ -1444,7 +1444,6 @@ def finish_block_pins(
     stop_check: Any,
     logger: Any = None,
 ) -> None:
-    """The load waits for the block pins. Where they would take minutes it ends them: the rest pins on each onload."""
     import time
 
     from . import pin_pace

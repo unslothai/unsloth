@@ -1,12 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A request waits for weights that still page-lock only while that ends soon.
-
-Page-locking ran at 30 to 40 MiB/s on a PC with fragmented RAM (1.3 GiB/s without): a clip waited 17 minutes for
-11 GiB. Drawing from ordinary RAM costs seconds, so the pass pauses for the render and goes on after it.
-"""
-
 from __future__ import annotations
 
 import contextlib
@@ -17,10 +11,8 @@ import time
 from collections import deque
 from typing import Callable, Iterator, Optional
 
-# Seconds a request may wait for weights that still page-lock; "0" waits for all of them.
 PIN_WAIT_ENV = "UNSLOTH_DIFFUSION_PIN_WAIT_S"
 WAIT_S = 15.0
-# Below this a rate says nothing: the first copies share the disk and the CPU with the end of the load.
 _MEASURE_S = 3.0
 _WINDOW_S = 5.0
 
@@ -37,8 +29,6 @@ def wait_limit_s() -> Optional[float]:
 
 
 class PinPace:
-    """How fast one pass page-locks, and the gate that holds it while a render runs."""
-
     def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
         self.clock = clock
         self.owed: Optional[int] = None
@@ -67,7 +57,6 @@ class PinPace:
 
     @contextlib.contextmanager
     def copying(self, nbytes: int) -> Iterator[None]:
-        """One tensor's copy: waits at the gate first, and counts as copied from its start (one can take seconds)."""
         self._open.wait()
         key = object()
         self._busy[key] = int(nbytes)
@@ -87,7 +76,6 @@ class PinPace:
                     return
 
     def rate(self) -> Optional[float]:
-        """Bytes per second of the last seconds; None until the pass ran long enough to tell."""
         if self._since is None or self.paused:
             return None
         now = self.clock()
@@ -130,8 +118,6 @@ class PinPace:
 
 
 class PinStop:
-    """The ``stop`` of a pin that runs inside a request: True once the rest would take too long."""
-
     def __init__(
         self,
         owed: int,

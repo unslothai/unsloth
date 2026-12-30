@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Linux: stops asking for 2 MiB pages while the kernel cannot make them. In fragmented RAM each one costs a failed search,
-which slowed page-locking from 1341 to 193 MiB/s and to about 11 MiB/s in the slowest load."""
-
 from __future__ import annotations
 
 import sys
@@ -17,20 +14,17 @@ logger = get_logger(__name__)
 
 _LOOK_EVERY_S = 0.25
 _OFF_FOR_S = 60.0
-# A failed search costs several times what a large page saves. Page-locking that crawled saw 40 to 960 failures per second,
-# but the counter can also stand still for 16 seconds while the kernel searches, so failures are counted against the pages found and not against the clock.
+# Failures count against the pages found, not the clock: the counter can stand still for 16 s while the kernel searches.
 _FAILED_AT_LEAST = 16
 _PAGES_PER_FAILURE = 4
 
 _lock = threading.Lock()
 _looked = 0.0
-# (time, failed searches, large pages given) that the counters are compared with
 _since: Optional[tuple[float, int, int]] = None
 _off_until = 0.0
 
 
 def _counters() -> Optional[tuple[int, int]]:
-    """(failed searches, large pages given) of the whole PC since its start."""
     try:
         with open("/proc/vmstat", encoding = "ascii") as f:
             seen = dict(line.split()[:2] for line in f)
@@ -40,7 +34,6 @@ def _counters() -> Optional[tuple[int, int]]:
 
 
 def wanted(clock: Callable[[], float] = time.monotonic) -> bool:
-    """Asked before each buffer: what the buffers before it cost shows here."""
     global _looked, _since, _off_until
     if not sys.platform.startswith("linux"):
         return True
