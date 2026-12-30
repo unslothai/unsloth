@@ -8400,12 +8400,14 @@ def _video_offload_vram_floor_mib(
                 group_run_once_companions,
                 host_pinning_allowed,
                 run_once_companions,
+                streams_companions_unpinned,
             )
 
-            # Run-once companions count resident before placement unless they widen per layer from host RAM.
             run_once = {n for n in run_once_companions(pipe) if n in sizes}
             encoders |= run_once
-            if (
+            if streams_companions_unpinned(plan):
+                streamed |= run_once
+            elif (
                 getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
                 and host_pinning_allowed()
                 and group_run_once_companions(
@@ -8497,6 +8499,52 @@ def _stream_encoder_plan(
         return plan
     reason = f"the text encoder streams too: with it on the card the weights do not fit ({floor} MiB without it)"
     return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+
+
+def _stream_companions_plan(
+    pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
+) -> Any:
+    """Group offload leaves the text connectors on the card when RAM cannot pin them: stream them unpinned."""
+    from .diffusion_memory import (
+        STREAM_COMPANIONS_UNPINNED_KEY,
+        group_run_once_companions,
+        host_pinning_allowed,
+        streams_companions_unpinned,
+    )
+
+    if (
+        getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or getattr(plan, "secondary_ordinal", None) is not None
+        or getattr(plan, "layer_split", None) is not None
+        or streams_companions_unpinned(plan)
+        or not group_run_once_companions(
+            pipe, stream_transformer = bool(getattr(plan, "stream_transformer", True))
+        )
+        or not host_pinning_allowed(device)
+    ):
+        return plan
+    estimates = {**(getattr(plan, "estimates", None) or {}), STREAM_COMPANIONS_UNPINNED_KEY: 1}
+    encoders = bool(getattr(plan, "stream_text_encoders", False))
+    choices = [encoders]
+    if not encoders and _group_stream_encoder_enabled():
+        choices.append(True)
+    for stream_encoders in choices:
+        streamed = dataclasses.replace(
+            plan, stream_text_encoders = stream_encoders, estimates = estimates
+        )
+        floor = _video_offload_vram_floor_mib(pipe, streamed)
+        if floor is None or refused(floor) is not None:
+            continue
+        what = (
+            "the text encoder and the text connectors stream"
+            if stream_encoders != encoders
+            else "the text connectors stream"
+        )
+        reason = (
+            f"{what} too: on the card they leave no room for the weights ({floor} MiB without them)"
+        )
+        return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+    return plan
 
 
 def _stream_encoder_for_clip(
@@ -17594,10 +17642,15 @@ class VideoBackend:
                         shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
                     streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
+                    if streamed is plan:
+                        streamed = _stream_companions_plan(
+                            pipe, plan, target.torch_device, _load_refusal
+                        )
                     if streamed is not plan:
                         logger.info("video.memory: %s", streamed.reasons[-1])
+                        if streamed.stream_text_encoders != plan.stream_text_encoders:
+                            setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         plan, shortfall = streamed, None
-                        setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
                 if shortfall is not None:
                     del pipe
