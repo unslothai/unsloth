@@ -178,6 +178,8 @@ class _Contents:
     too_large: tuple = ()
     tail_bytes: int = 0
     tail_kind: Optional[str] = None
+    # Of what is flagged unread, so an approval holds for this content only.
+    digest: str = ""
 
 
 def _snippet(text: str, match: re.Match) -> list[dict]:
@@ -256,6 +258,7 @@ def _tensor_type_sizes() -> dict:
 def _read_contents(f: BinaryIO, size: int) -> _Contents:
     sizes = _tensor_type_sizes()
     templates, too_large, alignment = [], [], 32
+    digest = hashlib.sha256()
     n_tensors, n_kv = read_gguf_counts(f)
     for key, vtype in iter_gguf_kv(f, n_kv):
         if key == "general.alignment" and vtype == 4:
@@ -264,7 +267,8 @@ def _read_contents(f: BinaryIO, size: int) -> _Contents:
             (length,) = _unpack(f, "<Q")
             if length > _MAX_TEMPLATE_BYTES:
                 too_large.append(key)
-                f.seek(length, 1)
+                digest.update(f.read(_MAX_TEMPLATE_BYTES) + str(length).encode())
+                f.seek(length - _MAX_TEMPLATE_BYTES, 1)
                 continue
             raw = f.read(length)
             if len(raw) < length:
@@ -284,8 +288,10 @@ def _read_contents(f: BinaryIO, size: int) -> _Contents:
         tail_bytes = max(0, size - end)
         if tail_bytes:
             f.seek(end - f.tell(), 1)
-            kind = _tail_kind(f.read(_TAIL_PEEK))
-    return _Contents(tuple(templates), tuple(too_large), tail_bytes, kind)
+            tail = f.read(_TAIL_PEEK)
+            kind = _tail_kind(tail)
+            digest.update(tail + str(tail_bytes).encode())
+    return _Contents(tuple(templates), tuple(too_large), tail_bytes, kind, digest.hexdigest())
 
 
 def _parse(path: str) -> Optional[_Contents]:
@@ -394,7 +400,8 @@ def review_gguf(
         return None
     result = ScanResult(findings)
     digest = hashlib.sha256()
-    for part in (*sorted(f.check for f in findings), *flagged, *(str(c.tail_bytes) for c in tail)):
+    unread = [c.digest for c in contents if c.tail_kind or c.too_large]
+    for part in (*sorted(f.check for f in findings), *flagged, *unread):
         digest.update(part.encode("utf-8", "replace") + b"\0")
     ours = _is_unsloth_repo(repo)
     review = GgufReview(

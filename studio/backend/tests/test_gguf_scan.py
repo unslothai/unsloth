@@ -139,6 +139,21 @@ def test_only_programs_after_the_weights_are_flagged(tmp_path):
     review = review_gguf(_gguf(tmp_path / "p.gguf", tail = b"\0" * 64 + b"MZ\x90\0" + b"\0" * 2048))
     assert "Windows program" in review.findings[0]["check"]
     assert review.approvable
+    approve(review.fingerprint)
+    assert review_gguf(str(tmp_path / "p.gguf")) is None
+    other = _gguf(tmp_path / "q.gguf", tail = b"\0" * 64 + b"MZ\x90\0" + b"\1" * 2048)
+    assert review_gguf(other) is not None
+
+
+def test_a_template_too_large_to_check_needs_its_own_approval(tmp_path):
+    size = gguf_scan._MAX_TEMPLATE_BYTES + 1
+    first = _gguf(tmp_path / "a.gguf", {"tokenizer.chat_template": "a" * size})
+    review = review_gguf(first)
+    assert review.approvable
+    approve(review.fingerprint)
+    assert review_gguf(first) is None
+    other = _gguf(tmp_path / "b.gguf", {"tokenizer.chat_template": "b" * size})
+    assert review_gguf(other) is not None
 
 
 def test_the_users_own_template_replaces_the_files(tmp_path):
