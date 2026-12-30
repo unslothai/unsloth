@@ -1403,7 +1403,7 @@ def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[
 
 
 def scoped_repo_files(repo_id: str, hf_token: HfTokenArg) -> Optional[list]:
-    """The repo's files with sizes, if this request has already read them in full; never asks the Hub."""
+    """Files with sizes if this request already read them in full; never asks the Hub."""
     scope = _hub_model_info_scope.get() or {}
     info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
     files = getattr(info, "siblings", None)
