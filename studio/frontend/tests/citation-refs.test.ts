@@ -340,6 +340,12 @@ test("an amount the passage gives to something else is not cited", () => {
     cited("The savings bond pays $100 interest cost.", "The savings bond pays $50 interest cost with no fee. The other bond pays $100.", "The $100 savings bond pays interest cost."),
     "",
   );
+  for (const [name, alike] of [["नीता", "नीति"], ["S-Class", "A-Class"]] as const) {
+    const named = (text: string) => text.replace("Basic", name);
+    assert.equal(cited(named(basic), named(rejected), basic.replace("Basic", alike), named(basic)), " 【source:3】");
+  }
+  const perGb = "The Basic plan costs $0.15 per GB.";
+  assert.equal(cited(perGb, "The Basic plan costs $0.10 per GB with no setup fee. Family costs $0.15.", perGb.replace("GB", "Gb"), perGb), " 【source:3】");
   const costco = "The Costco membership costs $45 per year.";
   assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
   const plus = "The Basic Plus plan costs $45 per month.";
