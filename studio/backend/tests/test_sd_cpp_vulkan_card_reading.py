@@ -383,10 +383,27 @@ def test_a_model_that_fits_its_card_is_not_copied_for_each_picture(own_card, mon
     assert [f for f in flags if f not in ("--params-backend", "te=cpu")] == list(before[1:])
 
 
+def serve_through_sd_server(monkeypatch):
+    binary = "/sd/sd-server"
+    server = types.SimpleNamespace(
+        binary = binary, start = lambda *a, **k: None, stop = lambda: None, is_alive = lambda: True
+    )
+    monkeypatch.setattr(
+        SdCppDiffusionBackend, "_resolve_backend", lambda _self: ("server", binary, None)
+    )
+    monkeypatch.setattr(bk, "ensure_sd_server_binary", lambda **_k: binary)
+    monkeypatch.setattr(bk, "_server_binary_runnable", lambda *_a, **_k: True)
+    monkeypatch.setattr(bk, "SdCppServer", lambda _binary: server)
+    monkeypatch.setattr(bk, "_server_previews", lambda _server: None)
+
+
 @pytest.fixture
 def one_model(monkeypatch):
     from utils import multi_model_settings
+
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
+    serve_through_sd_server(monkeypatch)
 
 
 def test_a_large_card_through_cuda_holds_the_whole_model(own_card, one_model, monkeypatch):
@@ -394,6 +411,27 @@ def test_a_large_card_through_cuda_holds_the_whole_model(own_card, one_model, mo
     before = _offloaded(own_card, monkeypatch, 31_000, "cuda")
     assert "--clip-on-cpu" not in before
     assert own_card(31_000, "cuda") == before[1:]
+
+
+def test_sd_cli_reads_the_weights_for_each_picture_so_nothing_changes_for_it(
+    own_card, one_model, monkeypatch
+):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    monkeypatch.setattr(
+        SdCppDiffusionBackend, "_resolve_backend", lambda self: ("oneshot", None, self._engine)
+    )
+    assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
+
+
+def test_a_model_that_stays_on_the_card_is_not_shown_as_offloaded():
+    pin = ("--backend", "diffusion=CUDA1,te=CUDA1,vae=CUDA1")
+
+    def shown(device, *flags):
+        return bk._reports_offload(types.SimpleNamespace(device = device, offload_flags = flags))
+
+    assert not shown("cuda", *CUDA_RESIDENT, *pin) and not shown("cuda", *pin)
+    assert shown("cuda", "--offload-to-cpu", *CUDA_RESIDENT, *pin)
+    assert shown("vulkan", *CUDA_RESIDENT)
 
 
 @pytest.mark.parametrize(
@@ -438,9 +476,20 @@ def test_of_two_nvidia_cards_only_a_pinned_one_with_room_holds_the_model(
     assert kept == (CUDA_RESIDENT if stays else None)
 
 
+def test_a_mask_with_two_cards_keeps_the_offload(own_card, one_model, monkeypatch):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
+    for mask, stays in (("1", True), ("0,1", False)):
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", mask)
+        assert (own_card(31_000, "cuda")[0] != "--offload-to-cpu") is stays
+
+
 @pytest.mark.parametrize("mode", ["fit", "always"])
-def test_beside_other_models_an_nvidia_card_keeps_the_offload(own_card, monkeypatch, mode):
+def test_beside_other_models_an_nvidia_card_keeps_the_offload(
+    own_card, one_model, monkeypatch, mode
+):
     from utils import multi_model_settings
+
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: mode)
     assert own_card(31_000, "cuda")[0] == "--offload-to-cpu"
 
@@ -461,7 +510,8 @@ def test_a_set_vram_budget_keeps_the_offload_through_cuda(
 
 
 @pytest.mark.parametrize("asked_for", [{"memory_mode": "low_vram"}, {"cpu_offload": True}])
-def test_an_offload_the_user_chose_stays_through_cuda(own_card, one_model, asked_for):
+def test_an_offload_the_user_chose_stays_through_cuda(own_card, one_model, monkeypatch, asked_for):
+    monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     assert own_card(31_000, "cuda", **asked_for)[0] == "--offload-to-cpu"
 
 

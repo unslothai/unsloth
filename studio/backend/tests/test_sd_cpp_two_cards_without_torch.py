@@ -174,6 +174,11 @@ def test_cards_that_cannot_be_told_apart_stay_as_before(pc, monkeypatch, unsure)
 
 
 def test_a_large_second_card_holds_the_whole_model(pc, monkeypatch):
+    from test_sd_cpp_vulkan_card_reading import serve_through_sd_server
+    from utils import multi_model_settings
+
+    monkeypatch.setattr(multi_model_settings, "get_multi_model_mode", lambda: "off")
+    serve_through_sd_server(monkeypatch)
     monkeypatch.setenv("UNSLOTH_SD_CPP_KEEP_ON_CARD", "1")
     monkeypatch.setattr(args_mod, "vae_attn_chunked", lambda _binary: True)
     flags = pc(CHAT_12, (24576, 600))

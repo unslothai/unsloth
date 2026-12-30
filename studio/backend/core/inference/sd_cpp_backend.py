@@ -4158,7 +4158,7 @@ def _weights_on_card(flags: Any) -> bool:
 def _weights_off_card(state: Any) -> Any:
     """The offload a load that keeps its weights on the card had without that; else the same object."""
     flags = tuple(getattr(state, "offload_flags", ()) or ())
-    if getattr(state, "device", None) == "cuda" and flags[:3] == _CUDA_RESIDENT_START:
+    if _cuda_resident(state):
         return replace(state, offload_flags = ("--offload-to-cpu", *flags))
     if getattr(state, "device", None) != "vulkan" or not _weights_on_card(flags):
         return state
@@ -4170,6 +4170,16 @@ def _weights_off_card(state: Any) -> Any:
 _CUDA_RESIDENT_START = (sd_cpp_args_mod.LEGACY_DIFFUSION_FA, "--vae-tiling", "--vae-tile-size")
 # What a 2048 px picture, the largest the page offers, takes above the weights (RTX 5090, sd-server's peak).
 _CUDA_LARGEST_PICTURE_MIB = {"flux.2-klein": 12_000, "z-image": 13_500}
+
+
+def _cuda_resident(state: Any) -> bool:
+    flags = tuple(getattr(state, "offload_flags", ()) or ())
+    return getattr(state, "device", None) == "cuda" and flags[:3] == _CUDA_RESIDENT_START
+
+
+def _reports_offload(state: Any) -> bool:
+    # A --backend pin is a card choice, not offload.
+    return not _cuda_resident(state) and bool(without_device_backend_flags(state.offload_flags))
 
 
 def _cuda_resident_flags(
@@ -4184,6 +4194,7 @@ def _cuda_resident_flags(
     Only while a chat load unloads the picture model anyway: beside a chat model the memory is worth more."""
     from core.inference.diffusion_memory import _user_budget_reserve_mib
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, TEXT_ENCODER_FIELDS, file_mib
+    from utils.hardware import get_parent_visible_gpu_ids
     from utils.multi_model_settings import get_multi_model_mode
 
     flags = tuple(offload)
@@ -4191,6 +4202,8 @@ def _cuda_resident_flags(
         (os.environ.get(KEEP_ON_CARD_ENV) or "").strip().lower() in ("0", "off", "false", "no")
         or flags[:4] != ("--offload-to-cpu", *_CUDA_RESIDENT_START)
         or get_multi_model_mode() != "off"
+        # A mask that lists several cards: the reading below would be the first one's alone.
+        or (ordinal is None and len(get_parent_visible_gpu_ids()) > 1)
     ):
         return None
     free, total = _unmeasured_card_free_mib("cuda", None, ordinal)
@@ -5330,10 +5343,11 @@ class SdCppDiffusionBackend:
                 )
                 resident = None
                 if automatic and klass == "cuda":
-                    # Through CUDA only the whole model on the card saves enough time for its memory.
-                    resident = _cuda_resident_flags(
-                        flags, files, binary, fam.name, selected_ordinal
-                    )
+                    # sd-cli reads the weights for each picture anyway.
+                    if mode == "server":
+                        resident = _cuda_resident_flags(
+                            flags, files, binary, fam.name, selected_ordinal
+                        )
                 elif automatic:
                     resident = _card_resident_flags(flags, files, binary, fam.name, read)
                 return placed, resident or flags
@@ -5460,8 +5474,7 @@ class SdCppDiffusionBackend:
                     engine_accelerator = _installed_accelerator_of(getattr(engine, "binary", None))
                     device, offload = _placement(*_running())
                 elif old_state is not None and (
-                    _weights_on_card(old_state.offload_flags)
-                    or tuple(old_state.offload_flags[:3]) == _CUDA_RESIDENT_START
+                    _weights_on_card(old_state.offload_flags) or _cuda_resident(old_state)
                 ):
                     # The first reading counted the old model's weights as used.
                     device, offload = _placement(*_running())
@@ -6546,14 +6559,9 @@ class SdCppDiffusionBackend:
                         "transformer_quant": None,
                         "text_encoder_quant": None,
                         "memory_mode": None,
-                        # A --backend pin is a card choice, not offload.
-                        "offload_policy": (
-                            "active"
-                            if without_device_backend_flags(state.offload_flags)
-                            else "none"
-                        ),
+                        "offload_policy": "active" if _reports_offload(state) else "none",
                         "speed_mode": state.native_speed,
-                        "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
+                        "cpu_offload": _reports_offload(state),
                         "workflow": (
                             workflow if conditioned else redraw.workflow if redraw else "txt2img"
                         ),
@@ -7399,9 +7407,6 @@ class SdCppDiffusionBackend:
         from core.inference import diffusion_lora
 
         engine = self._resolve_engine()
-        if state.device == "cuda":
-            # sd-cli reads the weights for each picture anyway.
-            state = _weights_off_card(state)
         extra_args: list[str] = []
         if state.vae_format:
             extra_args += ["--vae-format", state.vae_format]
@@ -7893,10 +7898,8 @@ class SdCppDiffusionBackend:
             "gguf_variant": extract_quant_token(state.gguf_filename)
             if state.gguf_filename
             else None,
-            "cpu_offload": bool(without_device_backend_flags(state.offload_flags)),
-            "offload_policy": (
-                "active" if without_device_backend_flags(state.offload_flags) else "none"
-            ),
+            "cpu_offload": _reports_offload(state),
+            "offload_policy": "active" if _reports_offload(state) else "none",
             "vae_tiling": False,
             "memory_mode": None,
             "speed_mode": state.native_speed,
