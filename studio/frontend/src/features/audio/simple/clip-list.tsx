@@ -164,20 +164,26 @@ export const dayOf = (ts: number) => {
   });
 };
 
-export function clipsFound(items: readonly LibraryItem[], query: string) {
+export function clipsFound(
+  items: readonly LibraryItem[],
+  query: string,
+  scripts: ReadonlyMap<string, string>,
+) {
   const words = query.trim().toLowerCase();
   if (!words) return items;
-  return items.filter((item) =>
-    [
+  return items.filter((item) => {
+    // Match Library's whitespace normalization beyond its 500-character preview.
+    const script = item.media?.promptCut ? scripts.get(item.id)?.trim().replace(/\s+/g, " ") : "";
+    return [
       recordTitle(item),
-      item.media?.prompt ?? "",
+      script || item.media?.prompt || "",
       item.audio?.voiceName ?? "",
       item.audio?.style ?? "",
     ]
       .join(" ")
       .toLowerCase()
-      .includes(words),
-  );
+      .includes(words);
+  });
 }
 
 export function ClipList({

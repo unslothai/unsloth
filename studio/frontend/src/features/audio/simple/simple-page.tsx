@@ -158,7 +158,11 @@ export function SimplePage({
     return inOrder(kept, sort, (item) => recordTitle(item), (item) => sizeOf(members(item, all)));
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
-  const found = useMemo(() => clipsFound(mine, query), [mine, query]);
+  const scripts = useMemo(
+    () => new Map(clips.map((clip) => [`audio:${clip.id}`, clip.prompt])),
+    [clips],
+  );
+  const found = useMemo(() => clipsFound(mine, query, scripts), [mine, query, scripts]);
   const rests = useRests(active, made.length > 0);
   const lent = useExamples(
     tool,

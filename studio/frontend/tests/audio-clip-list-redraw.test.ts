@@ -192,3 +192,28 @@ test("the page hands the list the same steps while someone types", () => {
   assert.match(page, /steps=\{rowSteps\}/);
   assert.match(page, /const rowSteps = useCallback\([\s\S]{0,200}?\[clipById, clipSteps\],\s*\);/);
 });
+
+test("clip search finds the end of a loaded script and falls back to the preview", () => {
+  const { clipsFound } = load("features/audio/simple/clip-list.tsx", {
+    react: { ...react, memo: (component: unknown) => component },
+    "../records/use-record": { recordTitle: (item: LibraryItem) => item.name },
+  }) as unknown as typeof import("../src/features/audio/simple/clip-list.tsx");
+  const prompt = "orchard ".repeat(62) + "bank.\n  We saw a kingfisher.";
+  const preview = prompt.slice(0, 500);
+  const clip = {
+    ...items(1, () => 0)[0],
+    media: { prompt: preview, promptCut: true },
+    audio: { voiceName: "Alex" },
+  } as LibraryItem;
+  const scripts = new Map<string, string>();
+  const search = (query: string) => clipsFound([clip], query, scripts).length;
+  assert.equal(search("orchard"), 1);
+  assert.equal(search("kingfisher"), 0);
+  scripts.set(clip.id, prompt);
+  assert.equal(search("KINGFISHER"), 1);
+  assert.equal(search("bank. We saw"), 1);
+  assert.equal(search("Alex"), 1);
+  assert.equal(search("missing"), 0);
+  scripts.set(clip.id, "");
+  assert.equal(search("orchard"), 1);
+});
