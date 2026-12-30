@@ -3,6 +3,7 @@
 
 import copy
 import inspect
+import sys
 
 import pytest
 import torch
@@ -179,6 +180,36 @@ def test_version_1_weights(bias):
         assert torch.equal(got, layer(x.bfloat16()))
     finally:
         table[check] = ours
+
+
+@pytest.mark.skipif(
+    inspect.signature(Int8WeightOnlyConfig).parameters["version"].default != 1,
+    reason = "torchao 0.18 removed version 1",
+)
+def test_version_1_dynamic_multiplies_outside_autocast(monkeypatch):
+    from torchao.dtypes import affine_quantized_tensor_ops as ops
+
+    torch.manual_seed(0)
+    layer = torch.nn.Linear(1024, 64).half()
+    quantize_(layer, Int8DynamicActivationInt8WeightConfig(version = 1))
+    table, check = ops._AQT_QLINEAR_DISPATCH_TABLE, ops._linear_int8_act_int8_weight_check
+    original, seen = table[check]._unsloth_original, []
+    module = sys.modules[original.__module__]
+    multiply = module.int_scaled_matmul
+
+    def watched(*args):
+        seen.append(torch.is_autocast_enabled("cpu"))
+        return multiply(*args)
+
+    monkeypatch.setattr(module, "int_scaled_matmul", watched)
+    x = _input().half()
+    want = layer(x)
+    with torch.autocast("cpu", dtype = torch.float16):
+        got = layer(x)
+        monkeypatch.setitem(table, check, original)
+        layer(x)
+    assert seen == [False, False, True]
+    assert got.dtype == torch.float16 and torch.equal(got, want)
 
 
 @pytest.mark.parametrize("rows", [1, 16, 17, 40])
