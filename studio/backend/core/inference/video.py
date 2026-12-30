@@ -3791,6 +3791,7 @@ class _VideoLoadingState:
     # Dead ``.incomplete`` sizes when a plan first named the file; a re-plan only adds entries.
     incomplete_baseline: dict[str, int] = field(default_factory = dict)
     waiting: bool = False
+    engine: str = "diffusers"
 
 
 def _planned_bytes(
@@ -10472,10 +10473,10 @@ class VideoBackend:
 
         h3_native = is_h3_native(fam, resolve_video_model_kind(gguf_filename, model_kind))
         # The native engine has its own process.
-        if not (
-            h3_native
-            or video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind))
-        ):
+        native = h3_native or video_sd_cpp.runs_natively(
+            fam, resolve_video_model_kind(gguf_filename, model_kind)
+        )
+        if not native:
             lost_card.refuse_lost_card()
         # An install may hold the components under either repo id.
         claimed_assets = (H3_GGUF_REPO, H3_COMPONENT_REPO) if h3_native else ()
@@ -10510,6 +10511,7 @@ class VideoBackend:
                 and resolve_video_model_kind(gguf_filename, model_kind) != "pipeline"
                 else fam.base_repo,
                 asset_repos = claimed_assets,
+                engine = "sd_cpp" if native else "diffusers",
             )
 
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
@@ -10648,7 +10650,10 @@ class VideoBackend:
         try:
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(logger)
+            if getattr(self._loading, "engine", None) != "sd_cpp":
+                ensure_triton_builds(
+                    logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
+                )
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),
@@ -15271,6 +15276,9 @@ class VideoBackend:
                     # Released here so a raising teardown cannot leave the fence up forever.
                     self._teardown_waiters -= 1
 
+        from .._triton_guard import card_after_unload
+
+        card_after_unload(logger, gpu_ordinal, "video")
         target = self._device_target(gpu_ordinal)
         device = target.device
         text_encoder_quant_requested = None if _te_bf16_auto else text_encoder_quant

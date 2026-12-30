@@ -9542,7 +9542,9 @@ class DiffusionBackend:
         try:
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(logger)
+            ensure_triton_builds(
+                logger, kwargs.get("gpu_ordinal"), "image", replaces = self._state is not None
+            )
             fam = detect_family_for_pick(
                 kwargs["repo_id"], kwargs.get("gguf_filename"), kwargs.get("family_override")
             )
@@ -13588,6 +13590,9 @@ class DiffusionBackend:
                     self._unload_locked()
                 finally:
                     self._release_teardown_locked()
+                from .._triton_guard import card_after_unload
+
+                card_after_unload(logger, gpu_ordinal, "image")
                 # Bind even when the gate skipped, so no stale install reason survives.
                 from .diffusion_nvfp4_install import record_install_reason
 
