@@ -6,6 +6,9 @@ from __future__ import annotations
 from functools import lru_cache
 from typing import Union
 
+# uvicorn drops an idle connection after 5 s. A script that pauses that long sends its next request into the close.
+KEEP_ALIVE_S = 75
+
 
 @lru_cache(maxsize = 1)
 def _shutdown_quiet_h11_protocol() -> Union[type, None]:

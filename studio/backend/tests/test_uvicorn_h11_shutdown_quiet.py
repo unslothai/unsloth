@@ -7,11 +7,16 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import http.client
 import logging
+import socket
+import threading
+import time
 from pathlib import Path
 
 import h11
 import pytest
+import uvicorn
 from uvicorn.config import Config
 from uvicorn.protocols.http.h11_impl import H11Protocol
 from uvicorn.server import ServerState
@@ -237,3 +242,56 @@ def test_run_server_passes_the_protocol_to_uvicorn_config():
             ):
                 wired = True
     assert wired, "run_server must build uvicorn.Config with http = uvicorn_http_protocol()"
+
+
+def _served(config):
+    """A running server of these settings, and the address it listens on."""
+    server = uvicorn.Server(config)
+    sock = socket.create_server(("127.0.0.1", 0))
+    thread = threading.Thread(target = server.run, args = ([sock],), daemon = True)
+    thread.start()
+    while not server.started:
+        assert thread.is_alive()
+        time.sleep(0.01)
+    return server, thread, sock.getsockname()
+
+
+async def _hello(scope, receive, send):
+    await send(
+        {"type": "http.response.start", "status": 200, "headers": [(b"content-length", b"2")]}
+    )
+    await send({"type": "http.response.body", "body": b"ok"})
+
+
+def test_a_connection_outlives_a_pause_of_five_seconds():
+    """uvicorn's own 5 s closes it just as a script with such a pause sends its next request."""
+    import lan_access
+
+    server, thread, (host, port) = _served(lan_access._listener_config(_hello, "127.0.0.1", 0))
+    connection = http.client.HTTPConnection(host, port, timeout = 10)
+    try:
+        for pause in (6, 0):
+            connection.request("GET", "/")
+            # http.client opens no second connection by itself: a closed one fails here.
+            assert connection.getresponse().read() == b"ok"
+            assert connection.sock is not None
+            time.sleep(pause)
+        # The idle connection does not hold the server back when it stops.
+        began = time.monotonic()
+        server.should_exit = True
+        thread.join(10)
+        assert not thread.is_alive() and time.monotonic() - began < 3
+    finally:
+        server.should_exit = True
+        connection.close()
+
+
+def test_run_server_keeps_connections_like_the_lan_address():
+    """AST-only, as above."""
+    source = (Path(__file__).resolve().parents[1] / "run.py").read_text(encoding = "utf-8")
+    values = [
+        getattr(node.value, "id", None)
+        for node in ast.walk(ast.parse(source))
+        if isinstance(node, ast.keyword) and node.arg == "timeout_keep_alive"
+    ]
+    assert values == ["KEEP_ALIVE_S"]
