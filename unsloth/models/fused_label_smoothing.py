@@ -227,8 +227,6 @@ def _shift_missed(trainer, model):
 
 
 class _StepLabelSmoother:
-    """LabelSmoother averages one micro-batch before Transformers 5.15; this averages over the step."""
-
     def __init__(self, original, num_items_in_batch, count):
         self.original = original
         self.num_items_in_batch = num_items_in_batch
