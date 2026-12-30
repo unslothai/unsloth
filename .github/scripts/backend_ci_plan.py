@@ -487,7 +487,6 @@ class Selection:
         )
 
     def newly_loaded_by(self, path: str) -> set:
-        """The tests that load a file which takes this module since the record."""
         found, todo = set(), [path]
         for path in todo:
             stem = shared._module(path)
