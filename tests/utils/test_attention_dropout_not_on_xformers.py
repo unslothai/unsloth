@@ -101,3 +101,13 @@ def test_attention_that_sdpa_cannot_do_keeps_xformers(monkeypatch):
     for extra in ({"softcap": 50.0}, {"scale": 0.5}):
         kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
         assert _run(monkeypatch, 4, kwargs)[0] == [0.1]
+
+
+def test_it_is_said_once(monkeypatch, capsys):
+    monkeypatch.setattr(ad, "_XFORMERS_DROPOUT_NOTED", [False])
+    kwargs = dict(xformers_kwargs = {"p": 0.1}, sdpa_kwargs = {"dropout_p": 0.1})
+    _run(monkeypatch, 4, dict(kwargs, xformers_kwargs = {}))
+    assert "dropout" not in capsys.readouterr().out
+    for _ in range(3):
+        _run(monkeypatch, 4, kwargs)
+    assert capsys.readouterr().out.count("Attention dropout runs on PyTorch attention") == 1

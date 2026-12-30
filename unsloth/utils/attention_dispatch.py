@@ -1699,6 +1699,18 @@ def _warn_varlen_int32_overflow_once(backend: str, n_seqs: int, total_q: int, el
     )
 
 
+_XFORMERS_DROPOUT_NOTED = [False]
+
+
+def _note_xformers_dropout_once():
+    if _XFORMERS_DROPOUT_NOTED[0] or _compiling():
+        return
+    _XFORMERS_DROPOUT_NOTED[0] = True
+    print(
+        "Unsloth: Attention dropout runs on PyTorch attention, not xFormers, whose gradients with dropout are wrong."
+    )
+
+
 @dataclass
 class AttentionConfig:
     """Built on every forward pass: it can be invalid across passes (e.g. switching training / inference)."""
@@ -3028,6 +3040,7 @@ def _run_attention(
             )
         )
     ):
+        _note_xformers_dropout_once()
         backend = SDPA
 
     int32_groups = None
