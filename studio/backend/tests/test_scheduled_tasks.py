@@ -5602,23 +5602,25 @@ def test_run_tools_work_in_the_folder_chat_opens_for_the_answer(monkeypatch):
 
 @pytest.mark.usefixtures("projects_home")
 @pytest.mark.parametrize("chat_project", [None, "other"])
-def test_scheduled_reply_keeps_the_chosen_project_and_the_folder_python_used(
-    monkeypatch, chat_project
+def test_scheduled_reply_keeps_the_chosen_project_and_each_calls_folder(
+    monkeypatch, tmp_path, chat_project
 ):
     from core.inference.tools import project_session_id
 
     _project_with("")
     _project_with("", id = "other", name = "Other")
+    studio_db.set_chat_project_working_folder("proj-1", str(tmp_path))
     chat = make_chat()
     studio_db.update_chat_thread(chat, {"projectId": chat_project})
     task = make_task(tools = ["code"], projectId = "proj-1", threadId = chat)
-    # The folder mark on the call takes precedence over the current project setting.
-    call = {"tool_name": "python", "tool_call_id": "call_0"}
-    result = 'ok\n__FOLDER__:1\n__FILES__:[{"name":"report.txt","size":2}]'
+    events = []
+    for at in (0, 1):
+        call = {"tool_name": "python", "tool_call_id": f"call_{at}"}
+        result = f'ok\n__FOLDER__:{at}\n__FILES__:[{{"name":"report.txt","size":2}}]'
+        events += [dict(call, type = "tool_start"), dict(call, type = "tool_end", result = result)]
     producer = FakeProducer(
         _local_stream(
-            "data: " + json.dumps(dict(call, type = "tool_start")) + "\n\n",
-            "data: " + json.dumps(dict(call, type = "tool_end", result = result)) + "\n\n",
+            *("data: " + json.dumps(event) + "\n\n" for event in events),
             _delta("Saved [report](report.txt)."),
             "data: [DONE]\n\n",
         )
@@ -5627,9 +5629,44 @@ def test_scheduled_reply_keeps_the_chosen_project_and_the_folder_python_used(
     assert producer.payload.session_id == project_session_id("proj-1")
     assert scheduler_module.save_chat(task, {"id": "run-1"}, answer, 1000, 2000) == chat
     assert studio_db.get_chat_thread(chat)["projectId"] == chat_project
-    details = studio_db.list_chat_messages(chat)[-1]["metadata"]["responseDetails"]
-    assert details["sessionId"] == producer.payload.session_id
-    assert details["folder"] == 1
+    reply = studio_db.list_chat_messages(chat)[-1]
+    details = reply["metadata"]["responseDetails"]
+    assert (details["sessionId"], details["folder"]) == (producer.payload.session_id, 1)
+    rows = [part["result"] for part in reply["content"] if part["type"] == "tool-call"]
+    assert [row["folder"] for row in rows] == [0, 1]
+    assert {row["sessionId"] for row in rows} == {producer.payload.session_id}
+
+
+@pytest.mark.parametrize(
+    "name, result, text, images, files",
+    [
+        ("terminal", "ok", "ok", [], []),
+        (
+            "python",
+            'ok\n__FILES__:[{"name": "a.png", "size": 1}]\n__IMAGES__:["a.png"]',
+            "ok",
+            ["a.png"],
+            ["a.png"],
+        ),
+        ("edit_file", "Edited ./a.txt (1 replacement)", "Edited ./a.txt (1 replacement)", [], []),
+        (
+            "edit_file",
+            'Created a.txt\n__FILES__:[{"name": "a.txt"}]',
+            "Created a.txt",
+            [],
+            ["a.txt"],
+        ),
+    ],
+)
+def test_run_tools_code_results_are_saved_as_chat_saves_them(name, result, text, images, files):
+    row = scheduler_module._tool_result(name, result, "chat-1")
+    assert (row["text"], row["images"], row["sessionId"]) == (text, images, "chat-1")
+    assert [file["name"] for file in row["files"]] == files and "folder" not in row
+
+
+def test_run_tools_a_failed_edit_stays_text():
+    failed = "Error: no match\n__FOLDER__:1"
+    assert scheduler_module._tool_result("edit_file", failed, "project-p") == "Error: no match"
 
 
 @pytest.mark.usefixtures("projects_home")
@@ -5656,6 +5693,10 @@ def test_legacy_task_keeps_chat_folder_until_project_changes(monkeypatch):
         conn.execute("ALTER TABLE scheduled_tasks DROP COLUMN use_project_folder")
         studio_db._ensure_schema(conn)
     producer = FakeProducer(completion("Done."))
+    own_chat = _sent(
+        monkeypatch, id = "own", tools = ["code"], projectId = "proj-1", useProjectFolder = False
+    )
+    assert own_chat.session_id == project_session_id("proj-1")
     edited = db.update_task(task["id"], {"timezone": "Europe/Paris", "projectId": "proj-1"})
     generate(monkeypatch, producer, task = edited)
     assert producer.payload.session_id == chat

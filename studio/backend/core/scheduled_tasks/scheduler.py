@@ -1179,8 +1179,8 @@ async def _stamping_progress(
 
 
 class _ToolSteps:
-    def __init__(self, folder: int = 0) -> None:
-        self.folder = folder
+    def __init__(self, session_id: Optional[str] = None) -> None:
+        self.session_id = session_id
         self.parts: list[dict] = []
         self.text = ""
         self.reasoning = ""
@@ -1230,13 +1230,9 @@ class _ToolSteps:
             call = self._active.pop(event.get("tool_call_id"), None)
             if call is not None:
                 _merge_provenance(call, event.get("provenance"))
-                result = event.get("result") or ""
-                call["result"] = _tool_result(call["toolName"], result)
-                # The project folder may have changed since the request started.
-                if call["toolName"] in ("python", "terminal", "edit_file"):
-                    mark = re.search(r"\n__FOLDER__:(\d+)(?=\n__FILES__:|\n__IMAGES__:|\Z)", result)
-                    if mark:
-                        self.folder = int(mark[1])
+                call["result"] = _tool_result(
+                    call["toolName"], event.get("result") or "", self.session_id
+                )
         elif kind == "tool_model_note":
             call = self._calls.get(event.get("tool_call_id"))
             suffix = event.get("suffix")
@@ -1355,9 +1351,39 @@ def _merge_provenance(call: dict, incoming: Any) -> None:
     call["provenance"] = merged
 
 
-def _tool_result(name: str, result: str) -> Any:
+_SANDBOX_MARKS = re.compile(
+    r"(?:\n__FOLDER__:(\d+))?(?:\n__FILES__:(\[.*\]))?(?:\n__IMAGES__:(\[.*\]))?\Z"
+)
+
+
+def _sandbox_result(name: str, result: str, session_id: str) -> Any:
+    """The row Chat saves for a code tool, so its files open from the folder that call ran in."""
+    marks = _SANDBOX_MARKS.search(result)
+    folder, files, images = marks.groups()
+    text = result[: marks.start()]
+    if name == "edit_file" and not files and not text.startswith("Edited "):
+        return text
+    try:
+        shaped = {
+            "text": text,
+            "images": json.loads(images or "[]"),
+            "sessionId": session_id,
+            "files": json.loads(files or "[]"),
+        }
+    except ValueError:
+        return result
+    return {**shaped, "folder": int(folder)} if folder else shaped
+
+
+def _tool_result(
+    name: str,
+    result: str,
+    session_id: Optional[str] = None,
+) -> Any:
     from core.inference import mcp_images, search_images
 
+    if session_id and name in ("python", "terminal", "edit_file"):
+        return _sandbox_result(name, result, session_id)
     if name == "web_search":
         text, images = search_images.split_images_envelope(result)
         return {"text": text, "webImages": images} if images else result
@@ -1644,7 +1670,7 @@ async def generate_answer(
                 payload.thread_id = mcp_thread = run["id"]
 
             serving: dict = {}
-            steps = _ToolSteps(folder)
+            steps = _ToolSteps(tool_fields.get("session_id"))
 
             async def produce() -> Any:
                 # Settled in this task: slot routing lives in its context, which the caller never sees.
@@ -1787,7 +1813,7 @@ async def generate_answer(
         replay = steps.replay,
         usage = data.get("usage"),
         session_id = tool_fields.get("session_id"),
-        folder = steps.folder,
+        folder = folder,
     )
 
 
