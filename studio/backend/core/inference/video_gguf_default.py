@@ -59,6 +59,7 @@ _H3_LARGER_SHARED_RAM_GIB = 59.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
+_H3_SYSTEM_BYTES = 3 * 1024**3
 
 
 def _h3_larger_file_allowed(larger: str) -> bool:
@@ -149,25 +150,50 @@ def _h3_task_of(name: str) -> Optional[str]:
     return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
 
 
+def _h3_pick(pool: list[str], task: str) -> Optional[str]:
+    from hub.utils.gguf import pick_best_gguf
+
+    smaller, larger = (_h3_file(pool, wanted) for wanted in _H3_DEFAULT_FILES[task])
+    if smaller and larger:
+        return larger if _h3_larger_file_allowed(larger) and _h3_larger_file_fits() else smaller
+    # Q2 is visibly worse, so it is taken only when nothing else is left.
+    better = [n for n in pool if "q2_k" not in n.lower()]
+    return smaller or larger or pick_best_gguf(better) or pick_best_gguf(pool)
+
+
+def _h3_refused(repo_id: str, name: str, system_bytes: int) -> bool:
+    from .video import h3_gguf_host_fit
+    fit = h3_gguf_host_fit(repo_id, name, local_files_only = True, system_bytes = system_bytes)
+    return bool(fit and fit.refusal)
+
+
 def h3_default_file(
     names: Iterable[str],
     h3_task: Optional[str] = None,
     repo_id: Optional[str] = None,
     on_disk: Iterable[str] = (),
 ) -> Optional[str]:
-    """The MiniMax-H3 file every caller starts ``h3_task`` with: one on disk, else the one this PC has room for."""
-    from hub.utils.gguf import pick_best_gguf
-
+    """The MiniMax-H3 file every caller starts ``h3_task`` with: one on disk that this PC can load, else the one it
+    has room for."""
     task = (h3_task or "").strip().lower() or "fl2va"
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
         return None
-    held = {n.lower() for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))}
-    pool = [n for n in names if n.replace("\\", "/").lower() in held] or names
-    smaller, larger = (_h3_file(pool, wanted) for wanted in _H3_DEFAULT_FILES[task])
-    if smaller and larger:
-        return larger if _h3_larger_file_allowed(larger) and _h3_larger_file_fits() else smaller
-    return smaller or larger or pick_best_gguf(pool)
+    if repo_id and Path(repo_id).expanduser().is_dir():
+        held = list(names)
+    else:
+        ready = {
+            n.replace("\\", "/").lower()
+            for n in (*on_disk, *(_cached_names(repo_id) if repo_id else ()))
+        }
+        held = [n for n in names if n.replace("\\", "/").lower() in ready]
+    for system_bytes in (_H3_SYSTEM_BYTES, 0):
+        left = list(held)
+        while left and (pick := _h3_pick(left, task)):
+            if not (repo_id and _h3_refused(repo_id, pick, system_bytes)):
+                return pick
+            left.remove(pick)
+    return _h3_pick(names, task)
 
 
 def default_for_this_pc(

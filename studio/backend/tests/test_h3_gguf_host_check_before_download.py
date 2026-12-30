@@ -627,3 +627,53 @@ def test_a_slow_mac_is_told_before_the_download_how_long_a_clip_takes(host, mac,
         staticmethod(lambda *a, **k: True),
     )
     assert "memory_notice" not in _plan()
+
+
+@pytest.mark.parametrize(
+    "place, held, want",
+    [
+        ("cache", ("Q8_0", "Q2_K"), "Q2_K"),
+        ("folder", ("Q8_0", "Q2_K"), "Q2_K"),
+        ("cache", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
+        ("folder", ("Q6_K", "Q5_0", "Q3_K"), "Q3_K"),
+        ("cache", ("Q2_K", "Q4_K"), "Q4_K"),
+        ("cache", ("Q2_K", "Q3_K"), "Q3_K"),
+        ("cache", ("Q8_0",), "UD-Q3_K_XL"),
+    ],
+)
+def test_the_default_is_a_file_on_disk_that_this_pc_can_load(
+    host, monkeypatch, tmp_path, place, held, want
+):
+    from core.inference import video_gguf_default as gd
+
+    gib = {
+        "Q2_K": 6.3,
+        "Q3_K": 8.2,
+        "UD-Q3_K_XL": 8.9,
+        "Q4_K": 10.6,
+        "Q5_0": 13,
+        "Q6_K": 15.5,
+        "Q8_0": 20,
+    }
+    name = "minimax_h3_fl2va_pruned-{}.gguf".format
+    sizes = {**FILES, **{name(quant): int(size * GIB) for quant, size in gib.items()}}
+    on_disk = [name(quant) for quant in held]
+    for file in (*on_disk, h3.H3_QWEN_Q4, h3.H3_QWEN_Q2, h3.H3_VIDEO_VAE, h3.H3_AUDIO_VAE):
+        path = tmp_path / file
+        path.parent.mkdir(parents = True, exist_ok = True)
+        with open(path, "wb") as f:
+            extend_sparse(f, sizes[file])
+
+    def cached(_repo, file):
+        return str(tmp_path / file) if (tmp_path / file).is_file() else None
+
+    monkeypatch.setattr(gpu_residency, "_cached_pick", cached)
+    monkeypatch.setattr(gd, "_cached_names", lambda _repo: on_disk)
+    repo, offered = (
+        (REPO, [name(quant) for quant in gib]) if place == "cache" else (str(tmp_path), on_disk)
+    )
+    # The same file while something is loaded, or a bare name would load another one each time.
+    for loaded in (True, False):
+        host(total = 40.0, available = 36.0, loaded = loaded)
+        assert gd.h3_default_file(offered, "fl2va", repo) == name(want)
+    assert v.h3_gguf_host_shortfall(repo, name(want), local_files_only = True) is None

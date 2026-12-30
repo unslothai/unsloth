@@ -218,7 +218,7 @@ def _add_gguf_picks(
     from core.inference.video_gguf_default import default_for_this_pc
 
     quant_of = {variant.filename: quant for quant, variant in openable.items()}
-    best = quant_of[default_for_this_pc(openable[best].filename, quant_of)]
+    best = quant_of[default_for_this_pc(openable[best].filename, quant_of, load_path)]
     _register(
         index,
         keys,
