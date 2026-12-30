@@ -893,7 +893,11 @@ def test_a_stop_during_a_batched_split_decode_spares_the_other_clip(monkeypatch,
     full = render(lambda: None)
     whole = {video_id: _frames(saved, video_id) for video_id in saved}
     assert full["load"] == full["partner"] > 1 and set(whole) == {"lead", "ride"}
-    assert render(stop) == ({"load": 1, "partner": 1} if len(stopped) == 2 else full)
+    counts = render(stop)
+    if len(stopped) == 2:  # the other card may see the stop before its first tile
+        assert counts["load"] == 1 and counts["partner"] <= 1
+    else:
+        assert counts == full
     assert set(saved) == set(whole) - set(stopped)
     for video_id in saved:
         assert (_frames(saved, video_id) == whole[video_id]).all()
