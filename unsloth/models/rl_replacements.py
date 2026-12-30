@@ -14741,6 +14741,8 @@ def rl_trainer_follow_temperature(function_name, function):
 
 def rloo_trainer_follow_temperature(function_name, function):
     import trl.trainer.utils as trl_utils
+
+    # RLOO's loss keeps __init__'s temperature in this head, so its sampler must too.
     if hasattr(trl_utils, "add_fused_lm_head"):
         return function
     return rl_trainer_follow_temperature(function_name, function)
