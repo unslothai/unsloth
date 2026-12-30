@@ -129,7 +129,6 @@ for kind in ("SFT", "DPO", "KTO"):
     edited = build(kind, args, 512).args
     out[kind]["edited"] = edited.max_length or edited.max_seq_length
 
-    # Transformers 5.23 renamed the setting and keeps the old name; training reads the new one.
     names = [
         name
         for name in ("gradient_checkpointing", "activation_checkpointing")
@@ -155,7 +154,6 @@ for kind in ("SFT", "DPO", "KTO"):
     def rounding(args, limit, attention):
         return build(kind, args, limit, attention = attention).data_collator.pad_to_multiple_of
 
-    # TRL 1.16 and newer leave "auto" for the trainer to decide on H100 / B200 cards.
     field = classes(kind)[0].__dataclass_fields__.get("pad_to_multiple_of")
     if field is not None and field.default == "auto":
         args = config(kind)
