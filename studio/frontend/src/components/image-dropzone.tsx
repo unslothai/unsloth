@@ -68,7 +68,6 @@ export function ImageDropzone({
   label?: string;
   removeLabel?: string;
   className?: string;
-  /** Larger uploads are downscaled to this per side; null keeps their size. */
   maxSide?: number | null;
   cropSubject?: string;
   compact?: boolean;

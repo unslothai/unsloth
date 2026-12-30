@@ -82,7 +82,6 @@ test("a picture for someone else is drawn again even when it fits, so its file d
 
 type Encoded = Partial<Record<"image/png" | "image/jpeg" | "image/webp", string>>;
 
-/** A page whose canvas writes `encoded`; a type it leaves out comes back as PNG, as in Safari. */
 async function onPage(size: [number, number], encoded: Encoded, run: (filled: string[]) => Promise<void>) {
   const page = globalThis as unknown as Record<string, unknown>;
   const before = { Image: page.Image, document: page.document };

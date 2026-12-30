@@ -55,7 +55,7 @@ export function blobToDataUrl(blob: Blob): Promise<string> {
   });
 }
 
-/** Draws a picture again only when the server would refuse its size, length or format. `redraw` leaves out what a file says besides the picture: its prompt, or where a photo was taken. */
+/** `redraw` leaves out what a file says besides the picture: its prompt, or where a photo was taken. */
 export async function fitImageDataUrl(
   dataUrl: string,
   maxSide: number,
