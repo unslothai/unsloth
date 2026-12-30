@@ -19274,6 +19274,79 @@ class DiffusionBackend:
         )
         return torchao_survives_plan(plan, TQ_INT8, reclaimable_host_mib = reclaimable_host_mib)
 
+    def lacks_denoiser_files(
+        self,
+        fam: Any,
+        repo_id: str,
+        *,
+        kind: str,
+        transformer_quant: Optional[str] = None,
+        speed_mode: Optional[str] = None,
+        memory_mode: Optional[str] = None,
+        cpu_offload: bool = False,
+        loras: Any = None,
+        transformer_prequant_path: Any = None,
+        fast_accum: Optional[bool] = None,
+        gpu_ordinal: Optional[int] = None,
+        hf_token: Optional[str] = None,
+    ) -> bool:
+        """Whether a cache-only load of these settings would find no denoiser. Any doubt is False."""
+        from .diffusion_transformer_quant import TQ_SCHEMES
+        from .files_not_here import weights_missing
+
+        if (
+            kind != "pipeline"
+            or fam is None
+            or _is_local_path(repo_id)
+            or transformer_prequant_path
+            or getattr(fam, "name", None) == MINIMAX_H3_IMAGE_FAMILY_NAME
+        ):
+            return False
+        component = getattr(fam, "denoiser_attr", None) or "transformer"
+        if not weights_missing((repo_id, prefer_ungated_mirror(repo_id)), (component,)):
+            return False
+        cache = hub_cache_dir()
+
+        def cached(scheme: Optional[str]) -> bool:
+            return denoiser_prequant_cached(fam, scheme, base_repo = repo_id, cache_dir = cache)
+
+        auto = transformer_quant is None or str(transformer_quant).strip().lower() in ("", "auto")
+        kept_exact = auto and str(speed_mode or "").strip().lower() == SPEED_OFF
+        if not kept_exact and not _memory_request_forces_offload(memory_mode, cpu_offload):
+            schemes = TQ_SCHEMES if auto else (transformer_quant,)
+            return not any(cached(scheme) for scheme in schemes)
+        if not auto and cached(TQ_INT8):
+            with diffusion_device_scope(gpu_ordinal):
+                # A float16-only card reads the hosted INT8 file for an INT8 pick under any memory setting.
+                if fp16_card_hosted_int8_planned_scheme(
+                    fam,
+                    self._target_for_ordinal(fam, gpu_ordinal),
+                    transformer_quant,
+                    kind = kind,
+                    speed_mode = speed_mode,
+                    forces_offload = True,
+                    has_lora = _has_active_lora(loras),
+                    base = repo_id,
+                    cache_dir = cache,
+                ):
+                    return False
+        planned = self._pipeline_planned_denoiser_scheme(
+            fam,
+            base = repo_id,
+            kind = kind,
+            transformer_quant = transformer_quant,
+            speed_mode = speed_mode,
+            memory_mode = memory_mode,
+            cpu_offload = cpu_offload,
+            loras = loras,
+            gpu_ordinal = gpu_ordinal,
+            repo_id = repo_id,
+            fast_accum = fast_accum,
+            local_files_only = True,
+            hf_token = hf_token,
+        )
+        return planned in (None, PIPELINE_SEED_DECLINED) or not cached(planned)
+
     def _released_transformer_on_disk(self, fetch_base: Any, base: Any, repo_id: Any) -> bool:
         repos = (fetch_base, base, repo_id, prefer_ungated_mirror(base or repo_id or ""))
         return any(self._released_transformer_cached(repo) for repo in dict.fromkeys(repos) if repo)
