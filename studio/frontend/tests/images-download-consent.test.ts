@@ -407,18 +407,6 @@ test("a remembered model or LoRA reload preserves its precision and files throug
   }
 });
 
-test("Auto carries a planned BF16 encoder through both staged and already cached loads", async () => {
-  const dense = { ...companion, files: ["text_encoder/model.safetensors"] };
-  for (const entries of [[], [dense], [{ ...dense, checkpoint: true }]]) {
-    const flow = setup({ planned_te_bf16_auto: true, entries });
-    await flow.run("unsloth/Qwen-Image-2.1", { kind: "pipeline" });
-    const settings = flow.pendingStagedLoad.current?.advanced ?? flow.loads[0];
-    assert.equal(settings.local_files_only, true);
-    assert.equal(settings.planned_te_bf16_auto, true);
-    assert.equal(settings.text_encoder_quant, undefined);
-  }
-});
-
 function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boolean) {
   const flow = setup({ entries: [{ ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] }] }, {
     choose: async (request) => accept ? { ...request, upgrade: false } : null,
@@ -505,4 +493,16 @@ test("a load that did not start is no pending change once the loaded model's set
 
 test("Load anyway after a refused reload is still a reload, so it asks for missing files too", () => {
   assert.match(source, /retryLoadRef\.current\?\.\(repoId, opts, \{ \.\.\.picked, allow_oversized_load: true \}, undefined, reload\)/);
+});
+
+test("Auto carries a planned BF16 encoder through both staged and already cached loads", async () => {
+  const dense = { ...companion, files: ["text_encoder/model.safetensors"] };
+  for (const entries of [[], [dense], [{ ...dense, checkpoint: true }]]) {
+    const flow = setup({ planned_te_bf16_auto: true, entries });
+    await flow.run("unsloth/Qwen-Image-2.1", { kind: "pipeline" });
+    const settings = flow.pendingStagedLoad.current?.advanced ?? flow.loads[0];
+    assert.equal(settings.local_files_only, true);
+    assert.equal(settings.planned_te_bf16_auto, true);
+    assert.equal(settings.text_encoder_quant, undefined);
+  }
 });
