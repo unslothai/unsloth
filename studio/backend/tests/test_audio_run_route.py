@@ -2526,3 +2526,16 @@ def test_the_reference_tells_two_files_of_one_folder_apart_and_shows_no_path(mon
     monkeypatch.setattr(_Llama, "_gguf_path", "/home/me/models/b.gguf")
     assert first != inference._loaded_model_ref()
     assert "/" not in first and len(first) == 16
+
+
+def test_the_reference_tells_two_audio_cpp_files_of_one_folder_apart(stub):
+    folder = "audio-cpp/audio.cpp-gguf/MossFormer2-GGUF"
+
+    def ref(**file):
+        stub["use"](folder, {**_speak_info(), **file})
+        return inference._loaded_model_ref()
+
+    first = ref(gguf_variant = "sr-48k/F16", gguf_file = "mossformer2-sr-48k-f16.gguf")
+    assert first != ref(gguf_variant = "se-48k/F32", gguf_file = "mossformer2-se-48k-f32.gguf")
+    assert first == ref(gguf_variant = "F16", gguf_file = "mossformer2-sr-48k-f16.gguf")
+    assert ref(gguf_variant = "sr-48k/F16") != ref(gguf_variant = "se-48k/F32")

@@ -27518,10 +27518,13 @@ def _loaded_model_ref() -> Optional[str]:
         fields = ("model_identifier", "hf_variant", "_gguf_path")
         parts = ("gguf", *(getattr(llama, field, None) for field in fields))
     else:
-        name = getattr(get_inference_backend(), "active_model_name", None)
+        backend = get_inference_backend()
+        name = getattr(backend, "active_model_name", None)
         if not name:
             return None
-        parts = ("model", name)
+        entry = (getattr(backend, "models", None) or {}).get(name) or {}
+        # One audio.cpp folder holds files for different work; a key shifts when a file is downloaded.
+        parts = ("model", name, entry.get("gguf_file") or entry.get("gguf_variant"))
     return _hashlib.sha256(json.dumps(parts, default = str).encode()).hexdigest()[:16]
 
 
