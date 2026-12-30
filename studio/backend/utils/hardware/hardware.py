@@ -1984,13 +1984,14 @@ def trains_on_cpu(reason: Optional[str]) -> bool:
     return reason is not None and reason == _CPU_TRAINING_REASON
 
 
-def use_cpu_backend_without_a_gpu() -> None:
+def use_cpu_backend_without_a_gpu(*, keep_allow_cpu: bool = False) -> None:
     """For a worker process, after detection and before `import unsloth`."""
     if trains_on_cpu(CHAT_ONLY_REASON):
         # Wins over the inherited UNSLOTH_DISABLE_CPU_FALLBACK=1 and zoo's own CPU refusals.
         os.environ["UNSLOTH_FORCE_CPU"] = "1"
         # The Docker image exports it without a GPU; unsloth then ignores FORCE_CPU and expects CUDA.
-        os.environ.pop("UNSLOTH_ALLOW_CPU", None)
+        if not keep_allow_cpu:
+            os.environ.pop("UNSLOTH_ALLOW_CPU", None)
 
 
 def a_gpu_is_broken_or_hidden(studio_device: Optional[str]) -> bool:

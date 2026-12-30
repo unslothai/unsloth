@@ -847,7 +847,12 @@ def run_export_process(*, cmd_queue: Any, resp_queue: Any, config: dict) -> None
         from utils.hardware import hardware as _hw
 
         _hw.ensure_hardware_detected()
-        _hw.use_cpu_backend_without_a_gpu()
+        # As in training: the CPU backend has no decision models.
+        from core.export.decision import decision_kind
+
+        _hw.use_cpu_backend_without_a_gpu(
+            keep_allow_cpu = decision_kind(Path(checkpoint_path)) is not None
+        )
 
         from core.import_guards import ensure_real_packages
 

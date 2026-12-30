@@ -181,6 +181,12 @@ def test_a_native_audio_worker_keeps_its_environment(monkeypatch):
     assert _chat_worker_choice(monkeypatch, "org/audio") == (None, "1")
 
 
+def test_a_trainer_the_cpu_backend_lacks_keeps_the_docker_setting(monkeypatch):
+    _host(monkeypatch, "no_gpu", "no_gpu")
+    hw.use_cpu_backend_without_a_gpu(keep_allow_cpu = True)
+    assert _backend_choice() == ("1", "1")
+
+
 @pytest.mark.parametrize(
     "file, function, first_unsloth_import",
     [
@@ -197,7 +203,7 @@ def test_every_worker_chooses_before_it_imports_unsloth(file, function, first_un
         for node in ast.walk(ast.parse(source))
         if isinstance(node, ast.FunctionDef) and node.name == function
     )
-    choice = body.find("_hw.use_cpu_backend_without_a_gpu()")
+    choice = body.find("_hw.use_cpu_backend_without_a_gpu(")
     assert choice != -1
     assert body.find(first_unsloth_import, choice) != -1
 
