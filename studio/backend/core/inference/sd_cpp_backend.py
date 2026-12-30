@@ -5832,6 +5832,9 @@ class SdCppDiffusionBackend:
                 )
                 if mode == "server":
                     spawn_env = _with_mask(spawn_env)
+                if selected_ordinal != gpu_ordinal:
+                    from core.inference.gpu_residency import note_picture_card
+                    note_picture_card(selected_ordinal, cancel_event)
                 state = _SdState(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,

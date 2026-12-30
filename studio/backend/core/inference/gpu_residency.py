@@ -1333,8 +1333,10 @@ def _pool_without_torch() -> Optional[dict[int, dict]]:
 def _alike_cards_without_torch() -> Optional[dict[int, dict]]:
     """Free memory of each card when Studio left the choice to the engine: it takes the first, or if that lacks
     room the emptiest."""
+    from core.inference.diffusion_device import auto_cuda_ranking_possible
     from core.inference.torch_free import torch_absent
-    return _pool_without_torch() if torch_absent() else None
+
+    return _pool_without_torch() if torch_absent() and auto_cuda_ranking_possible() else None
 
 
 def _gpus_without_torch() -> list[int]:
@@ -1889,6 +1891,29 @@ def forget_media_price(owner: str, cancel: Any = None) -> None:
     _lock_unless_cancelled(cancel)
     try:
         arb._media_needs.pop(owner, None)
+    finally:
+        arb._lock.release()
+
+
+def note_picture_card(ordinal: Optional[int], cancel: Any = None) -> None:
+    """The engine draws on another card than the planned one; None: it chooses, so any card."""
+    try:
+        _lock_unless_cancelled(cancel)
+    except RuntimeError:
+        return
+    try:
+        arb._sync_from_view()
+        # None already counts on every card.
+        if arb._residents.get(arb.DIFFUSION) is None or (cancel is not None and cancel.is_set()):
+            return
+        cards = arb.physical_gpu_ids(None if ordinal is None else [ordinal])
+        arb._residents[arb.DIFFUSION] = cards
+        need = arb._media_needs.get(arb.DIFFUSION)
+        if cards and need and len(need) == 1:
+            moved = copy.copy(need)
+            moved.clear()
+            moved.update(zip(cards, need.values()))
+            arb._media_needs[arb.DIFFUSION] = moved
     finally:
         arb._lock.release()
 

@@ -135,6 +135,8 @@ def test_an_engine_that_does_not_draw_on_the_nvidia_cards_is_left_alone(pc, monk
     pc((SMALL, 0.4), (LARGE, 0.6), torch = False)
     monkeypatch.setattr(video_sd_cpp, "host_device", lambda: "vulkan")
     assert _card() is None
+    monkeypatch.setattr(gpu_residency, "_image_need", lambda *_a: (320, 7_000))
+    assert gpu_residency.media_load_need_mib("diffusion", KLEIN, None) is None
 
 
 def test_when_they_fit_prices_a_load_on_the_card_it_goes_to(pc, monkeypatch):

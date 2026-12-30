@@ -151,6 +151,32 @@ def test_the_card_planned_for_the_load_draws_unless_it_filled_up(pc, planned):
     assert pin(DESKTOP_12, (24576, 15), memory_mode = "fast") is None
 
 
+@pytest.mark.parametrize(
+    "cards, mode, held, priced",
+    [
+        ((DESKTOP_12, (24576, 15)), None, {1}, {1: 7_320}),
+        ((EMPTY_12, CHAT_12), None, {0}, {0: 7_320}),  # card 1 filled up since it was chosen
+        ((EMPTY_12, EMPTY_12), "fast", None, {1: 7_320}),  # the engine chooses
+    ],
+)
+def test_a_picture_model_counts_on_the_card_that_draws_it(
+    pc, monkeypatch, cards, mode, held, priced
+):
+    from core.inference import gpu_arbiter as arb
+    from core.inference.gpu_residency import MediaNeed
+    from utils.hardware import hardware as hw
+
+    need = MediaNeed({1: 7_320}, weights_mib = 320, headroom_mib = 7_000, kind = "image", streams = True)
+    monkeypatch.setattr(hw, "get_parent_visible_gpu_ids", lambda: [0, 1])
+    monkeypatch.setattr(arb, "_owner", arb.DIFFUSION)
+    monkeypatch.setattr(arb, "_residents", {arb.CHAT: {0}, arb.DIFFUSION: frozenset({1})})
+    monkeypatch.setattr(arb, "_media_needs", {arb.DIFFUSION: need})
+    pc(*cards, gpu_ordinal = 1, memory_mode = mode)
+    assert arb._residents[arb.DIFFUSION] == held and arb._residents[arb.CHAT] == {0}
+    now = arb._media_needs[arb.DIFFUSION]
+    assert dict(now) == priced and now.streams and now.headroom_mib == 7_000
+
+
 def test_two_full_cards_decode_on_the_processor(pc):
     flags = pc((12288, 12000), (12288, 12100))
     assert _on_processor(flags) and _pin(flags) is None
