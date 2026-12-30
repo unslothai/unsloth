@@ -29,6 +29,8 @@ import type { ModelInventoryFormat } from "../inventory";
 import {
   groupForRepoId,
   IMAGE_CATALOG,
+  loadSpecFor,
+  VIDEO_CATALOG,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
@@ -169,10 +171,13 @@ export function SafetensorsDownloadCard({
   useEffect(() => {
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
+  const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
+  const planFilename =
+    checkpoint?.filename ?? (builtIn?.kind === "single_file" ? builtIn.filename : undefined);
   const discovering = discoverCheckpoints && online && info === undefined;
   const assets = useRequiredAssetsDownload({
     repoId,
-    filename: checkpoint?.filename,
+    filename: planFilename,
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
@@ -261,7 +266,7 @@ export function SafetensorsDownloadCard({
     partialResumable,
     partialsResumable,
   });
-  const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
+  const hubPlan = useHubDownloadPlan(repoId, planFilename);
   const repositoryBytes = info?.weightsBytes ?? null;
   const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint
