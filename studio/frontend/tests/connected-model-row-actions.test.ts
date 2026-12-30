@@ -450,7 +450,7 @@ test("the store write merges per key and reaches the live params", () => {
   assert.match(runtime, /const live = state\.params\.checkpoint === modelId;/);
   assert.match(
     runtime,
-    /const livePatch = autoMinP === undefined \? patch : \{ \.\.\.patch, minP: autoMinP \};/,
+    /const autoMinP = patch\.minPMode === "server-default" && patch\.minP === undefined;/,
   );
   assert.match(
     runtime,

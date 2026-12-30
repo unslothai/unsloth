@@ -248,11 +248,6 @@ export function ModelGenerationDefaults({
         for (const id of checkpointIds) noteSavedSampling(id, nextSampling);
         setSaved(nextSampling);
       }
-      const checkpoint = useChatRuntimeStore.getState().params.checkpoint;
-      const current = mode === "server-default" && checkpointIds.includes(checkpoint)
-        ? await readRecommendedSampling(modelId, DEFAULT_INFERENCE_PARAMS, resolveQwenThinkingParams)
-            .catch(() => null)
-        : null;
       const { minPMode, ...sampling } = samplingEdits.getValues();
       const { prompt = null, variables = null, maxTokens = null, seed = null } = otherEdits.getValues();
       const patch: PersistedInferenceParams = { ...sampling };
@@ -273,14 +268,8 @@ export function ModelGenerationDefaults({
       if (seed !== null) {
         patch.seed = typedSeed;
       }
-      const chat = useChatRuntimeStore.getState();
-      const autoMinP = minPMode === "server-default"
-        ? (current && statusServesModel(current.status, chat.params.checkpoint)
-            ? current.recommendFor(chat.reasoningEnabled).minP
-            : undefined) ?? recommended.minP
-        : undefined;
       for (const id of checkpointIds) {
-        setRememberedParamsForModel(id, patch, autoMinP);
+        setRememberedParamsForModel(id, patch);
       }
       discard();
       toast.success("Saved generation defaults for this model");

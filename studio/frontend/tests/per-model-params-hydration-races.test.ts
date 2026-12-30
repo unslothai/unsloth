@@ -281,11 +281,11 @@ test("Back to Auto forgets only the saved Min P even while loading settings", as
   const id = "org/auto-min-p";
   const custom = { minP: 0.8, minPMode: "custom" as const, topK: 31 };
   settingsHttp.settings = { rememberParamsPerModel: true, inferenceParamsByModel: { [id]: custom } };
-  reset({ checkpoint: id, ...custom }, { paramsByModel: { [id]: custom } });
+  reset({ checkpoint: id, ...custom }, { paramsByModel: { [id]: custom }, loadedSampling: { minP: 0.03 } });
   settingsHttp.hold();
   const chat = useChatRuntimeStore.getState;
   const hydrating = chat().hydratePersistedSettings();
-  chat().setRememberedParamsForModel(id, { minPMode: "server-default" }, 0.03);
+  chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
   settingsHttp.release?.();
   await hydrating;
   assert.equal(chat().paramsByModel[id].minP, undefined);
@@ -301,15 +301,28 @@ test("Back to Auto forgets only the saved Min P even while loading settings", as
 
 test("Back to Auto supersedes a delayed custom Min P from another window", () => {
   const id = "org/min-p-window";
-  reset({ checkpoint: id, minP: 0.8, minPMode: "custom" }, { settingsHydrated: true });
+  reset({ checkpoint: id, minP: 0.8, minPMode: "custom" }, { settingsHydrated: true, loadedSampling: { minP: 0 } });
   const delayed = JSON.stringify({
     key: "inferenceParams", checkpoint: id, revision: 101, nonce: 0.3,
     raw: JSON.stringify({ minP: 0.7, minPMode: "custom", topK: 45 }),
   });
   localStorageFake.set(CROSS_WINDOW_EDIT_KEY, delayed);
   const chat = useChatRuntimeStore.getState;
-  chat().setRememberedParamsForModel(id, { minPMode: "server-default" }, 0);
+  chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
   fireWindowEvent("storage", { key: CROSS_WINDOW_EDIT_KEY, newValue: delayed });
   assert.equal(chat().params.minP, 0);
   assert.deepEqual(chat().paramsByModel[id], { minPMode: "server-default", topK: 45 });
+});
+
+test("Auto uses the quant Chat is serving when the save completes", () => {
+  const id = "unsloth/Qwen3.5-9B-GGUF";
+  const chat = useChatRuntimeStore.getState;
+  for (const [activeGgufVariant, expected] of [["Q4_K_M", 0], ["UD-IQ1_S", 0.01]] as const) {
+    reset({ checkpoint: id, minP: 0.8, minPMode: "custom" }, {
+      settingsHydrated: true, supportsReasoning: true, activeGgufVariant, loadedSampling: { minP: 0 },
+    });
+    chat().setRememberedParamsForModel(id, { minPMode: "server-default" });
+    assert.equal(chat().params.minP, expected);
+    assert.equal(chat().paramsByModel[id].minP, undefined);
+  }
 });

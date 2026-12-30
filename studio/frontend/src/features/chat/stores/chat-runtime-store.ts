@@ -76,7 +76,7 @@ import {
   parseExternalModelId,
   providerModelSupportsStudioTools,
 } from "../external-providers";
-import { isOllamaManifestRef, otherQuantDefaults } from "../utils/qwen-sampling-table";
+import { isOllamaManifestRef, otherQuantDefaults, resolveQwenThinkingParams } from "../utils/qwen-sampling-table";
 import { type RagSource, parseRagSource } from "../utils/rag-source";
 import {
   type ChatPresetSource,
@@ -3885,7 +3885,6 @@ type ChatRuntimeStore = {
   setRememberedParamsForModel: (
     modelId: string,
     patch: PersistedInferenceParams,
-    autoMinP?: number,
   ) => void;
   beginForgetRememberedSampling: (modelId: string) => void;
   forgetRememberedSamplingForModel: (
@@ -4374,6 +4373,17 @@ function getParamsByModelAfterEdit(
     nextParams.checkpoint,
   );
   return recorded ?? outgoing;
+}
+
+function loadedMinP(state: ChatRuntimeStore): number {
+  const thinking = state.supportsReasoning
+    ? resolveQwenThinkingParams(
+        state.params.checkpoint,
+        state.reasoningAlwaysOn || state.reasoningEnabled,
+        state.activeGgufVariant,
+      )
+    : null;
+  return thinking?.minP ?? state.loadedSampling?.minP ?? DEFAULT_INFERENCE_PARAMS.minP;
 }
 
 function forgetBeforeHydration(modelId: string, keys: Iterable<string>): void {
@@ -7247,10 +7257,12 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       reasoningStyle,
       queuedSettingsEpoch: state.queuedSettingsEpoch + 1,
     })),
-  setRememberedParamsForModel: (modelId, patch, autoMinP) =>
+  setRememberedParamsForModel: (modelId, patch) =>
     set((state) => {
       if (!modelId || !hasKeys(patch)) return state;
-      const livePatch = autoMinP === undefined ? patch : { ...patch, minP: autoMinP };
+      const live = state.params.checkpoint === modelId;
+      const autoMinP = patch.minPMode === "server-default" && patch.minP === undefined;
+      const livePatch = autoMinP ? { ...patch, minP: live ? loadedMinP(state) : undefined } : patch;
       observeEditClock();
       notePickedForModel(modelId, livePatch);
       for (const key of Object.keys(livePatch)) {
@@ -7262,7 +7274,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       const merged = { ...state.paramsByModel[modelId], ...patch };
-      if (autoMinP !== undefined) {
+      if (autoMinP) {
         delete merged.minP;
         if (!state.settingsHydrated) forgetBeforeHydration(modelId, ["minP"]);
       }
@@ -7270,7 +7282,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       // The live recommendation belongs to the loaded quant, not the model.
       saveSettingsPatch({
         inferenceParamsByModel: { [modelId]: patch },
-        ...(autoMinP !== undefined && { forgetInferenceParamsByModel: { [modelId]: ["minP"] } }),
+        ...(autoMinP && { forgetInferenceParamsByModel: { [modelId]: ["minP"] } }),
       });
       if (!state.settingsHydrated) {
         modelParamEditsBeforeHydration.set(modelId, {
@@ -7279,7 +7291,6 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         });
       }
       keepEditedSamplingFromForget(state, modelId, patch);
-      const live = state.params.checkpoint === modelId;
       const liveParams = live
         ? restoreThreadScopedParams(
             capParamsToLoadedContext(state, { ...state.params, ...livePatch }),
