@@ -166,6 +166,18 @@ function parseLocation(value: unknown): AnnotationLocation | undefined {
   return Object.keys(location).length > 0 ? location : undefined;
 }
 
+export function copyableAnnotationsText(text: string | undefined): string {
+  const annotations = parseAnnotationsContent(text);
+  if (!annotations) return "";
+  return annotations.items
+    .map(({ quote, request }) => {
+      const selection = quote && quote.split("\n").map((line) => `> ${line}`).join("\n");
+      return [selection, request].filter(Boolean).join("\n");
+    })
+    .filter(Boolean)
+    .join("\n\n");
+}
+
 export function parseAnnotationsContent(
   text: string | undefined,
 ): DocumentAnnotations | null {

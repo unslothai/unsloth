@@ -8382,6 +8382,8 @@ export const ptBR = {
         "Uma etapa da comparação falhou; as mensagens restantes não foram enviadas.",
       queueProgress: "Mensagem {current} / {total}",
       queuePausedDescription: "Não foi possível enviar a próxima mensagem. Retome a fila para tentar novamente.",
+      messageNotSent: "Mensagem não enviada",
+      documentFailedDescription: "Não foi possível processar {name}. Você ainda pode enviar a mensagem sem esse arquivo.",
       messageNotQueued: "A mensagem não foi colocada na fila",
       messageNotQueuedDescription: "O chat ou as configurações mudaram. Envie-a novamente.",
       queueStartFailed: "Não foi possível iniciar a fila de mensagens",
