@@ -5573,6 +5573,9 @@ class UnslothTrainer:
                 if eval_dataset is not None:
                     trainer_kwargs["eval_dataset"] = eval_dataset
                 self.trainer = SFTTrainer(**trainer_kwargs)
+                # Checkpoints keep the audio and image processors; a full one has no base model to take them from.
+                if processing_class is not self.tokenizer:
+                    self.trainer.processing_class = self.tokenizer
             elif self.is_vlm and not raw_text_mode:
                 train_dataset = dataset["dataset"] if isinstance(dataset, dict) else dataset
                 trainer_kwargs = {
