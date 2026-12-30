@@ -14,6 +14,7 @@ logger = get_logger(__name__)
 
 _LOOK_EVERY_S = 0.25
 _OFF_FOR_S = 60.0
+# Failures count against the pages found, not the clock: the counter can stand still for 16 s while the kernel searches.
 _FAILED_AT_LEAST = 16
 _PAGES_PER_FAILURE = 4
 
