@@ -234,7 +234,6 @@ def test_muon_gates_recognise_rocm_tagged_builds(monkeypatch):
     assert opt._graph_step({}, [t], [t], [t], 1e-3) is False
     assert reached == []
 
-    # Same gates with a CUDA build take the CUDA branch.
     monkeypatch.setattr(torch, "__version__", "2.11.0+cu130")
     muon._HALF_GRAM_ROWS_BY_DEVICE.clear()
     assert muon._per_matrix_device(dev) is True

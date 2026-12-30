@@ -11,11 +11,10 @@ import torch
 
 
 def _is_rocm_torch(torch_mod):
-    # Inlined, not imported: gloo test workers load this file standalone. The +rocm version tag backs up a build
-    # that leaves torch.version.hip unset.
+    # Inlined: gloo test workers load this file standalone. Some ROCm builds leave torch.version.hip unset.
     if getattr(torch_mod.version, "hip", None):
         return True
-    # Never str() a TorchVersion (torch.__version__): Dynamo cannot trace its C str() under fullgraph.
+    # No str() of a TorchVersion: Dynamo fullgraph cannot trace it.
     version = getattr(torch_mod, "__version__", None)
     if type(version) is not str:
         version = getattr(getattr(torch_mod, "version", None), "__version__", None)
