@@ -11,6 +11,7 @@ import torch
 
 __all__ = [
     "repair_granite4_without_mamba",
+    "repair_model_type",
     "repair_olmo3_sliding_rope",
 ]
 
@@ -20,7 +21,7 @@ _PATCH_FLAG = "_unsloth_repaired"
 
 
 def repair_olmo3_sliding_rope():
-    """transformers 5.0 to 5.6 scale the RoPE of every Olmo 3 layer; only the full attention layers have the scaling."""
+    """transformers 5.0 to 5.12 scale the RoPE of every Olmo 3 layer; only the full attention layers have the scaling."""
     try:
         from transformers.models.olmo3 import modeling_olmo3 as olmo3
 
@@ -34,7 +35,6 @@ def repair_olmo3_sliding_rope():
             *inspect.signature(rope.__init__).parameters,
             *inspect.signature(rope.forward).parameters,
         }
-        plain_rope = rope.compute_default_rope_parameters
         post_init, layer_forward = base.post_init, layer.forward
     except Exception as e:
         logger.info(f"Unsloth: Skipping the Olmo 3 RoPE repair ({e})")
@@ -48,9 +48,13 @@ def repair_olmo3_sliding_rope():
             return None
         x = args[0] if args else kwargs["x"]
         position_ids = args[1] if len(args) > 1 else kwargs["position_ids"]
+        config = module.config
+        dim = getattr(config, "head_dim", None) or config.hidden_size // config.num_attention_heads
         # Not a buffer: a load through the meta device would leave a new one empty.
-        inv_freq, _ = plain_rope(module.config, x.device)
-        angles = position_ids[:, :, None].float() * inv_freq.float()
+        # Made on the device: a copy from the CPU would stop every forward, and CUDA graphs.
+        steps = torch.arange(0, dim, 2, device = x.device).float() / dim
+        inv_freq = 1.0 / config.rope_parameters["rope_theta"] ** steps
+        angles = position_ids[:, :, None].float() * inv_freq
         angles = torch.cat((angles, angles), dim = -1)
         return *output, angles.cos().to(x.dtype), angles.sin().to(x.dtype)
 
@@ -77,22 +81,46 @@ def repair_olmo3_sliding_rope():
 
 
 def repair_granite4_without_mamba():
-    """transformers 5.4 to 5.6 ask the cache of a Granite 4 without Mamba layers for a Mamba state, which raises."""
+    """transformers 5.5, 5.6, 5.13 and 5.14 ask the cache of a Granite 4 without Mamba layers for a Mamba state, which raises."""
     try:
         from transformers.models.granitemoehybrid import modeling_granitemoehybrid as granite
-        model = granite.GraniteMoeHybridModel
-        update = model._update_mamba_mask
+        places = (
+            (granite.GraniteMoeHybridModel, "_update_mamba_mask"),
+            (granite, "create_recurrent_attention_mask"),
+        )
+        # Others never ask the cache; neither does a function repaired already.
+        asking = [
+            (owner, name, getattr(owner, name))
+            for owner, name in places
+            if hasattr(owner, name)
+            and "has_previous_state" in getattr(owner, name).__code__.co_names
+        ]
     except Exception as e:
         logger.info(f"Unsloth: Skipping the Granite 4 cache repair ({e})")
         return
-    if getattr(model, _PATCH_FLAG, False):
-        return
+    for owner, name, make_mask in asking:
+        setattr(owner, name, _only_with_mamba(make_mask))
 
-    @functools.wraps(update)
-    def _update_mamba_mask(self, attention_mask, *args, **kwargs):
-        if not any(kind in ("mamba", "linear_attention") for kind in self.config.layer_types):
+
+def _only_with_mamba(make_mask):
+    @functools.wraps(make_mask)
+    def mask(*args, **kwargs):
+        config = kwargs["config"] if "config" in kwargs else getattr(args[0], "config", args[0])
+        if not {"mamba", "linear_attention"} & set(config.layer_types):
             return None  # No layer reads it.
-        return update(self, attention_mask, *args, **kwargs)
+        return make_mask(*args, **kwargs)
 
-    model._update_mamba_mask = _update_mamba_mask
-    setattr(model, _PATCH_FLAG, True)
+    return mask
+
+
+# model_type -> its repair, for a loader that knows only the config.
+_REPAIRS = {
+    "granitemoehybrid": repair_granite4_without_mamba,
+    "olmo3": repair_olmo3_sliding_rope,
+}
+
+
+def repair_model_type(model_type):
+    repair = _REPAIRS.get(model_type)
+    if repair is not None:
+        repair()

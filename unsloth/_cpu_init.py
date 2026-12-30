@@ -1087,6 +1087,9 @@ def _cpu_from_pretrained(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         _register_cpu_text_only_class(config)
+        _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
+            config.get("model_type")
+        )
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
