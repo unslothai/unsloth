@@ -1898,8 +1898,11 @@ def _usage_view():
     return {k: stats[k] for k in ("totals", "daily", "models", "streak", "speed", "peakDay")}
 
 
+@pytest.mark.parametrize("forked", [False, True])
 @pytest.mark.parametrize("delete_prompt", [False, True])
-def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(stats_db, delete_prompt):
+def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(
+    stats_db, delete_prompt, forked
+):
     start = datetime.now() - timedelta(hours = 1)
     with closing(studio_db.get_connection()) as conn:
         _seed_thread(
@@ -1910,6 +1913,8 @@ def test_message_deletion_keeps_usage_after_stale_sync_and_chat_deletion(stats_d
         )
         conn.execute("UPDATE chat_messages SET parent_id = 'chat-u1' WHERE id = 'chat-a1'")
         conn.commit()
+    if forked:
+        studio_db.fork_chat_thread("chat", None, "fork", _ms(start) + 60000, iter("abcd").__next__)
 
     messages = studio_db.list_chat_messages("chat")
     before = _usage_view()
@@ -2172,6 +2177,7 @@ def test_restoring_backup_with_new_ids_keeps_usage_once(stats_db, mode):
         before = _usage_view()
         csv_before = profile_stats_db.export_usage_csv()
     if mode.startswith("pruned"):
+        before["totals"]["threads"] = 2  # The emptied original and its fork.
         studio_db.sync_chat_messages(
             "original", [], prune_missing = True, deleted_message_ids = [m["id"] for m in messages]
         )

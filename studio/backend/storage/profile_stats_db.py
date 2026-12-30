@@ -281,7 +281,7 @@ def _fork_clones(
     deleting: Optional[set[str]] = None,
     pruned: Optional[set[str]] = None,
 ):
-    # Avoid walking message ancestry for individual deletes in histories without forks.
+    # Walking every chat's ancestry is slow, and only forks need it.
     if (
         pruned is not None
         and not conn.execute(
@@ -503,16 +503,11 @@ def archive_chat_usage(
     clones, sources = _fork_clones(conn, thread_ids, pruned)
     kept = {source: mid for mid, source in sources.items()}
     conn.create_function("better_usage", 2, _better_usage)
-    surviving = set()
-    if pruned is None:
-        conn.executemany(
-            "DELETE FROM chat_usage_history WHERE thread_id = ? AND usage_id IS NULL AND EXISTS "
-            "(SELECT 1 FROM chat_threads WHERE id = ?)",
-            ((tid, tid) for tid in thread_ids),
-        )
-    else:
-        # A surviving fork takes over the original usage via the links saved above.
-        surviving = {_fork_origin(mid, clones) for mid in clones if mid not in pruned}
+    conn.executemany(
+        "DELETE FROM chat_usage_history WHERE thread_id = ? AND usage_id IS NULL AND EXISTS "
+        "(SELECT 1 FROM chat_threads WHERE id = ?)",
+        ((tid, tid) for tid in thread_ids),
+    )
 
     def events():
         timelines = None
@@ -533,14 +528,6 @@ def archive_chat_usage(
                     inherited |= clones[mid][1]
                     continue
                 source = _restored_source(conn, raw, clones)
-                # Only update a surviving fork's usage if its existing archive needs counters.
-                if (
-                    mid in surviving
-                    and not conn.execute(
-                        "SELECT 1 FROM chat_usage_history WHERE usage_id = ?", (source or mid,)
-                    ).fetchone()
-                ):
-                    continue
                 timeline = timelines.get(tid) if timelines else None
                 usage = _usage_json(raw) if role == "assistant" else None
                 if source and source != mid:
@@ -569,7 +556,7 @@ def archive_chat_usage(
                     usage,
                     attachments,
                 )
-            if pruned is None and inherited and not counted:
+            if inherited and not counted:
                 yield None, tid, pair, None, 0, None, 0
 
     conn.executemany(
