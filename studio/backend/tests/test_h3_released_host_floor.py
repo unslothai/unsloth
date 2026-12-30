@@ -87,6 +87,28 @@ def test_memory_another_program_keeps_on_the_card_counts_before_the_chat_model_i
         _gate()
 
 
+def test_a_64_gb_pc_beside_another_program_may_still_load(host, card, monkeypatch):
+    """The load itself does not refuse a PC with this much RAM."""
+    host(total_gb = 64.0, available_gb = 27.1, held_gb = 0.0)
+    card(24564)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 13 * 1024)
+    _gate()
+
+
+@pytest.mark.parametrize("free_gb, loads", [(28.0, False), (28.6, True)])
+def test_a_16_gb_card_beside_another_program_is_not_asked_for_more_than_the_load_asks(
+    host, card, monkeypatch, free_gb, loads
+):
+    host(total_gb = 33.4, available_gb = free_gb, held_gb = 0.0)
+    card(16303)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 3000)
+    if loads:
+        _gate()
+        return
+    with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM"):
+        _gate()
+
+
 @pytest.mark.parametrize("total_mib", [15849, 16303, 16376])  # RTX 5060 Ti, 5080, 4060 Ti / 4080
 def test_a_32_gb_pc_with_a_16_gb_card_may_load(host, card, total_mib):
     host(total_gb = 33.4, available_gb = 29.0)

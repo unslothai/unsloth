@@ -144,7 +144,7 @@ def _early(
     **kw,
 ):
     fam = V._detect_load_family(base, None, fam_name)
-    te, _ = V.video_te_quant_request(fam, None, base = base, speed_mode = None)
+    te, _ = V.video_te_quant_request(fam, kw.get("te_quant"), base = base, speed_mode = None)
     return V.VideoBackend()._shortfall_before_download(
         fam,
         kind = kind,
@@ -381,6 +381,27 @@ def test_a_64_gb_ryzen_hears_before_the_download_that_h3_does_not_fit(
     assert (said is not None) is refused, said
     assert not refused or "unified memory" in said
     assert _early("minimax-h3", H3, scheme = None) is None  # the file is not known: the load decides
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
+@pytest.mark.parametrize(
+    "pool_gib, free_gib, ram_gib, held_gib, te_quant",
+    [
+        (100, 100, 118, 0, "none"),  # the load builds only the encoder layers that are read
+        (34, 26, 37, 8, None),  # Studio's chat model leaves the pool and the RAM
+    ],
+)
+def test_h3_before_the_download_is_never_stricter_than_the_load(
+    fake_runtime, monkeypatch, pool_gib, free_gib, ram_gib, held_gib, te_quant
+):
+    now = DeviceMemory("rocm", "cuda", "unified_memory", free_gib * GIB, pool_gib * GIB)
+    monkeypatch.setattr(V, "snapshot_device_memory", lambda *_a, **_k: now)
+    monkeypatch.setattr(V, "_h3_auto_precision_ok", lambda _target: True)
+    monkeypatch.setattr(V.VideoBackend, "_outgoing_device_mib", lambda *_a: held_gib * GIB)
+    monkeypatch.setattr(dm, "_torch_is_rocm", lambda _torch: True)
+    monkeypatch.setattr(dm, "_cgroup_memory_limit_mib", lambda: None)
+    monkeypatch.setattr(dm, "_available_system_memory_mib", lambda: ram_gib * GIB)
+    assert _early("minimax-h3", "MiniMaxAI/MiniMax-H3", scheme = "int8", te_quant = te_quant) is None
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason = "asked on Linux only")
