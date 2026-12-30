@@ -89,6 +89,11 @@ SPEED, DIT, TE = (
             "Precision Off and Text encoder precision Dense need the full 16-bit model",
             "Set Precision to Auto and set Text encoder precision to Default.",
         ),
+        (
+            {"text_encoder_quant": "fp8"},
+            "this Text encoder precision setting needs the full 16-bit text encoder",
+            "Set Text encoder precision to Default.",
+        ),
     ],
 )
 @pytest.mark.parametrize("gb", [8, 24, 32, 48])
@@ -177,6 +182,15 @@ def test_without_the_int8_reader_the_advice_is_the_gguf(card, monkeypatch):
     )
     said = _ask(**SPEED)
     assert "Speed Off needs" in said and said.endswith("Choose a MiniMax-H3 GGUF.")
+
+
+def test_a_precision_without_a_hosted_file_is_sent_to_auto(card, monkeypatch):
+    monkeypatch.setattr(
+        v, "video_family_prequant_available", lambda fam, scheme, **k: scheme == "int8"
+    )
+    said = _ask(transformer_quant = "mxfp8")
+    assert "this Precision setting needs the full 16-bit model" in said
+    assert said.endswith("Set Precision to Auto.")
 
 
 def test_a_derivative_that_runs_only_in_16_bits_is_sent_to_the_gguf(card):

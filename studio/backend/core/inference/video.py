@@ -886,13 +886,17 @@ def _h3_card_shortfall(
             elif speed_off:
                 picks.append("Speed Off")
                 advice.append("set Precision to INT8")
-            elif _h3_precision_pinned_dense(request["transformer_quant"]):
-                picks.append("Precision Off")
+            elif not _h3_precision_unset(request["transformer_quant"]):
+                off = _h3_precision_pinned_dense(request["transformer_quant"])
+                picks.append("Precision Off" if off else "this Precision setting")
                 advice.append("set Precision to Auto")
             else:
                 change = {}
         if te_dense and not _h3_precision_unset(request["text_encoder_quant"]):
-            picks.append("Text encoder precision Dense")
+            off = _h3_precision_pinned_dense(request["text_encoder_quant"])
+            picks.append(
+                "Text encoder precision Dense" if off else "this Text encoder precision setting"
+            )
             advice.append("set Text encoder precision to Default")
             change["text_encoder_quant"] = None
         works = bool(change) and card >= dense_parts(**change)[0]
