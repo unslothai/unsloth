@@ -67599,9 +67599,11 @@ class LlamaCppBackend:
                     elif (
                         _long_ctx
                         and _long_ctx[0] == _QWEN4_LONG_CTX_PICKED
+                        and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
                         and not explicit_ctx
                         and not _user_named_batch
                         and n_ubatch == _MOE_SPILL_N_UBATCH
+                        and _moe_switch(_QWEN4_PROMPT_GROUPS_ENV) != "off"
                         # A size named as Auto had it before keeps the launch it had.
                         and not _q8_names_old_sizes(intent)
                         and _qwen4_iq3_12gb_q8_launch(
@@ -69341,6 +69343,7 @@ class LlamaCppBackend:
                                 lends = bool(_long_ctx) or _windows_short,
                                 q8_as_auto = bool(_long_ctx)
                                 and _long_ctx[0] == _QWEN4_LONG_CTX_PICKED
+                                and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
                                 and _qwen4_iq3_12gb_q8_launch(run_cmd, env)
                                 and self._qwen4_iq3_q8_card(*_detected_gpus[0][:2]),
                             )

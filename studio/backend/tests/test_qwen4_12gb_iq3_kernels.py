@@ -121,6 +121,9 @@ def test_chosen_8_bit_kv_gets_autos_batch_and_kernels(tmp_path):
         "rtx40": dict(CARD, cuda_card = ("NVIDIA GeForce RTX 4070", "8.9"), **page),
         "batch": dict(RTX30, kv = "q8_0", extra_args = ["--batch-size", "2048"]),
         "ubatch": dict(RTX30, kv = "q8_0", extra_args = ["--ubatch-size", "2048"]),
+        "ctx64k": dict(RTX30, kv = "q8_0", ctx = 65536),
+        "ctx100k": dict(RTX30, kv = "q8_0", ctx = 100000),
+        "nogroups": dict(RTX30, kv = "q8_0", env = {"UNSLOTH_QWEN4_PROMPT_GROUPS": "0"}),
         "drafts": dict(RTX30, kv = "q8_0", extra_args = ["--spec-draft-n-max", "3"]),
         "none": dict(RTX30, kv = "q8_0", extra_args = ["--spec-type", "none"]),
     }
