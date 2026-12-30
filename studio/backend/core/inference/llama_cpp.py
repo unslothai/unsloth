@@ -22869,6 +22869,19 @@ _PIN_OPT_INS = (
         backends = frozenset({"cuda", "rocm"}),
         when = _projector_on_cpu,
     ),
+    # At the build's 384 MiB, Muse Glimmer on an RTX 3060 missed by 15-20 MiB and took 100 s, not 6. Others keep 384:
+    # the build's sum leaves out the 32-bit copy of BF16 weights (RTX 20) and the cuBLAS workspace.
+    _PinOptIn(
+        "LLAMA_MMPROJ_VISIT_FREE_MIB",
+        "UNSLOTH_MMPROJ_VISIT_FREE_MIB",
+        _MTMD_LIB_GLOBS,
+        _MUSE_GLIMMER_ARCHS,
+        requires = ("LLAMA_MMPROJ_VISIT",),
+        when = _projector_on_cpu,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        value = "320",
+        cuda_sms = frozenset({86}),
+    ),
     _PinOptIn(
         "LLAMA_ROWS_AHEAD",
         "UNSLOTH_ROWS_AHEAD",
@@ -60311,7 +60324,16 @@ class LlamaCppBackend:
                         and launch_mmproj_path
                         and _effective_ubatch == _MMPROJ_NON_CAUSAL_IMAGE_TOKENS["gemma4v"]
                         and _scratch_cache_type_kv in ("q8_0", "f16")
-                        and n_parallel in (1, 2, 4)
+                        and (
+                            n_parallel in (1, 2, 4)
+                            # Forced parking may hold one waiting chat less with the longer context.
+                            or (
+                                n_parallel == 3
+                                and not _preempt.preempt_switch_forced()
+                                and sys.platform == "linux"  # measured there only
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                            )
+                        )
                     )
                     # Text-only plans would pay for the context with prompt cache.
                     _gemma_chosen_ok = bool(

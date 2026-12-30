@@ -215,6 +215,9 @@ def main():
         choose("FP8 (storage)")
         page.get_by_role("button", name = "Select model", exact = True).click()
         klein_row(page).click()
+        gguf = page.get_by_text("GGUF", exact = True)
+        if gguf.count() == 1:
+            gguf.click()
         page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
         # A load pick with companions asks before downloading (#23554).
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
@@ -259,6 +262,9 @@ def main():
         reapply.scroll_into_view_if_needed()
         page.locator(".unsloth-model-selector-trigger:visible").click()
         klein_row(page).click()
+        gguf = page.get_by_text("GGUF", exact = True)
+        if gguf.count() == 1:
+            gguf.click()
         page.locator("button[data-model-picker-option]").filter(has_text = "Q4_K_M").click()
         with page.expect_request(lambda request: urlparse(request.url).path == "/api/hub/download"):
             _confirm_download(page)

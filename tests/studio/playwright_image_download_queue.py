@@ -209,6 +209,9 @@ def main() -> None:
                 trigger.scroll_into_view_if_needed()
                 trigger.click()
                 klein_row(page).click()
+                gguf = page.get_by_text("GGUF", exact = True)
+                if gguf.count() == 1:
+                    gguf.click()
                 page.locator("button[data-model-picker-option]").filter(has_text = "Q8_0").click()
             else:
                 _open_quant(page, navigate = False)

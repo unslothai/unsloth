@@ -26,6 +26,8 @@ export interface VideoResolvedControl {
 export interface VideoGenerationDefaults {
   steps: number;
   guidance: number;
+  /** Every clip runs at steps and guidance above, whatever is asked. */
+  fixed_recipe?: boolean;
   from_lora?: boolean;
   num_frames: number;
   fps: number;
@@ -106,6 +108,7 @@ export interface VideoStatus {
   resolved?: Record<string, VideoResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   baked_loras?: string[];
   baked_lora_specs?: LoraSpecInput[];
   baked_lora_files?: Record<string, string>;
