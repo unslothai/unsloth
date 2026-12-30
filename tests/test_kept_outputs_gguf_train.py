@@ -182,7 +182,7 @@ def fresh_state(monkeypatch):
     KO.reset_kept_outputs()
 
 
-def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, tmp_path):
+def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, monkeypatch, tmp_path):
     from transformers import LlamaConfig, LlamaForCausalLM, Trainer, TrainingArguments
 
     _utils.patch_gradient_accumulation_fix(Trainer)
@@ -196,8 +196,15 @@ def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, 
     )
     seen = []
 
-    def train(swap, fail = False):
+    def train(
+        swap,
+        fail = False,
+        packed = False,
+    ):
         model = LlamaForCausalLM(config)
+        if packed:
+            model.frozen = torch.nn.Parameter(torch.zeros(8), requires_grad = False)
+            model.frozen.packed_format = "gguf"
         if swap is not None:
             model._unsloth_block_swap = swap
 
@@ -231,8 +238,80 @@ def test_only_training_steps_of_offloaded_models_keep(fresh_state, monkeypatch, 
     assert train(swap) == {True} and KO._STATE.steps == 3
     assert train(swap, fail = True) == {True}
     assert train(None) == {False} and KO._STATE.steps == 0
+    monkeypatch.setattr(KO, "LINEARS", [False])  # no layer was ever offloaded
+    assert train(None, packed = True) == {True} and KO._STATE.steps == 3
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "0")
+    assert train(None, packed = True) == {False} and KO._STATE.steps == 0
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "1")
     monkeypatch.setattr(dequant_cache, "_KEPT", None)
     assert train(_Swap()) == {False}
+
+
+@pytest.mark.parametrize("faster", [True, False])
+def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster):
+    if not dequant_cache.GGUF_OPS_SYMBOLIC:
+        pytest.skip("needs the packed product as an op")
+    from unsloth.kernels import gguf_reference as ref
+
+    monkeypatch.setattr(KO, "_DEVICE", _Host())
+    monkeypatch.setattr(KO, "LINEAR_MIN_INPUTS", 1)
+    monkeypatch.setattr(KO, "LINEARS", [False])
+    monkeypatch.setattr(KO, "_swap_used", lambda: 0)
+    monkeypatch.setattr(KO, "measured_platform", lambda: True)
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_OUTPUTS", "auto")
+    monkeypatch.setattr(dequant_cache, "KEEPING", [False])
+    monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
+    monkeypatch.setattr(
+        gp, "_keeps_output", lambda module, packed: dequant_cache.keeps_linear(module.in_features)
+    )
+    monkeypatch.setattr(gp, "_reuse_recompute_weight", KO.replaying)
+    now, begin = [0.0], KO.step_begin
+    monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
+    KO.reset_kept_outputs()
+    t = ref.GGML_TYPE_IDS["Q8_0"]
+    elems, size = ref.GGML_BLOCK[t]
+    model = torch.nn.Module()
+    model.layers = torch.nn.ModuleList()
+    for n_out, n_in in ((256, 64), (64, 256)) * 3:
+        blocks = torch.zeros(n_out * n_in // elems, size, dtype = torch.uint8)
+        model.layers.append(
+            gp.UnslothGGUFLinear.from_packed(
+                blocks.reshape(n_out, -1), t, n_in, n_out, compute_dtype = torch.float32
+            )
+        )
+    model.train()
+    decodes = []
+    for name in ("_effective_weight", "_packed_matmul"):
+        real = getattr(gp, name)
+        monkeypatch.setattr(
+            gp, name, lambda *a, _real = real, **k: decodes.append(1) or _real(*a, **k)
+        )
+
+    def taken():
+        return sum(n for kind, n in KO.KEPT_OUTPUT_STATS.items() if kind.startswith("taken_"))
+
+    def step():
+        """(outputs taken, weights decoded)"""
+        decodes.clear()
+        before, h = taken(), torch.ones(4, 64, requires_grad = True)
+        for layer in model.layers:
+            h = checkpoint(layer, h, use_reentrant = False)
+        h.sum().backward()
+        return taken() - before, len(decodes)
+
+    n = len(model.layers)
+    assert step() == (0, 2 * n)
+    trainer = types.SimpleNamespace(model = model, args = None)
+    for _ in range(40):
+        dequant_cache.KEEPING[0] = _utils._kept_outputs_step(
+            trainer, {"input_ids": torch.zeros(1, 8)}
+        )
+        ran = step()
+        now[0] += 1.0 if not ran[0] else 0.8 if faster else 1.2
+    assert KO._STATE.phase == ("on" if faster else "off")
+    assert dequant_cache.KEEPING == [faster]
+    assert ran == ((n, 2 * n) if faster else (0, 2 * n))
+    KO.reset_kept_outputs()
 
 
 def test_other_calls_keep_their_path(monkeypatch):

@@ -8633,6 +8633,10 @@ def _kept_outputs_step(trainer, inputs):
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
+        packed = swap is None and _trains_packed_gguf(trainer.model)
+        if packed:
+            # With every layer on the card the copies of a packed model's outputs have the link for themselves.
+            swap = trainer.model
         if swap is not _KEPT_OUTPUTS_SWAP[0]():
             kept.reset_kept_outputs()
             _KEPT_OUTPUTS_KIND.update(windows = False, others = [])
@@ -8657,9 +8661,26 @@ def _kept_outputs_step(trainer, inputs):
                 "sized_for": state.sized_for,
             },
         )
+        if packed:
+            # Once the trial has rejected it, replays reuse their decoded weights for the backward again.
+            return state.phase != "off" and kept._setting() != "off"
         return kept.LINEARS[0]
     except Exception:
         return False
+
+
+def _trains_packed_gguf(model):
+    if model is None:
+        return False
+    known = model.__dict__.get("_unsloth_trains_packed_gguf")
+    if known is None:
+        from .gguf_packed import UnslothGGUFLinear
+        known = model.__dict__["_unsloth_trains_packed_gguf"] = any(
+            isinstance(m, UnslothGGUFLinear)
+            or any(getattr(p, "packed_format", None) == "gguf" for p in m._parameters.values())
+            for m in model.modules()
+        )
+    return known
 
 
 def _unsloth_model_parallel_marker(model, flag):
