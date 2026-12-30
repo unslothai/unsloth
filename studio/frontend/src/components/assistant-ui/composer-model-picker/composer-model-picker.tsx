@@ -240,6 +240,7 @@ import {
   type RefObject,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useId,
   useLayoutEffect,
@@ -258,9 +259,13 @@ import {
 import { useAnimatedListHeight } from "./animated-height";
 import {
   type ComposerModelPickerSource,
+  type RowSource,
+  sameSourceForRows,
   useComposerModelPickerSource,
 } from "./context";
+import { BuiltPortions, portionOf } from "./built-portions";
 import { useCustomFolders } from "./custom-folders";
+import { ButtonsInPortions } from "./row-buttons";
 import { useHubRepoSizes } from "./hub-repo-size";
 import { EffortSlider } from "./effort-slider";
 import { ListScrollbar } from "./list-scrollbar";
@@ -1883,6 +1888,39 @@ const MemoRow = memo(
     prev.deps.length === next.deps.length &&
     prev.deps.every((dep, i) => Object.is(dep, next.deps[i])),
 );
+const Drawn = memo(({ render }: { render: () => ReactNode }) => render());
+
+function RowButtons({
+  index,
+  now,
+  width,
+  render,
+}: {
+  index: number;
+  now: boolean;
+  width: number;
+  render: () => ReactNode;
+}) {
+  const shown = useContext(BuiltPortions).has(portionOf(index)) || now;
+  const [late] = useState(!shown);
+  if (shown && late) {
+    // Under a resting pointer, start unseen so they fade in like the rest.
+    return (
+      <span className="contents starting:[&_button]:opacity-0!">
+        <Drawn render={render} />
+      </span>
+    );
+  }
+  return shown ? (
+    <Drawn render={render} />
+  ) : (
+    <span
+      aria-hidden={true}
+      className="shrink-0"
+      style={{ width: `calc(${width}px * var(--ui-space-scale, 1))` }}
+    />
+  );
+}
 const SEARCH_DEBOUNCE_MS = 250;
 type NavKey = "ArrowDown" | "ArrowUp" | "Enter";
 
@@ -1977,7 +2015,7 @@ function pickerSource(
     (id: string, meta: ModelSelectorChangeMeta) => boolean
   >,
   closeOnPick: RefObject<boolean>,
-): ComposerModelPickerSource {
+): RowSource {
   return {
     ...rawSource,
     onPick: (id, meta) => {
@@ -2008,6 +2046,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     () => rawSource && pickerSource(rawSource, routeMediaPick, closeOnPick),
     [rawSource],
   );
+  // Open and close keep the old source: rows redraw only for a new `RowSource`.
+  const rowSource = useRef(rawSource);
+  if (!sameSourceForRows(rowSource.current, rawSource)) {
+    rowSource.current = rawSource;
+  }
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
@@ -2041,7 +2084,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   );
 
   const [localOpen, setLocalOpen] = useState(false);
-  const open = source ? source.open : localOpen;
+  const open = rawSource ? rawSource.open : localOpen;
   const setOpen = (next: boolean) => {
     if (source) {
       source.onOpenChange(next);
@@ -3608,6 +3651,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         reasoning.supportsPreserve ||
         reasoning.supportsFast);
   const isExpanded = expanded || !chosenName || noThinking || smallScreen;
+  const chosenIndex = useMemo(
+    () => shownRows.findIndex((row) => row.id === chosen?.id),
+    [shownRows, chosen?.id],
+  );
   // Stored so the next pick does not load collapsed; only for Chat's own choice.
   useEffect(() => {
     if (!pane && noThinking && !expanded) {
@@ -4328,7 +4375,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     }
   }
   // After the reset above, so a request that opened the picker lands on its settings.
-  const configRequest = open ? (source?.configRequest ?? null) : null;
+  const configRequest = open ? (rawSource?.configRequest ?? null) : null;
   const [adoptedRequestId, setAdoptedRequestId] = useState<string | null>(null);
   if (configRequest && adoptedRequestId !== configRequest.requestId) {
     setAdoptedRequestId(configRequest.requestId);
@@ -4971,6 +5018,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     if (lora && trained && !isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteFineTunedTitle"),
+        trainedPath: row.id,
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
           model: <span className="font-medium text-foreground">{rowName(row)}</span>,
         }),
@@ -4997,7 +5045,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         }),
         successMessage: t("composerModelPicker.dialogs.deleted", { model: row.label }),
         disabled: row.loaded || source?.deleteDisabled,
-        onConfirm: () => deleteLocalModel(local.path, local.id),
+        local: { path: local.path, id: local.inventory_id ?? local.id },
+        onConfirm: () => deleteLocalModel(local.path, local.inventory_id ?? local.id),
         onDeleted: () => {
           void inventory.refreshInventory();
           source?.onFoldersChange();
@@ -5143,6 +5192,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       "opacity-0 transition-opacity group-hover/row:opacity-100 group-data-[active=true]/row:opacity-100 group-data-[current=true]/row:opacity-100 focus-visible:opacity-100 data-[state=open]:opacity-100";
     const rowActive = highlight && index === active;
     const rowCurrent = isChosen || Boolean(row.loaded);
+    // No hover on a phone; the last row keeps its buttons for Shift+Tab.
+    const allButtons = smallScreen || index === shownRows.length - 1;
     const rowEl = (
       <MemoRow
         key={row.key}
@@ -5152,6 +5203,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           isChosen,
           favorite,
           rowActive,
+          allButtons,
           offerOpen,
           partials,
           onDisk,
@@ -5162,9 +5214,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
           noGpu,
           quantsOpen,
           viewed,
-          source,
+          rowSource.current,
           chosen,
           activeVariant,
+          servedId,
+          canEject,
+          chosenExternal,
           localInfo,
           chatModels,
           row.npu ? npuCatalog : null,
@@ -5338,6 +5393,11 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 className="size-4 shrink-0 text-muted-foreground"
               />
             ) : null}
+            <RowButtons
+              index={index}
+              now={allButtons || favorite || rowCurrent}
+              width={(npuOffer ? 0 : 35) + (canStar ? 20 : 0) - 3}
+              render={() => (
             <span
               role="toolbar"
               aria-disabled={pleTable ? false : undefined}
@@ -5579,6 +5639,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </Hint>
               ) : null}
             </span>
+              )}
+            />
           </div>
         )}
       />
@@ -5613,10 +5675,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             deps={[
               row,
               onDisk,
+              index,
+              allButtons,
               chosen,
               activeVariant,
               quantBudget,
-              source,
+              rowSource.current,
               pinned,
               canEject,
               servedId,
@@ -5625,12 +5689,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               inventory.refreshInventory,
               t,
             ]}
-            render={() => renderDeviceQuants(row, onDisk)}
+            render={() => renderDeviceQuants(row, onDisk, index, allButtons)}
           />
         ) : null}
         {quantsOpen || !manyQuants
           ? partials.length > 0
-            ? renderPartialQuants(row, partials)
+            ? renderPartialQuants(row, partials, index, allButtons)
             : null
           : null}
       </Fragment>
@@ -5893,21 +5957,38 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     );
   };
 
-  const renderPartialQuants = (row: Row, list: GgufVariantDetail[]) => (
+  const renderPartialQuants = (
+    row: Row,
+    list: GgufVariantDetail[],
+    index: number,
+    allButtons: boolean,
+  ) => (
     <div className="flex shrink-0 flex-col">
       {list.map((variant) =>
         renderQuantRow(variant, {
           loaded: false,
           recommended: false,
           onPick: () => pickOfferQuant(row, variant),
-          actions: renderQuantActions(row, variant, false),
+          actions: (
+            <RowButtons
+              index={index}
+              now={allButtons}
+              width={quantMenuShown(row, variant, false) ? 55 : 40}
+              render={() => renderQuantActions(row, variant, false)}
+            />
+          ),
           onDevice: true,
         }),
       )}
     </div>
   );
 
-  const renderDeviceQuants = (row: Row, list: GgufVariantDetail[]) => {
+  const renderDeviceQuants = (
+    row: Row,
+    list: GgufVariantDetail[],
+    index: number,
+    allButtons: boolean,
+  ) => {
     const loadedQuants = loadedQuantsOf(row);
     const { ordered, recommended } = pickerOrderedGgufVariants(
       list,
@@ -5931,7 +6012,18 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
               source.onPick(row.id, ggufMeta(row, variant, true));
               resetView();
             },
-            actions: renderQuantActions(row, variant, true),
+            actions: (
+              <RowButtons
+                index={index}
+                now={
+                  allButtons ||
+                  loadedQuants.includes(variant.quant.toLowerCase()) ||
+                  pinned.includes(`${row.id}::${variant.quant}`)
+                }
+                width={quantMenuShown(row, variant, true) ? 55 : 40}
+                render={() => renderQuantActions(row, variant, true)}
+              />
+            ),
             onDevice: true,
             onUpdate: pressUpdateFor(row, variant),
           }),
@@ -6503,7 +6595,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 key={modelConfigInstanceKey(
                   configTarget.configId ?? configTarget.id,
                   configTarget.ggufVariant,
-                  configResident ? (source?.activeModelConfig ?? null) : null,
+                  configResident ? (rawSource?.activeModelConfig ?? null) : null,
                 )}
                 target={configTarget}
                 onBack={
@@ -6521,10 +6613,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                   onOpenChange(false);
                 }}
                 loadedConfig={
-                  configResident ? (source?.activeModelConfig ?? null) : null
+                  configResident ? (rawSource?.activeModelConfig ?? null) : null
                 }
                 loadedContextLength={
-                  configResident ? (source?.loadedContextLength ?? null) : null
+                  configResident ? (rawSource?.loadedContextLength ?? null) : null
                 }
                 initialConfig={
                   pane?.config &&
@@ -6889,6 +6981,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </Hint>
               ) : null}
             </div>
+            <ButtonsInPortions
+              list={listRef}
+              listKey={`${viewed}:${query}`}
+              rows={shownRows.length}
+              chosenIndex={chosenIndex}
+            >
             <div
               ref={attachList}
               id="composer-model-picker-list"
@@ -6912,6 +7010,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                 </div>
               ) : null}
             </div>
+            </ButtonsInPortions>
             <ListScrollbar target={listRef} />
           </>
         ) : (

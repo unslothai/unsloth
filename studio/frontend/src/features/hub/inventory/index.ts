@@ -20,6 +20,9 @@ export {
   deleteCachedModel,
   deleteEngramTable,
   deleteLocalModel,
+  fetchLocalDeletePlan,
+  type LocalDeletePlan,
+  type LocalDeleteResult,
   deleteUploadedDataset,
   revealLocalModel,
   fetchDeleteImpact,
@@ -46,6 +49,7 @@ export {
   type LocalModelListResponse,
   type ModelInventoryFormat,
   type ModelInventoryRuntime,
+  type ModelPart,
   type ScanFolderInfo,
 } from "./api";
 export {

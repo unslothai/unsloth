@@ -277,6 +277,18 @@ def torch_stand_in_where_missing(monkeypatch):
 
 
 @pytest.fixture(autouse = True)
+def _a_worker_run_in_a_test_keeps_its_backend_choice_there():
+    # Studio's workers choose the CPU backend for their whole process; a test that runs one shares its own.
+    before = {name: os.environ.get(name) for name in ("UNSLOTH_FORCE_CPU", "UNSLOTH_ALLOW_CPU")}
+    yield
+    for name, value in before.items():
+        if value is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = value
+
+
+@pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
     if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):
@@ -299,6 +311,13 @@ def _no_real_data_recipes_install(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
 
 
 @pytest.fixture(autouse = True)
@@ -877,6 +896,15 @@ def _restore_fp32_matmul_precision():
     after = _get()
     if after is not None and after != before:
         sys.modules["torch"].set_float32_matmul_precision(before)
+
+
+@pytest.fixture(autouse = True)
+def _one_torch_thread_count():
+    yield
+    # A CPU render's count reaches later threads but not this one, and AMD CPUs then round differently.
+    torch = sys.modules.get("torch")
+    if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
+        torch.set_num_threads(torch.get_num_threads())
 
 
 @pytest.fixture(autouse = True)
@@ -1576,6 +1604,16 @@ def linkable_temp_base():
 @pytest.fixture
 def linkable_tmp_path(linkable_temp_base):
     return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
+
+
+@pytest.fixture
+def folder_studio_allows(tmp_path, request):
+    """tmp_path, unless Studio refuses it as a model folder: on macOS it is under /private/var."""
+    from storage import studio_db
+
+    if studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        return request.getfixturevalue("linkable_tmp_path")
+    return tmp_path
 
 
 @pytest.fixture

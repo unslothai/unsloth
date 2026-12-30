@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from fnmatch import fnmatchcase
 from functools import cache
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Callable, Iterator, Optional
 
 from core.backup import BackupError
 from loggers import get_logger
@@ -257,10 +257,10 @@ def is_junction(entry: os.DirEntry) -> bool:
     return bool(check and check())
 
 
-def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
+def chat_file_filter(include_media: bool) -> Callable[[Path, str], bool]:
     from core import library
     from core.backup.archive import is_generated_name
-    from core.inference.tools import _snapshot_skips_dir, managed_workdir
+    from core.inference.tools import _snapshot_skips_dir
 
     @cache
     def installed(root: Path, folder: Path) -> bool:
@@ -270,15 +270,31 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             or installed(root, folder.parent)
         )
 
-    folders = {}
     left_out = ["studio_exec_????????.py"]
     if not include_media:
         left_out += [library.chat_copy_name(kind, "?" * 8) for kind in ("image", "video")]
+
+    def include(folder: Path, relative: str) -> bool:
+        own = re.sub(r"^workspace-[0-9a-f]{12}/", "", relative)
+        return (
+            not is_generated_name(os.path.basename(relative))
+            and not any(fnmatchcase(own, name) for name in left_out)
+            and is_plain_name(relative)
+            and not installed(folder, (folder / relative).parent)
+        )
+
+    return include
+
+
+def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
+    from core import library
+    from core.inference.tools import managed_workdir
+
+    include = chat_file_filter(include_media)
+    folders = {}
     for item in library._sandbox_items():
         _, chat, relative = item["id"].split(":", 2)
-        if item["threadId"] is None or is_generated_name(os.path.basename(relative)):
-            continue
-        if any(fnmatchcase(relative, name) for name in left_out):
+        if item["threadId"] is None:
             continue
         inner = f"{CHAT_FILES}/{chat}/{relative}"
         if not is_plain_name(inner):
@@ -287,7 +303,7 @@ def _chat_files(prefix: str, include_media: bool) -> Iterator[Source]:
             if chat not in folders:
                 folders[chat] = Path(os.path.realpath(managed_workdir(item["threadId"])))
             path = folders[chat] / relative
-            if installed(folders[chat], path.parent):
+            if not include(folders[chat], relative):
                 continue
             info = path.lstat()
         except OSError:

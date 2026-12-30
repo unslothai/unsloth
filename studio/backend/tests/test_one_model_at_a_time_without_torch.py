@@ -26,6 +26,7 @@ from core.inference import (
     sd_cpp_engine,
     torch_free,
     video as video_module,
+    video_cpu_host,
     video_sd_cpp,
 )
 from core.inference.llama_cpp import LlamaCppBackend
@@ -175,6 +176,9 @@ def studio(monkeypatch, tmp_path):
     monkeypatch.setattr(sd_cpp_engine, "llama_cpp_cuda_major", lambda: 13)
     monkeypatch.setattr(sd_cpp_backend, "find_sd_server_binary", lambda: "/x/sd-server")
     monkeypatch.setattr(sd_cpp_backend, "find_sd_cpp_binary", lambda: "/x/sd-cli")
+    # Pictures with their weights on the card; test_when_they_fit_without_torch.py has the other plan.
+    monkeypatch.setattr(sd_cpp_backend, "streamed_card_peak_mib", lambda *_a: None)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising = False)
     gguf = tmp_path / "chat-Q4_K_M.gguf"
     key, value = b"general.architecture", b"llama"

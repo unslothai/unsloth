@@ -15,6 +15,7 @@ from ..rocm_build import is_rocm_torch as _is_rocm_torch
 
 from .fp8 import _fp8_triton_device_context, _is_transposed_view, _opaque_under_compile
 from .triton_launch import launch_eager
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "NVFP4_GROUP_SIZE",
@@ -971,7 +972,7 @@ def _nvfp4_matmul_fwd_gemv(X, packed, scale, global_scale):
                 X2.device,
                 num_warps = warps, enable_fp_fusion = True,
             )  # fmt: skip
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         if type(error).__module__.startswith("torch._dynamo"):
@@ -1173,7 +1174,7 @@ def _nvfp4_matmul_fwd_flashinfer(X, packed, scale, global_scale):
     try:
         with _fp8_triton_device_context(packed, static_device_count = True):
             Y = mm(X.reshape(-1, K).contiguous(), packed, sf, alpha, backend = "cute-dsl-native")
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         # A fake or traced operand is not a route fault: raise, do not disable the route.

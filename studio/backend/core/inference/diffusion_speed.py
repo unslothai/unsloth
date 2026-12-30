@@ -280,12 +280,14 @@ def _gguf_dequant_compilable(
     family_allows_compile: bool,
     target: Any = None,
 ) -> bool:
+    from .._triton_guard import card_below_triton  # noqa: PLC0415
     return (
         is_gguf
         and on_cuda
         and family_allows_compile
         and not rocm_compile_switched_off(target)
         and torch_compile_runtime_available()
+        and card_below_triton(getattr(target, "ordinal", None)) is None
     )
 
 
@@ -994,6 +996,16 @@ def arm_graphs_after_placement(
                     "diffusion.cuda_graph: off for this load (both guidance branches share each streamed "
                     "block's upload instead)"
                 )
+            return applied
+        from .diffusion_multigpu import paged_replica_planned  # noqa: PLC0415 - import cycle
+
+        if paged_replica_planned(pipe):
+            # the router takes the slot a whole-module graph replays from
+            cuda_graph.uninstall_all(getattr(pipe, "_unsloth_cuda_graphs", ()) or ())
+            pipe._unsloth_cuda_graphs = ()
+            pipe._unsloth_cuda_graph_after_placement = False
+            pipe._unsloth_cuda_graph_reason = "a second card runs the other guidance branch"
+            applied["cuda_graph"] = False
             return applied
         from .diffusion_memory import planned_graphs_off  # noqa: PLC0415 - import cycle
 
@@ -1895,6 +1907,14 @@ def is_compile_failure(exc: BaseException) -> bool:
             InductorError,
         )  # torch 2.7+; older torch wraps it in BackendCompilerFailed
         kinds.append(InductorError)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from torch._inductor import exc as inductor_exc
+        for name in ("GPUTooOldForTriton", "TritonMissing"):
+            kind = getattr(inductor_exc, name, None)
+            if isinstance(kind, type):
+                kinds.append(kind)
     except Exception:  # noqa: BLE001
         pass
     try:

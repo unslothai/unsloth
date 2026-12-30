@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import os
 import re
@@ -44,6 +45,7 @@ logger = get_logger(__name__)
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 _JOB_OUTCOME_KEY = "_worker_outcome"
 _job_lock = threading.Lock()
+_continued: dict[str, str] = {}
 _THUMBNAIL_WIDTH = 192
 # A frame PNG is decoded and encoded whole, so refuse anything past 8K square.
 _FRAME_MAX_PIXELS = 8192 * 8192
@@ -171,6 +173,13 @@ def _write_mp4(dest: Path, mp4: Union[bytes, Path], meta: dict[str, Any]) -> Non
         shutil.copyfileobj(src, out, 1024 * 1024)
 
 
+def note_continued(video_id: str, before: Optional[str]) -> None:
+    if before:
+        while len(_continued) >= 1024:  # renders that failed or were stopped
+            _continued.pop(next(iter(_continued)), None)
+        _continued[video_id] = before
+
+
 def save(
     mp4_bytes: Union[bytes, Path],
     meta: dict[str, Any],
@@ -180,6 +189,8 @@ def save(
         video_id = uuid.uuid4().hex
     elif not _ID_RE.match(video_id):
         raise ValueError("Invalid video id.")
+    if before := _continued.pop(video_id, None):
+        meta = {**meta, "continued_from": before}
     directory = gallery_dir()
     mp4_path = directory / f"{video_id}.mp4"
     mp4_tmp = directory / f".{video_id}.mp4.tmp"
@@ -343,6 +354,8 @@ def frame_png(
             refused_library_message(exc, "Frame extraction")
             or "Frame extraction needs the 'av' and 'Pillow' packages."
         ) from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
@@ -381,6 +394,7 @@ def frame_png(
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
             image = frame.to_image(**tagged_rgb_kwargs(frame))
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:
@@ -427,6 +441,30 @@ def transcode(video_id: str, fmt: str) -> Optional[bytes]:
         dest.unlink(missing_ok = True)
 
 
+def _joined_rate(path: Path, stream: Any) -> Optional[Fraction]:
+    """The recorded rate of a joined clip whose file average counts the hidden pictures of video_join._Copy."""
+    meta = _read_meta(path.with_suffix(".json"))
+    if not meta or not meta.get("frame_rate") or (stream.frames or 0) <= meta["num_frames"]:
+        return None
+    return Fraction(meta["frame_rate"])
+
+
+def _visible(rate: Optional[Fraction]) -> Callable[[Any], list[Any]]:
+    held = slot = None
+
+    def take(frame: Any) -> list[Any]:
+        nonlocal held, slot
+        if rate is None:
+            return [] if frame is None else [frame]
+        # A hidden picture is one tick before the next, so both round to the same place.
+        here = None if frame is None else round(frame.pts * frame.time_base * rate)
+        ready = [held] if held is not None and here != slot else []
+        held, slot = frame, here
+        return ready
+
+    return take
+
+
 @frame_threads_first
 def _transcode_webm(path: Path, dest: Path) -> None:
     try:
@@ -444,7 +482,8 @@ def _transcode_webm(path: Path, dest: Path) -> None:
             if not src.streams.video:
                 raise RuntimeError("WebM export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
-            rate = in_v.average_rate or 24
+            joined_rate = _joined_rate(path, in_v)
+            rate = joined_rate or in_v.average_rate or 24
             out_v = dst.add_stream("libvpx-vp9", rate = rate)
             out_v.width = in_v.codec_context.width
             out_v.height = in_v.codec_context.height
@@ -476,11 +515,17 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                     for packet in out_a.encode(frame):
                         dst.mux(packet)
 
+            visible = _visible(joined_rate)
+
+            def _show(decoded: Any) -> None:
+                for frame in visible(decoded):
+                    for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
+                        dst.mux(out_packet)
+
             for packet in src.demux(*([in_v] + ([in_a] if out_a is not None else []))):
                 if packet.stream is in_v:
                     for frame in packet_frames(packet):
-                        for out_packet in out_v.encode(frame.reformat(format = "yuv420p")):
-                            dst.mux(out_packet)
+                        _show(frame)
                     continue
                 for frame in packet.decode():
                     for resampled in resampler.resample(frame):
@@ -488,6 +533,7 @@ def _transcode_webm(path: Path, dest: Path) -> None:
                         resampled.pts = None
                         fifo.write(resampled)
                     _drain_audio()
+            _show(None)
             for packet in out_v.encode():
                 dst.mux(packet)
             if out_a is not None:
@@ -508,8 +554,8 @@ _GIF_PALETTEUSE_ARGS = "dither=sierra2_4a"
 _GIF_HOLD_BYTES = 160 * 1024 * 1024
 
 
-def _gif_plan(in_v) -> tuple[Fraction, int, int, int]:
-    rate = Fraction(in_v.average_rate or 24)
+def _gif_plan(in_v, joined_rate: Optional[Fraction] = None) -> tuple[Fraction, int, int, int]:
+    rate = joined_rate or Fraction(in_v.average_rate or 24)
     step = max(1, round(float(rate) / 12))
     total = in_v.frames or 0
     kept = (total + step - 1) // step if total else 0
@@ -528,7 +574,11 @@ def _gif_scaled_frames(path: Path, step: int, width: int, height: int):
         in_v = src.streams.video[0]
         in_v.thread_type = "AUTO"
         kept = 0
-        for i, frame in enumerate(src.decode(in_v)):
+        visible = _visible(_joined_rate(path, in_v))
+        shown = (
+            one for frame in itertools.chain(src.decode(in_v), [None]) for one in visible(frame)
+        )
+        for i, frame in enumerate(shown):
             if i % step:
                 continue
             if kept >= _GIF_MAX_FRAMES:
@@ -697,7 +747,7 @@ def _transcode_gif(path: Path) -> bytes:
             if not src.streams.video:
                 raise RuntimeError("GIF export failed: the clip has no video stream.")
             in_v = src.streams.video[0]
-            rate, step, width, height = _gif_plan(in_v)
+            rate, step, width, height = _gif_plan(in_v, _joined_rate(path, in_v))
             total = in_v.frames or 0
         kept = min(_GIF_MAX_FRAMES, (total + step - 1) // step) if total else 0
         if _gif_palette_supported():

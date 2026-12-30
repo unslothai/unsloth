@@ -5,6 +5,7 @@ import json
 import math
 import sys
 
+import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
@@ -26,6 +27,14 @@ HEAD = {
     "heads": 4,
     "feedforward": 64,
 }
+
+
+@pytest.fixture(autouse = True)
+def _no_denormal_numbers():
+    """The tiny Qwen3.5 decays its states below 1e-38, where a CPU multiplies 10 times slower."""
+    torch.set_flush_denormal(True)
+    yield
+    torch.set_flush_denormal(False)
 
 
 def _rows(n):
@@ -673,6 +682,40 @@ def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkey
     want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
     got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
     assert got == want
+
+
+@pytest.mark.parametrize("answers_only", [False, True])
+def test_a_short_last_batch_keeps_all_its_questions(answers_only, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    model, processor = FastDecisionModel.from_pretrained(
+        TINY_QWEN3, decision_head = "clef", head_width = 32, max_seq_length = 512
+    )
+    items, _ = FastDecisionModel.build_dataset(_rows(6), processor, model)
+    asked = sum(len(item["targets"]) for item in items)
+    assert asked > len(items)
+
+    def trainer(**kwargs):
+        return DecisionTrainer(
+            model = model,
+            tokenizer = processor,
+            eval_dataset = items,
+            args = TrainingArguments(
+                output_dir = str(tmp_path), per_device_eval_batch_size = 4, report_to = "none"
+            ),
+            **kwargs,
+        )
+
+    seen = trainer(
+        compute_metrics = lambda p: {"questions": len(p.predictions), "targets": len(p.label_ids)},
+        preprocess_logits_for_metrics = (lambda x, _: x.argmax(-1)) if answers_only else None,
+    )
+    for _ in range(2):
+        metrics = seen.evaluate()
+        assert metrics["eval_questions"] == metrics["eval_targets"] == asked
+        assert metrics["eval_loss"] == trainer().evaluate()["eval_loss"]
+    whole = seen.predict(items).predictions
+    parts = [seen.predict(items[:4]).predictions, seen.predict(items[4:]).predictions]
+    assert len(whole) == asked and (whole == np.concatenate(parts)).all()
 
 
 def test_a_full_finetune_restores_its_own_checkpoint(tmp_path, monkeypatch):

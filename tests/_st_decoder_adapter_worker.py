@@ -146,7 +146,7 @@ def main(refuse):
 
     import unsloth.save as save
 
-    huggingface_hub.HfApi = Api
+    module.HfApi = huggingface_hub.HfApi = Api
     save._refuse_private_push_to_public_repo = lambda *args, **kwargs: None
     save._keep_hub_model_card = lambda *args, **kwargs: False
     model.push_to_hub_merged("me/merged", token = "none")

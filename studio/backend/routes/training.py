@@ -1972,6 +1972,8 @@ def _prepare_resume_resource_provenance(
     for field in TrainingStartRequest.model_fields:
         setattr(request, field, getattr(validated_request, field))
     overrides: dict[str, Any] = {}
+    if stored.get("auto_vision_targets") is True:
+        overrides["auto_vision_targets"] = True
     stream_revision = streamed_dataset_revision(stored)
     if stream_revision is not None:
         # Replay the streamed commit, not the moving branch, even if the run never attested.

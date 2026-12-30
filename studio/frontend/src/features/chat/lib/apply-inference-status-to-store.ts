@@ -37,6 +37,7 @@ import {
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
+  chatSavedThinking,
   type ReasoningEffort,
   type ReasoningStyle,
   loadOptionalBool,
@@ -138,6 +139,7 @@ export function loadedModelState(resp: LoadModelResponse) {
     disableVision,
     loadedDisableVision: disableVision,
     loadedVisionDisabledByUser: resp.vision_disabled_by_user ?? false,
+    loadedVisionNeedsGpu: resp.vision_needs_gpu ?? false,
     ...loadedGpuMemoryFields(resp),
     defaultChatTemplate: resp.chat_template ?? null,
     loadedIsMultimodal: isMultimodalResponse(resp),
@@ -584,6 +586,7 @@ export function applyActiveModelStatusToStore(
     activeModelIsLocal: status.is_local_model ?? false,
     specFallbackReason: shownSpecFallbackReason(status),
     mmprojFallbackReason: status.mmproj_fallback_reason ?? null,
+    loadedVisionNeedsGpu: status.vision_needs_gpu ?? false,
     loadedPlacement: loadedPlacementFrom(status),
     specDrafterKind: status.spec_drafter_kind ?? null,
     // Controls follow the server while clean; baselines always describe the resident.
@@ -834,16 +837,15 @@ export function applyActiveModelStatusToStore(
 
   ensureActiveModelInStoreList(status, checkpointId);
 
-  if (
-    supportsReasoning &&
-    hydratingExistingModel &&
-    storedReasoningEnabled === null &&
-    pinnedThinking === null &&
-    !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEnabled") !== undefined)
-  ) {
-    useChatRuntimeStore.setState({
-      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
-    });
+  if (supportsReasoning && hydratingExistingModel && pinnedThinking === null) {
+    // Clearing the model changed the live value, so the chat's own choice is put back here.
+    const own = options.adoptingExistingServerModel ? chatSavedThinking() : undefined;
+    if (own !== undefined) {
+      const canTurnOff = !reasoningAlwaysOn && reasoningStyle !== "reasoning_effort";
+      useChatRuntimeStore.setState({ reasoningEnabled: own || !canTurnOff });
+    } else if (storedReasoningEnabled === null) {
+      useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true) });
+    }
   }
 
   noteLoadedModelReasoningMode(

@@ -162,7 +162,8 @@ test("Add to chat stages the path in the project composer through the staged-pro
   assert.match(panel, /stageFixPrompt\(addToChatText\(path\)\)/);
   assert.match(panel, /toast\.success\(t\("chatExtras\.projectFiles\.addedToMessage"\)\)/);
   assert.match(panel, /toast\.success\(t\("linkMenu\.pathCopied"\)\)/);
-  assert.match(panel, /aria-expanded=\{row\.open\}/);
+  assert.match(panel, /open=\{row\.open\}/);
+  assert.match(panel, /aria-expanded=\{open\}/);
   assert.match(panel, /controller\.abort\(\)/);
   assert.doesNotMatch(panel, /setProjectTab/);
 });

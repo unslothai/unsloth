@@ -4,12 +4,15 @@
 # CPU backend: never imports the GPU model or kernel stack.
 
 import contextlib
+import dataclasses
 import functools
 import inspect
 import os
 import sys
 import threading
 import types
+from typing import Optional
+
 import torch
 
 from ._no_network import loads_without_network
@@ -17,6 +20,8 @@ from ._version import __version__
 from ._lora_init_seed import seed_default_lora_init
 from ._rope_buffers import keep_rope_out_of_ddp
 from ._optimizer_groups import (
+    _KW_ONLY,
+    _check_loraplus_ratio,
     _EMBEDDING_SPLIT_MARKER,
     _MODULE_IDENTITY_SPLIT,
     _TOKEN_ROWS_SPLIT,
@@ -46,10 +51,14 @@ from ._gc_kwargs import patch_gradient_checkpointing_enable_kwargs
 patch_gradient_checkpointing_enable_kwargs()
 
 # The CPU route skips _gpu_init: a compressed-tensors checkpoint still loads through transformers' quantizer here.
-from .import_fixes import fix_transformers_quantizer_unquantized_converters
+from .import_fixes import (
+    fix_transformers_4_global_scale_cast,
+    fix_transformers_quantizer_unquantized_converters,
+)
 
 fix_transformers_quantizer_unquantized_converters()
-del fix_transformers_quantizer_unquantized_converters
+fix_transformers_4_global_scale_cast()
+del fix_transformers_quantizer_unquantized_converters, fix_transformers_4_global_scale_cast
 
 from .import_fixes import fix_transformers_bnb_dense_checkpoint_linears
 
@@ -66,10 +75,14 @@ from .import_fixes import names_nemochonk, separate_avx2_compile_cache
 separate_avx2_compile_cache()
 del separate_avx2_compile_cache
 
-from .import_fixes import fix_compressed_tensors_kv_cache_in_training
+from .import_fixes import (
+    fix_compressed_tensors_kv_cache_in_training,
+    fix_transformers_init_of_integer_weights,
+)
 
 fix_compressed_tensors_kv_cache_in_training()
-del fix_compressed_tensors_kv_cache_in_training
+fix_transformers_init_of_integer_weights()
+del fix_compressed_tensors_kv_cache_in_training, fix_transformers_init_of_integer_weights
 from .import_fixes import fix_compressed_tensors_model_setup
 
 fix_compressed_tensors_model_setup()
@@ -80,6 +93,12 @@ from .import_fixes import fix_transformers_fp8_modulelist_experts
 
 fix_transformers_fp8_modulelist_experts()
 del fix_transformers_fp8_modulelist_experts
+
+# Must run before any config is read.
+from ._config_versions import fix_transformers_configs_of_other_versions
+
+fix_transformers_configs_of_other_versions()
+del fix_transformers_configs_of_other_versions
 
 # Tokenizer files naming host paths (vocab_file, vocab, merges, ...); the GPU route installs it in _gpu_init.
 from .import_fixes import fix_transformers_tokenizer_config_vocab_file_override
@@ -130,6 +149,12 @@ try:
 except Exception:
     pass
 
+try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
+except Exception:
+    pass
+
 # TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
 from .import_fixes import fix_trl_fused_lm_head_backbone
 
@@ -154,6 +179,18 @@ from .import_fixes import fix_peft_torchao_missing_tensor_subclass
 
 fix_peft_torchao_missing_tensor_subclass()
 del fix_peft_torchao_missing_tensor_subclass
+
+# The PEFT guard must follow the PEFT import fixes above; without them it silently no-ops.
+from .import_fixes import (
+    patch_peft_bin_load_old_torch,
+    patch_torch_export_pt2_unsafe_load,
+    patch_unsafe_trainer_rng_load,
+)
+
+patch_unsafe_trainer_rng_load()
+patch_torch_export_pt2_unsafe_load()
+patch_peft_bin_load_old_torch()
+del patch_peft_bin_load_old_torch, patch_torch_export_pt2_unsafe_load, patch_unsafe_trainer_rng_load
 
 from .import_fixes import fix_peft_seq2seq_generation_hook
 
@@ -717,6 +754,10 @@ class FastLanguageModel(FastCPUModel):
         _drop_cpu_offload_kwargs(kwargs, "get_peft_model")
         # A GPU get_peft_model option, not a LoraConfig field: LoraConfig would refuse it.
         checkpoint_skip_layers = kwargs.pop("checkpoint_skip_layers", 0)
+        # PEFT edits these in place: the caller may pass the same ones to the next model.
+        for name in ("modules_to_save", "rank_pattern", "alpha_pattern"):
+            if isinstance(kwargs.get(name), (list, dict)):
+                kwargs[name] = kwargs[name].copy()
         lora_init = _cpu_lora_init()
         with lora_init.fast_lora_init() as fast:
             model = FastCPUModel.get_peft_model(*args, **kwargs)
@@ -1001,7 +1042,11 @@ def _cpu_from_pretrained(
     if not kwargs.get("gguf_file") and names_nemochonk(requested_name):
         resolve_nemochonk = _import_without_triton("models.nemochonk").resolve_nemochonk
         hub_names = ("token", "revision", "cache_dir", "local_files_only")
-        resolved_name = resolve_nemochonk(requested_name, *map(kwargs.get, hub_names))
+        resolved_name = resolve_nemochonk(
+            requested_name,
+            *map(kwargs.get, hub_names),
+            full_finetuning = kwargs.get("full_finetuning", False),
+        )
         if resolved_name != requested_name:
             args, kwargs = args[1:], {**kwargs, "model_name": resolved_name, "revision": None}
     packed_load = _cpu_gguf_packed_load(kwargs, kwargs.get("model_name", args[0] if args else None))
@@ -1048,6 +1093,9 @@ def _cpu_from_pretrained(
             kwargs.get("model_name", args[0] if args else None), adapter_base, where
         )
         _register_cpu_text_only_class(config)
+        _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
+            config.get("model_type")
+        )
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
@@ -1332,6 +1380,12 @@ def _install_cpu_max_steps_none(config_cls = _SFTConfig):
 _install_cpu_max_steps_none()
 
 
+@dataclasses.dataclass(**_KW_ONLY)
+class _CpuLrGroups:
+    loraplus_lr_ratio: Optional[float] = None
+    embedding_learning_rate: Optional[float] = None
+
+
 def _install_cpu_lr_groups(config_cls = _SFTConfig):
     # Stock TRL configs refuse the LoRA+ / embedding lr keywords, so pop them before __init__ and set them after.
     import functools
@@ -1347,11 +1401,7 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
         extra = {
             key: kwargs.pop(key, None) for key in ("loraplus_lr_ratio", "embedding_learning_rate")
         }
-        ratio = extra["loraplus_lr_ratio"]
-        if ratio is not None and not ratio > 0:
-            raise ValueError(
-                f"Unsloth: loraplus_lr_ratio must be a positive number, got {ratio!r}."
-            )
+        _check_loraplus_ratio(extra["loraplus_lr_ratio"])
         original_init(self, *args, **kwargs)
         for key, value in extra.items():
             # UnslothTrainingArguments sets its own before this runs: keep it unless a value came in here.
@@ -1360,6 +1410,19 @@ def _install_cpu_lr_groups(config_cls = _SFTConfig):
 
     __init__._unsloth_lr_groups_init = True
     config_cls.__init__ = __init__
+    # Declared as fields: dataclasses.replace(), to_dict() and HfArgumentParser know nothing else.
+    declared = getattr(config_cls, "__dataclass_fields__", {})
+    fields = {k: v for k, v in _CpuLrGroups.__dataclass_fields__.items() if k not in declared}
+    config_cls.__dataclass_fields__ = {**declared, **fields}
+    # Python 3.14 keeps no __annotations__ in the class dict; 3.9 would return the parent's here.
+    own = (
+        config_cls.__annotations__
+        if sys.version_info >= (3, 10)
+        else config_cls.__dict__.get("__annotations__", {})
+    )
+    config_cls.__annotations__ = {**own, **dict.fromkeys(fields, Optional[float])}
+    for key in fields:
+        setattr(config_cls, key, None)
 
 
 def _install_cpu_lr_groups_optimizer():
@@ -1394,6 +1457,38 @@ def _install_cpu_lr_groups_optimizer():
 
 _install_cpu_lr_groups()
 _install_cpu_lr_groups_optimizer()
+
+
+def _install_cpu_label_smoothing_shift(trainer_cls):
+    import functools
+
+    original = vars(trainer_cls).get("compute_loss")
+    if original is None or getattr(original, "_unsloth_cpu_label_smoothing", False):
+        return
+
+    @functools.wraps(original)
+    def compute_loss(self, model, inputs, *args, **kwargs):
+        if getattr(self, "label_smoother", None) is None or "labels" not in inputs:
+            return original(self, model, inputs, *args, **kwargs)
+        smoothing = _load_by_file("_cpu_label_smoothing", "models", "fused_label_smoothing.py")
+        return smoothing.shift_missed_label_smoothing(
+            self,
+            model,
+            lambda: original(self, model, inputs, *args, **kwargs),
+            args[1] if len(args) > 1 else kwargs.get("num_items_in_batch"),
+        )
+
+    compute_loss._unsloth_cpu_label_smoothing = True
+    trainer_cls.compute_loss = compute_loss
+
+
+try:
+    from transformers import Trainer as _HFTrainer
+    _install_cpu_label_smoothing_shift(_HFTrainer)
+    del _HFTrainer
+except ImportError:
+    pass
+_install_cpu_label_smoothing_shift(_SFTTrainer)
 
 
 def _cpu_experimental_rl_config(name):
@@ -1535,6 +1630,7 @@ class UnslothTrainer(_SFTTrainer):
         ratio = getattr(self.args, "loraplus_lr_ratio", None)
         if (embedding_lr is None and ratio is None) or self.optimizer is not None:
             return _parent_create_optimizer(self, *args, **kwargs)
+        _check_loraplus_ratio(ratio)
         model = self.model
         # Pipeline parallel: this stage's parameters only (models/pp_env.py checked the whole model at init).
         pipeline_stage = self.__dict__.get("_unsloth_pipeline_parallel") is not None
