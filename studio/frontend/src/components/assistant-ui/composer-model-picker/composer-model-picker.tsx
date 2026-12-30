@@ -336,6 +336,8 @@ interface Row extends PickerRow {
   partial?: boolean;
   resumable?: boolean;
   favoriteQuant?: string;
+  /** Every pin a quant's favorite row stands for. */
+  favoriteKeys?: string[];
   inventoryKey?: string;
   variant?: string;
 }
@@ -2076,6 +2078,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const chatModels = useChatRuntimeStore((s) => s.models);
   const pinned = usePinnedModelsStore((s) => s.pinned);
   const togglePinned = usePinnedModelsStore((s) => s.togglePinned);
+  const unpinKeys = usePinnedModelsStore((s) => s.unpinKeys);
   const unpinRepo = usePinnedModelsStore((s) => s.unpinRepo);
   const toggleRepoPinned = usePinnedModelsStore((s) => s.toggleRepoPinned);
   const pinnedConnected = usePinnedConnectedModelsStore((s) => s.pinned);
@@ -3592,11 +3595,19 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         ? pinned.length + pinnedConnected.indexOf(key ?? "")
         : pinned.indexOf(key ?? "");
     };
-    return expandQuantFavorites(found, pinned).sort(
+    const soleQuantOf = (row: Row) => {
+      const onDisk = deviceQuants.get(row.key) ?? NO_QUANTS;
+      return onDisk.length === 1 && !devicePartials.get(row.key)?.length
+        ? onDisk[0].quant
+        : null;
+    };
+    return expandQuantFavorites(found, pinned, soleQuantOf).sort(
       (a, b) => rank(a) - rank(b),
     );
   }, [
     viewed,
+    deviceQuants,
+    devicePartials,
     favoriteKeyOf,
     pinned,
     pinnedConnected,
@@ -4231,10 +4242,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       togglePinnedConnected(row.id);
       return;
     }
-    const pinnedKey = row.favoriteQuant ? favoriteKeyOf(row) : null;
-    if (pinnedKey) {
-      const at = pinnedKey.indexOf("::");
-      togglePinned(pinnedKey.slice(0, at), pinnedKey.slice(at + 2));
+    if (row.favoriteKeys) {
+      unpinKeys(row.favoriteKeys);
       return;
     }
     const target =
