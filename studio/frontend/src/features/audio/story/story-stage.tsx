@@ -58,7 +58,7 @@ import {
   useStoryRun,
 } from "./story-run";
 import { type PickedWord, SpeakerMenu, StorySheet } from "./story-sheet";
-import { NARRATOR, type Story, type StoryCharacter, readStory } from "./story-text";
+import { NARRATOR, type Story, type StoryCharacter, changePodcastSpeaker, readStory } from "./story-text";
 import { OWN_VOICE, castVoices } from "./story-voices";
 import { suggestSaying, wordSense } from "./story-words";
 import { AddButton } from "../simple/row-buttons";
@@ -650,9 +650,13 @@ export function StoryStage({
                       failed={failed}
                       out={out}
                       onWord={setWord}
-                      onChoose={(key, name) =>
-                        useStoryDesk.setState(({ choices: had }) => ({ choices: { ...had, [key]: name } }))
-                      }
+                      onChoose={(key, name) => {
+                        const changed = way === "podcast" && story.script && read === text
+                          ? changePodcastSpeaker(text, story, key, name, choices, added)
+                          : null;
+                        useStoryDesk.setState({ choices: changed?.choices ?? { ...choices, [key]: name } });
+                        if (changed) onText(changed.text);
+                      }}
                     />
                     {story.script && !running && (
                       <AddLine story={story} cast={everyone} colours={colours} onAdd={(name, line) => {

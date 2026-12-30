@@ -37,6 +37,7 @@ export interface StoryParagraph {
   kind: "text" | "heading" | "break";
   spans: StorySpan[];
   runsOn?: true;
+  cue?: { line: number; label: string; name: string };
 }
 export interface StoryChapter {
   title: string | null;
@@ -779,7 +780,10 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           recast = chosen;
         }
         at += 1;
-        return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }) };
+        const cue = block.line !== undefined && block.name && block.label !== undefined
+          ? { line: block.line, label: block.label, name: block.name }
+          : undefined;
+        return { id, kind: block.kind, spans, ...(block.runsOn && { runsOn: true }), ...(cue && { cue }) };
       }),
     }),
   );
@@ -788,6 +792,49 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
     return { id, name: one?.name ?? "Narrator", gender: one?.gender ?? null, lines: count };
   });
   return { title, chapters: built, cast, script };
+}
+
+/** A podcast cue belongs in the editable script. Keep the override for prose or ambiguous labels. */
+export function changePodcastSpeaker(
+  text: string,
+  story: Story,
+  key: string,
+  name: string,
+  choices: StoryChoices,
+  added: readonly string[],
+): { text: string; choices: StoryChoices } | null {
+  const paragraphs = story.chapters.flatMap((chapter) => chapter.paragraphs);
+  const at = paragraphs.findIndex(({ spans }) => spans.some((span) => span.said && span.key === key));
+  const cue = paragraphs[at]?.cue;
+  if (!cue?.label) return null;
+  // Keep the original line breaks, indentation, and spacing after the label.
+  const lines = text.split(/(\r\n?|\n)/);
+  const label = cue.label.trimEnd();
+  const formatted = relabel(cue.label, cue.name, name);
+  // An ASCII colon without a space can follow a Chinese name, but not a Latin one.
+  const next = /\p{Lo}:$/u.test(cue.label) && !/\p{Lo}:$/u.test(formatted.trimEnd()) ? formatted : formatted.trimEnd();
+  const row = cue.line * 2;
+  if (!lines[row]?.trimStart().startsWith(label)) return null;
+  lines[row] = lines[row].replace(label, () => next);
+  // A continuation after stage directions still belongs to the old speaker.
+  const following = paragraphs.slice(at + 1).find((paragraph) => paragraph.cue || !paragraph.runsOn)?.cue;
+  if (following?.label === "" && cue.name !== name) {
+    const start = following.line * 2;
+    lines[start] = lines[start].replace(/^\s*/, (indent) => indent + relabel("", "", following.name));
+  }
+  const changed = lines.join("");
+  const remaining = { ...choices };
+  delete remaining[key];
+  // A new name can change which labels the parser recognizes. Only commit an equivalent reading.
+  const spoken = (story: Story) => story.chapters.flatMap(({ paragraphs }) =>
+    paragraphs.flatMap(({ spans }) => spans.filter((span) => span.speaker !== null)),
+  );
+  const wanted = spoken(readStory(text, { ...choices, [key]: name }, added));
+  const actual = spoken(readStory(changed, remaining, added));
+  if (actual.length !== wanted.length || actual.some((span, i) =>
+    span.speaker !== wanted[i].speaker || span.text.trim() !== wanted[i].text.trim()
+  )) return null;
+  return { text: changed, choices: remaining };
 }
 
 const LONG = 900;

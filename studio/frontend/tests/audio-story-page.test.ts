@@ -355,3 +355,70 @@ for (const action of ["Read", "Cmd+Enter"]) test(`${action} takes the last lette
   assert.match(shown.text, /The very last line/);
   view.close();
 });
+
+async function assign(view: ReturnType<typeof open>, at: number, name: string) {
+  const { story, onChoose } = view.find("StorySheet")[0].props;
+  const lines = (story as storyText.Story).chapters.flatMap(({ paragraphs }) =>
+    paragraphs.flatMap(({ spans }) => spans.filter(({ said }) => said)),
+  );
+  onChoose(lines.at(at)!.key, name);
+  await view.settle();
+}
+
+for (const typed of [false, true]) test(`a podcast speaker follows ${typed ? "a typed label" : "the corrected cue after a word edit"}`, async () => {
+  const { shown, view, voices } = await page("Sam: Hello.\nMina: Hi.\nSam: I do that at the dentist.");
+  await assign(view, -1, "Mina");
+  await pen(view, "Edit text");
+  const text = field(view).props.value;
+  assert.equal(text, "Sam: Hello.\nMina: Hi.\nMina: I do that at the dentist.");
+  await write(view, typed ? text.replace("Mina: I", "Alice: I") : text.replace("dentist", "doctor"));
+  if (!typed) await pen(view, "Done editing");
+  const expected = typed ? "Alice" : "Mina";
+  const voice = voices()[expected];
+  assert.ok(voice);
+  view.find("RunArrow")[0].props.onClick();
+  await until("done");
+  const part = run.useStoryRun.getState().job!.parts[0];
+  const last = part.lines.at(-1)!;
+  assert.equal(last.speaker, expected);
+  assert.equal(last.voice.name, voice);
+  assert.ok(part.prompt.endsWith(shown.text.split("\n").at(-1)!));
+});
+
+test("a podcast correction changes only the chosen repeated cue and preserves layout and directions", async () => {
+  const source = "Sam: Hi.\r\n\r\nMina: Hello.\r\n  **Sam:**  (quietly) Hi.\r\n[Beat]\r\n  More words.\r\nSam: Hi.";
+  const { shown, view } = await page(source);
+  await assign(view, 2, "Mina");
+  assert.equal(shown.text, source.replace("**Sam:**", "**Mina:**").replace("More words.", "Sam: More words."));
+  assert.deepEqual(run.useStoryDesk.getState().choices, {});
+});
+
+test("the selected label survives a change elsewhere in a multilingual script", async () => {
+  const { shown, view, write } = await page("小明：你好。\n小红：很好。\n小明：再见。");
+  await assign(view, -1, "小红");
+  assert.equal(shown.text, "小明：你好。\n小红：很好。\n小红：再见。");
+  await write(shown.text.replace("你好", "早上好"));
+  assert.equal(view.find("StorySheet")[0].props.story.chapters[0].paragraphs.at(-1).spans.at(-1).speaker, "小红");
+});
+
+test("a cue on its own line keeps the following words on their own lines", async () => {
+  const text = "SAM\nOne.\n\nMINA\nTwo.\n\nSAM (quietly)\nThree.\nFour.\n\nMINA\nFive.";
+  const { shown, view } = await page(text);
+  await assign(view, 2, "Mina");
+  assert.equal(shown.text, text.replace("SAM (quietly)", "Mina (quietly):"));
+  assert.deepEqual(run.useStoryDesk.getState().choices, {});
+});
+
+test("prose keeps speaker choices separate from the author's text", async () => {
+  const text = "“Hello,” said Sam. “Goodbye,” said Mina.";
+  const { shown, view } = await page(text);
+  await assign(view, 0, "Mina");
+  assert.equal(shown.text, text);
+  assert.deepEqual(Object.values(run.useStoryDesk.getState().choices), ["Mina"]);
+});
+
+test("switching to a Latin name keeps an unspaced Chinese cue readable", async () => {
+  const { shown, view } = await page("小明:你好。\n小红:很好。\n小明:再见。");
+  await assign(view, -1, "Alice");
+  assert.equal(shown.text, "小明:你好。\n小红:很好。\nAlice: 再见。");
+});
