@@ -216,6 +216,10 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
+/** 45.00 is 45, and 1,200 is 1200. */
+const plainNumber = (term: string): string =>
+  term.replace(/[.,](?=\d{3}(?!\d))/g, "").replace(/[.,]0+$/, "");
+
 /** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
 function phrases(text: string): string[][] {
   const out: string[][] = [[]];
@@ -257,9 +261,10 @@ function givesAnotherNumber(
   if (/^(?:19|20)\d\d$/.test(number!) && !/\p{Sc}/u.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
   const sentences = passage.sentences();
+  const amount = plainNumber(number!);
   const other = sentences.find(
     ({ sentence, found }) =>
-      !found.has(number!) &&
+      ![...found].some((term) => plainNumber(term) === amount) &&
       units(sentence).includes(unit!) &&
       words.filter((term) => found.has(term)).length * 2 >= words.length,
   );
