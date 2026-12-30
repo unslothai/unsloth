@@ -2769,7 +2769,8 @@ class FastSentenceTransformer(FastModel):
         if not enable_sentence_transformer_unpadding(st_model, auto = use_unpadding == "auto"):
             print(
                 "Unsloth: use_unpadding needs Transformers 5, a BERT / RoBERTa encoder, "
-                "mean pooling and flash-attn or xformers; training stays padded."
+                "mean pooling and flash-attn, or xformers for a model without attention dropout; "
+                "training stays padded."
             )
 
     @staticmethod
