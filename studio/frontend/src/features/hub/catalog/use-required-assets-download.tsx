@@ -214,7 +214,7 @@ export function useRequiredAssetsDownload({
         filename: offer?.filename ?? filename,
       });
       if ((offers && !filename && !dense && entries.length) || additionalAssetDownloads(entries).length)
-        setPending({ entries, plan, offers: dense ? null : offers });
+        setPending({ entries, plan, offers: dense ? null : offers, offer });
       else if (entries.length)
         enqueueHubDownload(entries, { repoId, filename });
       else if (plan.required_bytes)

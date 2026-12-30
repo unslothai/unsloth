@@ -29,7 +29,7 @@ import {
   formatDownloadBytes,
 } from "./required-assets";
 
-export interface PendingAssetsDownload extends Pick<OfferPlan, "plan" | "entries"> {
+export interface PendingAssetsDownload extends OfferPlan {
   /** The builds of the model for this PC. */
   offers: DownloadOffersRequest | null;
 }
@@ -67,11 +67,11 @@ export function RequiredAssetsDownloadDialog({
   );
 }
 
-const NO_FILES = { plan: { entries: [], total_bytes: 0 }, entries: [], offers: null };
+const NO_FILES: PendingAssetsDownload = { plan: { entries: [], total_bytes: 0 }, entries: [], offers: null };
 
 function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: AssetsDownloadProps) {
-  const { plan, entries: planned, offers } = pending ?? NO_FILES;
-  const builds = useDownloadOffers(offers, { plan, entries: planned });
+  const { plan, entries: planned, offers, offer } = pending ?? NO_FILES;
+  const builds = useDownloadOffers(offers, { plan, entries: planned, offer });
   const entries: OfferPlan["entries"] = offers ? (builds.plan?.entries ?? []) : planned;
   // A GGUF can be downloaded alone; every other build needs all its files.
   const optional = !offers || offers.picked === "gguf";
