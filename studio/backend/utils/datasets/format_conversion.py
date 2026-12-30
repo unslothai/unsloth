@@ -12,7 +12,7 @@ from numbers import Number
 
 from .cells import _SHAREGPT_ROLES, cell_text, content_text, system_cells
 from .iterable import is_streaming_dataset
-from .vision_rows import PictureKeeper, VisionRows, cell_reader
+from .vision_rows import THREADS_FROM, PictureKeeper, VisionRows, cell_reader
 from .remote_images import (
     fetch_opted_in_image_bytes,
     fetch_untrusted_image_bytes,
@@ -622,7 +622,11 @@ def _settle_in_order(
         for row in rows:
             record(row, None)
         return
-    with contextlib.closing(_in_order(rows, task, num_workers, keeper)) as settled:
+
+    def _task(row):
+        return task(row) if keeper is None or keeper.room_for(1) else None
+
+    with contextlib.closing(_in_order(rows, _task, num_workers, keeper)) as settled:
         for row, future in settled:
             record(row, future)
 
@@ -682,7 +686,7 @@ def _read_ahead(dataset, first_image, keeper):
     if (
         num_workers <= 1
         or not isinstance(first_image, Image.Image)
-        or first_image.width * first_image.height < 512 * 384  # threads save nothing at 256 x 256
+        or first_image.width * first_image.height * 4 < THREADS_FROM
         or not _is_plain_dataset(dataset)
     ):
         return dataset

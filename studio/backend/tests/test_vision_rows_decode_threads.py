@@ -23,21 +23,17 @@ SIZE = (512, 384)
 CALLER = contextvars.ContextVar("caller", default = None)
 
 
-def _photo(i, size = SIZE):
+def _photo(i):
     small = np.random.default_rng(i).integers(0, 255, (6, 8, 3), dtype = np.uint8)
-    return PILImage.fromarray(small).resize(size)
+    return PILImage.fromarray(small).resize(SIZE)
 
 
-def _jpeg(
-    i,
-    damaged = False,
-    **kwargs,
-):
+def _jpeg(i, damaged = False):
     out = io.BytesIO()
     exif = PILImage.Exif()
     if i % 3 == 0:
         exif[0x0112] = 6
-    _photo(i, **kwargs).save(out, "JPEG", exif = exif)
+    _photo(i).save(out, "JPEG", exif = exif)
     data = out.getvalue()
     return data[: len(data) // 2] if damaged else data
 
@@ -46,10 +42,9 @@ def _flat(
     tmp_path,
     n,
     damaged = (),
-    **kwargs,
 ):
     rows = {
-        "image": [{"bytes": _jpeg(i, i in damaged, **kwargs), "path": None} for i in range(n)],
+        "image": [{"bytes": _jpeg(i, i in damaged), "path": None} for i in range(n)],
         "text": [f"t{i}" if i != 3 else None for i in range(n)],
     }
     features = Features({"image": Image(), "text": Value("string")})
@@ -150,7 +145,7 @@ class _Decodes:
         wait = 0.0,
     ):
         self.live, self.active, self.peak, self.peak_live = {}, 0, 0, 0
-        self.callers = set()
+        self.callers, self.threads = set(), set()
         lock, load = threading.Lock(), ImageFile.ImageFile.load
 
         def counted(image):
@@ -164,6 +159,7 @@ class _Decodes:
                 )
                 self.peak_live = max(self.peak_live, len(self.live))
                 self.callers.add(CALLER.get())
+                self.threads.add(threading.get_ident())
             try:
                 time.sleep(wait)
                 return load(image)
@@ -272,8 +268,17 @@ def test_pictures_decoded_ahead_count_towards_the_ram_share(room, tmp_path, thre
     assert sum(held) == room
 
 
-def test_small_pictures_are_read_without_threads(tmp_path, threads, monkeypatch):
-    convert, kwargs = _flat(tmp_path, 24, size = (256, 256))
-    threads(4)
-    monkeypatch.setattr(fc, "_in_order", None)
-    assert len(convert(**kwargs)) == 23
+@pytest.mark.parametrize("make", ALL)
+def test_small_pictures_and_little_ram_stay_on_the_callers_thread(
+    make, tmp_path, threads, monkeypatch
+):
+    for size, room in (((256, 256), 10**6), (SIZE, 0)):
+        monkeypatch.setitem(globals(), "SIZE", size)
+        convert, kwargs = make(tmp_path, 12)
+        threads(4, room)
+        decodes = _Decodes(monkeypatch)
+        assert len(convert(**kwargs)) >= 11
+        assert decodes.peak == 1
+        if room or make not in (_flat, _chat):  # those two still wait for one thread at a time
+            assert decodes.threads == {threading.get_ident()}
+        monkeypatch.undo()

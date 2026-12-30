@@ -5,6 +5,8 @@ import functools
 
 # Share of the RAM free when conversion starts.
 _DECODED_SHARE = 0.35
+# Decoded bytes of a row from which threads save time: a picture of 512 x 384.
+THREADS_FROM = 512 * 384 * 4
 
 
 class _StoredPicture:
@@ -94,8 +96,8 @@ class PictureKeeper:
         return len(self.rows)
 
     def room_for(self, rows):
-        """How many of ``rows`` may be decoded ahead; none until the first row shows a size."""
-        return min(rows, self.left // self.largest) if self.largest else 0
+        """How many of ``rows`` may be decoded ahead; none until a row is large enough to gain."""
+        return min(rows, self.left // self.largest) if self.largest >= THREADS_FROM else 0
 
     def add(self, row):
         from PIL import Image
