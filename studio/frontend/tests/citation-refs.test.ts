@@ -294,6 +294,7 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
     "The Basic plan costs $25 for the first month. After that, its price is $45 per month.",
     "The Basic plan costs $25 for the first month. Regular price: $45 per month.",
+    "The Basic plan costs $25 for the first month. On renewal the plan costs $45 per month.",
     "The Basic plan costs $25 for the first month. After the first month the plan costs $45 per month.",
     "The Basic plan costs $25 for the first month. From the second month, the plan costs $45 per month.",
   ])
@@ -302,6 +303,7 @@ test("an amount the passage gives to something else is not cited", () => {
     "The monthly cost of the Family plan is $25. The Basic plan costs $45 per month.",
     "The Basic plan includes 100 API calls monthly. The Basic plan costs $45 per month.",
     "The previous monthly cost of the Basic plan was $25. The current monthly cost is $45.",
+    "The monthly cost of the Basic plan is $25 for the first month. The monthly price for Basic is $45 thereafter.",
     "The setup cost of the Basic plan is $25. The subscription price for the Basic plan is $45 per month.",
   ])
     assert.equal(cited("The monthly cost of the Basic plan is $45.", text), " 【source:1】");

@@ -217,18 +217,15 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
-/** "Basic plan" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45". */
-function ownerOfNumber(sentence: string): string[] {
-  const phrase: string[] = [];
-  const [before] = sentence
-    .slice(0, sentence.search(HAS_NUMBER))
-    .toLowerCase()
-    .split(/\sha(?:s|d|ve)\s/);
-  for (const word of before!.split(/[^\p{L}\p{M}]+/u).reverse()) {
-    if (word && !COMMON.has(word)) phrase.push(...terms(word));
-    else if (phrase.length) break;
+/** Runs of words with no small word or comma between them: "On renewal | the | Basic plan costs". */
+function phrases(text: string): string[][] {
+  const out: string[][] = [[]];
+  for (const [word] of text.toLowerCase().matchAll(/[\p{L}\p{M}]+|[,;:]/gu)) {
+    const found = COMMON.has(word) ? [] : terms(word);
+    if (found.length) out.at(-1)!.push(...found);
+    else out.push([]);
   }
-  return phrase;
+  return out.filter((phrase) => phrase.length);
 }
 
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
@@ -253,21 +250,19 @@ function givesAnotherNumber(
       words.filter((term) => found.has(term)).length * 2 >= words.length,
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
-  const subject = lead.find((term) => other?.found.has(term));
-  if (!other || !subject) return false;
-  const phrase = ownerOfNumber(claim);
-  const named = phrase.length < lead.length ? phrase : [subject];
+  if (!other || !lead.some((term) => other.found.has(term))) return false;
+  const before = (text: string) => phrases(text.slice(0, text.indexOf(number!)));
+  // "Basic" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45".
+  const [owner] = before(claim.split(/\sha(?:s|d|ve)\s/)[0] + number!).at(-1) ?? [];
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
-    if (named.every((term) => found.has(term)) || REFERS_BACK.test(sentence)) return true;
-    // A heading or "Price: $45" shares no words, so it names no rival.
-    const shared = lead.filter((term) => found.has(term));
-    if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
-    const clauses = /[,;:]\s/.test(sentence) ? sentence.split(/[,;:]\s/).map(terms) : [];
-    const said = clauses.find((part) => part.includes(number!)) ?? [...found];
-    return said
-      .slice(0, Math.max(0, ...shared.map((term) => said.indexOf(term))))
-      .every((term) => wanted.includes(term) || NAMES_NOTHING.test(term));
+    if (found.has(owner!) || REFERS_BACK.test(sentence)) return true;
+    // In "Family plan costs" a name the claim lacks stands before the words it shares.
+    return !before(sentence).some((phrase) =>
+      phrase
+        .slice(0, Math.max(0, ...lead.map((term) => phrase.lastIndexOf(term))))
+        .some((term) => !wanted.includes(term) && !NAMES_NOTHING.test(term)),
+    );
   });
 }
 
