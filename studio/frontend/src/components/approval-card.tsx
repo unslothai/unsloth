@@ -25,7 +25,7 @@ export function ForeignText({ children, whole = false }: { children: string; who
   return (
     <bdi
       data-slot="foreign-text"
-      className="rounded-md bg-wash-8 px-1 py-0.5 font-mono text-[0.92em] font-medium [box-decoration-break:clone] [overflow-wrap:anywhere]"
+      className="rounded-md bg-wash-8 px-1 py-0.5 font-mono text-[0.92em] font-medium whitespace-pre-wrap [box-decoration-break:clone] [overflow-wrap:anywhere]"
     >
       {whole ? reviewText(children) : reviewInline(children)}
     </bdi>
@@ -164,13 +164,14 @@ export function ApprovalDetails({
   return (
     <div data-slot="approval-details" className="flex min-w-0 flex-col gap-1">
       {label ? <span className="text-ui-12 text-muted-foreground">{label}</span> : null}
-      <div className="relative overflow-hidden rounded-xl bg-wash-5">
+      <div className="overflow-hidden rounded-xl bg-wash-5">
         <pre
           ref={box}
           dir="ltr"
           className={cn(
             "overflow-hidden whitespace-pre-wrap px-3 py-2 font-mono text-ui-12p5 leading-relaxed [overflow-wrap:anywhere]",
             !open && "max-h-44",
+            folded && "mask-b-from-[calc(100%-3.5rem)]",
           )}
         >
           {diff
@@ -182,12 +183,6 @@ export function ApprovalDetails({
               ))
             : shown}
         </pre>
-        {folded ? (
-          <div
-            aria-hidden={true}
-            className="pointer-events-none absolute inset-x-0 bottom-0 h-14 bg-linear-to-t from-card to-transparent"
-          />
-        ) : null}
       </div>
       {overflows ? (
         <Button
@@ -232,23 +227,33 @@ export const useTypingInField = (): boolean => useSyncExternalStore(subscribeFoc
 
 export const ARM_DELAY_MS = 800;
 
+const HIT_STEP_PX = 16;
+
+/** The whole request, from its first line to the button. */
 function onScreen(card: HTMLElement | null): boolean {
-  const button = card?.querySelector<HTMLElement>("[data-approve]");
-  if (!button || document.visibilityState !== "visible" || !document.hasFocus()) return false;
-  const { left, top, width, height } = button.getBoundingClientRect();
-  // A hit test also catches what covers it, such as the message box or a toast.
-  return button.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+  const button = card?.querySelector("[data-approve]");
+  if (!card || !button || document.visibilityState !== "visible" || !document.hasFocus()) return false;
+  const { left, top, width } = card.getBoundingClientRect();
+  const { top: buttonTop, height } = button.getBoundingClientRect();
+  const end = buttonTop + height / 2;
+  // Hit tests from the first line to the button also catch what covers the card, such as a toast.
+  for (let y = Math.min(top + HIT_STEP_PX, end); ; y = Math.min(y + HIT_STEP_PX, end)) {
+    for (const x of [0.1, 0.5, 0.9]) {
+      if (!card.contains(document.elementFromPoint(left + width * x, y))) return false;
+    }
+    if (y === end) return true;
+  }
 }
 
-/** Approving by key needs the button to have been in view for a moment. `request` is null while no key may answer. */
+/** Approving by key needs the whole card to have been in view for a moment. `request` is null while no key may answer. */
 export function useArmedApproval(
   card: RefObject<HTMLElement | null>,
   request: string | null,
 ): { armed: boolean; mayApprove: () => boolean } {
   const [armedFor, setArmedFor] = useState<string | null>(null);
   useEffect(() => {
-    const button = card.current?.querySelector("[data-approve]");
-    if (request === null || !button) return;
+    const el = card.current;
+    if (request === null || !el) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const rearm = () => {
       clearTimeout(timer);
@@ -261,7 +266,7 @@ export function useArmedApproval(
     };
     rearm();
     const seen = new IntersectionObserver(rearm, { threshold: [0, 1] });
-    seen.observe(button);
+    seen.observe(el);
     window.addEventListener("focus", rearm);
     document.addEventListener("visibilitychange", rearm);
     return () => {
@@ -285,6 +290,7 @@ export function swallowKey(event: KeyboardEvent): void {
   let timer: ReturnType<typeof setTimeout> | undefined;
   const onDown = (next: KeyboardEvent) => {
     if (next.code !== event.code) return;
+    clearTimeout(timer);
     next.preventDefault();
     next.stopImmediatePropagation();
   };

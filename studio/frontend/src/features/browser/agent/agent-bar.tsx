@@ -15,6 +15,7 @@ import { InternetGlyph } from "@/lib/internet-icon";
 import { isLookalikeHost, reviewText } from "@/lib/review-text";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { useBrowserStore } from "../store";
+import { normalizeSitePattern } from "./permissions";
 import { type AgentStep, IDLE_AGENT, answerQuestion, stopBrowserAgent, useBrowserAgentStore } from "./agent-store";
 
 const NAMED_STEPS = new Set<AgentStep["kind"]>(["open", "find", "click", "type", "select", "press"]);
@@ -41,7 +42,7 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   );
   if (question) {
     return (
-      <div className="shrink-0 border-t border-border/70 p-2">
+      <div className="min-h-0 overflow-y-auto border-t border-border/70 p-2">
         <ApprovalCard
           key={question.id}
           compact={true}
@@ -103,7 +104,7 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
                       ? "approvalCard.always.history"
                       : "approvalCard.always.browser"
                 }
-                values={{ host: question.host }}
+                values={{ host: script ? normalizeSitePattern(question.host) ?? question.host : question.host }}
               />
             </p>
           ) : null}

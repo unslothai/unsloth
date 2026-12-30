@@ -67,8 +67,25 @@ function hostOf(url: string): string {
   }
 }
 
-/** `args` is what the server runs; any argument without its own place lands in `rest`. */
-export function approvalRequest(toolName: string, toolLabel: string, args: unknown): ApprovalRequest {
+/** Parsing rounds long numbers; the text the server runs does not. */
+function roundsNumbers(argsText: string): boolean {
+  const numbers = argsText.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [];
+  return numbers.some((number) => String(Number(number)) !== number);
+}
+
+/** Every argument has its own place or lands in `rest`. */
+export function approvalRequest(
+  toolName: string,
+  toolLabel: string,
+  args: unknown,
+  argsText = "",
+): ApprovalRequest {
+  const request = describeRequest(toolName, toolLabel, args);
+  if (!roundsNumbers(argsText)) return request;
+  return request.kind === "tool" ? { ...request, details: argsText, rest: "" } : { ...request, rest: argsText };
+}
+
+function describeRequest(toolName: string, toolLabel: string, args: unknown): ApprovalRequest {
   const generic: ApprovalRequest = {
     kind: "tool",
     subject: toolLabel,
@@ -91,7 +108,7 @@ export function approvalRequest(toolName: string, toolLabel: string, args: unkno
       ? { ...generic, kind: "edit", subject: args.path }
       : { kind: "edit", subject: args.path, details: diff, rest: without(args, "edits", ...(fitsInline(args.path) ? ["path"] : [])), diff: true };
   }
-  if (toolName === "web_search") {
+  if (toolName === "web_search" || toolName === "browser_navigate") {
     if (isText(args.url) && args.url.trim()) {
       const host = hostOf(args.url);
       return {

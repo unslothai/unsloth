@@ -101,6 +101,7 @@ export function ToolConfirmationControls({
   toolCallId,
   toolName,
   args,
+  argsText,
   mcpServer,
   mcpTool,
   result,
@@ -109,6 +110,7 @@ export function ToolConfirmationControls({
   toolCallId?: string;
   toolName: string;
   args?: unknown;
+  argsText?: string;
   mcpServer?: string;
   mcpTool?: string;
   result: unknown;
@@ -262,7 +264,7 @@ export function ToolConfirmationControls({
   const mcpName = splitMcpToolName(toolName);
   const serverName = mcpServer ?? mcpName?.serverId ?? "";
   const toolLabel = mcpTool ?? mcpName?.tool ?? TOOL_LABELS[toolName] ?? toolName;
-  const request = approvalRequest(toolName, toolLabel, args);
+  const request = approvalRequest(toolName, toolLabel, args, argsText);
   const hiddenText = [request.subject, request.details, request.rest].some(hasHiddenText);
   // Enter may only allow what was in view, whole, for a moment.
   const [folded, setFolded] = useState(false);
@@ -453,7 +455,6 @@ export function ToolConfirmationControls({
           <Button
             size="sm"
             variant="outline"
-            aria-keyshortcuts={keyboardReady ? "Escape" : undefined}
             disabled={pending !== null || failure === "gone"}
             onClick={() => void resolve("deny")}
           >
@@ -466,7 +467,6 @@ export function ToolConfirmationControls({
               variant="dark"
               data-approve=""
               className={fullAccessMenu && !offerAlways ? "rounded-e-none" : undefined}
-              aria-keyshortcuts={armed ? "Enter" : undefined}
               title={enterAllowed && typing && approveKey ? t("approvalCard.keyHint", { key: approveKey }) : undefined}
               disabled={pending !== null || failure === "gone"}
               onClick={() => void resolve("allow")}
@@ -605,6 +605,7 @@ export function withToolConfirmation(
         toolCallId={props.toolCallId}
         toolName={props.toolName}
         args={props.args}
+        argsText={props.argsText}
         mcpServer={mcpServerFromProvenance((props as { provenance?: unknown }).provenance)}
         mcpTool={mcpToolFromProvenance((props as { provenance?: unknown }).provenance)}
         result={props.result}

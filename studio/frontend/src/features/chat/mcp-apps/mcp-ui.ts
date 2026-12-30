@@ -83,7 +83,7 @@ export function toolApprovalScope(
   return threadId ? `${session}:${threadId}` : session;
 }
 
-export const MAX_REVIEW_ARGS_CHARS = 20_000;
+export const MAX_REVIEW_ARGS_CHARS = 1_000_000;
 
 export function toolArgsForReview(args: Record<string, unknown>): string {
   if (Object.keys(args).length === 0) return "";

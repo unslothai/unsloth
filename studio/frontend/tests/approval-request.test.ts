@@ -35,6 +35,16 @@ test("every argument the server gets is on the card", () => {
   }
 });
 
+test("a number too long to parse is shown as the server gets it", () => {
+  const text = '{"id":9007199254740993,"note":"1.0"}';
+  const show = (tool: string, argsText: string) => approvalRequest(tool, tool, JSON.parse(argsText), argsText);
+  assert.equal(show("mcp__srv__get", text).details, text);
+  assert.equal(show("mcp__srv__get", '{"id": 42, "note": "1.0 9007199254740993"}').details.includes("\n"), true);
+  const command = show("terminal", '{"command":"ls","timeout":9007199254740993}');
+  assert.equal(command.details, "ls");
+  assert.ok(command.rest.includes("9007199254740993"));
+});
+
 test("an edit reads as removed and added lines", () => {
   const { details, diff } = approvalRequest("edit_file", "", {
     path: "a.py",
@@ -47,6 +57,7 @@ test("an edit reads as removed and added lines", () => {
 test("the title names the host that is really fetched", () => {
   const open = (url: string) => approvalRequest("web_search", "", { url });
   assert.equal(open("https://good.example@evil.example/x").subject, "evil.example");
+  assert.equal(approvalRequest("browser_navigate", "", { url: "https://good.example@evil.example/x" }).subject, "evil.example");
   assert.equal(open("//evil.example:8443/x").subject, "evil.example:8443");
   assert.equal(open("docs.example.com/x").subject, "docs.example.com");
   assert.equal(open("https://docs.example.com").lookalike, false);
