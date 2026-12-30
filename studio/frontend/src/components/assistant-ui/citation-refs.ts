@@ -309,16 +309,13 @@ function subject(text: string): string[] {
   return found.length ? found : earlier;
 }
 
-const familiar = (wanted: readonly string[]): ReadonlySet<string> =>
-  new Set([...NO_NAME, ...wanted.map(singular)]);
-
 /** Whether a sentence gives the amount of the claim, and not to something else. */
 function givesTo(claim: string, wanted: readonly string[]): (sentence: IndexedSentence) => boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const price = CURRENCY.test(claim);
   const name = subject(claim);
   const owner = name.map(singular);
-  const known = familiar(wanted);
+  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
   return ({ sentence, found, amounts }) => {
     const before = amounts().before(amount);
     if (!before) return false;
@@ -366,22 +363,26 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** A passage takes the place of a rejected one only for a sentence that adds nothing to the claim but
- *  price words: "Family", "per year", "setup" or a second amount could each change whose price it is. */
+/** A passage takes the place of a rejected one only for a sentence with the words of the claim, price words
+ *  aside: "Family", "Plus", "per year", "setup" or a second amount could each change whose price it is. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
-  const [name] = subject(claim);
-  const known = familiar(wanted);
-  return passage.sentences().some(
-    ({ sentence, found, amounts }) =>
-      amounts().before(amount)?.flat().includes(name!) &&
+  const matter = (words: Iterable<string>) =>
+    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !MONEY.test(term)).map(singular));
+  const ours = matter(wanted);
+  return passage.sentences().some(({ sentence, found, amounts }) => {
+    const theirs = matter(found);
+    return (
+      amounts().before(amount) !== undefined &&
       amounts().units.length === 1 &&
       amounts().units[0] === unit &&
       !BOUND.test(sentence) &&
       NEGATION.test(claim) === NEGATION.test(sentence) &&
-      [...found].every((term) => HAS_NUMBER.test(term) || MONEY.test(term) || known.has(singular(term))),
-  );
+      [...ours].every((term) => theirs.has(term)) &&
+      [...theirs].every((term) => ours.has(term) || NO_NAME.has(term))
+    );
+  });
 }
 
 function passageMatcher(
