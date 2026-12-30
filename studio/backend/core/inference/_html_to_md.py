@@ -3642,10 +3642,10 @@ class _BusinessData(HTMLParser):
         if record:
             link = attr.get("href") or ""
             if link.startswith(("mailto:", "tel:")):
-                key = "email" if link.startswith("mailto:") else "telephone"
+                key = key or ("email" if link.startswith("mailto:") else "telephone")
                 attr["content"] = unquote(link.partition(":")[2].partition("?")[0])
             previous = tag in ("del", "s", "strike") or any(
-                row[0] in ("del", "s", "strike") and row[1] is record for row in self.stack
+                row[0] in ("del", "s", "strike") for row in self.stack
             )
             if previous and key == "price":
                 key = "previousPrice"

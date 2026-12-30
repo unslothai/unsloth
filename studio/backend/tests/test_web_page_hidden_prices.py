@@ -268,6 +268,27 @@ def test_a_metadata_price_is_the_value_its_element_declares(price):
     assert re.findall('"offer": "(.*?)"', out) == ["89 GBP"]
 
 
+def test_a_struck_out_offer_is_the_previous_price_and_a_fax_is_not_a_phone():
+    def offer(price):
+        return (
+            '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+            '<meta itemprop="priceCurrency" content="GBP">'
+            f'<span itemprop="price">{price}</span></div>'
+        )
+
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        f"<del>{offer(149)}</del>{offer(89)}</div>"
+        '<div itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Shop</h2>'
+        '<a itemprop="faxNumber" href="tel:+44-20-12345678">Fax only</a></div>'
+    )
+    assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
+        ("previousPrice", "149 GBP"),
+        ("price", "89 GBP"),
+    ]
+    assert '"telephone"' not in out
+
+
 @pytest.mark.parametrize("paragraphs", [0, 30])
 def test_metadata_records_stay_whole_across_reads(paragraphs, monkeypatch):
     monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
