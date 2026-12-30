@@ -280,12 +280,14 @@ def _gguf_dequant_compilable(
     family_allows_compile: bool,
     target: Any = None,
 ) -> bool:
+    from .._triton_guard import card_below_triton  # noqa: PLC0415
     return (
         is_gguf
         and on_cuda
         and family_allows_compile
         and not rocm_compile_switched_off(target)
         and torch_compile_runtime_available()
+        and card_below_triton(getattr(target, "ordinal", None)) is None
     )
 
 
@@ -1905,6 +1907,14 @@ def is_compile_failure(exc: BaseException) -> bool:
             InductorError,
         )  # torch 2.7+; older torch wraps it in BackendCompilerFailed
         kinds.append(InductorError)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from torch._inductor import exc as inductor_exc
+        for name in ("GPUTooOldForTriton", "TritonMissing"):
+            kind = getattr(inductor_exc, name, None)
+            if isinstance(kind, type):
+                kinds.append(kind)
     except Exception:  # noqa: BLE001
         pass
     try:
