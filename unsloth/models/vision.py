@@ -246,12 +246,12 @@ from ._utils import (
     _is_seq2seq_lm_config,
     _own_pad_token_id,
     _set_generate_param,
-    _embeddings_or_none,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
+from ._utils import _embeddings_or_none
 from ._utils import eval_generate_state, restore_eval_generate_state
 from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
