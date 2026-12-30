@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import asyncio
+
 from routes.inference import (
     _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS,
     _openai_llama_admission_output_allowance,
@@ -250,3 +252,76 @@ class TestTheAllowanceCannotExceedOneSlot:
             )
             == 248
         )
+
+
+class TestAClientDefaultCapDoesNotHoldTheOtherSlots:
+    """Claude Code sends max_tokens 32000 on every request; charged in full, one ran at a time (#28668)."""
+
+    # The issue's numbers: a 154,624 cache with 2 slots under --kv-unified, a 38k prompt.
+    BUDGET = 154624
+    CAPACITY = 2
+    PROMPT = 38000
+
+    def _cost(
+        self,
+        max_tokens,
+        prompt = PROMPT,
+    ):
+        return _openai_llama_admission_tokens(
+            _chat(max_tokens = max_tokens),
+            budget = self.BUDGET,
+            capacity = self.CAPACITY,
+            context_window = self.BUDGET,
+            counted_prompt_tokens = prompt,
+        )
+
+    def test_two_claude_code_requests_fit_the_cache_at_once(self):
+        for max_tokens in (32000, 64000):
+            cost = self._cost(max_tokens)
+            assert cost * self.CAPACITY <= self.BUDGET, f"max_tokens {max_tokens} costs {cost}"
+
+    def test_the_charge_stops_at_the_fair_share(self):
+        assert self._cost(64000) == self.BUDGET // self.CAPACITY
+
+    def test_a_cap_inside_the_share_is_charged_as_asked(self):
+        assert self._cost(8000) == self.PROMPT + 8000
+
+    def test_a_prompt_past_its_share_keeps_the_flat_allowance(self):
+        prompt = 100000
+        assert self._cost(32000, prompt) == prompt + _OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS
+
+    def test_a_cap_below_the_flat_allowance_is_still_honoured(self):
+        assert (
+            _openai_llama_admission_output_allowance(
+                256, budget = 2048, prompt_tokens = 1900, context_window = 2048, share = 1024
+            )
+            == 256
+        )
+
+    def test_without_a_share_the_cap_is_charged_as_asked(self):
+        assert (
+            _openai_llama_admission_output_allowance(
+                32000, budget = self.BUDGET, prompt_tokens = self.PROMPT
+            )
+            == 32000
+        )
+
+    def test_the_queue_admits_both_requests(self):
+        from core.inference.llama_admission import LlamaAdmissionConfig, LlamaAdmissionQueue
+
+        async def scenario():
+            queue = LlamaAdmissionQueue("issue-28668")
+            leases = []
+            for _ in range(self.CAPACITY):
+                reservation = queue.reserve(
+                    capacity = self.CAPACITY,
+                    config = LlamaAdmissionConfig(),
+                    tokens = self._cost(32000),
+                    budget = self.BUDGET,
+                )
+                leases.append(reservation.lease_nowait())
+            return queue.snapshot(), leases
+
+        snapshot, leases = asyncio.run(scenario())
+        assert all(lease is not None for lease in leases)
+        assert (snapshot.active, snapshot.queued) == (self.CAPACITY, 0)
