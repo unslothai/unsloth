@@ -296,10 +296,6 @@ def test_context_parallel_on_vision_language_and_moe_models_matches_one_process(
         pytest.importorskip("bitsandbytes")
         if arch not in _MOE:
             pytest.skip(reason = "4-bit under cp: the mixture-of-experts models; Qwen3 is below")
-        if arch in ("nemochonk", "deepseek_v41") and run.startswith("block"):
-            pytest.skip(reason = "Unsloth does not compile the layers of these two")
-        if kind == "sft" and arch in _ROUTER_LOSS and run == "block-qlora":
-            pytest.skip(reason = "SFT of these families: with the router loss, which TRL turns on")
     if run.startswith("eager") and kind != "dpo" and "packed" not in run:
         pytest.skip(reason = "without block compile: DPO only, to save CI time")
     if run.endswith("router_loss") and (kind == "grpo" or arch not in _ROUTER_LOSS):
