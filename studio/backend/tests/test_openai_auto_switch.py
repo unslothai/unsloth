@@ -3975,6 +3975,44 @@ def _launched(call):
     return (Path(call.model_path).name, call.gguf_variant, call.max_seq_length, call.cache_type_kv)
 
 
+@pytest.mark.parametrize("named_since", [False, True])
+@pytest.mark.parametrize("folder", ["", "checkpoint/"])
+def test_idle_reload_keeps_the_saved_quant_settings_of_a_picked_file(
+    tmp_path, monkeypatch, folder, named_since
+):
+    snapshot = _cached_revisions(tmp_path, monkeypatch, only = ()) / "only"
+    picked = snapshot / f"{folder}model-Q4_K_M.gguf"
+    picked.parent.mkdir(exist_ok = True)
+    picked.write_bytes(b"GGUF weights")
+    repo = "org/Vision-GGUF"
+    saved = {
+        f"{repo}:{folder + 'model-' if folder else ''}Q4_K_M": {
+            "custom_context_length": 8192,
+            "kv_cache_dtype": "q8_0",
+        }
+    }
+    monkeypatch.setattr(settings, "get_model_overrides", lambda: saved)
+    monkeypatch.setattr(resolver, "resolve_trusted_cached_local_gguf", lambda *a, **k: None)
+    monkeypatch.setattr(resolver, "resolve_local_gguf", lambda *a, **k: None)
+    request = LoadRequest(model_path = str(picked), n_parallel = 2, use_saved_settings = True)
+    launch = asyncio.run(inference_route._with_saved_settings(request))
+    assert (launch.max_seq_length, launch.cache_type_kv) == (8192, "q8_0")
+
+    backend = _FakeBackend(str(picked), "Q4_K_M", repo if named_since else None)
+    inference_route._note_replay_launch(backend, launch)
+    recorder = _LaunchRecorder(backend)
+    monkeypatch.setattr(inference_route, "get_llama_cpp_backend", lambda: backend)
+    monkeypatch.setattr(inference_route, "_load_model_impl", recorder)
+    kw.stash_for_reload(kw.loaded_identity(), kw.launch_to_replay())
+    backend.is_loaded = False
+    monkeypatch.setattr(settings, "idle_unload_is_configured", lambda: True)
+    _reload_unnamed()
+    (reload,) = recorder.calls
+    assert reload.model_path == str(picked)
+    assert (reload.max_seq_length, reload.cache_type_kv, reload.n_parallel) == (8192, "q8_0", 2)
+    assert backend.replay_launch == {"n_parallel": 2}
+
+
 @pytest.mark.parametrize("arrival", ["mmproj-vision-model-F16", "vision-model-UD-Q4_K_XL"])
 @pytest.mark.parametrize("api_loaded", [False, True])
 @pytest.mark.parametrize("requested", ["org/Vision-GGUF", "org/Vision-GGUF:Q8_0"])

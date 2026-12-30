@@ -10254,6 +10254,23 @@ def _cached_file_quant_override(load_path: str, repo: str) -> tuple[Optional[str
     return resolve_override_for_load(f"{snapshot}:{quant}", f"{repo}:{quant}")
 
 
+def _cached_file_override(load_path: str, repo: str) -> tuple[Optional[str], dict]:
+    from utils.openai_auto_switch_settings import resolve_override_for_load
+
+    key, override = resolve_override_for_load(load_path, repo)
+    # Keep direct file and file:quant rows ahead of the snapshot and repo quant.
+    if (
+        load_path.lower().endswith(".gguf")
+        and repo != load_path
+        and (key is None or key.casefold() == repo.casefold())
+        and is_owner_context()  # As with folder_quant_fallback_key, this reads the directory.
+    ):
+        quant_key, saved = _cached_file_quant_override(load_path, repo)
+        if saved:
+            return quant_key, saved
+    return key, override
+
+
 async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
     from core.inference.local_model_resolver import (
         local_target_is_gguf,
@@ -10285,21 +10302,13 @@ async def _with_saved_settings(request: LoadRequest) -> LoadRequest:
         variant = (local[1] or variant) if named else None
         load_path = local[0]
         alias = local[2] or alias
-    key, override = await asyncio.to_thread(resolve_override_for_load, load_path, alias, variant)
-    # Keep direct file and file:quant rows ahead of the snapshot and repo quant.
     # Only the original cache file is definitive, never a resolver's bare-repo pick.
-    if (
-        not variant
-        and not request._override_alias_id
-        and not local
-        and load_path.lower().endswith(".gguf")
-        and alias != load_path
-        and (key is None or key.casefold() == alias.casefold())
-        and is_owner_context()  # As with folder_quant_fallback_key, this reads the directory.
-    ):
-        quant_key, saved = await asyncio.to_thread(_cached_file_quant_override, load_path, alias)
-        if saved:
-            key, override = quant_key, saved
+    if variant or request._override_alias_id or local:
+        key, override = await asyncio.to_thread(
+            resolve_override_for_load, load_path, alias, variant
+        )
+    else:
+        key, override = await asyncio.to_thread(_cached_file_override, load_path, alias)
     if not override:
         return request
     is_gguf = await asyncio.to_thread(local_target_is_gguf, load_path, alias)
@@ -15238,9 +15247,20 @@ async def _maybe_auto_switch_model(
                             stored_gpu_index_kind,
                         )
 
-                        _override_key, override = await asyncio.to_thread(
-                            resolve_override_for_load, target_id, override_id, variant
-                        )
+                        override = {}
+                        settings_id = override_id
+                        if stashed_intent is not None and target_id.lower().endswith(".gguf"):
+                            # The freed file finds the row it was launched with.
+                            repo = _snapshot_repo_or_self(target_id, require_cache = True)
+                            if override_id in (target_id, repo):
+                                file_key, override = await asyncio.to_thread(
+                                    _cached_file_override, target_id, repo
+                                )
+                                settings_id = file_key or override_id
+                        if not override:
+                            _override_key, override = await asyncio.to_thread(
+                                resolve_override_for_load, target_id, override_id, variant
+                            )
                         alias = _request_alias(fastapi_request)
                         alias_settings = None
                         if alias is not None and resolved is not None and target_is_gguf:
@@ -15395,7 +15415,7 @@ async def _maybe_auto_switch_model(
                                 load_request = LoadRequest(**load_kwargs)
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
-                                load_request._override_alias_id = override_id
+                                load_request._override_alias_id = settings_id
                                 await _switch_load(load_request)
                             except HTTPException as exc:
                                 # Stale gpu_ids pins must never block a request; retry without.
@@ -15416,7 +15436,7 @@ async def _maybe_auto_switch_model(
                                 load_request = LoadRequest(**load_kwargs)
                                 load_request._gguf_companion_roots = gguf_companion_roots
                                 load_request._gguf_companion_roots_set = True
-                                load_request._override_alias_id = override_id
+                                load_request._override_alias_id = settings_id
                                 await _switch_load(load_request)
                             _switch_loaded_ok = True
                             # publish the completed load before a late cancellation is observed.
