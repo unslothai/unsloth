@@ -65,6 +65,7 @@ import { useT } from "@/i18n";
 import { ApiProviderLogo } from "./api-provider-logo";
 import { ConnectionGallery, buildConnectionGallery } from "./connection-gallery";
 import { ConnectionModelList } from "./connection-model-list";
+import { ProviderUsageLink, useProviderUsage } from "@/features/usage/provider-usage";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
 import {
   type ConnectionCheck,
@@ -463,6 +464,7 @@ export function ChatProvidersSettings({
   const [page, setPage] = useState<"list" | "form">("list");
   const t = useT();
   const navigate = useNavigate();
+  const providerUsage = useProviderUsage();
   const [providerType, setProviderType] = useState<string>("");
   const [apiKey, setApiKey] = useState("");
   const [showApiKey, setShowApiKey] = useState(false);
@@ -3784,6 +3786,9 @@ export function ChatProvidersSettings({
                         </span>
                       ) : null}
                     </>
+                  }
+                  usage={
+                    <ProviderUsageLink usage={providerUsage.get(provider.id)} />
                   }
                   busy={mutatingProvider}
                   checking={checkingIds[provider.id] === true}

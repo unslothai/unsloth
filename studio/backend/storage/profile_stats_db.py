@@ -16,7 +16,7 @@ from typing import Any, Callable, Optional
 from loggers import get_logger
 
 from core.inference.model_ids import hf_cache_repo_id
-from storage.api_usage_db import canonical_api_subject
+from storage.api_usage_db import APP, canonical_api_subject
 from storage.studio_db import chat_attachment_counts, get_connection
 from utils.account_context import current_account_id
 from utils.paths import studio_db_path
@@ -44,8 +44,8 @@ USAGE_CSV_COLUMNS = (
     "cached_tokens",
 )
 
-# (created_at_ms, source, model_id, prompt, completion, total, cached) for each counted response.
-UsageSink = Callable[[int, str, str, int, int, int, int], None]
+# (created_at_ms, source, model_id, prompt, completion, total, cached, reply metadata) per response.
+UsageSink = Callable[[int, str, str, int, int, int, int, dict[str, Any]], None]
 
 _cache_lock = threading.Lock()
 _cache: dict[str, dict[str, Any]] = {}
@@ -187,6 +187,9 @@ class _ApiUsageFold:
         self.requests_by_day: dict[date, int] = {}
         self.models: dict[str, dict[str, Any]] = {}
         self.requests = 0
+        self.app_prompt_tokens = 0
+        self.app_completion_tokens = 0
+        self.app_tokens = 0
 
 
 def _fold_api_usage(
@@ -198,7 +201,8 @@ def _fold_api_usage(
     fold = _ApiUsageFold()
     rows = conn.execute(
         """
-        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at
+        SELECT model, prompt_tokens, completion_tokens, total_tokens, created_at,
+               origin, cached_tokens
         FROM api_usage_events
         WHERE subject = ?
         ORDER BY created_at
@@ -213,18 +217,34 @@ def _fold_api_usage(
         fold.completion_tokens += completion_tokens
         # Keep the provider's total even when it differs from the input/output sum.
         fold.total_tokens += total_tokens
-        fold.requests += 1
+        in_app = row["origin"] == APP
+        if in_app:
+            fold.app_prompt_tokens += prompt_tokens
+            fold.app_completion_tokens += completion_tokens
+            fold.app_tokens += total_tokens
+        else:
+            fold.requests += 1
 
         created_at = _as_int(row["created_at"])
         stamp = _local_stamp(created_at, zone)
         if stamp is not None:
             day = stamp.date()
             fold.by_day[day] = fold.by_day.get(day, 0) + total_tokens
-            fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
+            if not in_app:
+                fold.requests_by_day[day] = fold.requests_by_day.get(day, 0) + 1
 
         model_id = _clean_str(row["model"])
         if on_usage is not None:
-            on_usage(created_at, "api", model_id, prompt_tokens, completion_tokens, total_tokens, 0)
+            on_usage(
+                created_at,
+                APP if in_app else "api",
+                model_id,
+                prompt_tokens,
+                completion_tokens,
+                total_tokens,
+                _as_int(row["cached_tokens"]),
+                {},
+            )
         if model_id:
             model_id = _row_model_id(model_id)
             model = fold.models.setdefault(
@@ -354,7 +374,15 @@ def _fork_clones(
 
 
 _USAGE_FIELDS = {
-    "contextUsage": ("promptTokens", "completionTokens", "totalTokens", "cachedTokens"),
+    "contextUsage": (
+        "promptTokens",
+        "completionTokens",
+        "totalTokens",
+        "cachedTokens",
+        "cacheWriteTokens",
+        "cacheWriteHourTokens",
+        "contextTokens",
+    ),
     "serverTimings": ("prompt_n", "cache_n", "predicted_n"),
     "timing": (
         "tokenCount",
@@ -396,6 +424,42 @@ def _usage_owner(conn, source: str):
     ).fetchone()
 
 
+def _metadata_dict(metadata: dict[str, Any], name: str) -> dict[str, Any]:
+    found = metadata.get(name)
+    return found if isinstance(found, dict) else {}
+
+
+def _reply_model_id(metadata: dict[str, Any]) -> str:
+    """A stopped reply has only the stamp of the model that was asked."""
+    return (
+        _clean_str(_metadata_dict(metadata, "responseDetails").get("responseModelId"))
+        or _clean_str(_metadata_dict(metadata, "contextUsage").get("modelId"))
+        or _clean_str(_metadata_dict(metadata, "modelStamp").get("modelId"))
+    )
+
+
+def picked_model_id(metadata: dict[str, Any]) -> str:
+    for name in ("responseDetails", "contextUsage", "modelStamp"):
+        picked = _clean_str(_metadata_dict(metadata, name).get("modelId"))
+        if picked.startswith("external::"):
+            return picked
+    return ""
+
+
+def reply_provider(metadata: dict[str, Any]) -> dict[str, str]:
+    """Empty when a model on this computer wrote the reply."""
+    details = _metadata_dict(metadata, "responseDetails") or _metadata_dict(metadata, "modelStamp")
+    kind = _clean_str(details.get("providerType"))
+    if kind == "local":
+        return {}
+    found = {key: _clean_str(details.get(key)) for key in ("providerId", "providerName")}
+    if not found["providerId"] and (picked := picked_model_id(metadata)):
+        found["providerId"] = picked.split("::")[1]
+    if not (kind or found["providerId"]):
+        return {}
+    return {key: value for key, value in {"providerType": kind, **found}.items() if value}
+
+
 def _usage_json(raw: Optional[str]) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
@@ -408,11 +472,13 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
         data = metadata.get(name)
         if isinstance(data, dict):
             usage[name] = {k: data[k] for k in fields if _as_float(data.get(k)) is not None}
-    for name, key in (("responseDetails", "responseModelId"), ("contextUsage", "modelId")):
-        data = metadata.get(name)
-        if isinstance(data, dict) and (model := _clean_str(data.get(key))):
-            usage.setdefault("contextUsage", {})["modelId"] = model
-            break
+    if model := _reply_model_id(metadata):
+        usage.setdefault("contextUsage", {})["modelId"] = model
+    if _metadata_dict(metadata, "contextUsage").get("speed") == "fast":
+        usage["contextUsage"]["speed"] = "fast"
+    if provider := reply_provider(metadata):
+        picked = picked_model_id(metadata)
+        usage["responseDetails"] = {**provider, **({"modelId": picked} if picked else {})}
     return json.dumps(usage, separators = (",", ":"))
 
 
@@ -451,6 +517,7 @@ def _better_usage(first, second):
             cached,
             bool(usage.get("modelId")),
             len(timing),
+            bool(data.get("responseDetails")),
         )
 
     return max(first, second, key = rank)
@@ -697,12 +764,7 @@ def _fold_messages(
             fold.tool_calls += _as_int(timing.get("toolCallCount"))
             message_tokens = total_tokens
 
-            # responseDetails names the model that actually answered (provider routing/aliases).
-            details = metadata.get("responseDetails")
-            details = details if isinstance(details, dict) else {}
-            model_id = _clean_str(details.get("responseModelId")) or _clean_str(
-                usage.get("modelId")
-            )
+            model_id = _reply_model_id(metadata)
             if model_id:
                 fold.note_model(model_id, message_tokens)
             if on_usage is not None:
@@ -714,6 +776,7 @@ def _fold_messages(
                     completion_tokens,
                     total_tokens,
                     cached_tokens,
+                    metadata,
                 )
 
             speed = _as_float(timing.get("tokensPerSecond"))
@@ -949,9 +1012,10 @@ def compute_profile_stats(
                 "chatPromptTokens": fold.prompt_tokens,
                 "chatCompletionTokens": fold.completion_tokens,
                 "chatTokens": fold.total_tokens,
-                "apiPromptTokens": api_fold.prompt_tokens,
-                "apiCompletionTokens": api_fold.completion_tokens,
-                "apiTokens": api_fold.total_tokens,
+                "apiPromptTokens": api_fold.prompt_tokens - api_fold.app_prompt_tokens,
+                "apiCompletionTokens": api_fold.completion_tokens - api_fold.app_completion_tokens,
+                "apiTokens": api_fold.total_tokens - api_fold.app_tokens,
+                "appTokens": api_fold.app_tokens,
                 "cachedTokens": fold.cached_tokens,
                 "toolCalls": fold.tool_calls,
                 "attachments": fold.attachments,
@@ -1039,7 +1103,7 @@ def export_usage_csv(
 
     def collect(*row) -> None:
         if row[3] or row[4] or row[5]:
-            rows.append(row)
+            rows.append(row[:7])
 
     conn = get_connection()
     try:

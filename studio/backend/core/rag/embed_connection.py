@@ -17,6 +17,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
+from storage.api_usage_db import note_app_usage
+
 from . import config
 
 logger = logging.getLogger(__name__)
@@ -53,6 +55,13 @@ def _find_connection(name: str) -> tuple[dict, str, str]:
     if not model:
         raise ConnectionEmbedderError(f"{name!r} names no model after the connection name.")
     return provider, label, model
+
+
+def connection_provider_id(name: str) -> str | None:
+    try:
+        return _find_connection(name)[0].get("id")
+    except ConnectionEmbedderError:
+        return None
 
 
 def resolve_connection_model(name: str) -> tuple[dict, str]:
@@ -191,6 +200,7 @@ class ConnectionEmbeddingBackend:
                     f"The connection {label!r} returned {len(rows)} vectors for {len(texts)} inputs."
                 )
             metered.read(data)
+        note_app_usage("/v1/embeddings", model, data.get("usage"), provider.get("id"))
         return rows, connection_destination(provider)
 
     def _send(self, url, body, headers, label) -> httpx.Response:

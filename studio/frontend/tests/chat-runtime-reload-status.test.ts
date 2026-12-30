@@ -22,6 +22,7 @@ const {
   generationRecoveryMetadata,
   shouldPreserveGenerationMetadata,
   subscribeGenerationRecoveryTriggers,
+  usageRateDetails,
 } = await import("../src/features/chat/utils/chat-generation-recovery.ts");
 
 const MARKERS = { messageCount: 2, revision: 0, estimatedTokens: 5 };
@@ -168,6 +169,23 @@ test("terminal recovery reads cache writes from either provider's usage shape", 
   assert.equal(
     writesFor({ cache_creation_input_tokens: 7, prompt_tokens_details: { cache_write_tokens: 5 } }),
     7,
+  );
+});
+
+test("a reply keeps what Anthropic bills at a higher rate, and only then", () => {
+  assert.deepEqual(
+    usageRateDetails({
+      speed: "fast",
+      cache_creation: { ephemeral_1h_input_tokens: 9 },
+    }),
+    { cacheWriteHourTokens: 9, speed: "fast" },
+  );
+  assert.deepEqual(
+    usageRateDetails({
+      speed: "standard",
+      cache_creation: { ephemeral_1h_input_tokens: 0 },
+    }),
+    {},
   );
 });
 

@@ -84,15 +84,14 @@ import {
 import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { ReloadIcon } from "@/lib/reload-icon";
-import { Settings01Icon, SpeedMeterIcon, TrashIcon } from "@/lib/hugeicons-derived";
+import { Settings01Icon, SpeedMeterIcon, TrashIcon, UsageIcon } from "@/lib/hugeicons-derived";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import { openUsage } from "@/features/usage/usage-dialog-store";
 import {
   type CSSProperties,
   type KeyboardEvent,
   type ReactElement,
   type ReactNode,
-  Suspense,
-  lazy,
   memo,
   useCallback,
   useDeferredValue,
@@ -113,7 +112,6 @@ import { SavedModelSettingsPanel } from "./components/saved-model-settings";
 import { isLifecycleEntry, lifecycleLabel } from "./lifecycle";
 import { useApiMonitorOverlayStore } from "./overlay-store";
 import { useSingleLine } from "./use-single-line";
-import { SegmentedControl } from "@/components/segmented-control";
 import { PAYLOAD_SHOW_ALL_MAX_CHARS, payloadPreview } from "./payload-preview";
 import { replyView } from "./reply-view";
 import { ToolbarTooltip } from "./components/toolbar-tooltip";
@@ -355,16 +353,6 @@ function servedModels(
   }
   return rows.sort((a, b) => Number(b.active) - Number(a.active));
 }
-
-const UsageView = lazy(() =>
-  import("./usage/usage-view").then((module) => ({ default: module.UsageView })),
-);
-
-const API_VIEWS = [
-  { value: "live", label: "Live" },
-  { value: "usage", label: "Token usage" },
-] as const;
-type ApiView = (typeof API_VIEWS)[number]["value"];
 
 function openApiSettings(): void {
   useSettingsDialogStore.getState().openDialog("api-keys");
@@ -1124,13 +1112,6 @@ export function ApiMonitorPage(): ReactElement {
   const [unloading, setUnloading] = useState(false);
   const [ejectingKept, setEjectingKept] = useState(false);
   const [exampleModel, setExampleModel] = useState<ServedModel | null>(null);
-  const [view, setView] = useState<ApiView>("live");
-  const touring = tour.open;
-  useEffect(() => {
-    if (touring) {
-      setView("live");
-    }
-  }, [touring]);
   // block raw unloads while a picker load could finish afterward without a lifecycle guard.
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residencyKey = useMemo(
@@ -1685,22 +1666,34 @@ export function ApiMonitorPage(): ReactElement {
               each request live.
             </p>
           </div>
-          <ToolbarTooltip label="API settings">
+          <div className="flex shrink-0 items-center gap-2">
             <Button
               type="button"
-              variant="ghost"
-              size="icon"
-              onClick={openApiSettings}
-              aria-label="API settings"
-              className="size-8 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(14%*var(--contrast-wash-gain,1)),transparent)]"
+              size="sm"
+              variant="outline"
+              onClick={() => openUsage({ source: "api" })}
+              className="rounded-full"
             >
-              <HugeiconsIcon
-                icon={Settings01Icon}
-                strokeWidth={1.75}
-                className="size-[calc(18px*var(--ui-space-scale,1))]"
-              />
+              <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} />
+              Token usage
             </Button>
-          </ToolbarTooltip>
+            <ToolbarTooltip label="API settings">
+              <Button
+                type="button"
+                variant="ghost"
+                size="icon"
+                onClick={openApiSettings}
+                aria-label="API settings"
+                className="size-8 rounded-full text-muted-foreground hover:bg-[color-mix(in_oklab,var(--foreground)_calc(10%*var(--contrast-wash-gain,1)),transparent)] hover:text-foreground dark:hover:bg-[color-mix(in_oklab,var(--foreground)_calc(14%*var(--contrast-wash-gain,1)),transparent)]"
+              >
+                <HugeiconsIcon
+                  icon={Settings01Icon}
+                  strokeWidth={1.75}
+                  className="size-[calc(18px*var(--ui-space-scale,1))]"
+                />
+              </Button>
+            </ToolbarTooltip>
+          </div>
         </header>
 
         <section
@@ -1911,22 +1904,7 @@ export function ApiMonitorPage(): ReactElement {
           <Banner onDismiss={() => setUnloadError(null)}>{unloadError}</Banner>
         ) : null}
 
-        <SegmentedControl
-          ariaLabel="API activity"
-          value={view}
-          options={API_VIEWS}
-          onValueChange={setView}
-          className="w-60"
-        />
-
-        {view === "usage" ? (
-          <Suspense fallback={<Skeleton className="h-80 w-full rounded-2xl" />}>
-            <UsageView />
-          </Suspense>
-        ) : null}
-
         <section
-          hidden={view !== "live"}
           aria-label="Traffic summary"
           className="elevated-card grid grid-cols-2 gap-px overflow-hidden bg-border/60 @xl/page:grid-cols-3 @5xl/page:grid-cols-6 dark:bg-background"
         >
@@ -1977,7 +1955,6 @@ export function ApiMonitorPage(): ReactElement {
         </section>
 
         <section
-          hidden={view !== "live"}
           className={cn("flex min-h-0 flex-col overflow-hidden", SURFACE)}
         >
           <div

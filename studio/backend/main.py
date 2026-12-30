@@ -610,7 +610,7 @@ from routes.characters import personas_router
 from routes.characters import router as characters_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
-from routes.api_usage import router as api_usage_router
+from routes.usage import router as usage_router
 from auth import policy as auth_policy, storage
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import redact_inventory_host_paths
@@ -2453,7 +2453,7 @@ app.include_router(character_chats_router, prefix = "/api/characters/chats", tag
 app.include_router(characters_router, prefix = "/api/characters", tags = ["characters"])
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
-app.include_router(api_usage_router, prefix = "/api/usage", tags = ["usage"])
+app.include_router(usage_router, prefix = "/api/usage", tags = ["usage"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
 app.include_router(data_recipe_router, prefix = "/api/data-recipe", tags = ["data-recipe"])
 app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
@@ -3605,8 +3605,10 @@ def _host_memory(logger) -> tuple[int, int, float]:
 def _monitor_history_system() -> dict[str, Any]:
     total, available, _percent = _host_memory(logger)
     gpu = inference_gpu = None
-    # Detecting here could import torch on an idle server.
-    if _hw_module.DETECTION_COMPLETE.is_set():
+    # Only once the owner turned recording on: detection can import torch, so idle servers skip it.
+    if not _hw_module.DETECTION_COMPLETE.is_set():
+        start_background_detection()
+    else:
         gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
     return {
         "ram_used_gb": max(0, total - available) / 1024**3,

@@ -54,7 +54,8 @@ import {
   Download01Icon,
   AiTranslateIcon,
 } from "@hugeicons/core-free-icons";
-import { AiSpeechIcon, Settings01Icon, AssistantIcon } from "@/lib/hugeicons-derived";
+import { AiSpeechIcon, Settings01Icon, AssistantIcon, UsageIcon } from "@/lib/hugeicons-derived";
+import { openUsage } from "@/features/usage/usage-dialog-store";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { ProjectIcon } from "@/lib/project-icon";
 import { useNavigate, useRouterState } from "@tanstack/react-router";
@@ -386,10 +387,17 @@ const PaletteResults = memo(function PaletteResults({
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/monitor" }))}
-            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second", "usage"]}
+            keywords={["monitor", "gpu", "cpu", "memory", "vram", "tokens per second"]}
           >
             <HugeiconsIcon icon={ActivityIcon} strokeWidth={1.75} />
             <span>{t("shell.navigation.monitor")}</span>
+          </PaletteItem>
+          <PaletteItem
+            onSelect={runAndClose(() => openUsage())}
+            keywords={["usage", "tokens", "cost", "limits", "spending", "providers"]}
+          >
+            <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} />
+            <span>{t("shell.navigation.usage")}</span>
           </PaletteItem>
           <PaletteItem
             onSelect={runAndClose(() => void navigate({ to: "/api-monitor" }))}

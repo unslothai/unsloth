@@ -13,12 +13,14 @@ import threading
 import time
 import uuid
 from collections import deque
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Optional
 
 from utils.account_context import current_account, current_account_id
 from storage.api_usage_db import (
     MAX_ENDPOINT_CHARS,
+    APP,
     MAX_STATUS_CHARS,
     NO_API_KEY,
     ApiUsageReceipt,
@@ -170,6 +172,17 @@ def _stream_tool_call_id(value: Any) -> Optional[str]:
     return "sha256:" + hashlib.sha256(value.encode("utf-8", errors = "replace")).hexdigest()
 
 
+# Set for a signed-in request whose reply no chat will save.
+unsaved_reply: ContextVar[bool] = ContextVar("api_monitor_unsaved_reply", default = False)
+# Set for a scheduled task: its reply is saved only when the run succeeds.
+saved_when_done: ContextVar[bool] = ContextVar("api_monitor_saved_when_done", default = False)
+
+
+def _rough_tokens(text: str) -> int:
+    plain = len(text.encode("ascii", "ignore"))
+    return len(text) - plain + (plain + 3) // 4
+
+
 @dataclass
 class ApiMonitorEntry:
     id: str
@@ -185,6 +198,11 @@ class ApiMonitorEntry:
     # Usernames are reusable and rows outlive accounts; the immutable account id fences off replacements.
     account_id: str = field(default_factory = current_account_id)
     api_key_id: Optional[int] = field(default_factory = lambda: current_account().key_id)
+    in_app: bool = field(
+        default_factory = lambda: unsaved_reply.get() or current_account().via_api_key
+    )
+    saved_when_done: bool = field(default_factory = saved_when_done.get)
+    provider_id: Optional[str] = None
     # True for sk-unsloth callers only: the panel auto-opens on these.
     via_api_key: bool = False
     started_monotonic: float = 0.0
@@ -224,6 +242,8 @@ class ApiMonitorEntry:
     # The engine's in-flight rate; stream_deltas spans tool rounds and misses unstreamed tokens.
     live_engine_tok_per_sec: Optional[float] = None
     engine_live_rate: bool = False
+    engine_prompt_tokens: int = 0
+    engine_output_tokens: int = 0
     stop_reason: Optional[str] = None
     # An n > 1 stream reports each choice in its own chunk. Not serialized.
     stop_reasons_seen: set[str] = field(default_factory = set)
@@ -231,6 +251,36 @@ class ApiMonitorEntry:
     openai_stream_last_tool_indexes: dict[int, int] = field(default_factory = dict)
     openai_stream_last_segment_was_tool: bool = False
     prompt_complete: bool = True
+
+    def _is_counted(self) -> bool:
+        return (
+            self.via_api_key is True
+            or self.in_app
+            or (self.saved_when_done and self.status != "completed")
+        )
+
+    def _spent(self) -> tuple[int, int, int]:
+        prompt, output = self.prompt_tokens or 0, self.completion_tokens or 0
+        total = self.total_tokens or 0
+        cut_short = self.completion_tokens is None or self.status != "completed"
+        if (
+            not cut_short
+            or self.total_tokens_authoritative
+            or not self.stream_deltas
+            or "/audio/" in self.endpoint
+        ):
+            return prompt, output, total
+        output = max(
+            output,
+            self.engine_output_tokens or max(self.stream_deltas, _rough_tokens(self.reply)),
+        )
+        prompt = (
+            prompt
+            or self.engine_prompt_tokens
+            or self.prompt_progress_total
+            or _rough_tokens(self.prompt)
+        )
+        return prompt, output, max(total, prompt + output)
 
     def _live_rate(self) -> Optional[float]:
         if self.status != "running":
@@ -368,7 +418,6 @@ class ApiMonitorEntry:
 
 
 def _busy_rate(spans: list[Optional[tuple[float, float, float]]], since: float) -> float:
-    """Parallel replies add up, successive ones do not."""
     clipped = sorted((max(s[0], since), s[1], s[2]) for s in spans if s and s[1] > since)
     tokens = busy = 0.0
     reached = since
@@ -432,6 +481,7 @@ class ApiMonitor:
         context_length: Optional[int] = None,
         subject: Optional[str] = None,
         via_api_key: bool = False,
+        provider_id: Optional[str] = None,
     ) -> str:
         if not self._enabled:
             return ""
@@ -448,6 +498,7 @@ class ApiMonitor:
             updated_at = now,
             subject = subject,
             via_api_key = via_api_key,
+            provider_id = provider_id,
             started_monotonic = time.monotonic(),
             context_length = context_length,
         )
@@ -806,6 +857,8 @@ class ApiMonitor:
         prompt_ms: Optional[float] = None,
         decode_ms: Optional[float] = None,
         stop_reason: Optional[str] = None,
+        engine_prompt_tokens: Any = None,
+        engine_output_tokens: Any = None,
     ) -> None:
         if not entry_id:
             return
@@ -814,6 +867,8 @@ class ApiMonitor:
         prompt_tok_per_sec = _finite_float_or_none(prompt_tok_per_sec)
         prompt_ms = _finite_float_or_none(prompt_ms)
         decode_ms = _finite_float_or_none(decode_ms)
+        engine_prompt_tokens = _token_count_or_none(engine_prompt_tokens) or 0
+        engine_output_tokens = _token_count_or_none(engine_output_tokens) or 0
         with self._lock:
             entry = self._find_locked(entry_id)
             if entry is None:
@@ -831,6 +886,8 @@ class ApiMonitor:
                     entry.live_engine_tok_per_sec = (
                         tok_per_sec if decode_ms >= _LIVE_RATE_MIN_MS else None
                     )
+            entry.engine_prompt_tokens = max(entry.engine_prompt_tokens, engine_prompt_tokens)
+            entry.engine_output_tokens = max(entry.engine_output_tokens, engine_output_tokens)
             if stop_reason is not None:
                 entry.stop_reason = str(stop_reason)
             _advance_updated_at(entry)
@@ -862,6 +919,7 @@ class ApiMonitor:
         *,
         prompt_tokens: Optional[int] = None,
         included_cache_hits: Optional[int] = None,
+        included_cache_writes: Optional[int] = None,
         uncached_prompt_tokens: Optional[int] = None,
         cached_prompt_tokens: Optional[int] = None,
         cache_creation_prompt_tokens: Optional[int] = None,
@@ -899,6 +957,11 @@ class ApiMonitor:
                 entry.prompt_tokens = prompt_tokens
                 if type(included_cache_hits) is int and 0 <= included_cache_hits <= prompt_tokens:
                     entry.cached_prompt_tokens = included_cache_hits
+                if (
+                    type(included_cache_writes) is int
+                    and 0 < included_cache_writes <= prompt_tokens
+                ):
+                    entry.cache_creation_prompt_tokens = included_cache_writes
             if completion_tokens is not None:
                 entry.completion_tokens = completion_tokens
             if total_tokens is not None:
@@ -998,7 +1061,7 @@ class ApiMonitor:
         if (
             callback is None
             or entry.kind != "request"
-            or entry.via_api_key is not True
+            or not entry._is_counted()
             or not subject
             or entry.finished_at is None
         ):
@@ -1006,6 +1069,8 @@ class ApiMonitor:
         self._terminal_callbacks_inflight[callback_owner] = (
             self._terminal_callbacks_inflight.get(callback_owner, 0) + 1
         )
+        prompt_tokens, completion_tokens, total_tokens = entry._spent()
+        from_api = entry.via_api_key is True
         return (
             callback_owner,
             callback,
@@ -1015,14 +1080,17 @@ class ApiMonitor:
                 endpoint = str(entry.endpoint)[:MAX_ENDPOINT_CHARS],
                 model = canonical_api_model(entry.model),
                 status = str(entry.status)[:MAX_STATUS_CHARS],
-                prompt_tokens = entry.prompt_tokens or 0,
-                completion_tokens = entry.completion_tokens or 0,
-                total_tokens = entry.total_tokens or 0,
+                prompt_tokens = prompt_tokens,
+                completion_tokens = completion_tokens,
+                total_tokens = total_tokens,
                 created_at = int(entry.finished_at * 1000),
                 kind = entry.kind,
                 via_api_key = entry.via_api_key,
                 cached_tokens = entry.cached_prompt_tokens,
-                api_key_id = NO_API_KEY if entry.api_key_id is None else entry.api_key_id,
+                api_key_id = (entry.api_key_id or NO_API_KEY) if from_api else None,
+                origin = None if from_api else APP,
+                provider_id = entry.provider_id,
+                cache_write_tokens = entry.cache_creation_prompt_tokens,
             ),
         )
 

@@ -1403,6 +1403,8 @@ export const en = {
       translate: "Translate",
       characters: "Characters",
       monitor: "Monitor",
+      usage: "Usage",
+      usageDetails: "View usage details",
       assistants: "Assistants",
       // Hover text while the row spins, before this machine's capability is measured.
       imagesDescription: "Generate images",
@@ -3867,6 +3869,7 @@ export const en = {
       monitorWindowOff: "Off",
       monitorRefresh: "Refresh rate",
       monitorRefreshDescription: "Slower rates use less CPU and network over a remote link.",
+      monitorHistoryShort: "Record history",
       monitorHistory: "Record history in the background",
       monitorHistoryDescription: "Takes a reading every {seconds} seconds while Unsloth runs, even with no monitor open, and keeps {days} days. Uses a little CPU and can keep some laptop GPUs awake.",
       monitorHistorySaved: "Saved history",

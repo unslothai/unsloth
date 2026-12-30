@@ -176,7 +176,7 @@ test("a long chart ends at the live reading", () => {
 test("nothing asks for history unless the owner has one", () => {
   const src = readSrc("features/monitor/history-store.ts");
   assert.match(src, /if \(isOwner\) \{/);
-  assert.match(src, /if \(!available \|\| paused\) \{\s*return;/);
+  assert.match(src, /if \(!available \|\| hidden \|\| held\) \{\s*return;/);
   assert.match(
     readSrc("features/settings/tabs/resources-tab.tsx"),
     /<MonitorWindowSetting \/>\s*<MonitorHistorySetting \/>/,
@@ -212,4 +212,15 @@ test("leaving the custom range empty keeps a long range", () => {
   store.setWindowMs(45 * 60_000);
   store.setCustomMinutes(null);
   assert.equal(useMonitorWindowStore.getState().windowMs, 300_000);
+});
+
+test("the Monitor page switches recording and explains it", () => {
+  const src = readSrc("features/monitor/monitor-page.tsx");
+  assert.match(src, /<LiveMonitorToggle \/>\s*<RecordHistoryToggle \/>/);
+  const toggle = src.slice(
+    src.indexOf("function RecordHistoryToggle"),
+    src.indexOf("function LiveMonitorToggle"),
+  );
+  assert.match(toggle, /setEnabled\(!status\.enabled\)/);
+  assert.match(toggle, /monitorHistoryDescription/);
 });

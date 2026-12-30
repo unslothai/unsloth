@@ -22,6 +22,8 @@ export interface RecordedSample {
 }
 
 export interface RecordedHistory {
+  /** Server clock; absent from older servers. */
+  now?: number;
   bucket_s: number;
   samples: RecordedSample[];
 }
@@ -36,16 +38,35 @@ export function recordedGpuKey(
 }
 
 const RECORD_STEP_S = 10;
+const CLOCK_SLACK_S = 5;
+export const HISTORY_REFRESH_MS = 60_000;
+
+export function onBrowserClock(
+  history: RecordedHistory,
+  browserMs: number,
+): RecordedHistory {
+  const ahead = history.now === undefined ? 0 : browserMs / 1000 - history.now;
+  if (Math.abs(ahead) <= CLOCK_SLACK_S) {
+    return history;
+  }
+  return {
+    ...history,
+    samples: history.samples.map((sample) => ({
+      ...sample,
+      t: sample.t + ahead,
+    })),
+  };
+}
 
 export function recordedSamples(
   history: RecordedHistory,
   liveKeys: ReadonlyMap<string, string>,
 ): MonitorSample[] {
   const averaged = history.bucket_s > RECORD_STEP_S;
+  const longestStep = (averaged ? 1.5 : 3) * history.bucket_s;
   return history.samples.map((sample, index) => ({
     t: sample.t * 1000,
-    ...(index > 0 &&
-    sample.t - history.samples[index - 1].t > 3 * history.bucket_s
+    ...(index > 0 && sample.t - history.samples[index - 1].t > longestStep
       ? { gap: true }
       : {}),
     cpu: sample.cpu,
@@ -113,6 +134,7 @@ export function endNow(
   if (!live || (last && live.t <= last.t)) {
     return [...recorded];
   }
-  const gap = last !== undefined && live.t - last.t > 3 * bucketMs;
+  const gap =
+    last !== undefined && live.t - last.t > 2 * bucketMs + HISTORY_REFRESH_MS;
   return [...recorded, gap ? { ...live, gap } : { ...live, gap: false }];
 }

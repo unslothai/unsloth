@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import sqlite3
 import threading
 
 import pytest
@@ -143,6 +144,51 @@ def test_old_history_is_deleted_on_its_own():
     assert store.usage()["oldest_at"] == NOW
 
 
+def test_a_clock_set_ahead_by_mistake_deletes_nothing(monkeypatch):
+    wall, ticks = [float(NOW)], [0.0]
+    monkeypatch.setattr(monitor_history.time, "time", lambda: wall[0])
+    monkeypatch.setattr(monitor_history.time, "monotonic", lambda: ticks[0])
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+
+    def pass_time(seconds, jump = 0):
+        ticks[0] += seconds
+        wall[0] += seconds + jump
+        recorder._pending = [Reading(t = int(wall[0]), cpu = 1.0)]
+        recorder.flush()
+
+    def oldest():
+        return store.usage()["oldest_at"]
+
+    pass_time(0)
+    pass_time(700)
+    pass_time(60, jump = 90 * 86400)
+    pass_time(60)
+    assert oldest() <= NOW
+    pass_time(600)
+    assert oldest() > NOW + 80 * 86400
+
+
+def test_a_full_disk_is_reported_once_until_it_clears(monkeypatch):
+    told = []
+    monkeypatch.setattr(monitor_history.logger, "warning", lambda *args: told.append(args))
+    working = store.save
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+
+    def flush(broken):
+        def save(*args, **kwargs):
+            if broken:
+                raise sqlite3.OperationalError("database or disk is full")
+            working(*args, **kwargs)
+
+        monkeypatch.setattr(store, "save", save)
+        recorder._pending = [Reading(t = NOW)]
+        recorder.flush()
+
+    for broken in (True, True, False, True):
+        flush(broken)
+    assert len(told) == 2
+
+
 def test_a_day_is_thinned_to_what_a_chart_can_show():
     start = NOW - 24 * 3600
     store.save([Reading(t = start + 10 * i, cpu = i % 100) for i in range(8640)], now = NOW)
@@ -186,20 +232,22 @@ def test_readings_never_sit_a_sliver_apart(monkeypatch, phase):
     assert (NOW + phase + waits[0]) % 10 == pytest.approx(0, abs = 1e-3)
 
 
-def test_the_recorder_never_detects_the_hardware_itself(monkeypatch):
+def test_recording_asks_for_the_hardware_once_and_reads_it_when_known(monkeypatch):
     import main
 
-    probed = []
+    asked, probed = [], []
+    monkeypatch.setattr(main, "start_background_detection", lambda: asked.append(1))
     monkeypatch.setattr(
         main, "_get_cached_system_gpu_info", lambda *a, **k: probed.append(1) or ({}, {})
     )
     detected = threading.Event()
     monkeypatch.setattr(main._hw_module, "DETECTION_COMPLETE", detected)
     reading = main._monitor_history_system()
-    assert reading["ram_used_gb"] > 0 and reading["gpu"] is None and probed == []
+    assert reading["ram_used_gb"] > 0 and reading["gpu"] is None
+    assert (asked, probed) == ([1], [])
     detected.set()
     main._monitor_history_system()
-    assert probed == [1]
+    assert (asked, probed) == ([1], [1])
 
 
 def test_the_last_of_two_overlapping_servers_stops_the_recorder():
@@ -289,3 +337,37 @@ def test_other_accounts_cannot_see_or_change_it(method, path):
     body = {"json": {"enabled": True}} if method == "put" else {}
     assert getattr(client, method)(f"/api/system/history{path}", **body).status_code == 403
     assert monitor_history.history_enabled() is False
+
+
+def test_a_file_nothing_can_be_read_from_is_replaced(studio_home):
+    path = store.history_path()
+    path.write_bytes(b"not a database" * 500)
+    monitor_history.start(lambda: SYSTEM)
+    assert monitor_history.status()["oldest_at"] is None
+    assert monitor_history.set_history_enabled(True)
+    store.save([Reading(t = NOW, cpu = 5)], now = NOW)
+    assert store.load(3600, 400, now = NOW)["samples"][0]["cpu"] == 5
+    monitor_history.clear_history()
+    assert [p.name for p in studio_home.glob("monitor_history.db.damaged*")] == []
+
+
+def test_a_partly_damaged_file_keeps_the_readings_that_can_be_saved():
+    store.save([Reading(t = NOW + 10 * i, cpu = i % 100) for i in range(8000)], now = NOW + 80_000)
+    path = store.history_path()
+    data = bytearray(path.read_bytes())
+    page = len(data) // 2 // 4096 * 4096
+    data[page : page + 4096] = b"\xff" * 4096
+    path.write_bytes(data)
+    assert store._is_damaged(path)
+    kept = store.load(24 * 3600, 1000, now = NOW + 80_000)["samples"]
+    assert len(kept) > 500
+    assert not store._is_damaged(path)
+
+
+def test_a_busy_file_is_not_taken_for_a_damaged_one(monkeypatch):
+    def busy():
+        raise sqlite3.OperationalError("database is locked")
+
+    monkeypatch.setattr(store, "_repair", lambda: pytest.fail("repaired a busy file"))
+    with pytest.raises(sqlite3.OperationalError):
+        store._repairs(busy)()

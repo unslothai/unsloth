@@ -25,7 +25,8 @@ export function MonitorPanel({ active }: { active: boolean }): ReactElement {
   }, []);
   const { widgets, status, stale, windowMs, windowOptions, setWindowMs } = useMonitorCards(
     "overview",
-    paused || !active || !onScreen,
+    paused,
+    !active || !onScreen,
   );
   const shownStatus = paused || (active && onScreen) ? status : null;
   const openPage = () => void navigate({ to: "/monitor" });

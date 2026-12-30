@@ -16,7 +16,6 @@ from utils.lazy_model import BaseModel
 
 
 async def _require_owner(current_subject: str = Depends(get_current_subject)) -> None:
-    # Speeds cover every account.
     await policy.require_owner()
 
 

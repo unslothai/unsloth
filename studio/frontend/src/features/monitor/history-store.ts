@@ -5,7 +5,12 @@ import { authFetch, useIsAccountOwner } from "@/features/auth";
 import { readFastApiError } from "@/lib/format-fastapi-error";
 import { useEffect, useState } from "react";
 import { create } from "zustand";
-import type { RecordedHistory } from "./recorded-history";
+import {
+  HISTORY_REFRESH_MS,
+  type RecordedHistory,
+  onBrowserClock,
+} from "./recorded-history";
+import { repeatLoad } from "./repeat-load";
 import { HISTORY_WINDOWS_MS } from "./window-store";
 
 export interface HistoryStatus {
@@ -18,7 +23,6 @@ export interface HistoryStatus {
 
 const URL = "/api/system/history";
 const TIMEOUT_MS = 10_000;
-const SETTLED_REFRESH_MS = 60_000;
 
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const response = await authFetch(`${URL}${path}`, {
@@ -59,9 +63,14 @@ export const useMonitorHistoryStore = create<HistoryState>((set) => ({
   },
 }));
 
-export function useHistoryStatus(): HistoryStatus | null {
+export function useKnownHistoryStatus(): HistoryStatus | null {
   const isOwner = useIsAccountOwner();
   const status = useMonitorHistoryStore((state) => state.status);
+  return isOwner ? status : null;
+}
+
+export function useHistoryStatus(): HistoryStatus | null {
+  const isOwner = useIsAccountOwner();
   useEffect(() => {
     if (isOwner) {
       void useMonitorHistoryStore
@@ -70,7 +79,7 @@ export function useHistoryStatus(): HistoryStatus | null {
         .catch(() => undefined);
     }
   }, [isOwner]);
-  return isOwner ? status : null;
+  return useKnownHistoryStatus();
 }
 
 export function historyAvailable(status: HistoryStatus | null): boolean {
@@ -84,7 +93,7 @@ function isHistoryWindow(windowMs: number): boolean {
 export function useRecordedHistory(
   windowMs: number,
   available: boolean,
-  paused: boolean,
+  { paused, hidden }: { paused: boolean; hidden: boolean },
 ): RecordedHistory | null {
   const cleared = useMonitorHistoryStore((state) => state.cleared);
   const [loaded, setLoaded] = useState<{
@@ -92,48 +101,35 @@ export function useRecordedHistory(
     cleared: number;
     history: RecordedHistory;
   } | null>(null);
+  const current =
+    loaded?.windowMs === windowMs && loaded.cleared === cleared ? loaded : null;
+  // A paused chart holds still, but a range picked while paused still has to load.
+  const held = paused && current !== null;
   useEffect(() => {
-    if (!available || paused) {
+    if (!available || hidden || held) {
       return;
     }
-    let live = true;
-    let timer: number | undefined;
     const long = isHistoryWindow(windowMs);
-    const load = async (): Promise<void> => {
-      window.clearTimeout(timer);
-      if (document.hidden) {
-        return;
-      }
-      let wait = SETTLED_REFRESH_MS;
-      try {
-        const points = long ? 400 : 720;
-        const history = await request<RecordedHistory>(
-          `?window_s=${windowMs / 1000}&points=${points}`,
-        );
-        if (!live) {
-          return;
-        }
-        setLoaded({ windowMs, cleared, history });
-        wait = Math.min(wait, history.bucket_s * 1000);
-      } catch {
-        // Keep the last answer.
-      }
-      if (live && long) {
-        timer = window.setTimeout(() => void load(), wait);
-      }
-    };
-    const onVisibility = () => void load();
-    void load();
-    document.addEventListener("visibilitychange", onVisibility);
+    const points = long ? 400 : 720;
+    const { load, stop } = repeatLoad({
+      fetch: async () =>
+        onBrowserClock(
+          await request<RecordedHistory>(
+            `?window_s=${windowMs / 1000}&points=${points}`,
+          ),
+          Date.now(),
+        ),
+      onLoaded: (history) => setLoaded({ windowMs, cleared, history }),
+      repeatMs: long ? HISTORY_REFRESH_MS : null,
+      once: paused,
+      hidden: () => document.hidden,
+    });
+    load();
+    document.addEventListener("visibilitychange", load);
     return () => {
-      live = false;
-      window.clearTimeout(timer);
-      document.removeEventListener("visibilitychange", onVisibility);
+      stop();
+      document.removeEventListener("visibilitychange", load);
     };
-  }, [windowMs, available, paused, cleared]);
-  return available &&
-    loaded?.windowMs === windowMs &&
-    loaded.cleared === cleared
-    ? loaded.history
-    : null;
+  }, [windowMs, available, paused, hidden, held, cleared]);
+  return available ? (current?.history ?? null) : null;
 }

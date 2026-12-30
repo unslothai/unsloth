@@ -37,6 +37,7 @@ import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
+import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import {
   CpuIcon,
@@ -108,6 +109,8 @@ import {
 import {
   historyAvailable,
   useHistoryStatus,
+  useKnownHistoryStatus,
+  useMonitorHistoryStore,
   useRecordedHistory,
 } from "./history-store";
 import {
@@ -1488,6 +1491,65 @@ function RequestsCard({
   );
 }
 
+const TOGGLE_PILL =
+  "flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground";
+
+function RecordHistoryToggle(): ReactElement | null {
+  const t = useT();
+  const status = useKnownHistoryStatus();
+  const descriptionId = useId();
+  const [busy, setBusy] = useState(false);
+  if (!status) {
+    return null;
+  }
+  const label = t("settings.resources.monitorHistoryShort");
+  const description = t("settings.resources.monitorHistoryDescription", {
+    seconds: status.step_s,
+    days: status.keep_days,
+  });
+  const toggle = async (): Promise<void> => {
+    setBusy(true);
+    try {
+      await useMonitorHistoryStore.getState().setEnabled(!status.enabled);
+    } catch (error) {
+      toast.error(t("settings.resources.monitorHistoryError"), {
+        description: error instanceof Error ? error.message : undefined,
+      });
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <ToolbarTooltip
+      label={
+        <span className="block max-w-64">{description}</span>
+      }
+    >
+      <div className={TOGGLE_PILL}>
+        <button
+          type="button"
+          className="cap-centered"
+          disabled={busy}
+          onClick={() => void toggle()}
+        >
+          {label}
+        </button>
+        <Switch
+          className="scale-[0.8]"
+          aria-label={label}
+          aria-describedby={descriptionId}
+          checked={status.enabled}
+          disabled={busy}
+          onCheckedChange={() => void toggle()}
+        />
+        <span id={descriptionId} className="sr-only">
+          {description}
+        </span>
+      </div>
+    </ToolbarTooltip>
+  );
+}
+
 function LiveMonitorToggle(): ReactElement {
   const isOpen = useMonitorOverlayStore((state) => state.isOpen);
   const setIsOpen = useMonitorOverlayStore((state) => state.setIsOpen);
@@ -1495,7 +1557,7 @@ function LiveMonitorToggle(): ReactElement {
   const label = t("settings.resources.floatingWindow");
   return (
     <div
-      className="flex h-8 shrink-0 items-center gap-2.5 rounded-full border border-border/60 pr-1.5 pl-3 text-ui-12 font-medium text-foreground"
+      className={TOGGLE_PILL}
       title="Show a small live card on every other page"
     >
       <button
@@ -1579,7 +1641,12 @@ function useLiveReadings(paused: boolean) {
   return held ?? live;
 }
 
-export function useMonitorCards(view: MonitorView, paused: boolean) {
+export function useMonitorCards(
+  view: MonitorView,
+  userPaused: boolean,
+  hidden = false,
+) {
+  const paused = userPaused || hidden;
   useTimeFormat();
   const temperatureUnit = useTemperatureUnit();
   const detailed = view === "detailed";
@@ -1591,7 +1658,10 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     customMinutes,
     hasHistory,
   );
-  const recorded = useRecordedHistory(windowMs, hasHistory, paused);
+  const recorded = useRecordedHistory(windowMs, hasHistory, {
+    paused: userPaused,
+    hidden,
+  });
   const setWindowMs = useMonitorWindowStore((state) => state.setWindowMs);
   const windowOptions = monitorWindows(customMinutes, hasHistory).map((value) => ({
     value,
@@ -1814,7 +1884,6 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
-    recording: historyStatus?.enabled === true,
     summary: () => monitorSummary({ api, system, counters, gpus: gpus.map((gpu) => gpu.device), at: new Date() }),
   };
 }
@@ -1822,7 +1891,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
 export function MonitorPage(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
-  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, recording, summary } =
+  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } =
     useMonitorCards(view, paused);
   const [editing, setEditing] = useState(false);
 
@@ -1857,10 +1926,9 @@ export function MonitorPage(): ReactElement {
           </div>
           <p className="text-sm text-muted-foreground">
             Live hardware and model activity on this machine.
-            {recording && " Recording history in the background."}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2 max-sm:w-full max-sm:justify-between">
+        <div className="flex w-full flex-wrap items-center gap-2">
           <Segmented
             legend="View"
             value={view}
@@ -1873,30 +1941,33 @@ export function MonitorPage(): ReactElement {
             options={windowOptions}
             onChange={setWindowMs}
           />
-          <LiveMonitorToggle />
-          <div className="flex items-center gap-0.5">
-            <CopySummaryButton build={summary} />
-            <IconButton
-              label={paused ? "Resume" : "Pause"}
-              icon={paused ? PlayIcon : PauseIcon}
-              sizePx={paused ? 16.5 : 18}
-              pressed={paused}
-              onClick={() => setPaused((value) => !value)}
-            />
-            <IconButton
-              label={editing ? "Done customizing" : "Customize layout"}
-              icon={Edit03Icon}
-              pressed={editing}
-              onClick={() => setEditing((value) => !value)}
-            />
-            <IconButton
-              label="System settings"
-              icon={Settings01Icon}
-              sizePx={19}
-              onClick={() =>
-                useSettingsDialogStore.getState().openDialog("resources")
-              }
-            />
+          <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+            <LiveMonitorToggle />
+            <RecordHistoryToggle />
+            <div className="flex items-center gap-0.5">
+              <CopySummaryButton build={summary} />
+              <IconButton
+                label={paused ? "Resume" : "Pause"}
+                icon={paused ? PlayIcon : PauseIcon}
+                sizePx={paused ? 16.5 : 18}
+                pressed={paused}
+                onClick={() => setPaused((value) => !value)}
+              />
+              <IconButton
+                label={editing ? "Done customizing" : "Customize layout"}
+                icon={Edit03Icon}
+                pressed={editing}
+                onClick={() => setEditing((value) => !value)}
+              />
+              <IconButton
+                label="System settings"
+                icon={Settings01Icon}
+                sizePx={19}
+                onClick={() =>
+                  useSettingsDialogStore.getState().openDialog("resources")
+                }
+              />
+            </div>
           </div>
         </div>
       </header>

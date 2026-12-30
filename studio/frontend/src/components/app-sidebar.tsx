@@ -102,9 +102,9 @@ import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-i
 import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
 import {
-  SidebarLimit,
-  useSidebarLimitShown,
-} from "@/features/token-limit/sidebar-limit";
+  SidebarUsage,
+  useSidebarUsageShown,
+} from "@/features/token-limit/sidebar-usage";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -1246,7 +1246,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
-  const limitShown = useSidebarLimitShown();
+  const usageShown = useSidebarUsageShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -6986,7 +6986,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
-            <SidebarLimit />
+            <SidebarUsage />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7002,7 +7002,7 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
-                    limitShown &&
+                    usageShown &&
                       (updateButton
                         ? "pr-[calc(119px*var(--ui-space-scale,1))]"
                         : "pr-[calc(79px*var(--ui-space-scale,1))]"),
@@ -7166,7 +7166,7 @@ export function AppSidebar() {
                 {...updateButton}
                 className={cn(
                   "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
-                  limitShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                  usageShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
                 )}
               />
             )}

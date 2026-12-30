@@ -65,6 +65,7 @@ export function peakSeries(
           color: `color-mix(in oklab, ${color} 45%, transparent)`,
           values: values.map((value) => value ?? null),
           fill: false,
+          beside: true,
         },
       ]
     : [];

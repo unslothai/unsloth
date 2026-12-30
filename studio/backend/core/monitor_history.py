@@ -17,6 +17,8 @@ logger = get_logger(__name__)
 
 SETTING_KEY = "monitor_history_enabled"
 _WRITE_EVERY = 6
+_CLOCK_JUMP_S = 60
+_CLOCK_SETTLE_S = 600
 
 ReadSystem = Callable[[], dict[str, Any]]
 
@@ -74,6 +76,9 @@ class MonitorHistoryRecorder:
         self._thread = threading.Thread(target = self._run, name = "monitor-history", daemon = True)
         self._counters: Any = None
         self._counted_at = 0.0
+        self._clock_offset: Optional[float] = None
+        self._clock_since = 0.0
+        self._failing = False
 
     def start(self) -> None:
         self._thread.start()
@@ -93,9 +98,21 @@ class MonitorHistoryRecorder:
             if not pending:
                 return
             try:
-                store.save(pending)
+                store.save(pending, expire = self._clock_is_settled())
+                self._failing = False
             except Exception as exc:
-                logger.warning("monitor history not saved: %s", exc)
+                log = logger.debug if self._failing else logger.warning
+                log("monitor history not saved: %s", exc)
+                self._failing = True
+
+    def _clock_is_settled(self) -> bool:
+        """A clock set ahead by mistake would make all of the history look expired."""
+        now = time.monotonic()
+        offset = time.time() - now
+        if self._clock_offset is None or abs(offset - self._clock_offset) > _CLOCK_JUMP_S:
+            self._clock_since = now
+        self._clock_offset = offset
+        return now - self._clock_since >= _CLOCK_SETTLE_S
 
     def take(self) -> None:
         reading = self._read()
