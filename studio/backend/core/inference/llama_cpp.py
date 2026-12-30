@@ -18741,13 +18741,15 @@ _PROMPT_REST_MIB_PER_TOKEN = 0.13
 def _prompt_rest_too_low(
     cmd: Sequence[str], env: Mapping[str, str], floor_mib: int, graph_reserve_mib: int
 ) -> bool:
-    """Without a floor llama.cpp grows prompt groups until 128 MiB are free."""
+    """llama.cpp adds prompt groups down to 128 MiB free unless a floor is set: does the plan get below _PROMPT_REST_MIB?"""
     try:
         target = int(_last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) or 1024)
         ubatch = int(_last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) or 512)
-        group = int(env.get(_LM_BATCH_ENV) or _LM_LIB_DEFAULT_BATCH)
-        if group:  # llama.cpp grows a smaller --batch-size to the group size
-            group = max(group, int(_last_flag_value(cmd, frozenset(_BATCH_FLAGS)) or 0))
+        group = int(
+            env.get(_LM_BATCH_ENV)
+            or _last_flag_value(cmd, frozenset({"--batch-size", "-b"}))
+            or _LM_LIB_DEFAULT_BATCH
+        )
         reserve = int(env.get(_LM_RESERVE_ENV) or 0)
     except ValueError:
         return False
