@@ -247,21 +247,45 @@ class _Answer(Exception):
         self.response = type("Response", (), {"status_code": status})()
 
 
-@pytest.mark.parametrize(
-    "plan", [{"entries": [], "plan_failed": True}, _Answer(503), ConnectionError("no network")]
-)
-def test_a_load_that_may_download_is_refused_while_the_hub_does_not_answer(route, plan):
+def _hub_says(monkeypatch, answer):
+    from core.inference import hub_reachability
+
+    asked: list = []
+
+    def model_info(api, repo_id, **_kw):
+        asked.append(repo_id)
+        if isinstance(answer, Exception):
+            raise answer
+
+    monkeypatch.setattr(hub_reachability, "model_info", model_info)
+    return asked
+
+
+FAILED_PLANS = [{"entries": [], "plan_failed": True}, ValueError("no plan")]
+
+
+@pytest.mark.parametrize("plan", FAILED_PLANS)
+@pytest.mark.parametrize("answer", [_Answer(503), _Answer(429), ConnectionError("no network")])
+def test_a_load_that_may_download_is_refused_while_the_hub_does_not_answer(
+    route, monkeypatch, plan, answer
+):
     load, evicted = route
-    answer, backend = load(plan = plan, local_files_only = False)
-    assert answer.status_code == 409 and "does not answer" in answer.json()["detail"]
+    asked = _hub_says(monkeypatch, answer)
+    reply, backend = load(plan = plan, local_files_only = False)
+    assert reply.status_code == 409 and "does not answer" in reply.json()["detail"]
     assert evicted == [] and not getattr(backend, "last_load_kwargs", None)
+    assert len(asked) == 1
 
 
-@pytest.mark.parametrize("plan", [_Answer(404), ValueError("no such file")])
-def test_another_failure_of_the_size_question_leaves_a_downloading_load_as_it_was(route, plan):
+@pytest.mark.parametrize("plan", FAILED_PLANS)
+@pytest.mark.parametrize("answer", [None, _Answer(404), _Answer(403)])
+def test_another_failure_of_the_plan_leaves_a_downloading_load_as_it_was(
+    route, monkeypatch, plan, answer
+):
     load, _evicted = route
-    answer, backend = load(plan = plan, local_files_only = False)
-    assert answer.status_code == 200, answer.text
+    _hub_says(monkeypatch, answer)
+    reply, backend = load(plan = plan, local_files_only = False)
+    assert reply.status_code == 200, reply.text
     assert backend.last_load_kwargs
 
 

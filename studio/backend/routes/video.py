@@ -643,9 +643,11 @@ async def load_video_model_gated(
             request.display_repo_id or request.model_path,
             _lacks_files,
             lambda: _plan_video_files(request, backend, kind, gpu_ordinal),
-            may_download = user_initiated
+            ask = files_not_here.hub_question(request.model_path, request.hf_token)
+            if user_initiated
             and not request.local_files_only
-            and not hub_reachability.offline_mode(),
+            and not hub_reachability.offline_mode()
+            else None,
         )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
         device = await asyncio.to_thread(

@@ -60301,7 +60301,9 @@ async def load_diffusion_model_gated(
                 request.display_repo_id or request.model_path,
                 _lacks_files,
                 lambda: _plan_image_files(request, backend, kind, gpu_ordinal),
-                may_download = allow_network and not hub_reachability.offline_mode(),
+                ask = files_not_here.hub_question(request.model_path, request.hf_token)
+                if allow_network and not hub_reachability.offline_mode()
+                else None,
             )
 
         from utils.multi_model_settings import get_multi_model_mode

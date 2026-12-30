@@ -84,10 +84,10 @@ def refuse(
     model: str,
     lacks: Callable[[], bool],
     plan: Callable[[], dict],
-    may_download: bool = False,
+    ask: Optional[Callable[[], Any]] = None,
 ) -> None:
-    """``plan`` asks the Hub for the size, and a plan without a missing file overrules ``lacks``.
-    A load that ``may_download`` is refused only while the Hub does not answer."""
+    """``plan`` gives the size, and a plan without a missing file overrules ``lacks``.
+    ``ask``, one question to the Hub, is given for a load that may download: refused only if nobody answers."""
     try:
         if not lacks():
             return
@@ -95,19 +95,32 @@ def refuse(
         logger.debug("media.files_not_here: skipped (%r)", exc)
         return
     size: Optional[int] = None
-    unanswered = False
     try:
         planned = plan()
-        unanswered = bool(planned.get("plan_failed"))
-        if not unanswered:
+        if not planned.get("plan_failed"):
             entries = planned.get("entries") or []
             size = sum(int(entry.get("bytes") or 0) for entry in entries)
             if not entries:
                 return
     except Exception as exc:  # noqa: BLE001 -- offline: refused without a size
         logger.info("media.files_not_here: no size for %s (%s)", model, type(exc).__name__)
-        unanswered = hub_reachability.hub_unanswered(exc)
-    if may_download and not unanswered:
+    if ask is not None and (size is not None or not _unanswered(ask)):
         return
     logger.info("media.files_not_here: %s is refused before anything is unloaded", model)
-    raise FilesNotHereError(kind, model, size, unreachable = may_download)
+    raise FilesNotHereError(kind, model, size, unreachable = ask is not None)
+
+
+def _unanswered(ask: Callable[[], Any]) -> bool:
+    try:
+        ask()
+        return False
+    except Exception as exc:  # noqa: BLE001 -- 401, 403 and 404 are answers
+        return hub_reachability.hub_unanswered(exc)
+
+
+def hub_question(repo_id: str, hf_token: Optional[str]) -> Callable[[], Any]:
+    def ask() -> Any:
+        from huggingface_hub import HfApi
+        return hub_reachability.model_info(HfApi(token = hf_token or None), repo_id)
+
+    return ask
