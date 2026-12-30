@@ -583,6 +583,7 @@ PROFILES["i24171_off"] = {
     **PROFILES["i24171"],
     "env": {"UNSLOTH_INKLING2_VULKAN_CHUNKED_FIT": "off"},
 }
+PROFILES.update({f"vk_kv_{k.split('_')[0]}": {"kv": k} for k in ("f16", "q8_0", "q4_0")})
 PROFILES["gfx1151_vk"] = {
     "igpu": True,
     "card": "AMD Radeon(TM) 8060S Graphics",
@@ -1120,6 +1121,17 @@ def cells(full = None):
         add("cuda-linux", "gemma4_26b_a4b_q4kxl", 23, 4, 64, profile)
     for profile in ("i24171", "i24171_off"):
         add("vulkan-linux", "inkling2_mini_q4kxl", 32, 4, 64, profile)
+    # Picked 8-bit and 4-bit K/V keep at least the context of 16-bit K/V.
+    for model, vram in (
+        ("qwen4_35b_a3b_q4kxl", 8),
+        ("qwen4_35b_a3b_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 24),
+        ("inkling2_mini_q4kxl", 32),
+        ("gemma4_26b_a4b_q4kxl", 12),
+        ("qwen36_35b_a3b_q4kxl", 8),
+    ):
+        for profile in ("vk_kv_f16", "vk_kv_q8", "vk_kv_q4"):
+            add("vulkan-linux", model, vram, 4, 64, profile)
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen4_35b_a3b_q4kxl", vram, 4, 24)
