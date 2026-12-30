@@ -47,6 +47,28 @@ def test_shared_memory_counts_the_page_cache_as_free(monkeypatch):
     assert dm.cuda_mem_get_info(torch.device("cuda", 0)) == (AVAILABLE, TOTAL)
 
 
+@pytest.mark.parametrize(
+    "integrated, system, wsl, free",
+    [
+        (True, "linux", False, AVAILABLE),
+        (False, "linux", False, DRIVER_FREE),
+        (True, "win32", False, DRIVER_FREE),
+        (True, "linux", True, DRIVER_FREE),
+    ],
+)
+def test_intel_graphics_on_shared_ram_under_linux(monkeypatch, integrated, system, wsl, free):
+    from core.inference import host_pinning
+
+    _card(monkeypatch, integrated = False)
+    monkeypatch.setattr(torch.xpu, "mem_get_info", lambda *a: (DRIVER_FREE, TOTAL))
+    monkeypatch.setattr(host_pinning, "xpu_is_integrated", lambda: integrated)
+    monkeypatch.setattr(dm.sys, "platform", system)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: wsl)
+    assert dm.xpu_mem_get_info() == (free, TOTAL)
+    memory = dm.snapshot_device_memory(types.SimpleNamespace(device = "xpu", backend = "xpu"))
+    assert (memory.free_mib, memory.total_mib) == (free >> 20, TOTAL >> 20)
+
+
 def test_the_helper_of_the_loaders_counts_it_too(monkeypatch):
     from core.inference import rocm_card_room
     _card(monkeypatch, integrated = True)

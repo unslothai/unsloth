@@ -2342,12 +2342,25 @@ def _windows_commit_headroom_mib() -> Optional[int]:
         return None
 
 
+def xpu_mem_get_info(device: Any = None) -> tuple[int, int]:
+    """Intel graphics on shared RAM: the driver reports MemFree, but an allocation takes the page cache back (#28205)."""
+    import torch
+
+    free, total = torch.xpu.mem_get_info() if device is None else torch.xpu.mem_get_info(device)
+    from .host_pinning import xpu_is_integrated
+
+    if not sys.platform.startswith("linux") or _is_wsl2() or not xpu_is_integrated():
+        return int(free), int(total)
+    free_mib, total_mib = _unified_reclaimable_memory_mib(int(free) >> 20, int(total) >> 20)
+    return free_mib << 20, total_mib << 20
+
+
 def _xpu_memory() -> tuple[Optional[int], Optional[int]]:
     try:
         import torch
         mem_get_info = getattr(getattr(torch, "xpu", None), "mem_get_info", None)
         if callable(mem_get_info):
-            free, total = mem_get_info()
+            free, total = xpu_mem_get_info()
             return int(free // (1024 * 1024)), int(total // (1024 * 1024))
     except Exception:
         pass
