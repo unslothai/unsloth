@@ -461,6 +461,12 @@ export function SingleStage({
     page?.setAttribute("data-single", "");
     return () => page?.removeAttribute("data-single");
   }, [active]);
+  const setShown = useCreateView((s) => s.setSingleShown);
+  useEffect(() => {
+    if (!active) return;
+    setShown(kind, true);
+    return () => setShown(kind, false);
+  }, [active, kind, setShown]);
   return (
     <div
       ref={stage}

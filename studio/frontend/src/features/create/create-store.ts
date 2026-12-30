@@ -49,6 +49,8 @@ interface CreateView {
   setSort: (kind: WallMedia, sort: MediaSort) => void;
   single: Record<SingleKind, boolean>;
   setSingle: (kind: SingleKind, on: boolean) => void;
+  singleShown: Record<SingleKind, boolean>;
+  setSingleShown: (kind: SingleKind, shown: boolean) => void;
   stripHidden: boolean;
   setStripHidden: (stripHidden: boolean) => void;
   subject: Record<SingleKind, string | null>;
@@ -131,6 +133,11 @@ export const useCreateView = create<CreateView>()(
         set(({ single }) => ({
           single: { ...single, [kind]: on },
           picked: NO_SELECTION,
+        })),
+      singleShown: { image: false, video: false },
+      setSingleShown: (kind, shown) =>
+        set(({ singleShown }) => ({
+          singleShown: { ...singleShown, [kind]: shown },
         })),
       stripHidden: false,
       setStripHidden: (stripHidden) => set({ stripHidden }),

@@ -351,6 +351,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     sorts,
     single,
     setSingle,
+    singleShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -366,7 +367,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   const shelf = SHELF[kind];
   const page = MEDIA.find(({ value }) => value === kind);
   const wall = WALL[kind];
-  const one = !mixed && wall !== "audio" && single[wall];
+  const one = !mixed && wall !== "audio" && singleShown[wall];
   const kinds = tab
     ? {
         noun: "favorites",
@@ -415,7 +416,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       {!one && (mixed || wall !== "audio") && <TileSize />}
       {!mixed && wall !== "audio" && (
         <DropdownMenuCheckboxItem
-          checked={one}
+          checked={single[wall]}
           onCheckedChange={(on) => setSingle(wall, on === true)}
         >
           <MenuIcon icon={CenterFocusIcon} />
