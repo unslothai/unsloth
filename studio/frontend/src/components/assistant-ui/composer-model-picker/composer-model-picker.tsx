@@ -199,6 +199,7 @@ import { type TranslationKey, translate, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { upgradeAction } from "@/lib/full-install-prompt";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
@@ -2010,7 +2011,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
-    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+    pane?.reasoningPane && pane.pairId ? { key: pane.reasoningPane, pairId: pane.pairId, id: pane.id } : null,
   );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
@@ -2431,6 +2432,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   // A CPU training host has torch, so it loads checkpoints without MLX.
   const hidesCheckpoints = usePlatformStore(
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
+  );
+  const needsFullInstall = usePlatformStore(
+    (s) => hidesCheckpoints && s.chatOnlyReason === "no_torch",
   );
   const checkpointEngine = useCheckpointEngineInstalled(open);
   const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
@@ -3336,6 +3340,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       [hubResults, recommended],
     ),
     open && viewed === RECOMMENDED_TAB,
+    hubResults,
   );
   // MLX sizes need the file listing, not the Hub listing's estimate.
   const hubListedSizes = useMemo(() => {
@@ -4516,6 +4521,28 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       return {
         title: t("composerModelPicker.empty.noFavorites"),
         hint: t("composerModelPicker.empty.noFavoritesHint"),
+      };
+    }
+    if (
+      needsFullInstall &&
+      ((viewed === DEVICE_TAB && inventory.cachedModels.length > 0) ||
+        (viewed === RECOMMENDED_TAB && formatFilter === "safetensors"))
+    ) {
+      const upgrade = upgradeAction();
+      return {
+        title: t("composerModelPicker.empty.noModels"),
+        hint: t("composerModelPicker.empty.needsFullInstall"),
+        actions: upgrade && [
+          {
+            label: t("settings.general.fullInstall.action"),
+            primary: true,
+            row: 0,
+            run: () => {
+              setOpen(false);
+              upgrade.onClick();
+            },
+          },
+        ],
       };
     }
     if (viewed === DEVICE_TAB) {

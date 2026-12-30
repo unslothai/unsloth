@@ -2,6 +2,7 @@
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
 from .._lora_init_seed import seed_default_lora_init
+from .._no_network import loads_without_network
 import torch
 from transformers import (
     BitsAndBytesConfig,
@@ -242,6 +243,8 @@ from ._utils import (
     _trusted_remote_code_commit,
     _cast_text_only_prequantized_params,
     _select_moe_detection_targets,
+    explain_router_option_error,
+    move_router_options_onto_config,
     set_task_config_attr,
     _unsloth_freeze_norm_running_stats,
     arm_gradient_checkpointing,
@@ -249,13 +252,16 @@ from ._utils import (
     set_module_gradient_checkpointing,
     switch_training_mode,
     _is_seq2seq_lm_config,
+    _own_pad_token_id,
     _set_generate_param,
+    warn_unmatched_lora_targets,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
 from .._gc_kwargs import _gc_keep_layers_env
 from ._utils import generation_checkpointing_mode
 from ._utils import eval_generate_state, restore_eval_generate_state
+from ._utils import keep_processor_padding_side, set_processor_padding_side
 from ._generation_blas import with_generation_blas
 from ._decode_promote import generate_with_decode_promote, demote_for_training
 from ._frozen_prefix import install_frozen_prefix_skip
@@ -311,6 +317,7 @@ from .loader_utils import (
     explain_weight_conversion_error,
     _kwargs_with_resolved_revision,
     _resolved_revision,
+    _checkpoint_tokenizer_dir,
     vlm_gradient_checkpointing_reentrant,
     set_deepspeed_moe_leaf_modules,
     fsdp2_requested,
@@ -2328,7 +2335,7 @@ def _flash_generate_turn(model):
             return None
     if os.environ.get(_FLASH_GENERATE_ENV_VAR, "0") == "1":
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         return _FlashGenerateTurn(config) if _decode_graphs.enabled() else None
 
 
@@ -2430,7 +2437,7 @@ def _sdpa_generate_for_graphs(model, args, kwargs, input_ids):
     ]
     if not configs:
         return None
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(model):
         if not _generic_decode_graphs.would_replay(model, args, kwargs, input_ids):
             return None
     if (
@@ -3005,7 +3012,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
         model_eos_token_id = model_eos_token_id[0]
 
     # Encoder-decoders keep their own pad (T5: pad 0, EOS 1), used to infer the encoder mask.
-    default_pad_token_id = model_eos_token_id
+    default_pad_token_id = _own_pad_token_id(self, model_eos_token_id)
     config_pad_token_id = getattr(self.config, "pad_token_id", None)
     model_type = getattr(self.config, "model_type", None)
     is_dia = model_type == "dia"
@@ -3222,7 +3229,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
             return out
 
     try:
-        with _decode_graphs.generate_scope():
+        with _decode_graphs.generate_scope(self):
             if cache_implementation == "static" and not force_dynamic_cache and not compile_decode:
                 plan = _generic_decode_graphs.plan(self, args, kwargs, input_ids)
             else:
@@ -3335,7 +3342,7 @@ def unsloth_nested_fast_generate(self, *args, **kwargs):
     static = dict(kwargs, cache_implementation = "static")
     # A static cache would otherwise auto-compile the forward (transformers' compile_config).
     static.setdefault("compile_config", _compile_config)
-    with _decode_graphs.generate_scope():
+    with _decode_graphs.generate_scope(self):
         if _generic_decode_graphs.plan(self, args, static, input_ids) != "graph":
             # Without graphs, use the stock call: an eager static cache is slower.
             with _decode_graphs.plan_scope("eager"):
@@ -3370,6 +3377,7 @@ from .loader_utils import (
     _load_pretrained_tokenizer_fast,
     _mark_loaded_revision,
     _offline_aware_load,
+    repos_loaded_instead,
 )
 
 
@@ -5121,6 +5129,7 @@ def _give_loading_attributes(config_class):
 
 class FastBaseModel:
     @staticmethod
+    @loads_without_network(also = repos_loaded_instead)
     @_offline_aware_load
     def from_pretrained(
         model_name = "unsloth/Llama-3.2-1B-Instruct",
@@ -6291,6 +6300,7 @@ class FastBaseModel:
                     cache_dir = kwargs.get("cache_dir"),
                     variant = kwargs.get("variant"),
                     index_only = True,
+                    config = model_config,
                 )
 
             _keep_fp8_experts = fp8_experts_stay_fp8_below_sm89(
@@ -6333,6 +6343,7 @@ class FastBaseModel:
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
                         set_task_config_attr(model_config, _cfg_key, _cfg_val)
+                move_router_options_onto_config(model_config, kwargs)
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
@@ -6379,6 +6390,11 @@ class FastBaseModel:
                                 )
                             except RuntimeError as error:
                                 explained = explain_weight_conversion_error(error)
+                                if explained is None:
+                                    raise
+                                raise explained from error
+                            except TypeError as error:
+                                explained = explain_router_option_error(error, model_config)
                                 if explained is None:
                                     raise
                                 raise explained from error
@@ -6494,9 +6510,13 @@ class FastBaseModel:
                     # A tied input embedding stays; untied per-layer tables still move.
                     offload_spare_embeddings(model, require_frozen = False)
             else:
-                from .loader_utils import refuse_fast_inference_use_async
+                from .loader_utils import (
+                    refuse_fast_inference_subfolder,
+                    refuse_fast_inference_use_async,
+                )
 
                 refuse_fast_inference_use_async(kwargs.get("use_async", False))
+                refuse_fast_inference_subfolder(kwargs)
                 from unsloth_zoo.vllm_utils import (
                     load_vllm,
                     get_vllm_state_dict,
@@ -6717,7 +6737,16 @@ class FastBaseModel:
                 cast_mixed_linear_inputs(model, torch_dtype)
         collect_garbage(after = clean_gpu_cache)
 
-        tokenizer_name = model_name if tokenizer_name is None else tokenizer_name
+        # Not for a checkpoint folder in the Hub cache, whose files are shared.
+        _tokenizer_files_are_local = os.path.isdir(tokenizer_name or model_name)
+        if tokenizer_name is None:
+            tokenizer_name = _checkpoint_tokenizer_dir(
+                model_name,
+                kwargs,
+                token,
+                _revision,
+                auto_processor is AutoProcessor or try_repo_processor,
+            )
         # The loader normally resolves this; the fallback below covers a direct call.
         _tokenizer_revision = _tokenizer_revision_arg
         if _tokenizer_revision is None and tokenizer_name == _revision_repo:
@@ -6735,7 +6764,7 @@ class FastBaseModel:
             )
 
         # Fix the _Unsloth_Patched_ prefix in local config files from old saves (#4085).
-        if os.path.isdir(tokenizer_name):
+        if _tokenizer_files_are_local:
             import json as _json
             for _cfg_name in (
                 "processor_config.json",
@@ -7140,9 +7169,11 @@ class FastBaseModel:
                 model._old_generate = model.generate
                 unsloth_base_fast_generate.__doc__ = model._old_generate.__doc__
                 model.generate = types.MethodType(
-                    _generate_restoring_training_mode(
-                        with_generation_blas(
-                            generate_with_decode_promote(unsloth_base_fast_generate)
+                    keep_processor_padding_side(
+                        _generate_restoring_training_mode(
+                            with_generation_blas(
+                                generate_with_decode_promote(unsloth_base_fast_generate)
+                            )
                         )
                     ),
                     model,
@@ -7466,6 +7497,8 @@ class FastBaseModel:
                 _audio_kwargs["language_tags"] = list(_language_tag_default) + [
                     re.escape(_core_prefix)
                 ]
+        if not _targets_remapped:
+            warn_unmatched_lora_targets(model, target_modules)
         # The caller's leaf list: get_peft_regex adds MLP names to attention-only leaves, which would train experts.
         _moe_detect_target = target_modules if type(target_modules) in (list, tuple) else None
         if _targets_remapped:
@@ -7544,15 +7577,46 @@ class FastBaseModel:
         # Only a regex generated here may be widened to expert submodules below.
         _target_modules_auto_regex = False
         _target_modules_from_explicit_list = False
-        if target_modules is None or target_modules == "all-linear":
-            target_modules = get_peft_regex(
-                model,
-                finetune_vision_layers = finetune_vision_layers,
-                finetune_language_layers = finetune_language_layers,
-                finetune_attention_modules = finetune_attention_modules,
-                finetune_mlp_modules = finetune_mlp_modules,
-                **_audio_kwargs,
+        # Whisper and Speech2Text fc1 / fc2 have no MLP parent, so get_peft_regex misses them.
+        _peft_expands = (
+            target_modules == "all-linear"
+            and getattr(model.config, "model_type", None) in ("whisper", "speech_to_text")
+            and _is_speech_forward(model)
+            and model.get_output_embeddings() is not None
+        )
+        # Stacked experts are Parameters, not Linears: a request for the MLP alone then matches no layer.
+        _missing_mlp = None
+
+        def _only_stacked_experts(error):
+            from ._utils import _MOE_BROAD_MLP_TARGETS
+            return (
+                str(error).startswith("Unsloth: No layers to finetune")
+                and finetune_language_layers
+                and finetune_mlp_modules
+                and target_parameters is None
+                and is_moe_model(model)
+                and (
+                    not finetune_attention_modules
+                    or (not _auto_targets and set(target_modules) <= _MOE_BROAD_MLP_TARGETS)
+                )
             )
+
+        if target_modules is None or (target_modules == "all-linear" and not _peft_expands):
+            try:
+                target_modules = get_peft_regex(
+                    model,
+                    finetune_vision_layers = finetune_vision_layers,
+                    finetune_language_layers = finetune_language_layers,
+                    finetune_attention_modules = finetune_attention_modules,
+                    finetune_mlp_modules = finetune_mlp_modules,
+                    **_audio_kwargs,
+                )
+            except RuntimeError as error:
+                if not _only_stacked_experts(error):
+                    raise
+                _missing_mlp = str(error)
+                _expert_leaves = ["gate_proj", "up_proj", "down_proj", "w1", "w2", "w3"]
+                target_modules = native_expert_only_regex(model, _expert_leaves) or []
             _target_modules_auto_regex = True
         else:
             assert type(target_modules) in (list, tuple, str)
@@ -7589,14 +7653,18 @@ class FastBaseModel:
                         target_modules = list(target_modules),
                         **_audio_kwargs,
                     )
-                except RuntimeError:
+                except RuntimeError as error:
                     # Mixtral's [w1, w2, w3]: block_sparse_moe has no MLP tag, so Zoo matches nothing.
                     expert_regex = None
                     if finetune_language_layers and finetune_mlp_modules:
                         expert_regex = native_expert_only_regex(model, target_modules)
-                    if expert_regex is None:
+                    if expert_regex is not None:
+                        target_modules = expert_regex
+                    elif _only_stacked_experts(error):
+                        _missing_mlp = str(error)
+                        target_modules = []
+                    else:
                         raise
-                    target_modules = expert_regex
                 _target_modules_auto_regex = True
                 _target_modules_from_explicit_list = True
             else:
@@ -7743,6 +7811,8 @@ class FastBaseModel:
         target_parameters = _target_parameters_in_layers(
             model, target_parameters, layers_to_transform, layers_pattern
         )
+        if _missing_mlp and not target_parameters and not target_modules:
+            raise RuntimeError(_missing_mlp)
         if _expanded:
             # The names pin the layers; PEFT < 0.20 would re-filter them by the expert index.
             layers_to_transform = layers_pattern = None
@@ -8139,9 +8209,9 @@ class FastBaseModel:
             if hasattr(m, "training"):
                 m.training = False
             if hasattr(m, "_saved_temp_tokenizer"):
-                _set_padding_side(
-                    m._saved_temp_tokenizer, _generation_padding_side(getattr(m, "config", None))
-                )
+                side = _generation_padding_side(getattr(m, "config", None))
+                _set_padding_side(m._saved_temp_tokenizer, side)
+                set_processor_padding_side(m._saved_temp_tokenizer, side)
             m._flag_for_generation = True
 
         m = model
@@ -8198,6 +8268,7 @@ class FastBaseModel:
                 m.training = True
             if hasattr(m, "_saved_temp_tokenizer"):
                 _set_padding_side(m._saved_temp_tokenizer, "right")
+                set_processor_padding_side(m._saved_temp_tokenizer, None)
             if hasattr(m, "_flag_for_generation"):
                 try:
                     # A PEFT wrapper delegates the read but owns nothing to delete.

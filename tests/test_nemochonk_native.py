@@ -699,6 +699,24 @@ def test_generate_from_embeddings_and_from_an_earlier_cache(checkpoint):
     assert torch.equal(model.generate(ids, past_key_values = cache, **kwargs), want)
 
 
+def test_generate_on_a_mac_can_return_the_cache(checkpoint, monkeypatch):
+    from transformers.generation import utils
+
+    if not hasattr(utils, "DeferredStopCheck"):
+        pytest.skip("this transformers never defers the stop check")
+    supported, answers = utils.DeferredStopCheck.is_supported, []
+
+    def on_mps(device, *args, **kwargs):
+        answers.append(supported(torch.device("mps"), *args, **kwargs))
+        return answers[-1]
+
+    monkeypatch.setattr(utils.DeferredStopCheck, "is_supported", staticmethod(on_mps))
+    model, ids = load(checkpoint[1]), checkpoint[2][:, :20]
+    kwargs = dict(max_new_tokens = 3, do_sample = False, eos_token_id = None, pad_token_id = 0)
+    out = model.generate(ids, return_dict_in_generate = True, **kwargs)
+    assert out.sequences.shape[1] == 23 and answers == [False]
+
+
 def test_checkpointing_ignores_use_cache(checkpoint):
     _, converted, ids, _ = checkpoint
     model = _lora_model(converted, checkpointing = True)
@@ -1287,6 +1305,7 @@ def test_lora_gguf_outtypes_keep_the_scale_of_each_rank(checkpoint, tmp_path, ou
 
 @pytest.mark.parametrize("name", ["use_dora", "modules_to_save", "fan_in_fan_out"])
 def test_lora_gguf_still_refuses_what_it_cannot_hold(checkpoint, tmp_path, name):
+    pytest.importorskip("gguf")
     model = _one_rank_model(checkpoint[1], rank_pattern = {"q_proj": 2})
     model.save_pretrained(str(tmp_path))
     from unsloth.models.nemochonk.gguf_adapter import adapter_to_gguf

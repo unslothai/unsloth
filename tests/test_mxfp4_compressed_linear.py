@@ -709,7 +709,12 @@ def _lora_pair(bias = False, scale_range = None):
 
 
 @pytest.mark.parametrize("bias", [False, True])
-def test_peft_lora_on_a_packed_linear_matches_the_dense_decode(bias):
+def test_peft_lora_on_a_packed_linear_matches_the_dense_decode(bias, monkeypatch):
+    from peft.tuners.lora.layer import Linear
+
+    # Unsloth's forward adds the LoRA before rounding on a dense layer only: compare both in PEFT's order.
+    forward = getattr(Linear.forward, "_unsloth_original_forward", Linear.forward)
+    monkeypatch.setattr(Linear, "forward", forward)
     packed_model, dense_model = _lora_pair(bias)
     x = torch.randn(3, 64, dtype = torch.bfloat16)
     xa, xb = x.clone().requires_grad_(), x.clone().requires_grad_()

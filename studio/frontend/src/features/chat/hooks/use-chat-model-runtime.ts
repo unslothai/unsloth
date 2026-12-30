@@ -2,6 +2,8 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { isDisplacedChatSelection } from "@/features/chat/lib/displaced-chat-model";
+import "@/i18n/en/surfaces";
+import { translate } from "@/i18n";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import {
   engineDisplayName,
@@ -171,6 +173,7 @@ import {
   useChatRuntimeStore,
   type LoadingModelPick,
 } from "../stores/chat-runtime-store";
+import { endLocalPick, trackLocalPick } from "../utils/local-pick";
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   applyActiveModelStatusToStore,
@@ -943,6 +946,14 @@ function pickOf(info: {
   };
 }
 
+function endModelPick(model: { id: string; displayName: string; ggufVariant?: string | null; nativePathToken?: string | null }): void {
+  const { params, clearLoadingModelPick } = useChatRuntimeStore.getState();
+  clearLoadingModelPick(pickOf(model));
+  if (useChatRuntimeStore.getState().params !== params) {
+    toast.info(translate("chatComposer.toast.changesKept", { model: shortModelLabel(model.displayName) }));
+  }
+}
+
 export function useChatModelRuntime() {
   const checkpoint = useChatRuntimeStore((state) => state.params.checkpoint);
   const models = useChatRuntimeStore((state) => state.models);
@@ -1008,7 +1019,7 @@ export function useChatModelRuntime() {
     loadToastIdRef.current = null;
     setLoadToastDismissedState(false);
     if (inFlight) {
-      useChatRuntimeStore.getState().clearLoadingModelPick(pickOf(inFlight));
+      endModelPick(inFlight);
     }
     if (!cancelUnloadPendingRef.current) {
       const lease = loadLifecycleLeaseRef.current;
@@ -1114,7 +1125,7 @@ export function useChatModelRuntime() {
       setLoadToastDismissedState(false);
       if (tid != null) toast.dismiss(tid);
       if (model) {
-        useChatRuntimeStore.getState().clearLoadingModelPick(pickOf(model));
+        endModelPick(model);
       }
       const isCachedOrLocal = model?.isDownloaded || model?.isCachedLora;
       toast.info("Stopping model load", {
@@ -1249,6 +1260,7 @@ export function useChatModelRuntime() {
 
   const invalidatePendingModelSelection = useCallback((): number => {
     modelSelectionIntentEpoch += 1;
+    endLocalPick();
     return modelSelectionIntentEpoch;
   }, []);
 
@@ -1594,8 +1606,8 @@ export function useChatModelRuntime() {
             ),
           ).catch(() => null);
         const residentStatus = await readPickStatus();
-        // A cold GPU cache passes the pick through unvalidated.
-        if (residentStatus && pendingConfig?.selectedGpuIds !== undefined) {
+        const pickedGpuIds = pendingConfig?.selectedGpuIds;
+        if (residentStatus && pickedGpuIds !== undefined) {
           await ensureGpuDeviceCache().catch(() => {});
         }
         const live = useChatRuntimeStore.getState();
@@ -1614,22 +1626,12 @@ export function useChatModelRuntime() {
                 gpuMemoryMode: live.gpuMemoryMode,
               }
             : currentRuntimePerModelConfig());
-        const managedFlags = residentStatus
+        const managedFlags = residentStatus && (!adoptOnly || pickedGpuIds !== undefined)
           ? await loadManagedLlamaFlags().catch(() => null)
           : null;
         const adoptPath = loadPathForEngine(comparedConfig.engine, modelId, loadPath);
-        // A function so it can rerun: another tab may swap the resident during awaits.
-        const adoptable = (status: InferenceStatusResponse) =>
-          (status.loading?.length ?? 0) === 0 &&
+        const runsPickedSettings = (status: InferenceStatusResponse) =>
           (status.engine ?? "auto") === (comparedConfig.engine ?? "auto") &&
-          residentModelMatchesPick(status, {
-            id: modelId,
-            loadPath: adoptPath,
-            ggufVariant,
-          }) &&
-          // A pending audio probe needs /load, or audio stays undetected.
-          status.audio_probe_pending !== true &&
-          // A repairable speculative fallback must reload to retry the drafter.
           !residentSpeculativeNeedsRepair(
             status,
             normalizeSpeculativeType(pendingConfig?.speculativeType) ??
@@ -1683,11 +1685,20 @@ export function useChatModelRuntime() {
             defaultEngineGpuIds: defaultEngineGpuIds(),
             normalizeSpeculative: normalizeSpeculativeType,
           });
+        const adoptable = (status: InferenceStatusResponse) =>
+          (status.loading?.length ?? 0) === 0 &&
+          residentModelMatchesPick(status, {
+            id: modelId,
+            loadPath: adoptPath,
+            ggufVariant,
+          }) &&
+          status.audio_probe_pending !== true &&
+          // Only explicit picks can reload with different settings.
+          (adoptOnly || runsPickedSettings(status));
         if (
           residentStatus &&
           adoptable(residentStatus) &&
-          // Server-wide settings saves must force a reload even for an identical pick.
-          !(await readServerWideReloadHints())
+          (adoptOnly || !(await readServerWideReloadHints()))
         ) {
           const confirmedStatus = await readPickStatus();
           if (confirmedStatus && adoptable(confirmedStatus)) {
@@ -1697,6 +1708,8 @@ export function useChatModelRuntime() {
               restorePreviousConfig();
               return;
             }
+            const keepsPickedGpus =
+              pickedGpuIds !== undefined && (!adoptOnly || runsPickedSettings(confirmedStatus));
             // Restore before hydrating, so resident status wins over the staged config.
             restorePreviousConfig();
             // maxSeqLength is client-side and no status echoes it.
@@ -1712,9 +1725,13 @@ export function useChatModelRuntime() {
             }
             const previousGgufVariant =
               useChatRuntimeStore.getState().activeGgufVariant;
-            // Adopt this pick's own pin, or Apply would reload an earlier resident.
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
+              ...(modelId !== selectedCheckpoint ||
+              (previousGgufVariant &&
+                previousGgufVariant !== (confirmedStatus.gguf_variant ?? null))
+                ? { activeNativePathToken: null, activeNativePathExpiresAtMs: null }
+                : {}),
             });
             useChatRuntimeStore
               .getState()
@@ -1725,10 +1742,10 @@ export function useChatModelRuntime() {
             });
             syncModelCapabilities(modelId, confirmedStatus);
             // Keep the pick's GPU selection; hydration would widen it back.
-            if (pendingConfig?.selectedGpuIds !== undefined) {
+            if (keepsPickedGpus) {
               const picked = reconcilePersistedGpuIds(
-                pendingConfig.selectedGpuIds,
-                pendingConfig.selectedGpuIndexKind,
+                pickedGpuIds,
+                pendingConfig?.selectedGpuIndexKind,
                 confirmedStatus.is_diffusion ?? false,
                 confirmedStatus.is_gguf === true &&
                   !ggufOnManagedEngine(true, confirmedStatus.engine),
@@ -3810,6 +3827,18 @@ export function useChatModelRuntime() {
     ],
   );
 
+  const pickModel = useCallback<typeof selectModel>(
+    (selection) =>
+      trackLocalPick(typeof selection === "string" ? { id: selection } : selection, () =>
+        selectModel(selection),
+      ),
+    [selectModel],
+  );
+  const pickNpuModel = useCallback<typeof loadNpuModel>(
+    (modelPath, reload) => trackLocalPick({ id: modelPath }, () => loadNpuModel(modelPath, reload)),
+    [loadNpuModel],
+  );
+
   const ejectModel = useCallback(async (
     modelId?: string,
     confirmed?: StopRunningChatsDecision,
@@ -3960,8 +3989,8 @@ export function useChatModelRuntime() {
 
   return {
     refresh,
-    selectModel,
-    loadNpuModel,
+    selectModel: pickModel,
+    loadNpuModel: pickNpuModel,
     ejectModel,
     ejectAllModels,
     cancelLoading,

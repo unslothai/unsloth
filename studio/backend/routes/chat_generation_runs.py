@@ -15,7 +15,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import ConfigDict, Field, ValidationError
 
 from auth.authentication import get_current_subject
 from auth import policy
@@ -35,6 +35,7 @@ from utils.current_date_prompt_settings import (
     CURRENT_DATE_TIMEZONE_HEADER,
     CURRENT_DATE_TIMEZONE_OFFSET_HEADER,
 )
+from utils.lazy_model import BaseModel
 
 router = APIRouter()
 
@@ -88,8 +89,9 @@ _MEDIA_FIELDS = {
 }
 _SQLITE_MAX_INTEGER = 9_223_372_036_854_775_807
 _ENVELOPE_MAX_DEPTH = 64
-_ENVELOPE_MAX_NODES = 20_000
-_ENVELOPE_MAX_JSON_CHARS = 1_000_000
+# Past either limit a chat counts as holding credentials.
+_ENVELOPE_MAX_NODES = 100_000
+_ENVELOPE_MAX_JSON_CHARS = 8_000_000
 
 
 class AssistantRoleplay(BaseModel):
@@ -127,8 +129,14 @@ def _is_sensitive_key(key: object) -> bool:
     return normalized in _SENSITIVE_KEYS or normalized.endswith(_SENSITIVE_SUFFIXES)
 
 
+# Matches non-key strings too: requiring the colon is quadratic on a cut-off script.
+_JSON_TEXT_STRING = re.compile(r'"([^"\\]*(?:\\.[^"\\]*)*)("\s*:)?')
+
+
 def _contains_sensitive_json_key_text(value: str) -> bool:
-    for match in re.finditer(r'"((?:\\.|[^"\\])*)"\s*:', value):
+    for match in _JSON_TEXT_STRING.finditer(value):
+        if match.group(2) is None:
+            continue
         try:
             key = json.loads(f'"{match.group(1)}"')
         except (json.JSONDecodeError, TypeError):
@@ -348,6 +356,7 @@ def _sanitize_request(
             "budgets",
             "websitePolicy",
             "stopWhenUnattended",
+            "pastedText",
         }
         if (
             not request.deep_research_armed
@@ -471,8 +480,7 @@ async def create_chat_generation_run(
     request: Request,
     current_subject: str = Depends(get_current_subject),
 ):
-    sanitized = _sanitize_request(payload, request)
-    # Hashing large attachments on the event loop can stall other requests.
+    sanitized = await asyncio.to_thread(_sanitize_request, payload, request)
     media = await asyncio.to_thread(detach_embedded_media, sanitized)
     from routes.inference import CHAT_MODEL_HEADER, _request_has_api_key, _request_used_api_key
 

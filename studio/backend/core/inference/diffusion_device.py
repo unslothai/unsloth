@@ -732,6 +732,10 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
         )
     except Exception as exc:  # noqa: BLE001 -- without the hardware layer the mask is unknowable
         raise ValueError(f"GPU selection is unavailable on this host: {exc}") from exc
+    if (cards := torchless_cuda_cards()) is not None:
+        from utils.hardware.hardware import resolve_torchless_cuda_gpu_ids
+        visible = [card["index"] for card in cards]
+        return [visible.index(i) for i in resolve_torchless_cuda_gpu_ids(wanted, visible)]
     allowed = resolve_requested_gpu_ids(wanted)
     visible = get_parent_visible_gpu_ids()
     ordinals = [visible.index(gpu_id) for gpu_id in allowed if gpu_id in visible]
@@ -741,6 +745,20 @@ def resolve_selected_cuda_ordinals(gpu_ids: Optional[list[int]]) -> list[int]:
             f"(visible: {visible}). Clear the GPU selection to use the default device."
         )
     return sorted(dict.fromkeys(ordinals))
+
+
+def torchless_cuda_cards() -> Optional[list[dict]]:
+    """The NVIDIA cards a native engine can be pinned to without PyTorch, in nvidia-smi order; None with PyTorch."""
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        return None
+    from utils.hardware.hardware import _nvidia_inference_devices, torchless_cuda_gpu_ids
+
+    allowed = torchless_cuda_gpu_ids() or []
+    if not allowed:
+        return []
+    return [d for d in _nvidia_inference_devices(launcher_orders_pci = True) if d["index"] in allowed]
 
 
 def physical_gpu_id_for_ordinal(ordinal: Optional[int]) -> Optional[int]:

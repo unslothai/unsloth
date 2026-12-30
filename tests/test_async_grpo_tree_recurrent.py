@@ -245,7 +245,8 @@ def _cpu_tree_attention(
     **kwargs,
 ):
     kv_index = kwargs["tree_kv_index"]
-    cu_q, cu_k = kwargs["tree_cu_seqlens_q"].tolist(), kwargs["tree_cu_seqlens_k"].tolist()
+    unit = "chains" if "tree_cu_chains_k" in kwargs else "seqlens"  # TRL >= 1.21: a path per chain
+    cu_q, cu_k = kwargs[f"tree_cu_{unit}_q"].tolist(), kwargs[f"tree_cu_{unit}_k"].tolist()
     groups = query.shape[1] // key.shape[1]
     key, value = (x.repeat_interleave(groups, dim = 1) for x in (key, value))
     out = torch.empty_like(query)
@@ -504,6 +505,7 @@ def setup(request, monkeypatch, tree_cpu):
         spec = spec,
         ns = ns,
         attn = tree_cpu,
+        original = original,
         trl_patch = lambda model: original(model, spec["layer_type"]),
         patch = lambda model: unsloth_patch(model, spec["layer_type"]),
         modeling = modeling,
@@ -585,7 +587,9 @@ def _tree_logps(model, packed, tree):
 def test_trl_patch_refuses_peft_and_misses_compiled_layers(setup):
     # TRL patches transformers' module, which the compiled forward does not read.
     model = _model(setup)
-    assert setup.trl_patch(model) is False
+    # TRL >= 1.21 finds the decoder of a PEFT model.
+    follows_decoder = "get_decoder" in inspect.getsource(setup.original)
+    assert setup.trl_patch(model) is follows_decoder
     assert setup.trl_patch(model.get_base_model()) is True
     for name in setup.spec["names"]:
         assert setup.space[name] is not getattr(setup.modeling, name), name

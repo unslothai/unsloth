@@ -266,6 +266,11 @@ def fold_refusal(model):
             for m in (base, A, B)
         ):
             return "qat", None
+        # Only the base weight reads the rounded input, not B @ A.
+        if "quantization_scheme" in base.__dict__:
+            from ..kernels.input_rounding import input_rounding
+            if input_rounding(base) is not None:
+                return "activation_rounding", None
         # PEFT generate(adapter_names=...) hooks: PEFT refuses them on merged layers.
         if any(
             isinstance(h, functools.partial)
