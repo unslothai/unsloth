@@ -78,15 +78,16 @@ class _Hub:
     def file_exists(self, repo_id, filename, **kwargs):
         return (self._repo(repo_id) / filename).is_file()
 
-    def get_paths_info(self, repo_id, paths, **kwargs):
-        paths = {name: self._repo(repo_id) / name for name in reversed(paths)}
-        return [
-            types.SimpleNamespace(
-                path = name, last_commit = types.SimpleNamespace(date = self.written.get(path, 0))
-            )
-            for name, path in paths.items()
-            if path.is_file()
-        ]
+    def list_repo_tree(
+        self,
+        repo_id,
+        path_in_repo = None,
+        **kwargs,
+    ):
+        root = self._repo(repo_id)
+        for path in sorted((root / (path_in_repo or "")).iterdir()):
+            commit = types.SimpleNamespace(date = self.written.get(path, 0))
+            yield types.SimpleNamespace(path = path.relative_to(root).as_posix(), last_commit = commit)
 
     def hf_hub_download(self, repo_id, filename, **kwargs):
         if not self.file_exists(repo_id, filename):
@@ -106,7 +107,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     names = ("create_repo", "repo_info", "create_commit", "upload_folder", "file_exists", "whoami")
-    names += ("get_paths_info", "create_branch")
+    names += ("list_repo_tree", "create_branch")
     for name in names:
         call = getattr(hub, name)
         monkeypatch.setattr(
@@ -350,9 +351,9 @@ def test_old_weights_are_looked_up_where_the_upload_went(hub, words, capsys, mon
 
     def ask(self, *args, **kwargs):
         asked.append((len(hub.commits), kwargs["revision"]))
-        return hub.get_paths_info(*args, **kwargs)
+        return hub.list_repo_tree(*args, **kwargs)
 
-    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", ask)
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", ask)
     push = {"token": TOKEN, "max_shard_size": "20KB", **where}
     save.unsloth_generic_push_to_hub_merged(_llama(), "me/model", words, **push)
     # The new weights of a pull request are not in the repo yet, so nothing can be said about them.
@@ -372,18 +373,27 @@ def test_old_weights_are_looked_up_where_the_upload_went(hub, words, capsys, mon
         ),
         ({"model.safetensors.index.json": 2, "pytorch_model.bin.index.json": 1}, None),
         ({"model.safetensors": 1, "pytorch_model.bin": 1}, None),
+        # The same index as before: only the shards are committed again.
+        (
+            {
+                "model.safetensors": 2,
+                "model.safetensors.index.json": 1,
+                "model-00001-of-00002.safetensors": 3,
+            },
+            "model.safetensors",
+        ),
         ({}, None),
         (ConnectionError("the Hub is away"), None),
     ],
 )
 def test_only_a_file_that_hides_newer_weights_is_named(hub, capsys, monkeypatch, dates, named):
-    def ask(self, repo_id, paths, **kwargs):
+    def ask(self, repo_id, *args, **kwargs):
         if isinstance(dates, Exception):
             raise dates
         commit = {name: types.SimpleNamespace(date = date) for name, date in dates.items()}
         return [types.SimpleNamespace(path = name, last_commit = commit[name]) for name in dates]
 
-    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", ask)
+    monkeypatch.setattr(huggingface_hub.HfApi, "list_repo_tree", ask)
     save._say_what_stays_on_the_hub("me/model", TOKEN)
     out = capsys.readouterr().out
     assert (f"still holds {named} from an earlier upload" in out) if named else out == ""

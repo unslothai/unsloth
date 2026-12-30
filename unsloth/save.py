@@ -49,6 +49,7 @@ import gc
 import time
 import contextvars
 import copy
+import fnmatch
 import functools
 from transformers.models.llama.modeling_llama import logger
 
@@ -4184,13 +4185,13 @@ def _keep_hub_model_card(
         return True
 
 
-# In the order in which Transformers looks for them.
-_HUB_WEIGHT_FILES = (
-    "model.safetensors",
-    "model.safetensors.index.json",
-    "pytorch_model.bin",
-    "pytorch_model.bin.index.json",
-)
+# In the order in which Transformers looks for them, with the shards of an index.
+_HUB_WEIGHT_FILES = {
+    "model.safetensors": None,
+    "model.safetensors.index.json": "model*-of-*.safetensors",
+    "pytorch_model.bin": None,
+    "pytorch_model.bin.index.json": "pytorch_model*-of-*.bin",
+}
 
 
 def _say_what_stays_on_the_hub(
@@ -4213,10 +4214,19 @@ def _say_what_stays_on_the_hub(
             )
         if create_pr:
             return  # The new weights are in the pull request, not on `revision`.
-        paths = [folder + weights for weights in _HUB_WEIGHT_FILES]
-        info = api.get_paths_info(repo_id, paths, expand = True, revision = revision)
-        dates = {file.path: file.last_commit.date for file in info}
-        loaded, newest = next(path for path in paths if path in dates), max(dates, key = dates.get)
+        files = api.list_repo_tree(
+            repo_id, folder.rstrip("/") or None, expand = True, revision = revision
+        )
+        written, dates = {file.path: file.last_commit.date for file in files}, {}
+        for weights, shards in _HUB_WEIGHT_FILES.items():
+            if folder + weights in written:
+                # The Hub does not commit an unchanged index again, only its shards.
+                names = [
+                    folder + weights,
+                    *fnmatch.filter(written, folder + shards if shards else ""),
+                ]
+                dates[folder + weights] = max(written[name] for name in names)
+        loaded, newest = next(iter(dates)), max(dates, key = dates.get)
         if dates[loaded] < dates[newest]:
             print(
                 f"Unsloth: {repo_id} still holds {loaded} from an earlier upload. Nothing was deleted, but "
