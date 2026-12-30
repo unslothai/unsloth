@@ -91,6 +91,7 @@ from . import (
     hub_replay,
     numpy_huge_pages,
     page_read_ahead,
+    pin_pace,
 )
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
@@ -229,6 +230,7 @@ from .diffusion_memory import (
     finish_background_pins,
     release_pinned_host_memory,
     request_background_pins,
+    resume_background_pins,
     request_fast_pins,
     safetensors_prefix_mib,
     settled_snapshot_device_memory,
@@ -1105,6 +1107,11 @@ def _h3_pdd_default_steps(fam: Any, pipe: Any, default_steps: int) -> int:
 
 
 def _generation_defaults(state: Any) -> tuple[int, float]:
+    from .video_dmd import state_dmd_timesteps
+
+    dmd_ts = state_dmd_timesteps(state)
+    if dmd_ts is not None:
+        return len(dmd_ts), 1.0
     fam = state.family
     pipe = getattr(state, "pipe", None)
     default_steps, default_guidance = default_video_generation_params(
@@ -3702,6 +3709,7 @@ class _VideoLoadState:
     bg_compile: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     processor_notice: Optional[str] = None
+    engine_build: Optional[dict] = None
 
 
 @dataclass(frozen = True)
@@ -8394,12 +8402,14 @@ def _video_offload_vram_floor_mib(
                 group_run_once_companions,
                 host_pinning_allowed,
                 run_once_companions,
+                streams_companions_unpinned,
             )
 
-            # Run-once companions count resident before placement unless they widen per layer from host RAM.
             run_once = {n for n in run_once_companions(pipe) if n in sizes}
             encoders |= run_once
-            if (
+            if streams_companions_unpinned(plan):
+                streamed |= run_once
+            elif (
                 getattr(getattr(plan, "device_memory", None), "backend", None) == "cuda"
                 and host_pinning_allowed()
                 and group_run_once_companions(
@@ -8491,6 +8501,52 @@ def _stream_encoder_plan(
         return plan
     reason = f"the text encoder streams too: with it on the card the weights do not fit ({floor} MiB without it)"
     return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+
+
+def _stream_companions_plan(
+    pipe: Any, plan: Any, device: Any, refused: Callable[[Optional[int]], Optional[str]]
+) -> Any:
+    """Group offload leaves the text connectors on the card when RAM cannot pin them: stream them unpinned."""
+    from .diffusion_memory import (
+        STREAM_COMPANIONS_UNPINNED_KEY,
+        group_run_once_companions,
+        host_pinning_allowed,
+        streams_companions_unpinned,
+    )
+
+    if (
+        getattr(plan, "offload_policy", None) != OFFLOAD_GROUP
+        or getattr(plan, "secondary_ordinal", None) is not None
+        or getattr(plan, "layer_split", None) is not None
+        or streams_companions_unpinned(plan)
+        or not group_run_once_companions(
+            pipe, stream_transformer = bool(getattr(plan, "stream_transformer", True))
+        )
+        or not host_pinning_allowed(device)
+    ):
+        return plan
+    estimates = {**(getattr(plan, "estimates", None) or {}), STREAM_COMPANIONS_UNPINNED_KEY: 1}
+    encoders = bool(getattr(plan, "stream_text_encoders", False))
+    choices = [encoders]
+    if not encoders and _group_stream_encoder_enabled():
+        choices.append(True)
+    for stream_encoders in choices:
+        streamed = dataclasses.replace(
+            plan, stream_text_encoders = stream_encoders, estimates = estimates
+        )
+        floor = _video_offload_vram_floor_mib(pipe, streamed)
+        if floor is None or refused(floor) is not None:
+            continue
+        what = (
+            "the text encoder and the text connectors stream"
+            if stream_encoders != encoders
+            else "the text connectors stream"
+        )
+        reason = (
+            f"{what} too: on the card they leave no room for the weights ({floor} MiB without them)"
+        )
+        return dataclasses.replace(streamed, reasons = tuple(plan.reasons) + (reason,))
+    return plan
 
 
 def _stream_encoder_for_clip(
@@ -11374,9 +11430,20 @@ class VideoBackend:
             release_pinned_host_memory()
             from utils.native_path_leases import redact_native_paths
 
+            from .damaged_files import damaged_load_message
+            from .diffusion_content import local_pick_file
+
+            repo_id = kwargs.get("repo_id")
+            damaged = damaged_load_message(
+                exc,
+                local_pick_file(repo_id, kwargs.get("gguf_filename")) or repo_id,
+                kwargs.get("base_repo"),
+            )
             with self._lock:
                 if self._load_token == token and self._loading is not None:
-                    self._loading.error = modelscope_missing(exc) or redact_native_paths(str(exc))
+                    self._loading.error = (
+                        modelscope_missing(exc) or damaged or redact_native_paths(str(exc))
+                    )
                     self._loading.error_code = unified_memory_refusal_code(exc)
         finally:
             self._end_int8_check_builds(token)
@@ -11428,6 +11495,8 @@ class VideoBackend:
             ensure_h3_sd_cpp_binary,
             accelerator_runtime_failed,
             fallback_accelerator_for,
+            cuda_build_lacks_card,
+            engine_build_info,
             h3_install_accelerator,
             windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
@@ -11511,7 +11580,9 @@ class VideoBackend:
             else None
         )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
-        if accelerator != requested_accelerator:
+        if accelerator != requested_accelerator and not cuda_build_lacks_card(
+            requested_accelerator
+        ):
             logger.warning(
                 "video.sd_cpp_accelerator_recorded_fallback: using the %s stable-diffusion.cpp build, "
                 "not %s, because this host recorded the %s build as unable to run; %s",
@@ -12127,6 +12198,11 @@ class VideoBackend:
                         attention_backend = "sage" if h3_sage else "auto" if timed_attn else "flash",
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         processor_notice = card_notice,
+                        engine_build = (
+                            video_sd_cpp.engine_build(binary)
+                            if native_device == "vulkan"
+                            else engine_build_info(requested_accelerator, binary)
+                        ),
                         resolved = build_resolved_record(
                             {
                                 "family_override": _family_override_resolved(family_override, fam),
@@ -15369,6 +15445,9 @@ class VideoBackend:
                     logger.info(
                         "video.ltx23_variant: %s (from the checkpoint's weights)", variant_id
                     )
+            if kind == "gguf" and fam.name == "wan2.2-ti2v-5b":
+                from .video_dmd import gguf_student_identifier
+                variant_id = gguf_student_identifier(checkpoint_path)
 
             if fam.name == "ltx-2":
                 from .video_ltx2 import ltx23_is_dit_or_connector_key as ltx_keys
@@ -16661,7 +16740,11 @@ class VideoBackend:
                             logger = logger,
                             key_map = _video_comfy_key_map(fam),
                         )
-                    return transformer_cls.from_single_file(str(path), **kwargs)
+                    source: Any = str(path)
+                    if kind == "gguf" and fam.name.startswith("wan"):
+                        from .video_wan_gguf import engine_converted_state
+                        source = engine_converted_state(source) or source
+                    return transformer_cls.from_single_file(source, **kwargs)
 
                 transformer = _load_expert(checkpoint_path, comfy_scan, "transformer")
                 experts: dict[str, Any] = {"transformer": transformer}
@@ -17561,10 +17644,15 @@ class VideoBackend:
                         shortfall = _load_refusal(vram_floor_mib)
                 if shortfall is not None:
                     streamed = _stream_encoder_plan(pipe, plan, target.torch_device, _load_refusal)
+                    if streamed is plan:
+                        streamed = _stream_companions_plan(
+                            pipe, plan, target.torch_device, _load_refusal
+                        )
                     if streamed is not plan:
                         logger.info("video.memory: %s", streamed.reasons[-1])
+                        if streamed.stream_text_encoders != plan.stream_text_encoders:
+                            setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         plan, shortfall = streamed, None
-                        setattr(pipe, _ENCODER_STREAMED_ATTR, True)
                         vram_floor_mib = _video_offload_vram_floor_mib(pipe, plan)
                 if shortfall is not None:
                     del pipe
@@ -19303,7 +19391,10 @@ class VideoBackend:
                                         denoiser_streamed = "stream"
                                         denoiser_single_host_copy = True
                             # Must run after the top-level pin and before the residency fit.
-                            from .video_minimax_h3_residency import install_h3_stream_prefetch
+                            from .video_minimax_h3_residency import (
+                                finish_block_pins,
+                                install_h3_stream_prefetch,
+                            )
 
                             covered = 0
                             try:
@@ -19314,8 +19405,7 @@ class VideoBackend:
                                 logger.warning("video.h3_stream_prefetch: %s", exc)
                             if block_pinner is not None and not covered:
                                 # Only the prefetcher's onload is sure to wait for a group's pin.
-                                while not block_pinner.join(0.25):
-                                    stop_check()
+                                finish_block_pins(block_pinner, stop_check, logger)
                         if h3_dit_resident_enabled() and denoiser_streamed in (
                             "stream",
                             "stream_lazy",
@@ -19963,8 +20053,8 @@ class VideoBackend:
 
             if h3_te_resident_enabled():
                 if block_pinner is not None:
-                    while not block_pinner.join(0.25):
-                        stop_check()
+                    from .video_minimax_h3_residency import finish_block_pins
+                    finish_block_pins(block_pinner, stop_check, logger)
                 # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
                 freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
@@ -21200,17 +21290,9 @@ class VideoBackend:
             return "a background compile is pending"
         if self._inline_float_seeds(state) is not None:
             return "the compile's first clip is still seeding"
-        from .video_dmd import dmd_timesteps
+        from .video_dmd import state_dmd_timesteps
 
-        if (
-            dmd_timesteps(
-                *(
-                    getattr(state, name, None)
-                    for name in ("variant_id", "gguf_filename", "display_repo_id", "repo_id")
-                )
-            )
-            is not None
-        ):
+        if state_dmd_timesteps(state) is not None:
             return "a DMD student samples its own noise per clip"
         return None
 
@@ -21537,7 +21619,10 @@ class VideoBackend:
                 self._state_device_target(state)
                 # A render racing the post-load pinner slows every later render.
                 waited = finish_background_pins(
-                    getattr(state, "pipe", None), cancel, include_late = False
+                    getattr(state, "pipe", None),
+                    cancel,
+                    include_late = False,
+                    limit = pin_pace.wait_limit_s(),
                 )
                 trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
@@ -21622,20 +21707,10 @@ class VideoBackend:
                 steps, guidance = _resolved_steps_guidance(state, steps, guidance)
                 if not fam.supports_cfg:
                     negative_prompt = None
-                from .video_dmd import dmd_timesteps
+                from .video_dmd import state_dmd_timesteps
 
-                dmd_ts = dmd_timesteps(
-                    state.variant_id,
-                    state.gguf_filename,
-                    state.display_repo_id,
-                    state.repo_id,
-                )
+                dmd_ts = state_dmd_timesteps(state)
                 if dmd_ts is not None:
-                    if state.engine != "diffusers":
-                        raise ValueError(
-                            "This FastWan checkpoint is a DMD few-step student, which only the Diffusers engine "
-                            "samples; load the Diffusers repo instead of a GGUF file."
-                        )
                     # DMD student: fixed steps, no CFG; other counts or scales are untrained.
                     if steps != len(dmd_ts) or guidance != 1.0:
                         logger.info(
@@ -21664,6 +21739,7 @@ class VideoBackend:
                         last_frame = last_pil,
                         conditioning = conditioning,
                         flow_shift = shift,
+                        dmd_timesteps = dmd_ts,
                         live_preview = live_preview,
                         cancel = cancel,
                     )
@@ -23277,6 +23353,7 @@ class VideoBackend:
                     video_stream_residency.discard_request(getattr(state, "pipe", None))
                 finally:
                     i2v_swap.close()
+                    resume_background_pins(getattr(state, "pipe", None))
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
                 with self._lock:
@@ -24496,6 +24573,8 @@ class VideoBackend:
             if ltx25_fused is not None and ltx25_fused.get("engaged"):
                 # Per request: never part of a calibration key.
                 speed_optims = [*speed_optims, "ltx25_fused_guidance"]
+        from .video_dmd import state_dmd_timesteps
+
         default_steps, default_guidance = _generation_defaults(state)
         card = state.placed_ordinal if state.placed_ordinal is not None else state.gpu_ordinal
         next_load_target = precision_target(state.device, state.dtype, card)
@@ -24596,6 +24675,7 @@ class VideoBackend:
             "defaults": {
                 "steps": default_steps,
                 "guidance": default_guidance,
+                "fixed_recipe": state_dmd_timesteps(state) is not None,
                 "from_lora": _defaults_from_lora(fam, getattr(state, "pipe", None)),
                 "num_frames": fam.default_num_frames,
                 "fps": fam.default_fps,
@@ -24631,6 +24711,7 @@ class VideoBackend:
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
             "processor_notice": getattr(state, "processor_notice", None),
+            "engine_build": getattr(state, "engine_build", None),
         }
 
 

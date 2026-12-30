@@ -7407,6 +7407,7 @@ export const en = {
     selectItem: "Select {name}",
     selection: {
       startChat: "Start chat",
+      joinClips: "Join clips",
       move: "Move",
       // The bar's count, with the select all link beside it; {total} is everything currently shown.
       selectAll: "Select all",
@@ -7419,6 +7420,7 @@ export const en = {
       chatWithModel: "Chat with this model",
       editImage: "Edit image",
       makeVideo: "Make a video",
+      joinBefore: "Join with the clip before it",
       addToFavorites: "Add to Favorites",
       regenerateTitle: "Regenerate title",
       removeFromFavorites: "Remove from Favorites",
