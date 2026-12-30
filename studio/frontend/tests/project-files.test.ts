@@ -200,3 +200,10 @@ test("Changes keeps Git metadata and ranks names before path and fuzzy matches",
   assert.deepEqual(filterProjectChanges(changes, "rdme md"), []);
   assert.equal(filterProjectChanges(changes, "  "), changes);
 });
+
+test("Changes ignores case in Greek and German names like the folder search", () => {
+  for (const [path, query] of [["ΛΟΓΟΣ.md", "λογος"], ["λογοσ.md", "ΛΟΓΟΣ"], ["Straße.md", "STRASSE"], ["STRASSE.md", "straße"]]) {
+    const change = { path, status: "modified" } as const;
+    assert.deepEqual(filterProjectChanges([change], query), [change], `${query} finds ${path}`);
+  }
+});

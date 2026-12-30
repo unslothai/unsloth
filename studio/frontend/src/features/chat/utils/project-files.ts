@@ -32,6 +32,11 @@ function pathRank(path: string, term: string): number {
   return Infinity;
 }
 
+// Python's casefold also expands ß and joins the final sigma.
+function foldPath(text: string): string {
+  return foldSearchText(text).replaceAll("ß", "ss").replaceAll("ς", "σ");
+}
+
 function changeRank(path: string, terms: string[]): number {
   const rank = pathRank(path, terms.join(" "));
   if (Number.isFinite(rank)) return rank;
@@ -56,12 +61,12 @@ export function filterProjectChanges(
   changes: ProjectChanges["changes"],
   query: string,
 ): ProjectChanges["changes"] {
-  const terms = searchTerms(query.replaceAll("\\", "/"));
+  const terms = searchTerms(foldPath(query.replaceAll("\\", "/")));
   if (!terms.length) return changes;
   return changes
     .map((change) => ({
       change,
-      rank: changeRank(foldSearchText(change.path), terms),
+      rank: changeRank(foldPath(change.path), terms),
     }))
     .filter(({ rank }) => Number.isFinite(rank))
     .sort((a, b) =>
