@@ -251,8 +251,12 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
-const CURRENCY =
-  /\p{Sc}\s?\p{N}|\p{N}\s?\p{Sc}|\b(?:usd|eur|gbp|jpy|cny|inr|krw|cad|aud|nzd|sgd|hkd|chf|sek|nok|dkk|pln|brl|mxn|dollars?|euros?|yen|yuan|rupees?|francs?|pesos?)\b/iu;
+const NAMED =
+  "(?:usd|eur|gbp|jpy|cny|inr|krw|cad|aud|nzd|sgd|hkd|chf|sek|nok|dkk|pln|brl|mxn|dollars?|euros?|yen|yuan|rupees?|francs?|pesos?)";
+const CURRENCY = new RegExp(
+  String.raw`\p{Sc}\s?\p{N}|\p{N}\s?(?:\p{Sc}|(?:\p{L}+\s)?${NAMED}\b)|\b${NAMED}\s?\p{N}`,
+  "iu",
+);
 const MONEY = /\p{Sc}|\b(?:pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
 
 /** $540 per year does not contradict $45 per month. */
@@ -397,8 +401,9 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const [unit] = units(claim);
   if (!SIGN.test(unit!)) return false;
   const said = (text: string) =>
-    (text.normalize("NFKC").toLowerCase().match(/\p{L}+\p{Sc}?/gu) ?? [])
+    (text.normalize("NFKC").toLowerCase().match(/\p{L}+\p{Sc}?|\p{N}[\p{N}.,]*/gu) ?? [])
       .filter((word) => !HARMLESS.has(word))
+      .map((word) => (HAS_NUMBER.test(word) ? "#" : word))
       .join(" ");
   const ours = said(claim);
   return passage.sentences().some(({ sentence, amounts }) => {
