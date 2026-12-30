@@ -2454,6 +2454,10 @@ export const id = {
           label: "Cari chat",
           description: "Buka dialog pencarian chat",
         },
+        openAudioTools: {
+          label: "Alat audio",
+          description: "Buka daftar semua alat audio",
+        },
         openMcpServers: {
           label: "Server MCP",
           description: "Konfigurasikan server MCP untuk chat ini",

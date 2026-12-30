@@ -2332,6 +2332,10 @@ export const fr = {
           label: "Rechercher dans les discussions",
           description: "Ouvrir la recherche de discussions",
         },
+        openAudioTools: {
+          label: "Outils audio",
+          description: "Ouvrir la liste de tous les outils audio",
+        },
         openMcpServers: {
           label: "Serveurs MCP",
           description: "Configurer les serveurs MCP de cette discussion",

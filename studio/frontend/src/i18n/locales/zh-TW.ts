@@ -2360,6 +2360,10 @@ export const zhTW = {
           label: "搜尋聊天",
           description: "開啟聊天搜尋對話框",
         },
+        openAudioTools: {
+          label: "音訊工具",
+          description: "開啟所有音訊工具清單",
+        },
         openMcpServers: {
           label: "MCP 伺服器",
           description: "為此聊天設定 MCP 伺服器",

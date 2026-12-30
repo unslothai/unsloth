@@ -2442,6 +2442,10 @@ export const fa = {
           label: "جستجوی گفتگوها",
           description: "باز کردن پنجرهٔ جستجوی گفتگو",
         },
+        openAudioTools: {
+          label: "ابزارهای صوتی",
+          description: "باز کردن فهرست همه ابزارهای صوتی",
+        },
         openMcpServers: {
           label: "سرورهای MCP",
           description: "پیکربندی سرورهای MCP برای این گفتگو",

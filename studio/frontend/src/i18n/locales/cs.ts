@@ -2456,6 +2456,10 @@ export const cs = {
           label: "Hledat v chatech",
           description: "Otevřít dialog hledání v chatech",
         },
+        openAudioTools: {
+          label: "Zvukové nástroje",
+          description: "Otevřít seznam všech zvukových nástrojů",
+        },
         openMcpServers: {
           label: "Servery MCP",
           description: "Nakonfigurovat servery MCP pro tento chat",

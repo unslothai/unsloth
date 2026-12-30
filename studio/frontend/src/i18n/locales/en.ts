@@ -2327,6 +2327,10 @@ export const en = {
           label: "Search chats",
           description: "Open the chat search dialog",
         },
+        openAudioTools: {
+          label: "Audio tools",
+          description: "Open the list of all audio tools",
+        },
         openMcpServers: {
           label: "MCP servers",
           description: "Configure MCP servers for this chat",
