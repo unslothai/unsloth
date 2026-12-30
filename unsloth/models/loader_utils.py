@@ -6340,6 +6340,9 @@ def _unpack_offloaded_compressed_tensors(model):
         for module, hook in hooks.items():
             old_names = [name for name, _ in named_module_tensors(module)]
             hook.pre_forward(module)
+            # Else accelerate hands the packed copy of a tied weight to whatever reuses its address.
+            for pointer, device in getattr(hook, "tied_pointers_to_remove", ()):
+                hook.tied_params_map[pointer].pop(device, None)
             if _is_packed_int8_embedding(module):
                 _decompress_like_a_full_load(module)
             else:

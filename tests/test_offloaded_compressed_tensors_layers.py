@@ -132,13 +132,15 @@ def _converts_offloading(kind):
     return kind != "nvfp4" and "from_accelerate" in names
 
 
-def _offload_to_host_memory(layer):
+def _offload_to_host_memory(layer, **kwargs):
     """What a device_map with "cpu" does."""
     from accelerate.hooks import attach_align_device_hook
     from accelerate.utils import OffloadedWeightsLoader
 
     store = OffloadedWeightsLoader(state_dict = dict(layer.state_dict()))
-    attach_align_device_hook(layer, execution_device = "cpu", offload = True, weights_map = store)
+    attach_align_device_hook(
+        layer, execution_device = "cpu", offload = True, weights_map = store, **kwargs
+    )
 
 
 def _is_an_ordinary_offloaded_layer(layer, dtype):
@@ -177,6 +179,19 @@ def test_a_layer_in_host_memory_answers_like_one_on_the_card(tmp_path, kind, dty
     assert torch.equal(_logits(model), want)
     if not _converts_offloading(kind):
         _is_an_ordinary_offloaded_layer(model.model.layers[1], dtype)
+
+
+@pytest.mark.skipif(_converts_offloading("fp8"), reason = "compressed-tensors unpacks these itself")
+def test_no_packed_copy_of_a_tied_weight_stays_behind(tmp_path):
+    model = _load(_checkpoint(tmp_path, "fp8"), torch.bfloat16)
+    layer = model.model.layers[1]
+    first, second = layer.self_attn.q_proj, layer.self_attn.k_proj
+    second.weight, second.weight_scale = first.weight, first.weight_scale
+    tied = {first.weight.data_ptr(): {}, first.weight_scale.data_ptr(): {}}
+    _offload_to_host_memory(layer, tied_params_map = tied)
+    _prepare_compressed_tensors_model(model)
+    assert tied and not any(tied.values())
+    assert torch.equal(first._hf_hook.weights_map["weight"], second._hf_hook.weights_map["weight"])
 
 
 def test_an_nvfp4_layer_left_in_16_bit_can_lose_its_offloading(tmp_path):
