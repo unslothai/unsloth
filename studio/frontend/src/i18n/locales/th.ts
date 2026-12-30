@@ -8458,6 +8458,8 @@ export const th = {
       queueStoppedDescription: "ขั้นตอนเปรียบเทียบล้มเหลว จึงไม่ได้ส่งพรอมต์ที่เหลือ",
       queueProgress: "พรอมต์ {current} / {total}",
       queuePausedDescription: "ส่งพรอมต์ถัดไปไม่ได้ ดำเนินการคิวต่อเพื่อลองอีกครั้ง",
+      messageNotSent: "ยังไม่ได้ส่งข้อความ",
+      documentFailedDescription: "ประมวลผล {name} ไม่สำเร็จ คุณยังส่งโดยไม่มีไฟล์นี้ได้",
       messageNotQueued: "ข้อความไม่ได้ถูกเพิ่มลงในคิว",
       messageNotQueuedDescription: "แชทหรือการตั้งค่ามีการเปลี่ยนแปลง โปรดส่งอีกครั้ง",
       queueStartFailed: "ไม่สามารถเริ่มคิวพรอมต์ได้",
