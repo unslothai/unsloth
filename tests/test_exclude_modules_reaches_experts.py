@@ -41,7 +41,7 @@ def _tiny(kind):
         if not hasattr(model.model.layers[0].mlp.experts, "gate_up_proj") and not hasattr(
             model.model.layers[0].mlp.experts, "down_proj"
         ):
-            pytest.skip("this transformers keeps Qwen3-MoE experts as Linear layers")
+            pytest.skip(reason = "this transformers keeps Qwen3-MoE experts as Linear layers")
     model.max_seq_length = 64
     model._saved_temp_tokenizer = None
     return model
@@ -120,6 +120,28 @@ def test_weights_the_caller_names_stay_as_they_are():
     # An exclusion that names no expert keeps the short names, which the saved adapter then carries.
     assert drop(["q_proj"]) == (SEVEN, names)
     assert drop(["down_proj"]) == (SEVEN, names[:1])
+    # One half of a merged weight cannot be left out alone; both halves leave it out.
+    assert drop(["gate_proj", "down_proj"]) == (SEVEN, names[:1])
+    for exclude in (
+        ["gate_proj", "up_proj", "down_proj"],
+        {"w1", "w2", "w3"},
+        r".*\.(?:gate|up|down)_proj",
+    ):
+        assert drop(exclude) == (SEVEN, None)
+
+
+@pytest.mark.parametrize(
+    "target_modules", [SEVEN, r".*\.(?:" + "|".join(SEVEN) + ")", r".*\.self_attn\..*_proj"]
+)
+def test_the_request_is_kept_when_no_expert_is_left(target_modules):
+    from peft import LoraConfig
+
+    config = LoraConfig(r = 4, target_modules = target_modules, exclude_modules = ["experts"])
+    given = config.target_modules
+    model = get_peft_model(_tiny("qwen3_moe"), config)
+    assert model.peft_config["default"].target_modules == given
+    assert not config.target_parameters and not config.rank_pattern
+    assert not [n for n, _ in model.named_parameters() if ".experts." in n and "lora_" in n]
 
 
 def test_a_second_equal_request_with_layers_is_accepted():

@@ -13,6 +13,7 @@ from importlib.metadata import version as importlib_version
 from importlib.metadata import PackageNotFoundError
 from packaging.version import Version as TrueVersion
 import re
+import copy
 import bisect
 import math
 import json
@@ -12831,7 +12832,11 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
             return
         before = getattr(peft_config, "target_modules", None)
         before = before if isinstance(before, str) or before is None else list(before)
-        given_parameters = set(getattr(peft_config, "target_parameters", None) or ())
+        given = {
+            key: copy.copy(getattr(peft_config, key, None))
+            for key in ("target_modules", "target_parameters", "rank_pattern", "alpha_pattern")
+        }
+        given_parameters = set(given["target_parameters"] or ())
         scope_parameters = (
             isinstance(before, str)
             and before.lower() != "all-linear"
@@ -12901,11 +12906,18 @@ def _patch_peft_moe_keep_linear_targets(twc, *, preserve_parameter_targets = Fal
                             else:
                                 current.pop(key)
         # The conversion names an expert stack in every layer; exclude_modules may leave some of them out.
-        added = set(getattr(peft_config, "target_parameters", None) or ()) - given_parameters
-        if added and getattr(peft_config, "exclude_modules", None):
+        if getattr(peft_config, "exclude_modules", None):
             from .models._moe_lora_dropout import expert_targets_not_excluded
+
+            added = set(getattr(peft_config, "target_parameters", None) or ()) - given_parameters
             left = expert_targets_not_excluded(model, sorted(added), peft_config.exclude_modules)
-            peft_config.target_parameters = given_parameters | set(left or ())
+            if not left and not given_parameters:
+                # Keep the request as given, so that the same call again matches the adapter.
+                for key, value in given.items():
+                    setattr(peft_config, key, value)
+                return result
+            if added:
+                peft_config.target_parameters = given_parameters | set(left or ())
         try:
             _narrow_regex_leaf_targets(model, before, peft_config)
         except Exception as exc:
