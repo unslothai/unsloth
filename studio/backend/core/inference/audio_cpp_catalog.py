@@ -351,7 +351,6 @@ def _card(
 @in_scan_memo
 def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogResponse, bool]:
     """Returns (catalog, whether every family probe answered)."""
-    # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
     repos = community_repos()
     commits = _public_commits([AUDIO_CPP_REPO, *repos]) if network else None
 
@@ -362,13 +361,14 @@ def _build(network: bool, specs_dir: Optional[Path]) -> tuple[AudioCatalogRespon
         keep = 0.0 if commits is None or repo == AUDIO_CPP_REPO else _UNNAMED_REPO_KEEP_SECONDS
         return acm.list_public_files(repo, (commits or {}).get(repo.lower(), ""), keep)
 
+    # The community half needs nothing from the umbrella half, so the two ask the Hub side by side.
     with ThreadPoolExecutor(1, thread_name_prefix = "audio-catalog") as pool:
         others = pool.submit(_read_community, repos, listed, network)
         return _build_with(network, specs_dir, listed, others)
 
 
 def _public_commits(repos: Sequence[str]) -> Optional[dict[str, str]]:
-    """What each public audio.cpp repo is at now, in one request; None if the Hub was not asked."""
+    """What each public audio.cpp repo is at now, in one request; None if there is no answer."""
     if hf_env_offline() or not any(acm._saved_listing(repo) for repo in repos):
         return None
     if _commits and time.monotonic() - _commits[0][0] < _LIVE_TTL_SECONDS:
