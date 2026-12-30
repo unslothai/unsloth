@@ -198,7 +198,7 @@ test("the video load and Reapply carry the selection; single-file loads never do
   const reapply = page.slice(page.indexOf("const handleReapply = useCallback("));
   assert.match(
     reapply.slice(0, 1200),
-    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[loadOrStage, loraSelection, status\]\);/,
+    /videoLoraKind\(l\.kind\)\s*\? videoLoraSpecs\(loraSelection, videoLoraStrengthOnly\(loraSelection, status\)\)\s*: undefined,[\s\S]*?\}, \[abandonPick, loadOrStage, loraSelection, status\]\);/,
   );
 });
 
