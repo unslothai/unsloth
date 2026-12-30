@@ -491,6 +491,8 @@ _SAME_VALUE_FLAGS: tuple[frozenset[str], ...] = tuple(
         {"-tb", "--threads-batch"},
         {"-ctxcp", "--ctx-checkpoints", "--swa-checkpoints"},
         {"--spec-draft-n-ubatch"},
+        {"-np", "--parallel"},
+        {"--spec-draft-n-max", "--draft-max"},
         {"-lm", "--load-mode"},
         {"-cram", "--cache-ram"},
         {"-lzm", "--lazy-mode"},
@@ -516,6 +518,8 @@ _SERVER_DEFAULTS: dict[Any, tuple[str, str]] = {
         ("-fa", "LLAMA_ARG_FLASH_ATTN", "auto"),
         ("-b", "LLAMA_ARG_BATCH", "2048"),
         ("-ub", "LLAMA_ARG_UBATCH", "512"),
+        ("-ctk", "LLAMA_ARG_CACHE_TYPE_K", "f16"),
+        ("-ctv", "LLAMA_ARG_CACHE_TYPE_V", "f16"),
         ("-ctkd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_K", "f16"),
         ("-ctvd", "LLAMA_ARG_SPEC_DRAFT_CACHE_TYPE_V", "f16"),
         # 0 means the main micro-batch.
@@ -535,7 +539,7 @@ _LOAD_MODE_SWITCHES: dict[str, str] = {
     "--direct-io": "dio",
     "-dio": "dio",
 }
-_ADDING_FLAGS: tuple[frozenset[str], ...] = _SAME_VALUE_FLAGS[-2:]
+_ADDING_FLAGS: tuple[Any, ...] = (*_SAME_VALUE_FLAGS[-2:], "--spec-type")
 
 
 def _argument_values(args: Iterable[str]) -> dict[Any, list[str]]:
@@ -645,6 +649,41 @@ def args_repeat(
         elif not _same_value(typed[-1], there[-1]):
             return False
     return True
+
+
+_BATCH, _DRAFT_DEPTH, _KV_K, _KV_V = (
+    next(g for g in _SAME_VALUE_FLAGS if flag in g)
+    for flag in ("-b", "--spec-draft-n-max", "-ctk", "-ctv")
+)
+_DRAFT_DEPTH_NO_MEMORY = 3
+
+
+def args_beside_autos_memory(
+    args: Optional[Iterable[str]], command: Iterable[str]
+) -> dict[str, str]:
+    typed, has = _argument_values(args_set_by_hand(args)), last_arguments(command)
+    kept: dict[str, str] = {}
+    if typed.get(_BATCH, [""])[-1] == "2048" and _int(has.get(_BATCH)) > 2048:
+        kept["batch"] = "2048"
+    depth = typed.get(_DRAFT_DEPTH, [""])[-1]
+    if (
+        has.get("--spec-type") == "draft-mtp"
+        and 0 < _int(depth) <= _DRAFT_DEPTH_NO_MEMORY
+        and _int(depth) != _int(has.get(_DRAFT_DEPTH))
+    ):
+        kept["depth"] = depth
+    if {typed.get(k, [""])[-1] for k in (_KV_K, _KV_V)} == {"q8_0"} and {
+        has.get(k, "f16") for k in (_KV_K, _KV_V)
+    } == {"f16"}:
+        kept["kv"] = "q8_0"
+    return kept
+
+
+def _int(text: Optional[str]) -> int:
+    try:
+        return int(text or 0)
+    except ValueError:
+        return 0
 
 
 def args_set_by_hand(args: Optional[Iterable[str]]) -> list[str]:

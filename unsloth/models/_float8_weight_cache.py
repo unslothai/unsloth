@@ -10,6 +10,7 @@ import weakref
 import torch
 
 from .._windows_commit import spare_gpu_bytes
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = [
     "install_float8_weight_cache",
@@ -228,7 +229,7 @@ def _cached_weight(module, weight):
         return None
     try:
         weight_fp8_t = _cast_weight_t(module, weight)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         _STATE["disabled"] = True
         clear_float8_weight_cache()
         return None

@@ -61,6 +61,7 @@ from .rl_replacements import (
     RL_METRICS_CHANGES,
     RL_ADDITIONAL_FUNCTIONS,
 )
+from ..out_of_memory import out_of_memory_errors
 
 try:
     from unsloth_zoo.device_map_planner import detect_logit_transforms
@@ -406,7 +407,17 @@ def PatchRL(FastLanguageModel):
 
     @contextmanager
     def unsloth_unwrap_model_for_generation(model, *args, **kwargs):
-        was_training = getattr(model, "training", None)
+        from unsloth.models._utils import (
+            padding_sides,
+            put_back_padding_sides,
+            without_training_wrappers,
+        )
+
+        # The evaluation of a Trainer switches the bare model to eval, its wrapper stays in training.
+        bare = without_training_wrappers(model)
+        was_training = getattr(bare, "training", None)
+        wrapper_was_training = getattr(model, "training", None)
+        sides = padding_sides(bare) if was_training is False else []
         # Snapshot before TRL's unwrap turns checkpointing off; keep the mode, not a bool, to restore it.
         use_gradient_checkpointing = next(
             (
@@ -472,7 +483,8 @@ def PatchRL(FastLanguageModel):
                 )
                 # TRL's RLOO keys its rollout buffer on model.training, so restore eval after for_training().
                 if was_training is False:
-                    model.eval()
+                    (bare if wrapper_was_training else model).eval()
+                    put_back_padding_sides(sides)
 
     from transformers import Trainer
     from transformers.trainer_pt_utils import nested_detach
@@ -672,6 +684,7 @@ from torch.nn import functional as F
 import inspect
 from transformers import DataCollatorForSeq2Seq, DataCollatorForLanguageModeling as TransformersDataCollatorForLanguageModeling
 from transformers.training_args import ParallelMode
+from unsloth._optimizer_groups import _KW_ONLY
 from unsloth_zoo.device_type import DEVICE_TYPE, DEVICE_TYPE_TORCH, device_synchronize
 
 # Wrap trainer with padding to right and enable training mode
@@ -744,7 +757,8 @@ def prepare_for_training_mode(f):
             use_gc = _model._unsloth_gradient_checkpointing
         else:
             use_gc = getattr(self.args, 'gradient_checkpointing', True)
-        self._unsloth_run_checkpointing = use_gc
+        # Restored after a callback's for_inference(): the config's own True outranks the model's False.
+        self._unsloth_run_checkpointing = getattr(self.args, 'gradient_checkpointing', False) if use_gc is False else use_gc
         if hasattr(self, 'model') and hasattr(self.model, "training"):
             _was_training = self.model.training
         if hasattr(self, 'model') and hasattr(self.model, "for_training"):
@@ -850,6 +864,9 @@ class Unsloth{RLConfig_name}({RLConfig_name}):
     )
     from unsloth.models._config_reuse import set_by_caller as __setattr__
     {max_seq_length_pre}
+    # TrainingArguments.to_dict() and dataclasses.replace() keep only declared fields.
+    loraplus_lr_ratio: Optional[float] = field(default = None, **_KW_ONLY)
+    embedding_learning_rate: Optional[float] = field(default = None, **_KW_ONLY)
     def __init__({RLConfig_arguments},
         vllm_sampling_params = None,
         unsloth_num_chunks = -1,
@@ -926,6 +943,9 @@ class Unsloth{RLTrainer_name}(_Unsloth{RLTrainer_name}):
                 honour_gradient_checkpointing_off(args, model)
             except Exception:
                 pass
+        if "model" in locals():
+            from unsloth.models._rl_scoring_length import allow_rows_rounded_up
+            allow_rows_rounded_up(args, locals().get("data_collator"), model, locals().get("ref_model"), locals().get("teacher_model"))
         if "model" in locals() and hasattr(model, "for_training"):
             _use_gc = model._unsloth_gradient_checkpointing if hasattr(model, '_unsloth_gradient_checkpointing') else getattr(args, 'gradient_checkpointing', True)
             model.for_training(use_gradient_checkpointing=_use_gc)
@@ -1559,6 +1579,9 @@ def _wrap_grpo_generate_and_score(trainer_cls):
 
     def wrapped(self, *args, **kwargs):
         was_training = getattr(getattr(self, "model", None), "training", None)
+        if was_training is False:
+            from unsloth.models._utils import padding_sides, put_back_padding_sides
+            sides = padding_sides(self.model)
         parking = _start_rollout_parking(self)
         try:
             return original(self, *args, **kwargs)
@@ -1568,6 +1591,7 @@ def _wrap_grpo_generate_and_score(trainer_cls):
                 # Not for_inference(): it also switches gradient checkpointing off, and a step that
                 # reuses a rollout would train without it.
                 self.model.eval()
+                put_back_padding_sides(sides)
 
     wrapped._unsloth_restore_training_wrapped = True
     trainer_cls._generate_and_score_completions = wrapped
@@ -4063,8 +4087,18 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
             )
         data_collator_check += (
             "from unsloth_zoo.vision_utils import UnslothVisionDataCollator\n"
+            "from unsloth.models._own_collator import is_own_collator, labels_if_missing, let_processor_pad\n"
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
-            "    if isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+            "    if is_own_collator(data_collator, DataCollatorForSeq2Seq):\n"
+            + (
+                "        if 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
+                "            data_collator = labels_if_missing(data_collator)\n"
+                if trainer_file == "sft_trainer"
+                else "        pass\n"
+            )
+            + "    elif is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling):\n"
+            "        pass\n"
+            "    elif isinstance(data_collator, DataCollatorForSeq2Seq) and 'labels' not in _unsloth_dataset_column_names(train_dataset):\n"
             "        data_collator = TransformersDataCollatorForLanguageModeling(\n"
             "            __tokenizer,\n"
             "            mlm = False,\n"
@@ -4094,7 +4128,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
         pad_check = (
             "if not isinstance(data_collator, UnslothVisionDataCollator):\n"
             "    if not hasattr(__tokenizer, 'pad') and hasattr(__tokenizer, 'tokenizer'):\n"
-            "        if isinstance(data_collator, DataCollatorForSeq2Seq):\n"
+            "        if (is_own_collator(data_collator, DataCollatorForSeq2Seq)\n"
+            "                or is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)):\n"
+            "            let_processor_pad(data_collator)\n"
+            "        elif isinstance(data_collator, DataCollatorForSeq2Seq):\n"
             "            data_collator = DataCollatorForSeq2Seq(\n"
             "                __tokenizer.tokenizer,\n"
             "                pad_to_multiple_of = getattr(args, 'pad_to_multiple_of', None),\n"
@@ -4187,6 +4224,10 @@ def _patch_trl_rl_trainers_impl(trainer_file = "grpo_trainer"):
 
     # fast_inference sizes vLLM max_num_seqs before the trainer exists, so warn if one generate call exceeds it.
     if trainer_file in ("grpo_trainer", "rloo_trainer"):
+        RLTrainer_post += (
+            "_unsloth_overrides = getattr(self.args, 'generation_kwargs', None) or {}\n"
+            "self._unsloth_rollout_temperature = None if 'temperature' in _unsloth_overrides else getattr(self, 'temperature', None)\n"
+        )
         RLTrainer_post += (
             "try:\n"
             "    from unsloth.models._vllm_batch_cap import grpo_check_max_num_seqs as _unsloth_check_max_num_seqs\n"
@@ -8077,10 +8118,10 @@ def _async_grpo_stop_token_ids(trainer):
 
 
 def _pin_async_grpo_server_url(args, kwargs):
-    # TRL >= 1.18 pickles the config at train start, after the user's URL is restored: use a copy.
+    # TRL >= 1.18 pickles the config at train start, after the URL is restored and later edits: copy it.
     positional = len(args) > 0 and hasattr(args[0], "vllm_server_base_url")
     config = args[0] if positional else kwargs.get("config")
-    if getattr(config, "vllm_server_base_url", None) not in _ASYNC_GRPO_SERVER_URLS:
+    if config is None:
         return args, kwargs
     config = copy.copy(config)
     if positional:
@@ -8427,7 +8468,7 @@ def _async_distill_mm_fp32(a, b):
     ):
         try:
             return torch.mm(a, b, out_dtype = torch.float32)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except RuntimeError as e:
             # The reason only: the exception's traceback would keep the failed call's tensors alive.

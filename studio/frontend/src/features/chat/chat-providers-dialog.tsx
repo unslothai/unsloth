@@ -66,6 +66,8 @@ import { ApiProviderLogo } from "./api-provider-logo";
 import { ConnectionGallery, buildConnectionGallery } from "./connection-gallery";
 import { ConnectionModelList } from "./connection-model-list";
 import { ConnectionRow, ConnectionStatusLine } from "./connection-row";
+import { ConnectionServerModels } from "./connection-server-models";
+import { mayManageServerModels } from "./server-models";
 import {
   type ConnectionCheck,
   checkFailureDetail,
@@ -3791,6 +3793,18 @@ export function ChatProvidersSettings({
                   onCheck={() => void checkConnection(provider, { interactive: true })}
                   onDelete={() => setPendingDeleteProvider(provider)}
                   onEnabledChange={(next) => void setProviderEnabled(provider, next)}
+                  footer={
+                    mayManageServerModels(provider, {
+                      enabled,
+                      isOwner: isAccountOwner === true,
+                    }) ? (
+                      <ConnectionServerModels
+                        providerId={provider.id}
+                        providerName={provider.name}
+                        checkedAt={checks[provider.id]?.checkedAt}
+                      />
+                    ) : null
+                  }
                 />
               );
             })

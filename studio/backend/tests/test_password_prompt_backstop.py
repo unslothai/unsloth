@@ -191,7 +191,7 @@ def test_gate_runs_before_server_bind_in_source():
     gate_call = src.index("_pw_proceed, _pw_drop_bootstrap = _terminal_password_gate(")
     thread_start = src.index("thread.start()")
     callback_bind = src.index("set_studio_tunnel_url_callback(")
-    tunnel_start = src.index("start_studio_tunnel(", callback_bind)
+    tunnel_start = src.index("_start_launch_tunnel(", callback_bind)
     assert gate_call < thread_start < callback_bind < tunnel_start
     assert "_cloudflare_url = start_studio_tunnel" not in src
     refusal = src[gate_call:thread_start]

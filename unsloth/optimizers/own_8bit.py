@@ -8,6 +8,14 @@ import weakref
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "own_8bit_enabled",
     "patch_bitsandbytes_optimizers",
@@ -127,7 +135,7 @@ def _installed_decay_order(device):
             s1, s2 = torch.zeros(1, **f32), torch.zeros(1, **f32)
             update("adam", g, p, s1, 0.9, 1e-8, 1, 0.5, state2 = s2, beta2 = 0.999, weight_decay = 0.5)
             value = p.item()
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return "retry"
     except Exception:
         return "retry" if _tracing() else "unknown"
@@ -190,7 +198,7 @@ def _installed_lion_decay(device):
             update("lion", g, p, s1, 0.9, 0.0, 1, 0.5, None, 0.99, weight_decay = 0.5)
             value = p.item()
             return "decoupled" if value == 0.75 else ("l2" if value == 0.5 else "unknown")
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         return "retry"
     except Exception:
         return "unknown"
@@ -619,7 +627,7 @@ def _paged_alias(t, device):
         try:
             with torch.cuda.device(device):
                 raw = torch.as_tensor(_ManagedMapping(t), device = device)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception:
             raw = None

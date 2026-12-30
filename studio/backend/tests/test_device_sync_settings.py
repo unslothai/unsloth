@@ -426,6 +426,13 @@ def test_translate_history_import_merges_by_id_and_deletes_stay_deleted(client):
     assert _ids(client.delete(_HISTORY)) == _ids(client.get(_HISTORY)) == []
 
 
+def test_translate_history_clear_keeps_what_another_window_added(client):
+    _add(client, "seen", 1)
+    _add(client, "new", 2)
+    kept = client.request("DELETE", _HISTORY, json = {"ids": ["seen", "gone"]})
+    assert _ids(kept) == _ids(client.get(_HISTORY)) == ["new"]
+
+
 def test_translate_history_keeps_the_newest_entries_within_its_caps(client):
     entries = [_translation(f"e{at}", at, source = str(at)) for at in range(sync_history.MAX_ENTRIES)]
     _add(client, "new", 1000)

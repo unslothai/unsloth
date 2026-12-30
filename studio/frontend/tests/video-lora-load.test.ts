@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  videoLoraRefusal,
   bakedVideoLoraLabels,
   bakedVideoLoraSpecs,
   heldVideoLoraSpecs,
@@ -250,4 +251,14 @@ test("Deploy loads the family base on Video with the adapter at weight 1", () =>
     /onDeployVideo=\{\(args\) => \{\s*useVideoDeployStore\.getState\(\)\.requestDeploy\(args\);\s*void navigateSelf\(\{ to: "\/video" \}\);\s*\}\}/,
   );
   assert.match(images, /onDeploy=\{handleDeployAdapter\}/);
+});
+
+test("the reason a LoRA was refused reaches the page, and a plan without an answer does not stop the load", () => {
+  const loras = [{ id: "someone/style", weight: 0.8 }];
+  const why = "This LoRA was trained for a different model";
+  const answer = (message: string, status: number) => Object.assign(new Error(message), { status });
+  assert.equal(videoLoraRefusal(answer(why, 400), loras), why);
+  assert.equal(videoLoraRefusal(answer(why, 400), []), null);
+  assert.equal(videoLoraRefusal(answer("busy", 503), loras), null);
+  assert.equal(videoLoraRefusal(new TypeError("Failed to fetch"), loras), null);
 });

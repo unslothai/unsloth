@@ -51,6 +51,7 @@ from unsloth.models._utils import TorchAOConfig
 from ..import_fixes import torchao_install_hint, unsloth_logging_enabled
 from unsloth_zoo.utils import Version, get_quant_type
 from .packed_expert_loader import quantize_moe_experts_if_requested  # noqa: F401  (re-exported)
+from ..out_of_memory import is_out_of_memory, out_of_memory_errors
 import gc
 import traceback as _traceback
 
@@ -4313,6 +4314,7 @@ def backfill_fp8_modules_to_convert(
             cache_dir,
             variant = variant,
             index_only = True,  # runs before the guarded weight download: never fetch the weights here
+            config = config,
         )
     except Exception:
         return None
@@ -4337,6 +4339,7 @@ def _load_fp8_weight_map(
     cache_dir = None,
     variant = None,
     index_only = False,
+    config = None,
 ):
     """`index_only` never downloads a remote single file just to list its keys."""
 
@@ -4389,6 +4392,20 @@ def _load_fp8_weight_map(
             index_path = None
     else:
         index_path = None
+    if index_path is not None:
+        from ._weight_file import checkpoint_file_taken
+
+        folder = os.path.dirname(index_path)
+        file = checkpoint_file_taken(folder, config, variant)
+        if file not in (None, index_file):
+            index_path = os.path.join(folder, file)
+        if index_path.endswith(".safetensors"):
+            from safetensors import safe_open
+            try:
+                with safe_open(index_path, framework = "pt") as f:
+                    return dict.fromkeys(f.keys(), file)
+            except Exception:
+                return None
     if index_path is not None:
         import json
 
@@ -4934,7 +4951,7 @@ def _decode_packed_int8_embedding(module):
             clean_gpu_cache()
     try:
         weight = torch.empty((rows, columns), dtype = dtype, device = device)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         name = getattr(module, "_unsloth_ct_name", None) or "an embedding table"
         size = rows * columns * dtype.itemsize / 2**30
         raise torch.cuda.OutOfMemoryError(
@@ -4951,7 +4968,7 @@ def _decode_packed_int8_embedding(module):
 
 def _raise_out_of_memory(error):
     """A layer decoded halfway leaves a model that fails later and elsewhere: stop at the cause."""
-    if isinstance(error, torch.cuda.OutOfMemoryError):
+    if is_out_of_memory(error):
         raise torch.cuda.OutOfMemoryError(
             "Unsloth: not enough GPU memory to decode the quantized layers of this checkpoint after loading it. "
             f"Free GPU memory or use a card with more. {error}"
@@ -5173,6 +5190,46 @@ def _dequantize_bnb_linear_(module):
     _keep_input_dtype(module)
 
 
+def _decode_expert_stacks_(module):
+    """Decode the FP8 and bnb 4-bit expert stacks a module holds itself, not in a linear layer."""
+    from .lora_merge import _FP8_STACKS, _densify_fp8_stack
+
+    dtype = getattr(getattr(module, "config", None), "dtype", None)
+    if dtype not in (torch.float16, torch.float32):
+        dtype = torch.bfloat16
+    count = 0
+    for name, param in list(module._parameters.items()):
+        if param is None or name == "weight":
+            continue
+        fp8 = param.element_size() == 1 and f"{name}_scale_inv" in module._parameters
+        state = getattr(param, "quant_state", None)
+        shape = getattr(param, "_original_shape", None) or getattr(state, "shape", None) or ()
+        if not fp8 and not (type(param).__name__ == "Params4bit" and len(shape) == 3):
+            continue
+        # An evicted layer holds a placeholder, a sharded load only this rank's part.
+        if (
+            param.numel() == 0
+            or param.untyped_storage().nbytes() < param.numel() * param.element_size()
+            or any("preload" in key for key in param.__dict__)
+        ):
+            raise ValueError(
+                f"Unsloth: modules_to_save needs the whole `{name}` of {type(module).__name__}, but offload_layers "
+                "or a sharded load keeps it elsewhere. Load the model without them."
+            )
+        if fp8:
+            if not _densify_fp8_stack(module, name, dtype):
+                raise ValueError(f"Unsloth: modules_to_save cannot decode the FP8 weight `{name}`.")
+            module.__dict__.pop(_FP8_STACKS)
+        else:
+            from unsloth_zoo.temporary_patches.moe_utils_bnb4bit import (
+                _dequantize_bnb4bit_expert_weights,
+            )
+            dense = _dequantize_bnb4bit_expert_weights(param, state.dtype)
+            module._parameters[name] = torch.nn.Parameter(dense, requires_grad = False)
+        count += 1
+    return count
+
+
 def _densify_packed_for_modules_to_save(module):
     """Decode packed weights under `module` in place: PEFT's modules_to_save copies and unfreezes the module."""
     if not isinstance(module, torch.nn.Module):
@@ -5215,6 +5272,7 @@ def _densify_packed_for_modules_to_save(module):
             _dequantize_bnb_linear_(sub)
             count += 1
             continue
+        count += _decode_expert_stacks_(sub)
         for name, param in list(sub._parameters.items()):
             if getattr(param, "packed_format", None) in ("nvfp4", "mxfp8", "fp8_block"):
                 dtype = param.packed_dtype
@@ -5574,7 +5632,13 @@ def _restore_dropped_fp8_scales(
         if not any(p.dtype in _FP8_DTYPES for p in model.parameters()):
             return (0, 0)
         weight_map = _load_fp8_weight_map(
-            model_name, local_files_only, token, revision, subfolder, cache_dir
+            model_name,
+            local_files_only,
+            token,
+            revision,
+            subfolder,
+            cache_dir,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6355,6 +6419,7 @@ def _dequantize_leftover_fp8_params(
             subfolder,
             cache_dir,
             variant = variant,
+            config = getattr(model, "config", None),
         )
         if not weight_map:
             return (0, 0)
@@ -6409,12 +6474,6 @@ def _dequantize_leftover_fp8_params(
                 shard_cache[shard] = safe_open(shard_path, framework = "pt")
             return shard_cache[shard].get_tensor(scale_key).to(device)
 
-        def _is_oom(error):
-            # Some backends raise a plain RuntimeError for OOM.
-            return (
-                hasattr(torch, "OutOfMemoryError") and isinstance(error, torch.OutOfMemoryError)
-            ) or (isinstance(error, RuntimeError) and "out of memory" in str(error).lower())
-
         deferred = []
         converted = set()
         for weight_key, (module, live_name, attr) in target_of_ckpt.items():
@@ -6449,7 +6508,7 @@ def _dequantize_leftover_fp8_params(
                 converted.add((module, attr))
                 dequantized += 1
             except Exception as e:
-                if _is_oom(e):
+                if is_out_of_memory(e):
                     device = param.device
                     quantized = param.data.to("cpu")
                     module._parameters[attr] = torch.nn.Parameter(

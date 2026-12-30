@@ -12,6 +12,17 @@ import triton
 import triton.language as tl
 
 try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from .triton_launch import launch_eager
 except ImportError:  # this file loaded on its own
 
@@ -838,9 +849,7 @@ def _desc(t, rows):
 
 def _tma_failed(device, exc):
     # Out of memory and compile-time tracing errors are not this path's to swallow.
-    if isinstance(exc, torch.cuda.OutOfMemoryError) or type(exc).__module__.startswith(
-        "torch._dynamo"
-    ):
+    if is_out_of_memory(exc) or type(exc).__module__.startswith("torch._dynamo"):
         raise exc
     _TMA_BROKEN.add(device.index)
     _warn_once(
@@ -1460,7 +1469,7 @@ def _self_check(
             and ((a.float() - b).abs().max() <= 0.05 * b.abs().max() + 0.02).item()
             for a, b in zip((out, *grads), (ref, *ref_grads))
         )
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # Transient: SDPA serves this call; caching it would keep SDPA for the whole run.
         return False
     except Exception as exc:
@@ -1582,7 +1591,7 @@ def _make_router(original):
                 # Reading a mask's structure needs a host sync, so compiled graphs skip this branch.
                 try:
                     intervals = intervals_from_mask(attention_mask, B, S)
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     # The mask scan allocates; near capacity, fall through to SDPA.
                     LARGE_HEAD_ENGAGED["fallback"] += 1
             if compiling or capturing:
@@ -1599,7 +1608,7 @@ def _make_router(original):
                     out = large_head_attention(query, key, value, *intervals, scale).contiguous()
                     LARGE_HEAD_ENGAGED["calls"] += 1
                     return out, None
-                except torch.cuda.OutOfMemoryError:
+                except out_of_memory_errors():
                     LARGE_HEAD_ENGAGED["fallback"] += 1
                 except Exception as exc:
                     # Non-reentrant checkpointing raises these through the forward; neither is a kernel failure.

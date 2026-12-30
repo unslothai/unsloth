@@ -1174,7 +1174,8 @@ test("every sidebar chat rename opens the dialog", () => {
     /onDoubleClick=\{\(event\) => \{[\s\S]*?openRenameChat\(item\);/,
   );
   assert.match(APP_SIDEBAR, /function openRenameChat\(item: SidebarItem\) \{/);
-  assert.match(APP_SIDEBAR, /open=\{renamingTarget !== null\}/);
+  assert.match(APP_SIDEBAR, /<RenameDialog\n\s*target=\{renamingTarget\}/);
+  assert.match(APP_SIDEBAR, /open=\{target !== null\}/);
   assert.doesNotMatch(APP_SIDEBAR, /isRenamingThis|handleInlineRename|renamingTarget\.inline/);
   assert.ok(APP_SIDEBAR.includes('t("shell.dialog.renameChat.title")'));
   assert.match(

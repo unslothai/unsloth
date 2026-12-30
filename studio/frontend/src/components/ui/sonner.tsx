@@ -165,6 +165,8 @@ const Toaster = ({ ...props }: ToasterProps) => {
     >
       <Sonner
         theme={resolved}
+        // Studio never sets a direction; left out, Sonner reads the page's styles at every draw.
+        dir="ltr"
         className="toaster group"
         duration={5000}
         icons={{

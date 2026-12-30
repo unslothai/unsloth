@@ -1040,7 +1040,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 2752,
         max_output_pixels = 2400 * 1792,
         reference_resolutions = (512, 1024, 2048),
-        # 1024-area edits are over-sharpened and miss the instruction, even on upstream bf16.
+        # 1024-area edits were over-sharpened on upstream bf16 (earlier look); native Q4_K_M followed at 512 and 1024. PyTorch not re-measured.
         edit_output_resolution = 2048,
         condition_pixel_weight = 0.32,
         aliases = ("qwen_image_21", "qwenimage21", "qwen-image-21"),
@@ -3162,11 +3162,15 @@ def sd_cpp_text_encoder_cached_alternatives(repo: str, filename: str, kind: str)
     match = _SD_CPP_LLM_GGUF_QUANT_RE.search(filename)
     if match is None:
         return ()
+    order = _SD_CPP_TEXT_ENCODER_CACHED_ORDER
+    if sd_cpp_text_encoder_quant() is not None:
+        # BF16 does not fit a small Windows PC; without PyTorch it loaded there from the disk, so it stays the last.
+        from .diffusion_memory import vulkan_radeon_chip_dedicated_mib
+        order = order[1:] + (order[:1] if vulkan_radeon_chip_dedicated_mib() is not None else ())
     return tuple(
         _SD_CPP_LLM_GGUF_QUANT_RE.sub(f"-{tag}.gguf", filename)
-        for tag in _SD_CPP_TEXT_ENCODER_CACHED_ORDER
-        # A small Windows PC picked Q4_K_M because BF16 does not fit there.
-        if tag != match.group(1) and not (tag == "BF16" and sd_cpp_text_encoder_quant() is not None)
+        for tag in order
+        if tag != match.group(1)
     )
 
 

@@ -19,6 +19,14 @@ from functools import lru_cache
 import torch
 
 try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from .._module_walk import walk_modules
 except ImportError:  # loaded by its path, without the package
 
@@ -1258,7 +1266,7 @@ def settle_int8_lora_auto(model, inputs):
     dtype = getattr(getattr(bases[0], "weight", None), "dtype", None)
     try:
         moved = _int8_masters_to_device(bases)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         # Rolled back: every layer is int8 again with its master in host RAM, as before the attempt.
         print(
             f"Unsloth: moving the 16-bit weights back to the GPU ran out of memory ({error}); "
@@ -1805,7 +1813,7 @@ def _settle_int8_lora_nf4(
     _mark(INT8_LORA_NF4_ON)
     try:
         converted = enable_fp8_lora(model, INT8_LORA_RECIPE)
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"converting ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"converting failed: {type(error).__name__}: {error}"
@@ -3114,7 +3122,7 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
     try:
         from .gguf_packed import drop_gguf_int8_codes
         drop_gguf_int8_codes(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         # GGUF blocks left in host RAM: decode must not start half switched (the next call retries).
         raise
     except Exception:
@@ -3160,7 +3168,7 @@ def restore_fp8_lora_for_inference(model, keep_if_short = False):
             kernels.detach_fp8_lora_base(left[0], **how)
             left.pop(0)
             continue
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if rollout or (freed and not keep_if_short):
                 raise
         if freed:
@@ -3225,7 +3233,7 @@ def _reattach_fp8_lora(model):
     try:
         enable_fp8_lora(model)
         return
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"reattaching ran out of GPU memory: {error}"
     except Exception as error:
         failure = f"reattaching failed: {type(error).__name__}: {error}"
@@ -3249,7 +3257,7 @@ def enable_fp8_lora_for_training(model):
     try:
         enable_fp8_lora(model)
         return
-    except torch.cuda.OutOfMemoryError as error:
+    except out_of_memory_errors() as error:
         failure = f"attaching ran out of GPU memory: {error}"
     _int8_lora_off(model, _fp8_lora_owner(model), True, failure)
 
