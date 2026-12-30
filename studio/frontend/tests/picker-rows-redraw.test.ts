@@ -8,7 +8,7 @@ import {
   type ComposerModelPickerSource,
   sameSourceForRows,
 } from "../src/components/assistant-ui/composer-model-picker/context.ts";
-import { withRows } from "../src/components/assistant-ui/composer-model-picker/row-buttons.tsx";
+import { withRows } from "../src/components/assistant-ui/composer-model-picker/built-portions.ts";
 import { type Props, jsxRuntime, open, react } from "./helpers/component-view.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 

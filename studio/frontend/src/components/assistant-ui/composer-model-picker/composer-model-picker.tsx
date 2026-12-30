@@ -263,12 +263,9 @@ import {
   sameSourceForRows,
   useComposerModelPickerSource,
 } from "./context";
-import {
-  BuiltPortions,
-  ButtonsInPortions,
-  portionOf,
-} from "./row-buttons";
+import { BuiltPortions, portionOf } from "./built-portions";
 import { useCustomFolders } from "./custom-folders";
+import { ButtonsInPortions } from "./row-buttons";
 import { useHubRepoSizes } from "./hub-repo-size";
 import { EffortSlider } from "./effort-slider";
 import { ListScrollbar } from "./list-scrollbar";
