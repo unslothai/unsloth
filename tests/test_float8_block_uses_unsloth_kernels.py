@@ -438,6 +438,9 @@ def test_a_placed_layer_can_still_be_pickled(monkeypatch):
     model[0].__dict__.pop("extra_repr", None)  # quantize_ adds a partial that pickle refuses
     loaded = pickle.loads(pickle.dumps(model)).to("cpu")
     assert torch.equal(loaded[0].weight.dequantize(), model[0].weight.dequantize())
+    assert loaded[0]._unsloth_lora_add.args == (
+        loaded[0],
+    ), "it reads the loaded layer, not the old one"
 
 
 def test_the_bias_is_added_once(monkeypatch, no_torchao_kernel):
