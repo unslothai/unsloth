@@ -3,12 +3,18 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import * as React from "react";
+import type { FunctionComponent } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import * as jsxRuntime from "react/jsx-runtime";
 
 import { chooseStarter } from "../src/features/media-catalog/starter-choice.ts";
 import {
+  type DownloadOffer,
   type DownloadOffersHost,
   bestOffer,
   downloadOffersFor,
+  noteForSize,
   offerRows,
   offerTitle,
   offersOfPick,
@@ -24,6 +30,7 @@ import {
 } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { type OfferKind, mediaAnswerOfPc, normalizeMediaOffers } from "../src/lib/media-offers.ts";
 import { readSrc } from "./helpers/kit.ts";
+import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const QWEN = ["qwen/qwen-image-2.1", "unsloth/qwen-image-2.1", "unsloth/qwen-image-2.1-gguf"];
 const SDXL = ["stabilityai/stable-diffusion-xl-base-1.0"];
@@ -116,6 +123,41 @@ test("two rows that fetch the same files are one, named after them", () => {
   assert.deepEqual(rows({}, "gguf"), all, "nothing left to fetch, or not planned yet");
   assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "fast_fp8"), [["fast_fp8", "Full model, 16-bit"], ["gguf", "GGUF"]]);
   assert.deepEqual(rows({ fast_fp8: "a", full: "a" }, "full"), [["gguf", "GGUF"], ["full", "Full model, 16-bit"]]);
+});
+
+test("the window shows that name also once the plans are there", () => {
+  const offers = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  const planOf = (offer: DownloadOffer, repo_id: string) => ({
+    offer: { ...offer, quant: offer.kind === "gguf" ? "Q4_K_M" : undefined },
+    plan: { entries: [{ repo_id, files: ["a"] }] },
+    entries: [{ bytes: 1 }],
+  });
+  const [fast, gguf, full] = offers;
+  const answers = { fast_fp8: planOf(fast, "same"), gguf: planOf(gguf, "gguf"), full: planOf(full, "same") };
+  const { DownloadOffers } = loadWithStubs<{ DownloadOffers: FunctionComponent<Record<string, unknown>> }>(
+    new URL("../src/components/download-offers.tsx", import.meta.url),
+    {
+      react: React,
+      "react/jsx-runtime": jsxRuntime,
+      "@/lib/utils": { cn: () => "" },
+      "@/features/media-catalog": { FAST_FP8: "Fast FP8", bestOffer, noteForSize, offerRows, offerTitle, planSize: () => "1 GB", refused: () => false },
+    },
+  );
+  for (const kind of ["fast_fp8", "gguf", "full"]) {
+    const html = renderToStaticMarkup(React.createElement(DownloadOffers, { offers, state: { answers, kind } }));
+    assert.doesNotMatch(html, /Fast FP8/, kind);
+    assert.match(html, /Full model, 16-bit/, kind);
+    assert.match(html, /GGUF \(Q4_K_M\)/, kind);
+  }
+});
+
+test("a single file is not promised 8 bits, also where its group has a pipeline", () => {
+  const on = host("dense-quant", in8Bits(["full", "gguf"], ["lightricks/ltx-2.5"]), row(["fast_fp8", "gguf", "full"], ["lightricks/ltx-2.5-diffusers"]));
+  assert.deepEqual(told("Lightricks/LTX-2.5", on, VIDEO_CATALOG).map(([title, best, repo]) => [title, best, repo]), [
+    ["GGUF", true, "unsloth/LTX-2.5-GGUF"],
+    ["Full model, 16-bit", false, "Lightricks/LTX-2.5"],
+  ]);
+  assert.doesNotMatch(String(told("Lightricks/LTX-2.5", on, VIDEO_CATALOG)[1][3]), /Fast FP8/);
 });
 
 test("the GGUF of a GTX 10 leads, is the best and is not called slow", () => {

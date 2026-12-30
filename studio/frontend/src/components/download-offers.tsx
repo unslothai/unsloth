@@ -124,7 +124,7 @@ export function DownloadOffers({
             name={radioName}
             checked={kind === offer.kind}
             onSelect={() => setKind(offer.kind)}
-            title={eightBit ? FAST_FP8 : offerTitle(shown?.offer ?? offer)}
+            title={eightBit ? FAST_FP8 : offerTitle({ title: offer.title, quant: (shown?.offer ?? offer).quant })}
             badge={offer.kind === best?.kind ? "Best for this PC" : null}
             disabled={shown === null || (shown !== undefined && refused(shown))}
             detail={

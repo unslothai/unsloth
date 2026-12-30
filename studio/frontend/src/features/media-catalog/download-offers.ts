@@ -152,7 +152,7 @@ export function downloadOffersFor(
     return own ?? pipeline ?? listed.find((a) => a.format === "bf16");
   };
   // Only a pipeline is turned into 8 bits; a single file runs as stored, behind the GGUF.
-  const in8Bits = model.fullIn8Bits && pipeline !== undefined;
+  const in8Bits = model.fullIn8Bits && artifactFor("full")?.loadKind === "pipeline";
   const order = model.fullIn8Bits && !in8Bits ? ggufFirst(model.offers, (kind) => kind === "gguf") : model.offers;
   const built = order.flatMap((kind) => {
     const artifact = artifactFor(kind);
