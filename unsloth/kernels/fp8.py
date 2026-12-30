@@ -3506,6 +3506,8 @@ def _fp8_block_lora_add(self, x):
         or x.dtype is not torch.bfloat16
         or x.dim() != 2
         or _is_per_row_scale(weight, scale)
+        # RTX 5060 Ti: Qwen3-0.6B took 1% more time per step, layers of 2048 and wider none.
+        or weight.shape[-1] < _FP8_ADD_MIN_WIDTH
         # 16 rows and fewer have a faster kernel of their own.
         or (not torch.compiler.is_compiling() and x.shape[0] <= _SMALL_M_MAX)
         # Hopper multiplies blocks with cuBLASLt or FBGEMM, which cannot add onto a tensor.

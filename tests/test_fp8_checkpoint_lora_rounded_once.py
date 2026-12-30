@@ -32,7 +32,7 @@ def _patched_peft():
 def _layer(
     device,
     N = 512,
-    K = 384,
+    K = 2048,
     bias = False,
     block = 128,
 ):
@@ -76,7 +76,7 @@ def _share(layer, x):
 @pytest.mark.parametrize("block", [64, 128])
 def test_a_small_update_arrives(device, block):
     layer = _layer(device, block = block)
-    x = torch.randn(4, 512, 384, generator = torch.Generator().manual_seed(2)).to(device, BF16)
+    x = torch.randn(4, 512, 2048, generator = torch.Generator().manual_seed(2)).to(device, BF16)
     assert _share(layer, x) > 0.9
     add = fp8.FP8Linear._unsloth_lora_add
     del fp8.FP8Linear._unsloth_lora_add
@@ -97,7 +97,7 @@ def test_output_and_gradients_match_the_old_order(device, compiled, rows):
     with torch.no_grad():
         B = layer.lora_B["default"].weight
         B.copy_((0.1 * torch.randn(B.shape, generator = gen)).to(B))
-    x = torch.randn(1, rows, 384, generator = gen).to(device, BF16).requires_grad_()
+    x = torch.randn(1, rows, 2048, generator = gen).to(device, BF16).requires_grad_()
     dy = torch.randn(1, rows, 512, generator = gen).to(device, BF16)
     wanted = [x, layer.lora_A["default"].weight, layer.lora_B["default"].weight]
 
@@ -120,9 +120,14 @@ def test_output_and_gradients_match_the_old_order(device, compiled, rows):
         assert a.dtype == b.dtype and (a - b).float().norm() < 0.01 * b.float().norm()
 
 
+def test_narrow_layers_keep_the_faster_order():
+    x = torch.randn(64, 384, dtype = BF16)
+    assert _layer("cpu", K = 384).base_layer._unsloth_lora_add(x) is None
+
+
 @pytest.mark.skipif(not torch.cuda.is_available(), reason = "the FP8 kernels need CUDA")
 @pytest.mark.parametrize("rows", [17, 64, 100, 1000])
-@pytest.mark.parametrize("N,K", [(512, 384), (1024, 2048)])
+@pytest.mark.parametrize("N,K", [(512, 2048), (1024, 3072)])
 def test_the_kernel_adds_before_it_rounds(rows, N, K):
     layer = _layer("cuda", N, K)
     base = layer.base_layer
