@@ -120,6 +120,7 @@ __all__ = [
     "mark_auto_offload_for_ddp",
     "remember_offload_max_memory",
     "skip_swapped_checkpoint_keys",
+    "record_checkpoint_files",
     "get_moe_target_parameters",
     "get_moe_target_modules",
     "add_moe_target_modules",
@@ -5269,6 +5270,9 @@ def _trainer_marking_wrapper(original, when):
     def wrapper(self, *args, **kwargs):
         if when == "before":
             _mark_trainer_models(self)
+            if isinstance(getattr(self, "model", None), torch.nn.Module):
+                from ._accelerate_onload import refuse_training_offloaded_weights
+                refuse_training_offloaded_weights(self.model, getattr(self, "optimizer", None))
         output = original(self, *args, **kwargs)
         if when == "after":
             _mark_trainer_models(self)
@@ -13664,7 +13668,27 @@ def planned_prefetch_depth(device_map_planner_kwargs, auto_depth = None):
     return depth if depth == "auto" else int(depth)
 
 
-def _block_swap_targets(model, lora_config, swapped):
+def _holds_swapped(
+    module,
+    swapped,
+    wrapped = True,
+):
+    tensors = list(module.parameters())
+    while tensors:
+        t = tensors.pop()
+        if id(t) in swapped:
+            return True
+        if wrapped and hasattr(type(t), "__tensor_flatten__"):
+            tensors += [getattr(t, name) for name in t.__tensor_flatten__()[0]]
+    return False
+
+
+def _block_swap_targets(
+    model,
+    lora_config,
+    swapped,
+    wrapped = True,
+):
     if lora_config is None:
         return True
     from copy import copy
@@ -13675,10 +13699,37 @@ def _block_swap_targets(model, lora_config, swapped):
 
     config = _maybe_include_all_linear_layers(copy(lora_config), model)
     return any(
-        check_target_module_exists(config, name)
-        and any(id(param) in swapped for param in module.parameters())
+        check_target_module_exists(config, name) and _holds_swapped(module, swapped, wrapped)
         for name, module in model.named_modules()
     )
+
+
+def _dora_reads_offloaded_weights(swapper):
+    try:
+        from peft.tuners.lora.dora import DoraLinearLayer
+        from unsloth_zoo.block_swap import _LIVE_SWAPS
+    except ImportError:
+        return False
+    return getattr(DoraLinearLayer.update_layer, "_unsloth_block_swap", False) and any(
+        live is swapper for live in list(_LIVE_SWAPS)
+    )
+
+
+@contextlib.contextmanager
+def _shaped_between_reads(swapper, shaped):
+    """A DoRA read ends by emptying its layer, but PEFT sizes the next Conv1D there by its weight."""
+    with shaped:
+        kept = [(b, b.empties) for b in swapper.blocks]
+        try:
+            for b, empties in kept:
+                b.empties = [e.new_zeros(()).expand(sig[0]) for e, sig in zip(empties, b.sig)]
+            yield
+        finally:
+            for b, empties in kept:
+                b.empties = empties
+                if not b.resident:
+                    for p, e in zip(b.params, empties):
+                        p.data = e
 
 
 def block_swap_shaped(
@@ -13713,6 +13764,9 @@ def block_swap_shaped(
                 "moved them to host memory. Load without offload_layers and pass "
                 "get_peft_model(offload_layers = ...) instead, which swaps the layers after the init."
             )
+    reads = bool(use_dora) and _dora_reads_offloaded_weights(swapper)
+    if reads:
+        use_dora = False
     if use_dora or use_kasa or modules_to_save:
         evicted = {
             id(param)
@@ -13721,7 +13775,8 @@ def block_swap_shaped(
             for param in block.params
         }
         if evicted and (use_dora or use_kasa):
-            if _block_swap_targets(model, lora_config, evicted):
+            # A saved DoRA adapter brings its own magnitudes.
+            if _block_swap_targets(model, lora_config, evicted, wrapped = not loading_adapter):
                 variant = "DoRA" if use_dora else "KaSA"
                 raise ValueError(
                     f"Unsloth: {variant} needs real base weights to initialize, "
@@ -13729,8 +13784,8 @@ def block_swap_shaped(
                 )
         if evicted and modules_to_save and not loading_adapter:
             for name, module in model.named_modules():
-                if any(name.endswith(target) for target in modules_to_save) and any(
-                    id(param) in evicted for param in module.parameters()
+                if any(name.endswith(target) for target in modules_to_save) and _holds_swapped(
+                    module, evicted
                 ):
                     raise ValueError(
                         f"Unsloth: modules_to_save needs the real weights of '{name}', "
@@ -13740,7 +13795,8 @@ def block_swap_shaped(
     if swapper is None or init_lora_weights not in (True, False, "gaussian", "eva"):
         return contextlib.nullcontext()
     shaped = getattr(swapper, "shaped", None)
-    return shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    context = shaped() if shaped is not None else _block_swap_shaped_fallback(swapper)
+    return _shaped_between_reads(swapper, context) if reads else context
 
 
 @contextlib.contextmanager
@@ -18231,6 +18287,7 @@ def _checkpoint_tensors(
     local_files_only = False,
     subfolder = None,
     variant = None,
+    files = None,
 ):
     from safetensors import safe_open
     import json
@@ -18259,15 +18316,19 @@ def _checkpoint_tensors(
         except Exception:
             return None
 
-    index = _get(_named("model.safetensors.index.json"))
+    index = None if files else _get(_named("model.safetensors.index.json"))
     if index is not None:
         with open(index, "r", encoding = "utf-8") as f:
             shards = sorted(set(json.load(f)["weight_map"].values()))
     else:
-        shards = [_named("model.safetensors")]
+        shards = files or [_named("model.safetensors")]
+    if not all(str(shard).endswith(".safetensors") for shard in shards):
+        raise RuntimeError(
+            f"Unsloth: offload_layers needs safetensors files, but {model_name} loaded {shards[0]}."
+        )
     handles, tensors = [], {}
     for shard in shards:
-        path = _get(shard)
+        path = shard if files else _get(shard)
         if path is None:
             raise RuntimeError(f"Unsloth: offload_layers could not find {shard} for {model_name}.")
         h = safe_open(path, framework = "pt", device = "cpu")
@@ -18323,6 +18384,30 @@ def skip_swapped_checkpoint_keys(saved, kept):
         PreTrainedModel._get_key_renaming_mapping = original
 
     return undo
+
+
+def record_checkpoint_files(saved, model_name):
+    import transformers.modeling_utils as hf
+
+    files, original = [], getattr(hf, "_get_resolved_checkpoint_files", None)
+    if saved is None or original is None:
+        return files, lambda: None
+
+    @functools.wraps(original)
+    def _get_resolved_checkpoint_files(*args, **kwargs):
+        found = original(*args, **kwargs)
+        name = kwargs.get("pretrained_model_name_or_path", args[0] if args else None)
+        # A model can load a part of itself from another repo.
+        if not files and str(name) == str(model_name):
+            files.extend(found[0] or ())
+        return found
+
+    hf._get_resolved_checkpoint_files = _get_resolved_checkpoint_files
+
+    def undo():
+        hf._get_resolved_checkpoint_files = original
+
+    return files, undo
 
 
 def attach_offload_layers(

@@ -10997,6 +10997,37 @@ def _write_untied_head_beside_embedding(
     return True
 
 
+def _classifier_auto_class(model):
+    """Auto class that keeps a classifier's trained head, else None. Reads the class: its config can still name the text model."""
+    from unsloth._compressed_quantize import TASK_CLASSES
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    name = type(base).__name__
+    return next((f"AutoModel{task}" for task in TASK_CLASSES if name.endswith(task)), None)
+
+
+def _reload_classes(model, tokenizer, auto_model, auto_processor):
+    import transformers
+
+    name = _classifier_auto_class(model)
+    if name is None:
+        return auto_model, auto_processor
+    if not isinstance(tokenizer, ProcessorMixin):
+        auto_processor = transformers.AutoTokenizer
+    return getattr(transformers, name), auto_processor
+
+
+def _torchao_reload_config(model, quant_type):
+    """A classifier's head stays in 16 bits: Transformers 5 only skips the last parameter, often a bias."""
+    from transformers import TorchAoConfig
+    from unsloth._compressed_quantize import task_head
+
+    head = task_head(model.get_base_model() if hasattr(model, "get_base_model") else model)
+    return TorchAoConfig(
+        quant_type = quant_type, **({"modules_to_not_convert": head} if head else {})
+    )
+
+
 def _unsloth_save_torchao_with_given_config(
     model,
     save_directory: Union[str, os.PathLike],
@@ -11073,11 +11104,12 @@ def _unsloth_save_torchao_with_given_config(
         if isinstance(torchao_config, TorchAoConfig):
             quantization_config = torchao_config
         else:
-            quantization_config = TorchAoConfig(quant_type = torchao_config)
+            quantization_config = _torchao_reload_config(model, torchao_config)
 
         is_vlm = _is_vlm(model)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        auto_model, auto_processor = _reload_classes(model, tokenizer, auto_model, auto_processor)
 
         tokenizer = auto_processor.from_pretrained(staging)
         if isinstance(tokenizer, (PreTrainedTokenizerBase, ProcessorMixin)):
@@ -11681,7 +11713,10 @@ def _unsloth_save_compressed_tensors(
             cmd.append("--needs-calibration")
         if calib_value:
             cmd += ["--calibration-dataset", calib_value]
-        if is_vlm:
+        classifier = _classifier_auto_class(model)
+        if classifier is not None:
+            cmd += ["--classifier", classifier]
+        if is_vlm and (classifier is None or isinstance(tokenizer, ProcessorMixin)):
             cmd.append("--is-vlm")
         if model_trust:
             cmd.append("--trust-remote-code")
@@ -11873,7 +11908,6 @@ def _unsloth_save_torchao(
         AutoModelForCausalLM,
         AutoTokenizer,
         AutoProcessor,
-        TorchAoConfig,
     )
     from torchao.quantization import Float8WeightOnlyConfig, Int8WeightOnlyConfig
 
@@ -11975,6 +12009,7 @@ def _unsloth_save_torchao(
         else:
             auto_model = AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
+        auto_model, auto_processor = _reload_classes(model, tokenizer, auto_model, auto_processor)
 
         # Free the model before the reload or both copies OOM; .to("cpu") cannot move multi-GPU dispatched shards.
         model_restore = _offload_model_for_quantize_subprocess(model)
@@ -11983,7 +12018,7 @@ def _unsloth_save_torchao(
         # device_map="auto" falls back to CPU, so this needs no GPU.
         print(f"Unsloth: Quantizing the merged model to torchao {kind}...")
         dtype_kw = {"torch_dtype": torch.bfloat16} if HAS_TORCH_DTYPE else {"dtype": torch.bfloat16}
-        _reload_qconfig = TorchAoConfig(quant_type = quant_type)
+        _reload_qconfig = _torchao_reload_config(model, quant_type)
         with sync_load_when_quantizing(_reload_qconfig, None):
             quantized_model = auto_model.from_pretrained(
                 staging,
@@ -12362,6 +12397,14 @@ def _unsloth_save_openvino(
     is_vlm = hasattr(config, "vision_config") or any(
         x.endswith("ForVisionText2Text") for x in archs
     )
+    task = {
+        "AutoModelForSequenceClassification": "text-classification",
+        "AutoModelForTokenClassification": "token-classification",
+        "AutoModelForQuestionAnswering": "question-answering",
+        "AutoModelForMultipleChoice": "multiple-choice",
+    }.get(_classifier_auto_class(model))
+    if task is not None:
+        export_kwargs.setdefault("task", task)
     # T5/BART export as text2text-generation, Whisper as speech recognition: no default fits them all.
     if not is_vlm and getattr(config, "is_encoder_decoder", False) and "task" not in export_kwargs:
         raise ValueError(
