@@ -326,7 +326,7 @@ unsloth_template = \
         "{% endif %}"\
     "{% endfor %}"\
     "{% if add_generation_prompt %}"\
-        "{{ '>>> Assistant: ' }}"\
+        "{{ '>>> Assistant:' }}"\
     "{% endif %}"
 
 unsloth_ollama = _ollama_template("unsloth")

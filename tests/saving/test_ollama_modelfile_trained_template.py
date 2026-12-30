@@ -219,7 +219,7 @@ def test_empty_system_message_drops_the_default_from_the_modelfile():
     modelfile = create_ollama_modelfile(tokenizer, "some/model", "x.gguf")
 
     assert "SYSTEM " not in modelfile
-    assert ">>> Assistant: {{ .Response }}" in modelfile
+    assert ">>> Assistant:{{ if .Response }} {{ .Response }}{{ end }}" in modelfile
 
 
 def test_default_system_message_leaves_the_stock_modelfile():
