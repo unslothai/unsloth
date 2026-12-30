@@ -14,6 +14,7 @@ import {
   type DownloadOffersHost,
   bestOffer,
   downloadOffersFor,
+  modelFiles,
   noteForSize,
   offerRows,
   offerTitle,
@@ -127,9 +128,10 @@ test("two rows that fetch the same files are one, named after them", () => {
 
 test("the window shows that name also once the plans are there", () => {
   const offers = downloadOffersFor("unsloth/Qwen-Image-2.1", IMAGE_CATALOG, RTX);
+  // Auto fetches the text encoder in 8 bits also where it takes the 16-bit model.
   const planOf = (offer: DownloadOffer, repo_id: string) => ({
     offer: { ...offer, quant: offer.kind === "gguf" ? "Q4_K_M" : undefined },
-    plan: { entries: [{ repo_id, files: ["a"] }] },
+    plan: { entries: [{ repo_id, files: ["transformer/a", offer.kind === "full" ? "text_encoder/b" : "text_encoder-FP8"] }] },
     entries: [{ bytes: 1 }],
   });
   const [fast, gguf, full] = offers;
@@ -140,7 +142,7 @@ test("the window shows that name also once the plans are there", () => {
       react: React,
       "react/jsx-runtime": jsxRuntime,
       "@/lib/utils": { cn: () => "" },
-      "@/features/media-catalog": { FAST_FP8: "Fast FP8", bestOffer, noteForSize, offerRows, offerTitle, planSize: () => "1 GB", refused: () => false },
+      "@/features/media-catalog": { FAST_FP8: "Fast FP8", bestOffer, modelFiles, noteForSize, offerRows, offerTitle, planSize: () => "1 GB", refused: () => false },
     },
   );
   for (const kind of ["fast_fp8", "gguf", "full"]) {
@@ -149,6 +151,12 @@ test("the window shows that name also once the plans are there", () => {
     assert.match(html, /Full model, 16-bit/, kind);
     assert.match(html, /GGUF \(Q4_K_M\)/, kind);
   }
+});
+
+test("an 8-bit model file is another model than the 16-bit one", () => {
+  const plan = (...files: string[]) => modelFiles([{ repo_id: "r", files: ["model_index.json", ...files] }]);
+  assert.notEqual(plan("m-INT8.pt", "m-text_encoder-FP8.safetensors"), plan("transformer/m.safetensors", "text_encoder/t.safetensors"));
+  assert.equal(plan("transformer/m.safetensors", "m-text_encoder-FP8.safetensors"), plan("transformer/m.safetensors", "text_encoder/t.safetensors"));
 });
 
 test("a single file is not promised 8 bits, also where its group has a pipeline", () => {

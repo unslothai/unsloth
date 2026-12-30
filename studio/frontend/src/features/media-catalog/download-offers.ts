@@ -50,6 +50,12 @@ export function bestOffer(
   return next?.best || next?.kind === "gguf" ? next : undefined;
 }
 
+/** The files of a plan that tell which model it fetches: the text encoder has a precision of its own. */
+export function modelFiles(entries: readonly { repo_id: string; files: readonly string[] }[]): string {
+  const own = entries.map(({ repo_id, files }) => [repo_id, files.filter((file) => !file.includes("text_encoder")).sort()] as const);
+  return JSON.stringify(own.filter(([, files]) => files.length > 0));
+}
+
 export function offerRows(
   offers: readonly DownloadOffer[],
   filesOf: (offer: DownloadOffer) => string | null,

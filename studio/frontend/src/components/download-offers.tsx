@@ -7,6 +7,7 @@ import {
   type OfferPlan,
   type PickedEngine,
   bestOffer,
+  modelFiles,
   noteForSize,
   offerRows,
   offerTitle,
@@ -97,7 +98,7 @@ export function DownloadOffers({
     offers,
     ({ kind }) => {
       const answer = answers[kind];
-      return answer?.entries.length ? JSON.stringify(answer.plan.entries.map(({ repo_id, files }) => [repo_id, files])) : null;
+      return answer?.entries.length ? modelFiles(answer.plan.entries) : null;
     },
     kind,
   );
