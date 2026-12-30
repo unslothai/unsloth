@@ -1194,12 +1194,22 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
 
     plan = _next(auto)
     assert plan.now[-5:] == (0, "", 1, 65536, 0.42)
-    assert _next(auto._replace(kv_types = q8)).now.keep_kv_type == "q8_0"
     one = auto._replace(slots = 1, experts = 0.44)
     assert _verdict(plan, one, 0) == "auto"
     assert (
         _verdict(plan, one._replace(experts = 0.38), 0) == "own"
     ), "a smaller expert cache than Auto's"
+    # Auto's 8 bits come along, but not where the user chose 16.
+    eight = _next(auto._replace(kv_types = q8))
+    assert eight.now.keep_kv_type == "q8_0"
+    assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
+    for _ in range(3):
+        if eight.now is None:
+            break
+        with pytest.raises(L._AsAutoPlan) as again:
+            eight.settle(one._replace(kv_types = q8), 0, "f16")
+        eight = again.value
+    assert eight.now is None and eight.own == own
     # Nothing to gain, more than the shortest context, or a context of the user.
     for other in (
         _next(auto._replace(ctx = 32768)),
