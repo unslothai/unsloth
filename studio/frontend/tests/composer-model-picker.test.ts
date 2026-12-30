@@ -1431,7 +1431,7 @@ test("a partial quant beside loadable ones is listed with its delete menu", () =
     picker,
     /partials: listed\.filter\(\(v\) => v\.partial === true\)/,
   );
-  assert.match(picker, /renderPartialQuants\(row, partials, withButtons\)/);
+  assert.match(picker, /renderPartialQuants\(row, partials, index, nearChosen\)/);
   assert.match(
     picker,
     /variant\.partial === true && row\.gguf && row\.tab === DEVICE_TAB/,

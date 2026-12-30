@@ -51,12 +51,17 @@ export interface ComposerModelPickerSource {
   };
 }
 
-const NOT_READ_BY_ROWS: ReadonlySet<string> = new Set<keyof ComposerModelPickerSource>([
+const NOT_FOR_ROWS = [
   "open",
   "configRequest",
   "activeModelConfig",
   "loadedContextLength",
-]);
+] as const;
+/** What the picker's rows and their handlers may read: a change to the rest does not redraw them. */
+export type RowSource = Omit<
+  ComposerModelPickerSource,
+  (typeof NOT_FOR_ROWS)[number]
+>;
 
 /** Whether the picker's rows would draw and act the same from either source. */
 export function sameSourceForRows(
@@ -65,7 +70,8 @@ export function sameSourceForRows(
 ): boolean {
   if (a === null || b === null) return a === b;
   const keys = new Set([...Object.keys(a), ...Object.keys(b)]) as Set<keyof ComposerModelPickerSource>;
-  return [...keys].every((key) => NOT_READ_BY_ROWS.has(key) || Object.is(a[key], b[key]));
+  for (const key of NOT_FOR_ROWS) keys.delete(key);
+  return [...keys].every((key) => Object.is(a[key], b[key]));
 }
 
 export const ComposerModelPickerContext =
