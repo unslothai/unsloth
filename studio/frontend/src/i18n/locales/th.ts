@@ -6180,6 +6180,8 @@ export const th = {
         preferencePromptLength: "ความยาวพรอมต์สูงสุดต้องสั้นกว่าความยาวบริบท",
         embeddingLearningRateRange:
           "ป้อนอัตราการเรียนรู้ของ Embedding ที่มากกว่า 0 และน้อยกว่า 1",
+        imageLoraTargetRequired:
+          "ไม่มีอะไรให้ฝึก เปิดเลเยอร์วิชันหรือเลเยอร์ภาษา และโมดูล attention หรือ MLP",
         cptLoraTargetRequired:
           "เลือกโมดูล projection อย่างน้อยหนึ่งรายการ เช่น q_proj โดย embed_tokens และ lm_head จะฝึกร่วมกับ LoRA ไม่สามารถฝึกเพียงลำพังได้",
         decisionColumnsMissing:

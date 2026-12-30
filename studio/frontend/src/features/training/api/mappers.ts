@@ -3,6 +3,7 @@
 
 import {
   isRawTextDatasetFormat,
+  loraTargetModules,
   toBackendTrainingType,
   trainingTakesContextLength,
 } from "../lib/training-methods";
@@ -493,7 +494,9 @@ export function buildTrainingStartPayload(
     lora_r: config.loraRank,
     lora_alpha: config.loraAlpha,
     lora_dropout: config.loraDropout,
-    target_modules: adapterMethod ? config.targetModules : [],
+    target_modules: adapterMethod
+      ? loraTargetModules(config, system?.device_backend)
+      : [],
     gradient_checkpointing: config.gradientCheckpointing,
     gguf_int8_base: config.ggufInt8Base,
     ...lowPrecision,

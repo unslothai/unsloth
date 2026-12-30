@@ -6373,6 +6373,8 @@ export const fa = {
         preferencePromptLength: "حداکثر طول پرامپت باید از طول زمینه کوتاه‌تر باشد.",
         embeddingLearningRateRange:
           "نرخ یادگیری embedding را بزرگ‌تر از 0 و کوچک‌تر از 1 وارد کنید.",
+        imageLoraTargetRequired:
+          "چیزی برای آموزش نیست. لایه‌های بینایی یا زبانی، و ماژول‌های توجه یا MLP را روشن کنید.",
         cptLoraTargetRequired:
           "دست‌کم یک ماژول projection، مانند q_proj، را انتخاب کنید. embed_tokens و lm_head همراه با LoRA آموزش می‌بینند، نه به‌تنهایی.",
         decisionColumnsMissing:

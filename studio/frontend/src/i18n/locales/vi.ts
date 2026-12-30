@@ -6392,6 +6392,8 @@ export const vi = {
         preferencePromptLength: "Độ dài prompt tối đa phải ngắn hơn độ dài ngữ cảnh.",
         embeddingLearningRateRange:
           "Hãy nhập tốc độ học embedding lớn hơn 0 và nhỏ hơn 1.",
+        imageLoraTargetRequired:
+          "Không có gì để huấn luyện. Bật lớp thị giác hoặc lớp ngôn ngữ, và mô-đun attention hoặc MLP.",
         cptLoraTargetRequired:
           "Hãy chọn ít nhất một mô-đun chiếu, chẳng hạn q_proj. embed_tokens và lm_head được huấn luyện cùng LoRA, không thể tự huấn luyện riêng.",
         decisionColumnsMissing:

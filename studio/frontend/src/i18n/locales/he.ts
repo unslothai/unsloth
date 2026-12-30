@@ -6138,6 +6138,8 @@ export const he = {
         preferencePromptLength: "אורך ההנחיה המרבי חייב להיות קצר מאורך ההקשר.",
         embeddingLearningRateRange:
           "הזן קצב למידה לשיבוצים הגדול מ-0 וקטן מ-1.",
+        imageLoraTargetRequired:
+          "אין מה לאמן. הפעל שכבות ראייה או שפה, ומודולי תשומת לב (Attention) או MLP.",
         cptLoraTargetRequired:
           "בחר לפחות מודול הטלה אחד, כמו q_proj. embed_tokens ו-lm_head מתאמנים לצד LoRA, לא לבד.",
         decisionColumnsMissing:

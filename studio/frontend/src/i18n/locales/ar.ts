@@ -6091,6 +6091,8 @@ export const ar = {
         preferencePromptLength: "يجب أن يكون الطول الأقصى للموجّه أقصر من طول السياق.",
         embeddingLearningRateRange:
           "أدخل معدل تعلم تضمين أكبر من 0 وأقل من 1.",
+        imageLoraTargetRequired:
+          "لا يوجد ما يُدرَّب. فعّل طبقات الرؤية أو اللغة، ووحدات الانتباه أو وحدات MLP.",
         cptLoraTargetRequired:
           "حدد وحدة إسقاط واحدة على الأقل، مثل q_proj. يتدرب embed_tokens وlm_head مع LoRA، وليس بمفردهما.",
         decisionColumnsMissing:

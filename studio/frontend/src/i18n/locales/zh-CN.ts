@@ -5979,6 +5979,8 @@ export const zhCN = {
         preferencePromptLength: "最大提示长度必须小于上下文长度。",
         embeddingLearningRateRange:
           "请输入大于 0 且小于 1 的 Embedding 学习率。",
+        imageLoraTargetRequired:
+          "没有可训练的内容。请开启视觉层或语言层，以及注意力模块或 MLP 模块。",
         cptLoraTargetRequired:
           "请至少选择一个投影模块，例如 q_proj。embed_tokens 和 lm_head 需要与 LoRA 一起训练，不能单独训练。",
         decisionColumnsMissing:

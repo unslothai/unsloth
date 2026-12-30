@@ -6445,6 +6445,8 @@ export const pl = {
         preferencePromptLength: "Maksymalna długość promptu musi być mniejsza niż długość kontekstu.",
         embeddingLearningRateRange:
           "Wpisz współczynnik uczenia osadzeń większy od 0 i mniejszy od 1.",
+        imageLoraTargetRequired:
+          "Nie ma czego trenować. Włącz warstwy wizyjne lub językowe oraz moduły uwagi lub MLP.",
         cptLoraTargetRequired:
           "Wybierz co najmniej jeden moduł projekcji, na przykład q_proj. embed_tokens i lm_head trenują razem z LoRA, a nie samodzielnie.",
         decisionColumnsMissing:

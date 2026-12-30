@@ -6437,6 +6437,8 @@ export const uk = {
         preferencePromptLength: "Максимальна довжина промпту має бути меншою за довжину контексту.",
         embeddingLearningRateRange:
           "Введіть швидкість навчання ембедингів, більшу за 0 і меншу за 1.",
+        imageLoraTargetRequired:
+          "Немає чого навчати. Увімкніть шари зору або мовні шари, а також модулі уваги або MLP.",
         cptLoraTargetRequired:
           "Виберіть принаймні один проєкційний модуль, наприклад q_proj. embed_tokens і lm_head навчаються разом із LoRA, а не самостійно.",
         decisionColumnsMissing:

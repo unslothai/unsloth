@@ -6132,6 +6132,8 @@ export const ru = {
         preferencePromptLength: "Максимальная длина промпта должна быть меньше длины контекста.",
         embeddingLearningRateRange:
           "Введите скорость обучения эмбеддингов больше 0 и меньше 1.",
+        imageLoraTargetRequired:
+          "Нечего обучать. Включите слои зрения или языковые слои, а также модули внимания или MLP.",
         cptLoraTargetRequired:
           "Выберите хотя бы один проекционный модуль, например q_proj. embed_tokens и lm_head обучаются вместе с LoRA, а не сами по себе.",
         decisionColumnsMissing:

@@ -6396,6 +6396,8 @@ export const tr = {
         preferencePromptLength: "En uzun prompt uzunluğu bağlam uzunluğundan kısa olmalıdır.",
         embeddingLearningRateRange:
           "0'dan büyük ve 1'den küçük bir gömme öğrenme oranı girin.",
+        imageLoraTargetRequired:
+          "Eğitilecek bir şey yok. Görüntü veya dil katmanlarını ve dikkat veya MLP modüllerini açın.",
         cptLoraTargetRequired:
           "q_proj gibi en az bir projeksiyon modülü seçin. embed_tokens ve lm_head tek başına değil, LoRA ile birlikte eğitilir.",
         decisionColumnsMissing:

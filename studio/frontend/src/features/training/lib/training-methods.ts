@@ -8,7 +8,7 @@ import type {
 } from "@/types/training";
 import type { PreferenceMethod } from "@/config/training";
 import type { DecisionLayout } from "../api/models-api";
-import type { LoraVariant } from "../types/config";
+import type { LoraVariant, TrainingConfigState } from "../types/config";
 
 const BACKEND_TRAINING_TYPE: Record<TrainingMethod, string> = {
   qlora: "LoRA/QLoRA",
@@ -119,6 +119,69 @@ export function isTextDataset(config: {
   isDatasetAudio: boolean;
 }): boolean {
   return config.isDatasetImage !== true && !config.isDatasetAudio;
+}
+
+type ImageLoraRun = Pick<
+  TrainingConfigState,
+  | "trainingMethod"
+  | "modelType"
+  | "isEmbeddingModel"
+  | "isVisionModel"
+  | "isDatasetImage"
+>;
+
+type ImageLoraSwitches = ImageLoraRun & Pick<
+  TrainingConfigState,
+  | "finetuneVisionLayers"
+  | "finetuneLanguageLayers"
+  | "finetuneAttentionModules"
+  | "finetuneMLPModules"
+>;
+
+/** Image LoRA shows four switches in place of the target module list. */
+export function showsImageLoraSwitches(config: ImageLoraRun): boolean {
+  return (
+    (config.trainingMethod === "lora" || config.trainingMethod === "qlora") &&
+    config.modelType !== "decision" &&
+    config.modelType !== "embeddings" &&
+    !config.isEmbeddingModel &&
+    config.isVisionModel &&
+    config.isDatasetImage === true
+  );
+}
+
+export function imageLoraTrainsNothing(config: ImageLoraSwitches): boolean {
+  return (
+    showsImageLoraSwitches(config) &&
+    ((!config.finetuneVisionLayers && !config.finetuneLanguageLayers) ||
+      (!config.finetuneAttentionModules && !config.finetuneMLPModules))
+  );
+}
+
+/** "all-linear" trains every layer whatever the switches say, and many vision presets set it. With a switch off no
+ * list is sent, so the trainer picks the layers by the switches. MLX applies them to "all-linear" itself. */
+export function loraTargetModules(
+  config: ImageLoraSwitches &
+    Pick<
+      TrainingConfigState,
+      "targetModules" | "isDatasetAudio" | "modelFormat"
+    >,
+  deviceBackend?: string | null,
+): string[] {
+  const allOn =
+    config.finetuneVisionLayers &&
+    config.finetuneLanguageLayers &&
+    config.finetuneAttentionModules &&
+    config.finetuneMLPModules;
+  return showsImageLoraSwitches(config) &&
+    !allOn &&
+    config.targetModules.length === 1 &&
+    config.targetModules[0] === "all-linear" &&
+    !config.isDatasetAudio &&
+    config.modelFormat !== "adapter" &&
+    deviceBackend !== "mlx"
+    ? []
+    : config.targetModules;
 }
 
 export function isPreferenceMethod(value: unknown): value is PreferenceMethod {

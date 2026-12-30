@@ -6274,6 +6274,8 @@ export const sv = {
         preferencePromptLength: "Den maximala promptlängden måste vara kortare än kontextlängden.",
         embeddingLearningRateRange:
           "Ange en inlärningshastighet för inbäddning som är större än 0 och mindre än 1.",
+        imageLoraTargetRequired:
+          "Inget att träna. Slå på bild- eller språklager, och uppmärksamhets- eller MLP-moduler.",
         cptLoraTargetRequired:
           "Välj minst en projektionsmodul, till exempel q_proj. embed_tokens och lm_head tränas tillsammans med LoRA, inte på egen hand.",
         decisionColumnsMissing:
