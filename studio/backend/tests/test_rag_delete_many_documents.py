@@ -217,7 +217,6 @@ def test_a_large_folder_takes_one_scan_per_part(client, rag_conn, monkeypatch):
         return real(conn, document_ids, **options)
 
     monkeypatch.setattr(store, "delete_documents", counted)
-    # More ids than the oldest SQLite takes in one statement.
     assert client.post(DELETE_MANY, json = {"ids": ids}).json() == {"failed": []}
     assert parts == [1000, 100]
     assert [r[0] for r in rag_conn.execute("SELECT id FROM documents")] == ["kept"]
