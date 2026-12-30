@@ -277,6 +277,7 @@ export function PaintStage({
   const [loaded, setLoaded] = useState<{ mode: LocalizedEditMode; image: string } | null>(null);
   const ready = loaded?.mode === mode && loaded.image === image && size !== null;
   const shown = useRef<object | null>(null);
+  /** Steps covered by the last full redraw; later ones were painted segment by segment. */
   const whole = useRef(0);
 
   const publish = useCallback(() => {
@@ -295,6 +296,7 @@ export function PaintStage({
     let png: string | undefined;
     const encode = () => {
       const now = canvasRef.current;
+      // The canvas may hold a stroke being painted or a later layer.
       const same = now && shown.current === version && !live.current;
       const url = exportLayer(same ? now : drawLayer(width, height, done, redrawn), mode);
       // toDataURL returns "data:," (not an error) when the browser cannot encode.
