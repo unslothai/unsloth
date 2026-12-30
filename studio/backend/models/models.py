@@ -3,7 +3,7 @@
 
 """Pydantic schemas for Model Management API"""
 
-from pydantic import BaseModel, Field
+from pydantic import Field
 from typing import Optional, List, Dict, Any, Literal
 
 from hub.schemas.inventory import (
@@ -11,6 +11,7 @@ from hub.schemas.inventory import (
     GgufVariantDetail as HubGgufVariantDetail,
     GgufVariantsResponse as HubGgufVariantsResponse,
 )
+from utils.lazy_model import BaseModel
 
 ModelType = Literal["text", "vision", "audio", "embeddings", "decision"]
 

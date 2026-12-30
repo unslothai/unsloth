@@ -18,7 +18,7 @@ from typing import Any, Literal, Optional, TypeVar
 from anyio import CapacityLimiter, to_thread
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import FileResponse, Response
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import ConfigDict, Field, field_validator, model_validator
 from starlette.background import BackgroundTask
 
 from auth.authentication import get_current_subject
@@ -27,6 +27,7 @@ from hub.services.models import account_access
 from loggers import get_logger
 from models.inference import _AUDIO_ID_PATTERN, AudioGalleryItem, AudioPronunciation
 from utils.content_disposition import attachment_disposition
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 router = APIRouter()
