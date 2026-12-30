@@ -17,7 +17,7 @@ import { useClip } from "../components/with-clip";
 import type { RecordPage, RecordStep } from "../records/record-page";
 import { recordTitle } from "../records/use-record";
 import { ClipDetails } from "./clip-details";
-import { ClipList, type Waiting, clipsFound, members } from "./clip-list";
+import { ClipList, type Waiting, clipTexts, clipsFound, members } from "./clip-list";
 import { Examples, useExamples } from "./examples";
 import { SelectedClips, resetSimpleFilter, useSimpleFilter } from "./filter";
 import { toolOf } from "./jobs";
@@ -158,11 +158,12 @@ export function SimplePage({
     return inOrder(kept, sort, (item) => recordTitle(item), (item) => sizeOf(members(item, all)));
   }, [made, starred, sort, favorites, all]);
   const query = useCreateView((state) => state.query);
-  const scripts = useMemo(
-    () => new Map(clips.map((clip) => [`audio:${clip.id}`, clip.prompt])),
-    [clips],
+  const searching = query.trim() !== "";
+  const texts = useMemo(
+    () => (searching ? clipTexts(mine, clips) : []),
+    [searching, mine, clips],
   );
-  const found = useMemo(() => clipsFound(mine, query, scripts), [mine, query, scripts]);
+  const found = useMemo(() => clipsFound(mine, texts, query), [mine, texts, query]);
   const rests = useRests(active, made.length > 0);
   const lent = useExamples(
     tool,
@@ -205,7 +206,6 @@ export function SimplePage({
   }, [tool]);
   // biome-ignore lint/correctness/useExhaustiveDependencies: another list, another filter
   useEffect(resetSimpleFilter, [place]);
-  const searching = query.trim() !== "";
   useEffect(() => {
     if (searching)
       document

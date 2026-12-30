@@ -92,7 +92,7 @@ async function page(
     "@/lib/utils": { cn: () => "" },
     "../components/with-clip": { useClip: () => null },
     "../records/use-record": record,
-    "./clip-list": { ClipList: "ClipList", clipsFound: list.clipsFound },
+    "./clip-list": { ...list, ClipList: "ClipList" },
     "./examples": {
       Examples: "Examples",
       useExamples: () => ({ examples: [], removed: [] }),
