@@ -530,6 +530,17 @@ test("a field edit not yet sent survives a reload as that field alone", async ()
   assert.equal(readPending().chat, false);
 });
 
+test("resetting preferences clears both prompt fields on the account after reload", async () => {
+  freshBrowser();
+  markPending(["globalSystemPrompt"], true);
+  account = { ...empty, globalSystemPrompt: { systemPrompt: "Old", systemVariables: "{}" } };
+  const stop = startClientPreferencesSync();
+  await settle();
+  stop();
+  assert.deepEqual(puts, [{ globalSystemPrompt: { systemPrompt: "", systemVariables: "" } }]);
+  assert.equal(useGlobalSystemPromptStore.getState().systemPrompt, "");
+});
+
 test("resetting preferences still sends every chat field at its default", async () => {
   freshBrowser();
   markPending(["chat"], true);

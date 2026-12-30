@@ -306,7 +306,8 @@ export function startClientPreferencesSync(): () => void {
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const touched = readPending();
-  let promptEdited = false;
+  let promptEdited = touched.globalSystemPrompt === true &&
+    same(all.globalSystemPrompt.read(), all.globalSystemPrompt.fallback);
   const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
   const previousRestore = localStorage.getItem(restoreKey);
   const initialPrompt = beginPromptRead();
