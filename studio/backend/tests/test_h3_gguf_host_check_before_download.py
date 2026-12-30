@@ -493,6 +493,7 @@ def test_a_radeon_under_a_processor_only_torch_is_told_and_not_refused(
     monkeypatch.setattr(v, "h3_gguf_takes_vulkan_card", lambda *a, **k: True)
     card = v._H3VulkanCard(True, True, True, maps, 0)
     monkeypatch.setattr(v, "_h3_vulkan_card", lambda: card)
+    monkeypatch.setattr(v, "_h3_processor_refusal", lambda *a, **k: None)  # reads the real RAM
     host(backend = "cpu", total = 31.2, available = available)
     plan = _plan()
     said = plan.get("memory_notice", "")
