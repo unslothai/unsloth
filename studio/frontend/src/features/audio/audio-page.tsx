@@ -189,7 +189,7 @@ import {
   useAudioCloneStore,
 } from "./stores/audio-clone-store";
 import { useAudioConvertStore } from "./stores/audio-convert-store";
-import { useAudioEditStore } from "./stores/audio-edit-store";
+import { replaceEditDraft, useAudioEditStore } from "./stores/audio-edit-store";
 import { clipTitle, isLyrics, songRecipe } from "./records/record-name";
 import { type VoiceCard, readyMade } from "./records/voice-cards";
 import { leadOf, withGender, withLead } from "./records/voice-gender";
@@ -994,6 +994,21 @@ export function AudioPage({
     },
     [transitionWorkflow],
   );
+  const undoEdit = useAudioEditStore((state) => state.undo);
+  useEffect(() => {
+    if (!undoEdit) return;
+    const forget = () => {
+      if (useAudioEditStore.getState().undo === undoEdit)
+        useAudioEditStore.setState({ undo: null });
+    };
+    const id = toast("Your word edits were replaced", {
+      duration: 10000,
+      action: { label: "Undo", onClick: undoEdit },
+      onDismiss: forget,
+      onAutoClose: forget,
+    });
+    return () => { toast.dismiss(id); };
+  }, [undoEdit]);
   const sendHandlersFor = useCallback(
     (clip: AudioGalleryClip): ClipSendHandlers => {
       const reference = () =>
@@ -1003,7 +1018,8 @@ export function AudioPage({
           if (transitionWorkflow("clone")) useAudioCloneStore.getState().adoptReference(reference());
         },
         edit: () => {
-          if (transitionWorkflow("edit")) adoptEditSource(reference());
+          if (transitionWorkflow("edit"))
+            replaceEditDraft(() => adoptEditSource(reference()));
         },
         convert: () => handleSendToConvert(clip),
         separate: () => {
@@ -1060,10 +1076,10 @@ export function AudioPage({
         },
         edit: () => {
           if (!(selection && transitionWorkflow("edit"))) return;
-          adoptEditSource(selection);
-          useAudioEditStore
-            .getState()
-            .setTranscript(text.trim(), selection.id);
+          replaceEditDraft(() => {
+            adoptEditSource(selection);
+            useAudioEditStore.getState().setTranscript(text.trim(), selection.id);
+          });
         },
         clone: () => {
           if (!(selection && transitionWorkflow("clone"))) return;
@@ -1093,7 +1109,8 @@ export function AudioPage({
       if (!transitionWorkflow(target)) return;
       setAsk(target, null);
       if (target === "convert") reuseConvertInputs(clip);
-      else if (target === "edit") useAudioEditStore.setState(editRecipe(clip));
+      else if (target === "edit")
+        replaceEditDraft(() => useAudioEditStore.setState(editRecipe(clip)));
       else if (target === "music") {
         const store = useAudioMusicStore.getState();
         const { lyrics, about, durationS } = songRecipe(clip);
