@@ -6253,8 +6253,20 @@ def _snapshot_variant(path: str) -> Optional[str]:
     )
 
 
-# Shards are read side by side.
-_FILE_CHECK_READERS = 4
+def _file_check_readers(paths: Iterable[Path]) -> int:
+    """One on a hard disk, where a second place to read from slows both; up to four for the shards on an SSD."""
+    from hub.utils import snapshot_reuse
+    from core.inference.page_read_ahead import _drive_is_fast
+
+    paths = list(paths)
+    ask = getattr(snapshot_reuse, "digest_workers", None)
+    if ask is not None:
+        return max(1, ask(paths))
+    return min(4, len(paths)) if all(_drive_is_fast(str(path)) for path in paths) else 1
+
+
+# Up to this many cores the check takes only what the start of llama-server leaves.
+_FILE_CHECK_YIELDS_CORES = 4
 # The check of the load on this thread: one that waits for its turn must not replace that of the running load.
 _FILE_CHECK = threading.local()
 
@@ -6311,10 +6323,11 @@ class _FileCheck:
         if not unread:
             return
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
+        readers = _file_check_readers(unread)
         with self._changed:
             self._queue.extend(unread)
             self._sizes.update((path, path.stat().st_size) for path in unread)
-            start = min(len(self._queue), _FILE_CHECK_READERS - self._readers)
+            start = max(0, min(len(self._queue), readers - self._readers))
             self._readers += start
         for _ in range(start):
             threading.Thread(target = self._read, daemon = True, name = "gguf-check").start()
@@ -6323,7 +6336,11 @@ class _FileCheck:
         return self._closed or self._cancelled()
 
     def _read(self) -> None:
+        from core.inference.page_read_ahead import _lowest_priority
         from hub.utils.snapshot_reuse import _HASH_CHUNK, _remember_digests, cached_file_digest
+
+        if (os.cpu_count() or 1) <= _FILE_CHECK_YIELDS_CORES:
+            _lowest_priority()
         reports = "progress" in inspect.signature(cached_file_digest).parameters
 
         while True:

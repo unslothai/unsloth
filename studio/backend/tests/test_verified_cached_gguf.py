@@ -556,3 +556,46 @@ def test_the_check_tells_how_much_is_read(cache, monkeypatch, reports):
         "bytes_total": total,
         "fraction": 1.0,
     }
+
+
+@pytest.mark.parametrize(
+    "fast, hub_says, readers", [(True, None, 2), (False, None, 1), (True, 1, 1)]
+)
+def test_a_hard_disk_gets_one_reader(cache, monkeypatch, fast, hub_says, readers):
+    import core.inference.page_read_ahead as ahead
+
+    snapshot = cache(*SHARDS)
+    monkeypatch.setattr(ahead, "_drive_is_fast", lambda _path: fast)
+    monkeypatch.setattr(
+        snapshot_reuse, "digest_workers", hub_says and (lambda paths: hub_says), raising = False
+    )
+    together, reading, most = threading.Lock(), [0], [0]
+    read, gate = snapshot_reuse.file_digest, threading.Event()
+
+    def digest(*args, **kwargs):
+        with together:
+            reading[0] += 1
+            most[0] = max(most[0], reading[0])
+            if most[0] >= readers:
+                gate.set()
+        gate.wait(20)
+        try:
+            return read(*args, **kwargs)
+        finally:
+            with together:
+                reading[0] -= 1
+
+    monkeypatch.setattr(snapshot_reuse, "file_digest", digest)
+    _check([str(snapshot / SHARDS[0])], None, VARIANT, lambda: False)
+    assert most == [readers]
+
+
+@pytest.mark.parametrize("cores, yields", [(4, True), (8, False)])
+def test_on_few_cores_the_check_yields_to_the_server(cache, monkeypatch, cores, yields):
+    import core.inference.page_read_ahead as ahead
+
+    snapshot, calls = cache(MAIN), []
+    monkeypatch.setattr(ahead, "_lowest_priority", lambda: calls.append(threading.current_thread()))
+    monkeypatch.setattr(lc.os, "cpu_count", lambda: cores)
+    _check([str(snapshot / MAIN)], None, VARIANT, lambda: False)
+    assert len(calls) == yields and threading.current_thread() not in calls
