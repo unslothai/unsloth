@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-"""Parity and int64 pointer-offset regression tests for inkling2_rel_bias_grad."""
+"""The rel_logits gradient kernel against its reference, and past 2**31 elements."""
 
 import importlib.util
 import pathlib
@@ -61,62 +61,54 @@ def test_rel_bias_grad_matches_reference_cuda(use_visible, dtype):
 
 
 @cuda
-def test_rel_bias_grad_large_offsets_int64():
-    """REL/DREL element offsets above 2**31 must not overflow int32 indexing."""
+@pytest.mark.parametrize("B,H,L", [(1, 48, 43712), (9, 64, 4096)])
+def test_rel_bias_grad_past_2_31_elements(B, H, L):
+    """Row offsets (one row of 43712 tokens, 48 heads) and batch offsets (9 rows) past 2**31 elements."""
     pytest.importorskip("triton")
     kernels = _load_module("_inkling2_rel_bias_grad_cuda_large")
     if not kernels.triton_available():
         pytest.skip("Triton kernel unavailable")
-
     torch.cuda.empty_cache()
-    if torch.cuda.mem_get_info()[0] < 18 * 1024**3:
-        pytest.skip("Large inkling2 rel_bias_grad test requires 18 GiB of free CUDA memory")
+    if torch.cuda.mem_get_info()[0] < 11 * 1024**3:
+        pytest.skip("needs 11 GiB of free CUDA memory")
 
-    # REL/DREL shape (5, 65536, 32, 256) has 2,684,354,560 > 2^31 - 1 elements;
-    # batch b=4 starts at 4 * (65536 * 32 * 256) = 2,147,483,648 == 2^31.
-    B, H, KV, L, D, R = 5, 32, 4, 65536, 64, 256
-    dtype = torch.bfloat16
-    scale = D**-0.5
+    KV, D, R = 8, 16, 1024
+    generator = torch.Generator(device = "cuda").manual_seed(0)
 
-    q = torch.zeros((B, H, L, D), device = "cuda", dtype = dtype)
-    k = torch.zeros((B, KV, L, D), device = "cuda", dtype = dtype)
-    v = torch.ones((B, KV, L, D), device = "cuda", dtype = dtype)
-    rel = torch.zeros((B, L, H, R), device = "cuda", dtype = dtype)
-    lse = torch.zeros((B, H, L), device = "cuda", dtype = torch.float32)
-    o = torch.zeros((B, H, L, D), device = "cuda", dtype = dtype)
-    do = torch.ones((B, H, L, D), device = "cuda", dtype = dtype)
-    dlse = torch.zeros((B, H, L), device = "cuda", dtype = torch.float32)
+    def rand(*shape, dtype = torch.float16):
+        return torch.randn(shape, device = "cuda", dtype = dtype, generator = generator)
 
-    # Populate batch 4's leading 128 tokens (offsets starting at 2^31) with random values
-    # so we verify exact numerical parity right across the int32 overflow boundary.
-    rows = 128
-    gen = torch.Generator(device = "cuda").manual_seed(42)
-    q[4, :, :rows] = torch.randn((H, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    k[4, :, :rows] = torch.randn((KV, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    v[4, :, :rows] = torch.randn((KV, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    rel[4, :rows] = torch.randn((rows, H, R), device = "cuda", dtype = dtype, generator = gen)
-    lse[4, :, :rows] = (
-        torch.randn((H, rows), device = "cuda", dtype = torch.float32, generator = gen) + 5.0
-    )
-    o[4, :, :rows] = torch.randn((H, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    do[4, :, :rows] = torch.randn((H, rows, D), device = "cuda", dtype = dtype, generator = gen)
-    dlse[4, :, :rows] = torch.randn((H, rows), device = "cuda", dtype = torch.float32, generator = gen)
-
-    drel = kernels.rel_bias_grad(q, k, v, rel, lse, o, do, dlse, None, scale)
+    q, o, do = (rand(B, H, L, D) for _ in range(3))
+    k, v = rand(B, KV, L, D), rand(B, KV, L, D)
+    rel = rand(B, L, H, R)
+    assert rel.numel() > 2**31
+    lse, dlse = rand(B, H, L, dtype = torch.float32) + 5, rand(B, H, L, dtype = torch.float32)
+    got = kernels.rel_bias_grad(q, k, v, rel, lse, o, do, dlse, None, D**-0.5)
     torch.cuda.synchronize()
 
-    want_b4_head = kernels.rel_bias_grad_reference(
-        q[4:5, :, :rows],
-        k[4:5, :, :rows],
-        v[4:5, :, :rows],
-        rel[4:5, :rows],
-        lse[4:5, :, :rows],
-        o[4:5, :, :rows],
-        do[4:5, :, :rows],
-        dlse[4:5, :, :rows],
-        None,
-        scale,
-    )
-    torch.testing.assert_close(drel[4:5, :rows], want_b4_head, rtol = 2e-2, atol = 2e-2)
-    # At b=4, l=L-1 (offset 2,684,354,559): q=0, k=0, rel=0, lse=0 -> p=1; do=1, v=1 -> dp=D=64.
-    assert drel[4, -1, -1, -1].item() == float(D)
+    # The last 2048 tokens as their own small call; its first R rows miss keys.
+    q, k, v, lse, o, do, dlse = (t[-1:, :, -2048:] for t in (q, k, v, lse, o, do, dlse))
+    want = kernels.rel_bias_grad(q, k, v, rel[-1:, -2048:], lse, o, do, dlse, None, D**-0.5)
+    assert want.any()
+    assert torch.equal(got[-1:, -R:], want[:, -R:])
+
+
+@pytest.mark.parametrize(
+    "length,long", [(4096, False), (43690, False), (43691, True), (65536, True)]
+)
+def test_64_bit_offsets_only_past_2_31_elements(length, long):
+    pytest.importorskip("triton")
+    kernels = _load_module("_inkling2_rel_bias_grad_gate")
+    if kernels.triton is None:
+        pytest.skip("Triton does not import here")
+    seen = {}
+
+    class Launch:
+        def __getitem__(self, grid):
+            return lambda *args, **kwargs: seen.update(kwargs)
+
+    kernels._KERNEL[:] = [Launch()]
+    q, k = (torch.empty(1, heads, length, 128, device = "meta") for heads in (48, 8))
+    rel = torch.empty(1, length, 48, 1024, dtype = torch.bfloat16, device = "meta")
+    kernels.rel_bias_grad(q, k, k, rel, q[..., 0], q, q, q[..., 0], None, 1.0)
+    assert seen["LONG_INDEXING"] is long

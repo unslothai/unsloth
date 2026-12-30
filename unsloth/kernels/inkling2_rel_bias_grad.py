@@ -75,6 +75,7 @@ def _kernel():
         L,
         R,
         scale,
+        LONG_INDEXING: tl.constexpr,  # int64 offsets, only past 2**31 elements: they are slower
         HAS_VISIBLE: tl.constexpr,  # VISIBLE is a [B, L, R] mask; else band + finite lse gate P
         D: tl.constexpr,  # head dim, loaded whole as one tile (must be a power of two)
         BM: tl.constexpr,  # query rows per program
@@ -85,62 +86,63 @@ def _kernel():
         b = bh // H
         h = bh % H
         hk = h // G
-        b64 = b.to(tl.int64)
-        h64 = h.to(tl.int64)
-        hk64 = hk.to(tl.int64)
         offs_m = pid_m * BM + tl.arange(0, BM)
-        offs_m64 = offs_m.to(tl.int64)
+        rows = offs_m
+        if LONG_INDEXING:
+            b, h, hk = b.to(tl.int64), h.to(tl.int64), hk.to(tl.int64)
+            rows = rows.to(tl.int64)
         offs_d = tl.arange(0, D)
         m_ok = offs_m < L
         q = tl.load(
-            Q + b64 * sqb + h64 * sqh + offs_m64[:, None] * sql + offs_d[None, :] * sqd,
+            Q + b * sqb + h * sqh + rows[:, None] * sql + offs_d[None, :] * sqd,
             mask = m_ok[:, None],
             other = 0.0,
         )
         do = tl.load(
-            DO + b64 * sob + h64 * soh + offs_m64[:, None] * sol + offs_d[None, :] * sod,
+            DO + b * sob + h * soh + rows[:, None] * sol + offs_d[None, :] * sod,
             mask = m_ok[:, None],
             other = 0.0,
         )
-        lse = tl.load(LSE + b64 * slb + h64 * slh + offs_m64 * sll, mask = m_ok, other = 0.0)
-        delta = tl.load(DELTA + b64 * slb + h64 * slh + offs_m64 * sll, mask = m_ok, other = 0.0)
+        lse = tl.load(LSE + b * slb + h * slh + rows * sll, mask = m_ok, other = 0.0)
+        delta = tl.load(DELTA + b * slb + h * slh + rows * sll, mask = m_ok, other = 0.0)
         row_ok = lse > float("-inf")  # rows that see nothing: flex gives lse = -inf and P = 0
-        k_base = K + b64 * skb + hk64 * skh + offs_d[None, :] * skd
-        v_base = V + b64 * svb + hk64 * svh + offs_d[None, :] * svd
-        rel_row = REL + b64 * srb + h64 * srh + offs_m64[:, None] * srl
-        drel_row = DREL + b64 * sdb + h64 * sdh + offs_m64[:, None] * sdl
-        vis_row = VISIBLE + b64 * smb + offs_m64[:, None] * sml
         lo = tl.maximum(pid_m * BM - R + 1, 0)
         lo = (lo // BN) * BN
         hi = tl.minimum(pid_m * BM + BM, L)
         for start_n in range(lo, hi, BN):
             offs_n = start_n + tl.arange(0, BN)
-            offs_n64 = offs_n.to(tl.int64)
             n_ok = offs_n < L
+            cols = offs_n
+            if LONG_INDEXING:
+                cols = cols.to(tl.int64)
             k = tl.load(
-                k_base + offs_n64[:, None] * skl,
+                K + b * skb + hk * skh + cols[:, None] * skl + offs_d[None, :] * skd,
                 mask = n_ok[:, None],
                 other = 0.0,
             )
             v = tl.load(
-                v_base + offs_n64[:, None] * svl,
+                V + b * svb + hk * svh + cols[:, None] * svl + offs_d[None, :] * svd,
                 mask = n_ok[:, None],
                 other = 0.0,
             )
             dist = offs_m[:, None] - offs_n[None, :]
             band = (dist >= 0) & (dist < R) & m_ok[:, None] & n_ok[None, :]
             s = tl.dot(q, tl.trans(k)) * scale
-            bias = tl.load(rel_row + dist * srr, mask = band, other = 0.0)
+            bias = tl.load(
+                REL + b * srb + rows[:, None] * srl + h * srh + dist * srr, mask = band, other = 0.0
+            )
             s = s + bias.to(tl.float32)
             visible = band & row_ok[:, None]
             if HAS_VISIBLE:
-                seen = tl.load(vis_row + dist * smr, mask = band, other = 0)
+                seen = tl.load(
+                    VISIBLE + b * smb + rows[:, None] * sml + dist * smr, mask = band, other = 0
+                )
                 visible = visible & (seen != 0)
             p = tl.where(visible, tl.exp(s - lse[:, None]), 0.0)
             dp = tl.dot(do, tl.trans(v))
             ds = p * (dp - delta[:, None])
             tl.store(
-                drel_row + dist * sdr,
+                DREL + b * sdb + rows[:, None] * sdl + h * sdh + dist * sdr,
                 ds.to(DREL.dtype.element_ty),
                 mask = band,
             )
@@ -169,6 +171,10 @@ def band_visibility(mask_mod, batch_size, length, extent, device):
 def _delta(o, do, dlse):
     acc = torch.promote_types(o.dtype, torch.float32)
     return ((do.to(acc) * o.to(acc)).sum(-1) - dlse.to(acc)).contiguous()
+
+
+def _extent(t):
+    return sum((n - 1) * s for n, s in zip(t.shape, t.stride())) + 1
 
 
 def rel_bias_grad(
@@ -222,6 +228,7 @@ def rel_bias_grad(
             L,
             R,
             scale,
+            LONG_INDEXING = any(_extent(t) > 2**31 for t in (q, k, v, do, rel, drel)),
             HAS_VISIBLE = visible is not None,
             D = D,
             BM = block_m,
