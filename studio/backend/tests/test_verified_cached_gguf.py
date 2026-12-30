@@ -221,3 +221,23 @@ def test_a_projector_of_your_own_does_not_depend_on_the_bundled_one(cache, monke
     with pytest.raises(RuntimeError, match = "failed verification"):
         lc._local_quant(intent)
     assert lc._local_quant(lc.replace(intent, extra_args = ["--mmproj", "/own.gguf"])) is None
+
+
+def test_a_damaged_file_is_not_taken_for_a_failed_tensor_split(monkeypatch):
+    monkeypatch.setattr(lc.LlamaCppBackend, "_auto_tensor_split_failed", set())
+    calls = []
+
+    def load(
+        self,
+        _intent,
+        load_cancel_event = None,
+    ):
+        calls.append(1)
+        self._auto_tensor_launch_key = ("binary", "model", "binary", "model")
+        raise lc.DamagedModelFile("failed verification")
+
+    backend = SimpleNamespace(_cancel_event = threading.Event())
+    with pytest.raises(lc.DamagedModelFile):
+        lc._retry_failed_auto_tensor_split(load)(backend, GgufLoadIntent(REPO))
+    assert calls == [1]
+    assert not lc.LlamaCppBackend._auto_tensor_split_failed

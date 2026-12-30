@@ -1110,6 +1110,10 @@ class GgufDownloadCancelled(RuntimeError):
     __slots__ = ()
 
 
+class DamagedModelFile(RuntimeError):
+    __slots__ = ()
+
+
 # Post-cap final answers resume the delimiter scan of a nested first value instead of rescanning it
 # per token. UNSLOTH_STUDIO_STREAM_JSON_DATA=0 restores the full classifier on every update.
 _STREAM_JSON_DATA = os.environ.get("UNSLOTH_STUDIO_STREAM_JSON_DATA", "1").strip() != "0"
@@ -6186,7 +6190,7 @@ def _verify_cache_blob(
     info = target.stat()
     identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
     if not _verified_local_blob(target, identity, digest, cancelled):
-        raise RuntimeError(f"Cached model file {name} failed verification. Download it again.")
+        raise DamagedModelFile(f"Cached model file {name} failed verification. Download it again.")
 
 
 def _verify_launch_cache(
@@ -6229,7 +6233,9 @@ def _verify_launch_cache(
         item = manifests[snapshot].get(name)
         target = Path(path).resolve(strict = True)
         if item and item.size and target.stat().st_size != item.size:
-            raise RuntimeError(f"Cached model file {name} has the wrong size. Download it again.")
+            raise DamagedModelFile(
+                f"Cached model file {name} has the wrong size. Download it again."
+            )
         # Repository-local Hub blobs use the LFS SHA-256 as filename. Shared
         # storage may use another naming scheme, so prefer the manifest.
         digest = item.sha256 if item else None
@@ -6392,6 +6398,8 @@ def _retry_failed_auto_tensor_split(load: Callable):
         try:
             loaded = load(self, intent, load_cancel_event = load_cancel_event)
             error = None
+        except DamagedModelFile:
+            raise
         except Exception as exc:
             loaded, error = False, exc
         key = self._auto_tensor_launch_key
