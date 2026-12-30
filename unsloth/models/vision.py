@@ -5678,6 +5678,7 @@ class FastBaseModel:
             keep_task_heads_unquantized,
             modelopt_planner_quantization_config,
             modelopt_rewritten,
+            move_config_overrides_onto_config,
             pop_modelopt_key_mapping,
         )
 
@@ -6344,6 +6345,8 @@ class FastBaseModel:
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
+                if user_config is None and not auto_config_from_caller:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 if "bailing_hybrid" in (model_types or ()):
                     from ..import_fixes import fix_transformers_bailing_hybrid_low_rank_query
                     fix_transformers_bailing_hybrid_low_rank_query()

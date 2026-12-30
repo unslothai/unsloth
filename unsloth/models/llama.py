@@ -4944,13 +4944,15 @@ class FastLlamaModel:
                 set_task_config_attr(model_config, "num_labels", num_labels)
                 if max_position_embeddings is not None:
                     model_config.max_position_embeddings = max_position_embeddings
-                for _cfg_key in ("id2label", "label2id", "rope_scaling"):
+                for _cfg_key in ("id2label", "label2id", "problem_type", "rope_scaling"):
                     _cfg_val = kwargs.pop(_cfg_key, None)
                     if _cfg_val is not None:
-                        if _cfg_key in ("id2label", "label2id"):
+                        if _cfg_key != "rope_scaling":
                             set_task_config_attr(model_config, _cfg_key, _cfg_val)
                         else:
                             setattr(model_config, _cfg_key, _cfg_val)
+                if user_config is None:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 try:
                     with sync_load_when_quantizing(kwargs.get("quantization_config"), model_config):
                         model = AutoModelForSequenceClassification.from_pretrained(
