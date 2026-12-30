@@ -541,16 +541,15 @@ export async function loadModel(
       // the download manager's disk check, so check here (throttled).
       void checkDiskSpace();
       try {
-        const load = async () =>
-          parseJsonOrThrow<LoadModelResponse>(
-            await authFetch("/api/inference/load", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
-              signal: options?.signal,
-            }),
-            "Model load",
-          );
+        const load = async () => {
+          const response = await authFetch("/api/inference/load", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
+            signal: options?.signal,
+          });
+          return parseJsonOrThrow<LoadModelResponse>(response, "Model load");
+        };
         const loaded = await load().catch(async (error: unknown) => {
           // A model this request downloaded is only checked now.
           const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;

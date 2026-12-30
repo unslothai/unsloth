@@ -91,3 +91,20 @@ def test_nothing_loads_without_a_yes(monkeypatch, review, terminal, answer):
     with pytest.raises(typer.Exit):
         backend._post_load({"model_path": "m"})
     assert len(calls) == 1
+
+
+def test_studio_run_prints_the_reason_and_not_the_whole_answer(monkeypatch):
+    from unsloth_cli.commands import studio
+
+    body = json.dumps({"_deferred_error": {"status_code": 409, "detail": _REVIEW}}).encode()
+    monkeypatch.setattr(studio, "_direct_urlopen", lambda *a, **k: _Reply(body))
+    with pytest.raises(RuntimeError) as failed:
+        studio._load_model_via_http(
+            port = 1,
+            api_key = "k",
+            model = "m",
+            gguf_variant = None,
+            max_seq_length = 0,
+            load_in_4bit = True,
+        )
+    assert str(failed.value) == "Model load failed (HTTP 409): 'm.gguf' was flagged"

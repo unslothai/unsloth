@@ -25132,7 +25132,10 @@ def _gguf_review_for_validate(
             getattr(config, "gguf_hf_repo", None) or hf_cache_repo_id(str(path)),
             label = None if os.path.isabs(label) else label,
             own_template = _user_chat_template(extra_args, os.environ)
-            or getattr(request, "chat_template_override", None),
+            or resolve_effective_chat_template_override(
+                model_identifier = model_identifier,
+                user_override = getattr(request, "chat_template_override", None),
+            ),
         )
         return review.payload() if review else None
     except Exception as e:  # noqa: BLE001
