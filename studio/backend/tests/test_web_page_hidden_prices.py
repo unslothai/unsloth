@@ -291,12 +291,14 @@ def test_a_struck_out_offer_is_the_previous_price_and_a_fax_is_not_a_phone():
         f"<del>{offer(149)}</del>{offer(89)}</div>"
         '<div itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Shop</h2>'
         '<a itemprop="faxNumber" href="tel:+44-20-12345678">Fax only</a></div>'
+        '<div itemscope itemtype="https://schema.org/LocalBusiness"><h2 itemprop="name">Cafe</h2>'
+        '<a itemprop="telephone" href="TEL:+44-20-87654321">Call us</a></div>'
     )
     assert re.findall('"role": "(.*?)", "offer": "(.*?)"', out) == [
         ("previousPrice", "149 GBP"),
         ("price", "89 GBP"),
     ]
-    assert '"telephone"' not in out
+    assert re.findall('"telephone": "(.*?)"', out) == ["+44-20-87654321"]
 
 
 @pytest.mark.parametrize("paragraphs", [0, 30])

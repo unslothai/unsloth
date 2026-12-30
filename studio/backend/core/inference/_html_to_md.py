@@ -3641,8 +3641,9 @@ class _BusinessData(HTMLParser):
 
         if record:
             link = attr.get("href") or ""
-            if link.startswith(("mailto:", "tel:")):
-                key = key or ("email" if link.startswith("mailto:") else "telephone")
+            scheme = link.partition(":")[0].strip().lower()
+            if scheme in ("mailto", "tel"):
+                key = key or ("email" if scheme == "mailto" else "telephone")
                 attr["content"] = unquote(link.partition(":")[2].partition("?")[0])
             previous = tag in ("del", "s", "strike") or any(
                 row[0] in ("del", "s", "strike") for row in self.stack
