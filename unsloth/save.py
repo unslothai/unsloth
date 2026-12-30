@@ -1658,6 +1658,27 @@ def _has_expert_lora(model):
     return False
 
 
+def _trains_only_projector_parts(model):
+    """LoRA on vision / audio layers alone: a GGUF export keeps all of it in the mmproj file."""
+    if not isinstance(model, PeftModel):
+        return False
+    trained = [
+        name
+        for name, module in model.named_modules()
+        if any(
+            isinstance(part, (torch.nn.ModuleDict, torch.nn.ParameterDict)) and len(part) > 0
+            for part in (
+                getattr(module, x, None) for x in ("lora_A", "lora_embedding_A", "modules_to_save")
+            )
+        )
+    ]
+    return bool(trained) and all(
+        re.search(r"vision|visual|image|audio|multi_modal_projector|mm_projector", name)
+        and not re.search(r"language_model|text_model", name)
+        for name in trained
+    )
+
+
 def _gpt_oss_mxfp4_method(
     model,
     save_method,
@@ -2992,6 +3013,7 @@ def _convert_into_gguf_directory(
     gguf_directory,
     conversion_staging,
     intermediate_is_transient = False,
+    needs_projector = False,
 ):
     """A transient intermediate is deleted after quantizing, so it must not replace a file already at its name."""
     print("Unsloth: Preparing converter script...")
@@ -3019,6 +3041,16 @@ def _convert_into_gguf_directory(
             is_gpt_oss = is_gpt_oss,
             max_shard_size = "50GB",
             print_output = print_output,
+        )
+    if needs_projector and not is_vlm_update:
+        for file in initial_files:
+            Path(file).unlink(missing_ok = True)
+        raise RuntimeError(
+            "This LoRA trained only the vision / audio layers. A GGUF export keeps those in the projector (mmproj) "
+            "file, which llama.cpp could not convert (see the message above). The text GGUF alone would be the "
+            "base model without your LoRA, so no GGUF was saved.\n"
+            "Use `model.save_pretrained_merged(...)` for the merged 16bit model, or `model.save_pretrained(...)` "
+            "for the LoRA adapter."
         )
     for file in initial_files:
         if not os.path.exists(file):
@@ -3327,6 +3359,7 @@ def save_to_gguf(
     preexisting_weights = None,
     gemma_linear_rope = None,
     already_made = None,
+    needs_projector: bool = False,
 ):
     """`merge_is_disposable`: this export wrote `model_directory`, so its weights may be reclaimed if disk is short."""
     if os.environ.get("UNSLOTH_ENABLE_LOGGING", "0") == "1":
@@ -3452,6 +3485,7 @@ def save_to_gguf(
             # Deleted after quantizing, so it must never take a prior export's name.
             intermediate_is_transient = not is_gpt_oss
             and first_conversion not in quantization_method,
+            needs_projector = needs_projector,
         )
     except BaseException:
         if conversion_staging is not None:
@@ -6457,6 +6491,7 @@ def unsloth_save_pretrained_gguf(
                 # From the live rotary: a reused checkpoint's staged config.json is the base's, unscaled.
                 gemma_linear_rope = _gemma_live_linear_rope(self),
                 already_made = already_made,
+                needs_projector = is_vlm and _trains_only_projector_parts(self),
             )
     except Exception as e:
         if _gguf_child_was_oom_killed(e):
