@@ -94,7 +94,6 @@ def test_a_new_library_gives_a_new_key_even_with_the_old_size_and_date(triton, t
 
 @pytest.mark.parametrize("file", ["_C/libtriton.so", "language/core.py"])
 def test_a_file_system_that_repeats_every_stat_still_gives_a_new_key(triton, tmp_path, file):
-    # Windows has no change time, read-only images number their files anew: only the content differs.
     script = (
         "import os\n"
         "same = lambda real: lambda *a, **k: (lambda s: type('S', (), dict(st_mode = s.st_mode, st_size = s.st_size, "

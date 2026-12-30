@@ -4274,7 +4274,7 @@ def _run_temporary_patches(phase, patches = None):
             from unsloth_zoo.model_patches_on_import import is_waiting, run_with
             run_with(lambda patch: _run_temporary_patches("model import", [patch]))
             patches = [patch for patch in TEMPORARY_PATCHES if not is_waiting(patch)]
-        except ImportError:  # an older unsloth_zoo patches all models at start
+        except ImportError:
             patches = TEMPORARY_PATCHES
     outcome = TEMPORARY_PATCH_OUTCOMES.setdefault(phase, {"completed": [], "raised": []})
     completed, raised = outcome["completed"], outcome["raised"]

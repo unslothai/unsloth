@@ -1,9 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Triton names its cached kernels after a hash of its own installation: every process reads 500 MB before the first
-kernel, 1.6 s on Colab. Keep the hash until a file of the installation changes. Stdlib only."""
-
 import functools
 import hashlib
 import json
@@ -14,7 +11,6 @@ from ._import_transformers_index import cache_dir, is_off, run_after_import, wri
 
 __all__ = ["install"]
 
-# Defined in triton.compiler.compiler before Triton 3.3.
 _TARGETS = ("triton.runtime.cache", "triton.compiler.compiler")
 _ENDS = 4096
 
@@ -36,8 +32,7 @@ def _signature(triton, version):
                 continue
             code = entry.name.endswith(".py")
             if code or os.path.basename(os.path.dirname(entry.path)) == "_C":
-                # Not the stat alone: Windows, read-only images and network drives may repeat it for another file. The
-                # start of a library holds its build id. Opening first also refreshes the stat of a network drive.
+                # Stats can repeat (Windows, read-only images, network drives): hash the content; fstat the open file.
                 with open(entry.path, "rb") as file:
                     stat = os.fstat(file.fileno())
                     content = file.read() if code else file.read(_ENDS)
@@ -57,7 +52,7 @@ def _signature(triton, version):
 def _keep_key(module):
     stock = getattr(module, "triton_key", None)
     if getattr(stock, "__module__", None) != module.__name__:
-        return  # imported from the other module, where it is wrapped already
+        return
 
     @functools.lru_cache()
     @functools.wraps(stock)

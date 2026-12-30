@@ -161,8 +161,6 @@ def _remembering(module):
 
 
 class _Finder:
-    """Runs after(module) once, right after the module named target is imported."""
-
     def __init__(self, target, after):
         self.target = target
         self.after = after

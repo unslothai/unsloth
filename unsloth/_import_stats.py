@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Fewer file system calls while `import unsloth` runs: each takes 0.1 to 0.2 ms on Colab and Kaggle. Stdlib only."""
-
 import errno
 import inspect
 import os
@@ -18,13 +16,10 @@ _TORCH_UTILS = "torch._library.utils"
 
 
 def _get_source(stacklevel):
-    # torch asks inspect for the "file:line" of every operator it registers, and inspect resolves the path of every
-    # imported module and reads the calling file for it. The frame already has the answer.
     frame = sys._getframe(stacklevel)
     file = frame.f_code.co_filename
     module = sys.modules.get(frame.f_globals.get("__name__"))
     if module is not None and getattr(module, "__file__", None) == file:
-        # torch asks inspect.getmodule(frame) next: the entry inspect would make after its walk over sys.modules.
         inspect.modulesbyfile.setdefault(os.path.normcase(os.path.abspath(file)), module.__name__)
     return f"{file}:{frame.f_lineno}"
 
@@ -67,7 +62,6 @@ def install(owner = None):
         if owner is not None and sys.modules.get(name) is not owner:
             uninstall(_path_stat)
             return original(path)
-        # A package is first asked for three compiled __init__ files, which hardly one has: one listing answers all.
         folder, _, file = path.rpartition(os.sep)
         if file in compiled and folder.startswith(inside):
             listed = last[
@@ -80,11 +74,10 @@ def install(owner = None):
                     return original(path)
             if file not in listed[1]:
                 raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
-        # Python asks for the folder and twice for the file of each module: "is it a file", then its time and size.
         found = files.pop(path, None) or folders.get(path)
         if found is None:
             found = original(path)
-            # Installed packages only. After importlib.invalidate_caches() Python lists the folder again anyway.
+            # Installed packages only: the working folder gains files while the program runs.
             if path in installed or path.startswith(inside):
                 (files if stat.S_ISREG(found.st_mode) else folders)[path] = found
         return found

@@ -33,7 +33,6 @@ def stats(monkeypatch):
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
-    """A site-packages folder with a package of ten modules, and the paths importlib asks the disk for."""
     folder = tmp_path / "site-packages"
     package = folder / "stat_probe"
     package.mkdir(parents = True)
@@ -97,7 +96,6 @@ def test_a_package_installed_meanwhile_is_found(stats, site):
 
 
 def test_folders_outside_the_installed_packages_are_read_again(stats, tmp_path, monkeypatch):
-    # The working folder: compiled models are written and imported there.
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.syspath_prepend(str(work))
@@ -117,7 +115,7 @@ def test_the_stock_function_is_back_at_the_end_and_after_a_failed_import(stats, 
     stock = external._path_stat
     token = stats.install()
     assert external._path_stat is token is not stock
-    assert stats.install() is None  # nested: the outer one stays
+    assert stats.install() is None
     stats.uninstall(None)
     assert external._path_stat is token
     stats.uninstall(token)

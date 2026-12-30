@@ -1027,7 +1027,6 @@ Environment:
              else { $null }
     $hfParent = if ($hfHub) { Split-Path -Parent $hfHub } else { $null }
     if ($hfParent) { _RemovePath (Join-Path $hfParent "unsloth-audiocpp-links") }
-    # Written by `import unsloth`, which makes it again if another install needs it.
     $cacheHome = if ($env:XDG_CACHE_HOME) { $env:XDG_CACHE_HOME }
                  elseif ($env:USERPROFILE) { Join-Path $env:USERPROFILE ".cache" }
                  else { $null }

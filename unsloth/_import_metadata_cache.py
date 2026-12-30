@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""Make packages_distributions() cheap and reuse it while `import unsloth` runs. Stdlib only: Studio loads this file by path."""
-
 import csv
 import importlib.metadata as _metadata
 import os
@@ -45,9 +43,6 @@ _NAME = re.compile(r"^name:[ \t]*([\w.-]+)[ \t]*$", re.IGNORECASE)
 
 
 class _Distribution:
-    """A distribution with the two answers packages_distributions() needs, without its stat of every installed file
-    and its email parse of METADATA per package."""
-
     def __init__(self, dist):
         self._dist = dist
 
@@ -56,8 +51,7 @@ class _Distribution:
 
     @property
     def files(self):
-        # Top level names come from the first folder, the file's suffix and, outside folders, the whole name: one
-        # existing file of each kind stands for the rest.
+        # Top-level names only: one existing file per kind (folder and suffix, or whole name) stands for the rest.
         record = self._dist.read_text("RECORD")
         if not record:
             return self._dist.files
@@ -82,7 +76,6 @@ class _Distribution:
 
 
 def _scan(original):
-    """original(), run by Python's own code on the cheaper distributions."""
     if getattr(original, "__module__", None) != _metadata.__name__ or not isinstance(
         original, types.FunctionType
     ):

@@ -826,7 +826,6 @@ _unsloth_uninstall_main() {
     _remove_lock_file "$HOME/.unsloth/.audio.cpp.install.lock"
     _hf_hub="${HF_HUB_CACHE:-${HUGGINGFACE_HUB_CACHE:-${HF_HOME:-${XDG_CACHE_HOME:-$HOME/.cache}/huggingface}/hub}}"
     _remove_path "$(dirname "$_hf_hub")/unsloth-audiocpp-links"
-    # Written by `import unsloth`, which makes it again if another install needs it.
     _unsloth_cache="$(_xdg_dir "${XDG_CACHE_HOME:-}" "$HOME/.cache")/unsloth"
     _remove_path "$_unsloth_cache/import_index"
     rmdir "$_unsloth_cache" 2>/dev/null || true
