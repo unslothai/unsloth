@@ -4289,6 +4289,11 @@ def _torchao_lora_add(self, x):
     return lambda delta: _TorchaoLinearAdd.apply(delta, x, weight.data)
 
 
+# Pickle looks these up by name: a loaded layer gets the class's forward and nn.Module's None as LoRA add.
+_float8_tensor_linear_forward.__name__ = "forward"
+_float8_tensor_lora_add.__name__ = _torchao_lora_add.__name__ = "_compiled_call_impl"
+
+
 def _enable_float8_tensor_backward(model: torch.nn.Module):
     from ..kernels.utils import Float8Tensor
     from ._mamba_lora import (
@@ -4306,6 +4311,11 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
     for module in model.modules():
         if _is_torchao(module._parameters.get("weight")):
             module._apply = types.MethodType(_torchao_apply, module)
+            shown = getattr(module.__dict__.get("extra_repr"), "__func__", None)
+            if isinstance(shown, functools.partial):
+                shown.__name__ = (
+                    "extra_repr"  # quantize_ leaves it unnamed, and pickle refuses that
+                )
         if not runs_as_plain_linear(module):
             continue
         weight = getattr(module, "weight", None)
@@ -4318,8 +4328,7 @@ def _enable_float8_tensor_backward(model: torch.nn.Module):
             if isinstance(getattr(weight, "data", weight), Float8Tensor):
                 module._unsloth_lora_add = types.MethodType(_float8_tensor_lora_add, module)
         elif _is_torchao(weight) and _torchao_decodes(weight.data):
-            # Not a method: pickle would look its name up on nn.Linear.
-            module._unsloth_lora_add = functools.partial(_torchao_lora_add, module)
+            module._unsloth_lora_add = types.MethodType(_torchao_lora_add, module)
 
 
 def _tag_model_with_fp8_torchao_config(model: torch.nn.Module, fp8_mode: str):

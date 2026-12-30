@@ -245,3 +245,260 @@ test("a copied reply keeps numbers that are no source marks", () => {
   );
   assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
 });
+
+test("an amount the passage gives to something else is not cited", () => {
+  const cited = (claim: string, ...texts: string[]) =>
+    addMissingCitations(claim, texts.map((text, i) => ({ number: i + 1, text }))).slice(claim.length);
+  const basic = "The Basic plan costs $45 per month.";
+  const wrong = "The Basic plan costs $25 per month. The Family plan costs $45 per month.";
+  const swapped = "The Family plan costs $45 per month. The Basic plan costs $25 per month.";
+  const paraphrase = "The Basic plan price is $45 per month.";
+  assert.equal(cited(basic, wrong, paraphrase), cited(basic, "", paraphrase));
+  assert.equal(cited(basic, paraphrase, wrong), cited(basic, paraphrase));
+  const family = "The Family plan costs $45 per month.";
+  assert.equal(cited(basic, wrong.replace("month.", "month with no setup fee."), family), "");
+  assert.equal(cited(basic, family, wrong), "");
+  const rejected = "The Basic plan costs $25 per month with no setup fee. Family costs $45.";
+  for (const text of [
+    "The Basic plan includes 10 seats. " + family,
+    "The Basic plan costs $45 per year.",
+    "The Basic plan costs €45 per month.",
+    "The Basic plan costs $25 per month. It does not cost $45 per month.",
+    "The Basic plan costs $25 per month, while Family costs $45 per month.",
+    "The Basic plan includes 45 seats and costs $25 per month.",
+    "The Basic plan costs $45 per year and includes 100 API calls per month.",
+    "The Basic plan costs $45 per year and includes monthly reports.",
+    "The Basic plan used to cost $45 per month.",
+    "The Basic plan costs $45 per quarter.",
+    "The Basic plan costs $45 per user per month.",
+    "The Basic Plus plan costs $45 per month.",
+    "The Family subscription with Basic plan features costs $45 per month.",
+    "The Basic plan costs $45. That is its annual price. The Family plan costs $10 per month.",
+    "The Basic plan costs $45 or more per month.",
+    "The Basic plan costs $45+ per month.",
+    "The Basic plan costs from $45 per month.",
+    "The Basic plan costs $45 more per month.",
+    "The Basic plan costs A$45 per month.",
+    "The Basic plan cost ≠ $45 per month.",
+    "The Basic plan has $45 per month.",
+    "The Basic plan includes 45 API calls. The Basic plan costs $25 per month.",
+    "“The Basic plan costs $45 per month.” This is incorrect. The actual monthly price is $25.",
+    "The Basic plan costs -$45 per month.",
+    "The Basic plan costs − $45 per month.",
+    "The Basic plan will cost $45 per month. Its current price is $25 per month.",
+    "Is the Basic plan price $45 per month? No, it costs $60 per month.",
+    "The Basic plan costs an additional $45 per month. The total monthly cost is $70.",
+    "The Basic plan costs $45 as a one-time setup fee. Add-ons are billed per month.",
+    "For $45 per month, the Family plan includes all that the Basic plan costs.",
+    "The Basic plan includes 45 seats. The Basic plan costs $45K per month.",
+    "The Family plan, an upgrade from the Basic plan, costs $45 per month.",
+  ])
+    assert.equal(cited(basic, rejected, text), "", text);
+  assert.equal(cited(basic, rejected, "The Basic plan includes 10 seats. " + family, basic), " [3]");
+  assert.equal(cited("The Basic plan does not cost $45 per month.", "The Basic plan costs $25 per month. The Family plan does not cost $45 per month."), " [1]");
+  for (const sign of ["<", ">", "~"])
+    assert.equal(
+      cited(`The response latency is ${sign}45 ms.`, "The response latency is 60 ms. The request latency is 45 ms.", "The response latency is 45 ms."),
+      " [1]",
+    );
+  const euros = (text: string) => text.replace(/\$(\d+)/g, "$1 €");
+  assert.equal(cited(euros(basic), euros(rejected), euros(basic).replace("€", "£")), "");
+  assert.equal(cited(euros(basic), euros(rejected), euros(paraphrase)), " [2]");
+  const charge = "Alice charges Bob $45 per hour.";
+  assert.equal(cited(charge, "Alice charges Bob $25 per hour without a contract. Carol charges $45.", "Bob charges Alice $45 per hour."), "");
+  assert.equal(cited("Alice charges $45 per hour.", "Alice charges $25 per hour without a contract. Carol charges $45.", "Alice is charged $45 per hour."), "");
+  const both = "The Basic subscription plan costs $10 and includes 10 seats.";
+  assert.equal(cited(both, both.replace("10 seats", "5 seats"), both.replace("10 seats", "seats")), " [1]");
+  assert.equal(cited("Our Basic plan costs $45 per month.", rejected.replace("The Basic", "Our Basic"), "Your Basic plan costs $45 per month."), "");
+  const lucas = "Lucas earns $45 per hour.";
+  assert.equal(cited(lucas, "Lucas earns $25 per hour without a contract. Alice earns $45.", lucas.replace("Lucas", "Luca")), "");
+  const ratio = "The product cost is 45% of the price.";
+  assert.equal(cited(ratio, "The product cost is 25% of the price without shipping. The delivery cost is 45%.", "The product price is 45% of the cost."), "");
+  assert.equal(
+    cited("The savings bond pays $100 interest cost.", "The savings bond pays $50 interest cost with no fee. The other bond pays $100.", "The $100 savings bond pays interest cost."),
+    "",
+  );
+  for (const [name, alike] of [["नीता", "नीति"], ["S-Class", "A-Class"]] as const) {
+    const named = (text: string) => text.replace("Basic", name);
+    assert.equal(cited(named(basic), named(rejected), basic.replace("Basic", alike), named(basic)), " [3]");
+  }
+  const perGb = "The Basic plan costs $0.15 per GB.";
+  for (const other of [perGb.replace("GB", "Gb"), perGb.replace("GB", "GB/s"), perGb.replace("$", "-US$")])
+    assert.equal(cited(perGb, "The Basic plan costs $0.10 per GB with no setup fee. Family costs $0.15.", other, perGb), " [3]");
+  const costPlus = "The Cost Plus plan costs $45 per month.";
+  assert.equal(cited(costPlus, rejected.replace("Basic", "Cost Plus"), costPlus.replace("Cost ", "") + " " + costPlus.replace("45", "25")), "");
+  const owed = "The Acme contractor is charged $45 per hour.";
+  assert.equal(cited(owed, "The Acme contractor is charged $25 per hour without a contract. The Harbor contractor is charged $45.", owed.replace("is ", "")), "");
+  const costco = "The Costco membership costs $45 per year.";
+  assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
+  const plus = "The Basic Plus plan costs $45 per month.";
+  assert.equal(cited(plus, rejected.replace("Basic", "Basic Plus"), plus.replace("45", "60") + " " + basic), "");
+  const acme = (text: string) => text.replaceAll("The ", "The Acme ");
+  assert.equal(cited(acme(basic), acme(rejected), acme(family)), "");
+  assert.equal(cited(acme(basic), acme(rejected), acme(paraphrase)), " [2]");
+  assert.equal(cited(basic, rejected, paraphrase), " [2]");
+  assert.equal(cited(basic, rejected, "The Basic plan's cost is $45 per month."), " [2]");
+  assert.equal(
+    cited("The Basic plan costs 45 dollars per month.", "The Basic plan costs 25 dollars for the first month. It costs $45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The Basic plan costs 45 US dollars per month.", "The Basic plan costs 25 US dollars per month initially. The Basic plan costs $45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(cited("The Falcon cable is 100 m long.", "The Falcon cable is 100m long. The Harbor cable is 100 m long."), " [1]");
+  assert.equal(
+    cited("The $lookup stage reads 45 documents.", "The $lookup stage reads 25 documents initially. It reads 45 documents after initialization."),
+    " [1]",
+  );
+  assert.equal(cited("The Basic plan costs about $45 per month.", "The Basic plan costs $44.99 per month. The Family plan costs $45 per month."), " [1]");
+  assert.equal(
+    cited("The Basic instance's per-minute equivalent cost is $1.", "The Basic instance's hourly cost is $60. The Family instance's per-minute equivalent cost is $1."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The Basic plan costs 4500 JPY per month.", "The Basic plan costs 2500 JPY per month initially. The Basic plan costs ¥4500 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The USD transfer takes 3 days internationally.", "The USD transfer takes 2 days domestically. It takes 3 days internationally."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The Basic plan costs 45 British pounds per month.", "The Basic plan costs 25 British pounds for the first month. The Basic plan costs £45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(cited("The monthly rent is 4500 rupees.", "The monthly rent is 2500 rupees initially. The monthly rent is ₹4500 thereafter."), " [1]");
+  assert.equal(cited("The monthly rent is ฿4500.", "The monthly rent is ฿2500 initially. The monthly rent is 4500 baht thereafter."), " [1]");
+  assert.equal(
+    cited("The crate weighs 45 pounds with its pallet.", "The crate weighs 25 pounds empty. The crate weighs 45 lb with its pallet."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The Basic plan has a monthly discount of 10%.", "The Basic plan has a monthly fee of 15%. The Family plan has a monthly fee of 10%.", "The Basic plan has a monthly discount of 10 percent."),
+    " [2]",
+  );
+  const terse = "The Basic plan costs $25. Family costs $45 per month.";
+  for (const text of [wrong, swapped, terse, wrong.replace("The Family", "After May the Family"), wrong.replace("costs", "currently costs")]) {
+    assert.equal(cited(basic, text), "");
+    assert.equal(cited(basic, text, basic), " [2]");
+    assert.equal(cited(basic, basic, text), " [1]");
+  }
+  assert.equal(cited("The Family plan costs $45 per month.", wrong), " [1]");
+  assert.equal(cited("The Basic plan costs $25 per month and Family costs $45.", wrong), " [1]");
+  for (const text of [
+    "The Basic plan costs $25 for the first month. After that, the same plan costs $45 per month.",
+    "The Basic plan includes 100 API calls per month. It costs $45 per month.",
+    "Before May the Basic plan costs $25 per month. The current monthly price of the Basic plan is $45.",
+    "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
+    "The Basic plan costs $25 for the first month. After that, its price is $45 per month.",
+    "The Basic plan costs $25 for the first month. Regular price: $45 per month.",
+    "The Basic plan costs $25 for the first month. On renewal the plan costs $45 per month.",
+    "The Basic plan costs $25 for the first month. After the first month the plan costs $45 per month.",
+    "The Basic plan costs $25 for the first month. From the second month, the plan costs $45 per month.",
+  ])
+    assert.equal(cited(basic, text), " [1]");
+  for (const text of [
+    "The monthly cost of the Family plan is $25. The Basic plan costs $45 per month.",
+    "The Basic plan includes 100 API calls monthly. The Basic plan costs $45 per month.",
+    "The previous monthly cost of the Basic plan was $25. The current monthly cost is $45.",
+    "The monthly cost of the Basic plan is $25 for the first month. The monthly price for Basic is $45 thereafter.",
+    "The setup cost of the Basic plan is $25. The subscription price for the Basic plan is $45 per month.",
+  ])
+    assert.equal(cited("The monthly cost of the Basic plan is $45.", text), " [1]");
+  assert.equal(
+    cited("The Basic plan has a monthly cost of $45.", "The Basic plan has a monthly limit of 100 API calls. The regular monthly price for the Basic plan is $45."),
+    " [1]",
+  );
+  const possessive = "The Basic plan's monthly subscription cost is $45.";
+  assert.equal(cited(possessive, "The Basic plan's monthly subscription cost is $25 for the first month. The Basic plan's current subscription cost is $45 per month."), " [1]");
+  assert.equal(cited(possessive, possessive.replace("$45", "$25") + " " + possessive.replace("Basic", "Family")), "");
+  const service = "The price of the Basic plan for monthly service is $45.";
+  assert.equal(cited(service, "The price of the Basic plan for monthly service is $25 initially. The Basic plan's regular service price is $45 per month thereafter."), " [1]");
+  assert.equal(cited(service, service.replace("$45", "$25") + " " + service.replace("Basic", "Family")), "");
+  assert.equal(
+    cited("The monthly price for Basic is $45.", "The Basic plan is billed at a monthly rate of $25. The subscription price for the Basic plan is $45 per month."),
+    " [1]",
+  );
+  assert.equal(
+    cited("The monthly Basic plan costs $45.", "The Basic plan costs $25 for the first month. The Basic subscription plan costs $45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(
+    cited("La formule Basic coûte 45 euros par mois.", "The Basic subscription. La formule Basic coûte 25 euros le premier mois. Elle coûte 45 euros par mois ensuite."),
+    " [1]",
+  );
+  assert.equal(cited(basic, "The Basic plan costs $45.00 per month. The Family plan costs $45 per year."), " [1]");
+  assert.equal(
+    cited("The Basic plan costs $1200 per year.", "The Basic plan costs $1,200 per year. The Family plan costs $1200 per term."),
+    " [1]",
+  );
+  assert.equal(
+    cited(basic, "The Basic plan costs $25 for the first month. The Basic plan costs $45.00 per month thereafter. The Family plan costs $45 per year."),
+    " [1]",
+  );
+  for (const bound of ["costs less than $45", "costs $45 or lower", "costs a maximum of $45", "costs from $45", "costs as much as $45"])
+    assert.equal(cited(`The Basic plan ${bound} per month.`, "The Basic plan costs $25 per month. The Family plan costs $45 per month."), " [1]", bound);
+  assert.equal(
+    cited(basic, "The Basic plan costs $25 for the first month. The Family plan costs $65 per month. The former plan costs $45 per month thereafter."),
+    " [1]",
+  );
+  assert.equal(cited("The Basic plan costs $45.5 per month.", "The Basic plan costs $45.50 per month. The Family plan costs $45.5 per year."), " [1]");
+  assert.equal(
+    cited("The Basic plan costs 45 euros.", "Cost overview. El plan Basic cuesta 25 euros al mes. Este plan cuesta 45 euros después del primer mes."),
+    " [1]",
+  );
+  assert.equal(cited(basic, "Basic plan cost: $25/month. Family plan cost: $45/month."), "");
+  assert.equal(cited("The Basic plan costs $0 per month.", "The Basic plan costs $0.00 per month. The Family plan costs $0 per year."), " [1]");
+  assert.equal(cited(basic, "The Basic plan costs $25 for the first month. Each plan costs $45 per month thereafter."), " [1]");
+  assert.equal(cited(basic, "The Basic plan costs $25 every month. The Family plan costs $45 every month."), "");
+  assert.equal(cited("The Basic plan costs $0.15 per request.", "The Basic plan costs $0.150 per request. The Family plan costs $0.15 per request."), " [1]");
+  assert.equal(
+    cited("The Basic plan provides 100 Mbps of bandwidth.", "The Basic plan provides 100Mbps of bandwidth. The Family plan provides 100 Mbps of bandwidth."),
+    " [1]",
+  );
+  assert.equal(cited(basic, "The Basic plan costs $25 for the first month. The plan after the first month costs $45 per month."), " [1]");
+  assert.equal(cited(basic, "The Basic plan costs $25 per month. The cost of the Family plan is $45 per month."), "");
+  assert.equal(cited(basic, "The Basic plan costs $25 for the first month. Each of the plans costs $45 per month thereafter."), " [1]");
+  assert.equal(
+    cited("The Basic plan's monthly equivalent cost is $45.", "The Basic plan's annual subscription cost is $540. The Family plan's monthly equivalent cost is $45."),
+    " [1]",
+  );
+  for (const later of ["Renewal costs", "Subsequent months cost", "Family costs"])
+    assert.equal(cited(basic, `The Basic plan costs $25 for the first month. ${later} $45 per month.`), later.startsWith("Family") ? "" : " [1]");
+  const wage = "Alice earns $45 per hour on the weekends.";
+  for (const text of ["She earns $45 per hour on weekends.", "Her weekend rate is $45 per hour."])
+    assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. " + text), " [1]");
+  assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. Bob earns $45 per hour on the weekends.", "Alice pays $45 per hour on the weekends."), "");
+  assert.equal(cited(wage, "Alice earns $25 per hour on weekdays. Bob earns $45 per hour on the weekends."), "");
+  const billed = "The Basic plan is billed at a monthly rate of $45.";
+  assert.equal(cited(billed, "The Basic plan is billed at a monthly rate of $25 initially. The Basic plan's current rate is $45 per month."), " [1]");
+  assert.equal(cited(billed, billed.replace("$45", "$25") + " " + billed.replace("Basic", "Family")), "");
+  const battery = "The Falcon speaker has a battery life of 14 hours at half volume.";
+  const loud = "The Falcon speaker has a battery life of 9 hours at full volume. ";
+  assert.equal(cited(battery, loud + "During playback the Falcon speaker lasts for 14 hours at half volume."), " [1]");
+  assert.equal(cited(battery, loud + "The speaker's rated battery life is 14 hours at half volume."), " [1]");
+  assert.equal(
+    cited("The Basic plan provides 100Mbps of bandwidth.", "The Basic plan provides 50Mbps of bandwidth for the first month. The Basic internet plan provides 100Mbps thereafter."),
+    " [1]",
+  );
+  assert.equal(cited(battery, loud + "The Harbor speaker has a battery life of 14 hours at half volume."), "");
+  assert.equal(cited("The Falcon speaker plays for 14 hours.", "The Falcon speaker plays for 9 hours. The Harbor speaker plays for 14 hours."), "");
+  assert.equal(
+    cited("The monthly cost of the Basic plan is $45.", "The monthly cost of the Basic plan is $25. The monthly cost of the Family plan is $45."),
+    "",
+  );
+});
+
+test("a number in a name or heading need not be in the supporting sentence", () => {
+  for (const [claim, text] of [
+    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
+    ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
+    ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
+    ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
+    ["Revenue grew strongly in 2023 thanks to cloud subscriptions.", "Annual report 2023. Revenue grew strongly by 15% thanks to cloud subscriptions."],
+    ["Revenue grew strongly in 2023 thanks to cloud subscriptions.", "Revenue grew strongly in 2022 thanks to cloud subscriptions.\nReport for fiscal 2023\nRevenue grew strongly."],
+    ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
+  ])
+    assert.equal(addMissingCitations(claim!, [{ number: 1, text: text! }]), claim + " [1]");
+});
