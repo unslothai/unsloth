@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { registerBundlerResolver } from "./helpers/kit.ts";
+import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 import type { GalleryImage } from "../src/features/images/api.ts";
 
 registerBundlerResolver();
@@ -12,7 +12,8 @@ const { DEFAULT_SIZE_LIMITS } = await import("../src/features/images/image-size.
 const { activeTier, draftEnhancement, draftSettings, qualityTiers, sizeChanged, tierSettings } = await import("../src/features/images/lib/quality-tiers.ts");
 const { upscaledSize } = await import("../src/features/images/lib/upscale-size.ts");
 const { estimateSeconds } = await import("../src/features/images/lib/time-estimate.ts");
-const { restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
+const { explainedEdit, restorableSlots } = await import("../src/features/images/lib/edit-history.ts");
+const { describePrompt } = await import("../src/features/images/edit-bar/edit-geometry.ts");
 
 const image = (fields: Partial<GalleryImage>): GalleryImage =>
   ({ id: "x", width: 512, height: 512, steps: 8, batch_size: 1, generation_seconds: 10, ...fields }) as GalleryImage;
@@ -97,4 +98,16 @@ test("turning a saved size on its side is a change, turning a recommended one is
 test("a viewer edit needs its flattened input, even if the marks reference is missing", () => {
   const viewer = image({ sources: { init: { id: "original" }, viewer_marked: true } });
   assert.equal(restorableSlots(viewer)?.marks, "marks");
+});
+
+test("restored pins go out again only with the words that explain them", () => {
+  const pins = ["Make this blue", "Make this red"].map((text, i) => ({ id: i + 1, at: { x: 0.5, y: 0.5 }, text }));
+  for (const marks of [{ drawn: false, pins }, { drawn: true, pins: [] }]) {
+    const edit = { instruction: describePrompt("Keep it sunny", marks) };
+    assert.equal(explainedEdit(edit, edit.instruction), edit);
+    assert.equal(explainedEdit(edit, edit.instruction.replace("sunny", "dark")), edit);
+    assert.equal(explainedEdit(edit, "Put a tree behind the cars"), null);
+  }
+  assert.equal(explainedEdit(null, "a red kite"), null);
+  assert.match(readSrc("features/images/images-page.tsx"), /explainedEdit\(restoredEdit, prompt\)/);
 });

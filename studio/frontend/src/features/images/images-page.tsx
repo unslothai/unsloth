@@ -308,7 +308,7 @@ import { isCloudRun } from "./lib/connection-run";
 import { ExtendPreview, type ExtendSides } from "./tool-stage";
 import { imageSourceUrl, listImageVersions, readImageSources } from "./image-sources-api";
 import { CompareSlider } from "./compare-slider";
-import { restorableSlots } from "./lib/edit-history";
+import { explainedEdit, restorableSlots } from "./lib/edit-history";
 import {
   currentMediaCatalog,
   type DownloadOffer,
@@ -6317,12 +6317,14 @@ export function ImagesPage({
     const form = submitted ?? generateForm;
     const {
       workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
-      initImage, initSourceId, viewerEdit, maskImage, referenceImages, strength, inpaintStrength,
+      initImage: shownImage, initSourceId, viewerEdit: restoredEdit, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
       maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
       controlnetId, controlImage, controlType, controlStrength, draftFirst,
     } = form;
+    const viewerEdit = explainedEdit(restoredEdit, prompt);
+    const initImage = restoredEdit && !viewerEdit ? restoredEdit.original : shownImage;
     const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
     const batchSize = Math.min(pickedBatchSize, maxBatch);
     const localizedMode = localizedModeFor(pickedLocalizedMode);

@@ -22,3 +22,9 @@ export function restorableSlots(image: Sourced): RestoreSlots | null {
     references: (sources.references ?? []).map((_, i) => `references-${i}`),
   };
 }
+
+// Pins are part of the picture, so without the closing paragraph about them the model draws them too.
+export function explainedEdit<T extends { instruction: string }>(edit: T | null, prompt: string): T | null {
+  const explanation = edit?.instruction.split("\n\n").at(-1) ?? "";
+  return edit && prompt.includes(explanation) ? edit : null;
+}
