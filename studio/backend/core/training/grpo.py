@@ -674,7 +674,7 @@ class _RootExpression:
         if kind == "pi":
             return math.pi
         if kind == "ln":
-            # ln(1+√2), \ln{2}, \ln 2, \ln√2 and \ln\frac{3}{2}. The scope of ln 2π is not guessed.
+            # The scope of ln 2π is not guessed.
             operand = self.tokens[self.at][0]
             if operand not in ("(", "{", "number", "root", "pi", "euler", "pair"):
                 raise ValueError("not a number")
