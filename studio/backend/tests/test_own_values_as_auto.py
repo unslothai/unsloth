@@ -1027,7 +1027,11 @@ DEFAULTS = {
 
 
 def test_defaults_typed_by_hand_leave_autos_launch(tmp_path):
-    cards = ("cuda-linux|gemma4_26b_a4b_q4kxl|v12", "cuda-win|qwen36_35b_a3b_q4kxl|v08")
+    cards = (
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v12",
+        "cuda-win|qwen36_35b_a3b_q4kxl|v08",
+        "cpu-linux|gemma4_26b_a4b_q4kxl|v08",
+    )
     radeon = "vulkan-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|"
     profiles = {n: {**AUTO, "extra_args": list(a)} for n, a in DEFAULTS.items()}
     cells = [f"{card}|g4|r64|{n}" for card in cards for n in (*DEFAULTS, "auto")]

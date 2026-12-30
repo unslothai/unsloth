@@ -67160,7 +67160,7 @@ class LlamaCppBackend:
                                 _experts_on_gpu,
                                 _spec_dropped_moe_spill
                                 or self._spec_fallback_reason == "drafter_moe_spill",
-                                # The CUDA library has a flash attention kernel for all but these.
+                                # "cuda" also covers a host without a card: the CPU has the kernel too.
                                 not _spawn_cpu_only
                                 and self._mtp_draft_gpu_backend(binary) == "cuda"
                                 and not _architecture_forces_flash_attn_off(self._architecture),
