@@ -130,7 +130,7 @@ def h3_host(monkeypatch, tmp_path):
 
         monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", _download)
 
-        def run(cancel_event: threading.Event | None = None):
+        def run(cancel_event: threading.Event | None = None, **asked):
             fam = _detect_load_family(H3_REPO, None, "minimax-h3")
             assert fam is not None
             backend_obj = VideoBackend()
@@ -140,6 +140,7 @@ def h3_host(monkeypatch, tmp_path):
                 cancel_event = cancel_event or threading.Event(),
                 repo_id = H3_REPO,
                 gguf_filename = H3_FILE,
+                **asked,
             )
             return backend_obj
 
@@ -565,6 +566,41 @@ def test_h3_revet_does_not_invent_a_change_for_an_unrecorded_tree(
     monkeypatch.setattr(xet, "hf_hub_download_with_xet_fallback", _download)
 
     host.run()
+
+
+def test_h3_load_names_the_settings_it_did_not_use(h3_host):
+    from core.inference.native_unused_settings import H3_SPEEDS, unused_settings
+
+    host = h3_host(platform = "linux", backend = "cpu", device = "cpu", help_text = _H3_HELP)
+    asked = {
+        "speed_mode": "default",
+        "text_encoder_quant": "int8",
+        "int8_attention": "on",
+        "transformer_cache": "fbcache",
+    }
+    status = host.run(**asked, attention_backend = "sage").status()
+    for name, value in asked.items():
+        entry = status["resolved"][name]
+        assert (entry["requested"], entry["value"], entry["status"]) == (
+            value,
+            "off",
+            "unsupported",
+        )
+    attention = status["resolved"]["attention_backend"]
+    assert (attention["requested"], attention["value"], attention["status"]) == (
+        "sage",
+        "flash",
+        "unsupported",
+    )
+    assert status["native_unused_settings"] == unused_settings(H3_SPEEDS)
+    assert "max" not in status["native_unused_settings"]["speed_mode"]
+
+    plain = host.run().status()["resolved"]
+    assert (plain["attention_backend"]["source"], plain["attention_backend"]["status"]) == (
+        "auto",
+        "applied",
+    )
+    assert "text_encoder_quant" not in plain
 
 
 def _h3_load_with_vae_fetch(monkeypatch, h3_host, error, *, local_files_only):

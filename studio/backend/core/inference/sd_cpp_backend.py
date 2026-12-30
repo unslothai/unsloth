@@ -26,6 +26,7 @@ from typing import Any, Callable, Optional, Sequence
 
 from core.inference.inference_gate import holds_inference, pauses_background_embedding
 from core.inference.diffusion_auto_policy import build_resolved_record, format_generation_for_log
+from core.inference.native_unused_settings import IMAGE_SPEEDS, unused_record
 from core.inference.diffusion_compat import flux2_inner_dim_for_pick
 from core.inference.diffusion_device import (
     auto_cuda_ordinal_for_load,
@@ -5279,7 +5280,7 @@ class SdCppDiffusionBackend:
         cpu_offload: bool = False,
         memory_mode: Optional[str] = None,
         speed_mode: Optional[str] = None,
-        # Diffusers-only knobs, accepted and ignored.
+        # Diffusers-only knobs: the load record names the ones that were asked for as unused.
         text_encoder_quant: Optional[str] = None,
         transformer_quant: Optional[str] = None,
         transformer_quant_fast_accum: Optional[bool] = None,
@@ -5294,8 +5295,8 @@ class SdCppDiffusionBackend:
         gpu_ordinal: Optional[int] = None,
         # Accepted for parity; native never raises the unified-memory refusal.
         allow_oversized_load: bool = False,
-        # Ignored: sd.cpp has no Studio INT8 attention kernel.
         int8_attention: Optional[str] = None,
+        lora_fuse: Optional[str] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
     ) -> dict[str, Any]:
         hf_token = hf_token.strip() if hf_token and hf_token.strip() else None
@@ -5403,6 +5404,13 @@ class SdCppDiffusionBackend:
                 _cancel_event = cancel_event,
                 loras = normalize_load_lora_specs(loras),
                 on_load_ready = on_load_ready,
+                requested = {
+                    "text_encoder_quant": text_encoder_quant,
+                    "attention_backend": attention_backend,
+                    "int8_attention": int8_attention,
+                    "transformer_cache": transformer_cache,
+                    "lora_fuse": lora_fuse,
+                },
                 **({"_gpu_ordinals": gpu_ordinals} if gpu_ordinals else {}),
             ),
             daemon = True,
@@ -5434,6 +5442,7 @@ class SdCppDiffusionBackend:
         _cancel_event: Optional[threading.Event] = None,
         loras: Optional[tuple[tuple[str, float], ...]] = None,
         on_load_ready: Optional[Callable[[DiffusionFamily], None]] = None,
+        requested: Optional[dict[str, Any]] = None,
     ) -> None:
         cancel_event = _cancel_event if _cancel_event is not None else self._cancel_event
         # Outside so the backstop can unpublish it; a leaked one blocks every later install.
@@ -5983,7 +5992,12 @@ class SdCppDiffusionBackend:
                     hf_token = hf_token,
                     load_lora_specs = normalize_load_lora_specs(loras),
                     resolved = build_resolved_record(
-                        {"family_override": _family_override_resolved(family_override, fam)}
+                        {
+                            "family_override": _family_override_resolved(family_override, fam),
+                            **unused_record(
+                                {"speed_mode": speed_mode, **(requested or {})}, IMAGE_SPEEDS
+                            ),
+                        }
                     ),
                     gguf_filename = gguf_filename,
                     flux2_inner_dim = inner_dim,
