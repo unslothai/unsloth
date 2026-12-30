@@ -571,7 +571,8 @@ def _media_details(record: dict) -> dict:
         "promptCut": prompt != full,
         "draft": bool(record.get("draft")),
         "orderAt": record.get("order_at"),
-        "edited": source is not None,
+        # Extend keeps no original for a picture from the disk.
+        "edited": source is not None or record.get("workflow") == "outpaint",
         "workflow": record.get("workflow"),
         "sourceId": (source or {}).get("id"),
     }

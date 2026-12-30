@@ -48,6 +48,18 @@ test("a long prompt saved whole is known by its shortened tile", () => {
   assert.equal(pictureOf(saved, [item("image:a", listed)])?.id, "image:a");
 });
 
+test("of two prompts that look the same in the list, the bookmark is that of the picture", () => {
+  const start = "word ".repeat(150);
+  const listed = start.slice(0, 499);
+  const entries = [
+    entry("one", { text: `${start}one`, itemId: "image:a" }),
+    entry("two", { text: `${start}two`, itemId: "image:b" }),
+  ];
+  assert.equal(savedAs(entries, listed, "image:b")?.id, "two");
+  assert.equal(savedAs(entries, listed, "image:a")?.id, "one");
+  assert.equal(savedAs(entries, listed, "image:c")?.id, "one");
+});
+
 test("a saved prompt shows the picture it came from, or the latest made with it", () => {
   const items = [
     item("image:old", "a fox", { createdAt: 1 }),

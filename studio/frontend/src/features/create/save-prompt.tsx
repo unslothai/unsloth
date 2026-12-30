@@ -28,7 +28,7 @@ export function SavePromptButton({
   itemId,
   className,
 }: { text: string; kind: PromptKind; itemId?: string; className?: string }) {
-  const { saved, toggle } = useSavedPrompt(text);
+  const { saved, toggle } = useSavedPrompt(text, itemId);
   const loaded = useSavedPrompts((s) => s.loaded);
   useEffect(() => {
     if (!loaded) void useSavedPrompts.getState().load();

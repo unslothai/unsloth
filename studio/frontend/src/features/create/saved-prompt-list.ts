@@ -20,14 +20,20 @@ const inOneLine = (text: string) => text.trim().split(/\s+/).join(" ");
 const asListed = (text: string) =>
   [...inOneLine(text)].slice(0, TILE_LENGTH).join("").trimEnd();
 
-export const savedAs = (entries: readonly PromptEntry[], text: string) => {
+export const savedAs = (
+  entries: readonly PromptEntry[],
+  text: string,
+  itemId?: string,
+) => {
   const wanted = inOneLine(text);
   if (!wanted) return undefined;
   const same = entries.find((entry) => inOneLine(entry.text) === wanted);
   // Only a text as long as a tile's (one less where the cut fell on a space) may be a shortened one.
   const length = [...wanted].length;
   if (same || length < TILE_LENGTH - 1 || length > TILE_LENGTH) return same;
-  return entries.find((entry) => asListed(entry.text) === wanted);
+  // Prompts that differ only after the cut look the same here: the one saved from this item wins.
+  const alike = entries.filter((entry) => asListed(entry.text) === wanted);
+  return alike.find((entry) => itemId && entry.itemId === itemId) ?? alike[0];
 };
 
 export function savedFor(

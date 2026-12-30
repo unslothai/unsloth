@@ -130,8 +130,8 @@ if (typeof window !== "undefined")
     useSavedPrompts.setState({ entries: [], loaded: false });
   });
 
-export function useSavedPrompt(text: string) {
-  const entry = useSavedPrompts((s) => savedAs(s.entries, text));
+export function useSavedPrompt(text: string, ownItemId?: string) {
+  const entry = useSavedPrompts((s) => savedAs(s.entries, text, ownItemId));
   return {
     saved: entry !== undefined,
     toggle: (kind: PromptKind, itemId?: string) =>
