@@ -46,7 +46,7 @@ def cache(tmp_path, monkeypatch):
     blobs.mkdir(parents = True)
     refs = snapshot.parent.parent / "refs"
     refs.mkdir()
-    (refs / "main").write_text(COMMIT)
+    (refs / "main").write_text(COMMIT, encoding = "utf-8")
 
     def download(
         *names,
