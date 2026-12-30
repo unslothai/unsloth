@@ -1526,6 +1526,20 @@ async function importPromptsFromText(text: string, isCsv: boolean): Promise<{ co
   return { count: entries.length, skipped };
 }
 
+// The same Import button accepts both kinds of CSV. Only switch readers
+// for Studio's own headers, so custom files still use the selected tab.
+function csvImportTab(text: string, fallback: Tab): Tab {
+  const [header = []] = parseCsv(text.split(/[\r\n]/, 1)[0] ?? "");
+  const cells = header.map((cell) => cell.trim().toLowerCase());
+  const matches = (columns: string) => {
+    const names = columns.split(",");
+    return cells.length === names.length && cells.every((cell, i) => cell === names[i]);
+  };
+  if (matches("name,text")) return "prompts";
+  if (matches("list_name,order,prompt_text") || matches(PROMPT_LISTS_CSV_HEADER)) return "lists";
+  return fallback;
+}
+
 async function importListsFromText(text: string, isCsv: boolean): Promise<{ count: number; skipped: number }> {
   const lists: PromptListEntry[] = [];
   let skipped = 0;
@@ -2881,7 +2895,8 @@ export function PromptStorageDialog({
 
         let count = 0;
         let skipped = 0;
-        if (activeTab === "prompts") {
+        const target = isCsv ? csvImportTab(text, activeTab) : activeTab;
+        if (target === "prompts") {
           ({ count, skipped } = await importPromptsFromText(text, isCsv));
           void refreshEntries();
         } else {
@@ -2889,7 +2904,9 @@ export function PromptStorageDialog({
           void refreshLists();
         }
         if (count > 0) {
-          toast.success(`Imported ${count} item${count !== 1 ? "s" : ""}`, {
+          const destination = target === "lists" ? "Prompt Lists" : "Saved Prompts";
+          const suffix = target === activeTab ? "" : ` into ${destination}`;
+          toast.success(`Imported ${count} item${count !== 1 ? "s" : ""}${suffix}`, {
             description: skipped > 0 ? `${skipped} line${skipped !== 1 ? "s" : ""} skipped (unrecognised format)` : undefined,
           });
         } else {

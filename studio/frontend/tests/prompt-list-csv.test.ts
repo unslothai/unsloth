@@ -24,15 +24,16 @@ function slice(start: string, end: string): string {
 }
 
 // The real exporter and importer, with the download and the store replaced by spies.
-function listCsv() {
+function listCsv(activeTab = "prompts") {
   const javascript = ts.transpileModule(
     [
       slice("function exportAllListsCsv(", "function contentBlocksToText("),
       slice(
-        "async function importListsFromText(",
+        "async function importPromptsFromText(",
         "async function importCollectionFromText(",
       ),
-      "globalThis.__lists = { exportAllListsCsv, importListsFromText };",
+      slice("const handleImportFile =", "const bulkExportDisabled ="),
+      "globalThis.__lists = { exportAllListsCsv, importListsFromText, handleImportFile };",
     ].join("\n"),
     {
       compilerOptions: {
@@ -43,10 +44,20 @@ function listCsv() {
   ).outputText;
   const downloads: string[] = [];
   const saved: List[] = [];
+  const prompts: string[] = [];
+  const refreshed: string[] = [];
   let ids = 0;
   const context: Record<string, unknown> = {
     exports: {},
     ...csvExport,
+    activeTab,
+    useCallback: (fn: unknown) => fn,
+    toast: { success() {}, warning() {}, error: assert.fail },
+    refreshEntries: () => refreshed.push("prompts"),
+    refreshLists: () => refreshed.push("lists"),
+    bulkSavePromptEntries: async (entries: { text: string }[]) => {
+      prompts.push(...entries.map((entry) => entry.text));
+    },
     parseCsv,
     newId: () => `new-${++ids}`,
     now: () => 0,
@@ -58,7 +69,8 @@ function listCsv() {
     },
   };
   vm.runInNewContext(javascript, context);
-  const { exportAllListsCsv, importListsFromText } = context.__lists as {
+  const { exportAllListsCsv, importListsFromText, handleImportFile } = context.__lists as {
+    handleImportFile: (event: unknown) => Promise<void>;
     exportAllListsCsv: (lists: List[]) => Promise<void>;
     importListsFromText: (
       text: string,
@@ -66,6 +78,11 @@ function listCsv() {
     ) => Promise<{ count: number }>;
   };
   return {
+    async importFile(text: string, name = "from-studio.csv") {
+      const file = { name, text: async () => text };
+      await handleImportFile({ target: { files: [file] } });
+      return { prompts, lists: lists(saved), refreshed };
+    },
     async exportCsv(lists: List[]): Promise<string> {
       downloads.length = 0;
       await exportAllListsCsv(lists);
@@ -136,4 +153,31 @@ test("a prompt list CSV round trip preserves whitespace in prompt text", async (
 
   const imported = await importCsv(await exportCsv(original));
   assert.deepEqual(lists(imported), lists(original));
+});
+
+test("Import reads Studio CSVs by header from either Prompt Storage tab", async () => {
+  const original = [
+    { id: "a", name: "Review", items: ["One", "Two"] },
+    { id: "b", name: "Review", items: ["First", 'Say "hi", then\nwave'] },
+  ];
+  for (const tab of ["prompts", "lists"]) {
+    for (const entries of [original.slice(0, 1), original]) {
+      const { exportCsv, importFile } = listCsv(tab);
+      const csv = await exportCsv(entries);
+      assert.deepEqual(await importFile(csv), {
+        prompts: [], lists: lists(entries), refreshed: ["lists"],
+      });
+    }
+    const csv = '\uFEFF"Name",TEXT\r\nRevision,"Hello, world"';
+    assert.deepEqual(await listCsv(tab).importFile(csv), {
+      prompts: ["Hello, world"], lists: [], refreshed: ["prompts"],
+    });
+  }
+});
+
+test("Import keeps the selected reader for custom headers and JSONL", async () => {
+  const custom = "name,body,notes\nGreeting,Hello,World";
+  assert.deepEqual((await listCsv().importFile(custom)).prompts, ["Hello"]);
+  const json = '{"name":"Greeting","text":"Hello"}';
+  assert.deepEqual((await listCsv().importFile(json, "a.jsonl")).prompts, ["Hello"]);
 });
