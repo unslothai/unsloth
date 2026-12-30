@@ -594,3 +594,26 @@ def test_a_full_radeon_beside_a_ryzens_graphics_leaves_the_prompt_to_the_process
 def test_of_two_radeon_cards_the_one_the_engine_takes_is_read(amd_pc):
     other = ("AMD Radeon RX 6600 (RADV NAVI23)", "0000:0a:00.0")
     assert "--clip-on-cpu" not in amd_pc((RX, 16_304, 700, False), (other, 8_176, 7_900, False))
+
+
+def test_the_command_line_tool_maps_the_weights_that_the_ram_cannot_take(monkeypatch):
+    from test_sd_cpp_backend import _FakeEngine, _loaded_backend
+
+    plans = []
+
+    class Engine(_FakeEngine):
+        binary = "/sd/sd-cli"
+
+        def generate(self, *args, **kwargs):
+            plans.append(tuple(kwargs["offload"]))
+            if "--offload-to-cpu" not in plans[-1]:
+                raise RuntimeError(OUT_OF_MEMORY)
+            return super().generate(*args, **kwargs)
+
+    monkeypatch.setattr(bk.sd_cpp_args_mod, "gpu_offload_maps_weights", lambda *_a, **_k: True)
+    monkeypatch.setattr(bk, "_settled_host_spare_mib", lambda *_a: -4_342)
+    backend = _loaded_backend(engine = Engine())
+    backend._state = dataclasses.replace(backend._state, device = "vulkan", offload_flags = RESIDENT)
+    assert backend.generate(prompt = "x", steps = 4, seed = 1)["images"]
+    assert plans[-1] == ("--offload-to-cpu", "--clip-on-cpu", *RESIDENT[3:], "--mmap")
+    assert backend._state.offload_flags == plans[-1]

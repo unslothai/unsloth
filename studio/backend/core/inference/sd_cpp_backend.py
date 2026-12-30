@@ -7387,6 +7387,17 @@ class SdCppDiffusionBackend:
                                 "the model in RAM. Details: %s",
                                 str(exc)[:300],
                             )
+                            in_ram = replace(
+                                in_ram,
+                                offload_flags = _with_mmap_when_ram_short(
+                                    in_ram.offload_flags,
+                                    state.files,
+                                    getattr(engine, "binary", None),
+                                    state.device,
+                                    cancel,
+                                    getattr(state.family, "name", None),
+                                ),
+                            )
                             with self._lock:
                                 if self._state is state:
                                     self._state = in_ram
