@@ -41,7 +41,7 @@ def _collectives(dist):
 
 
 def _not_for_this_call(store, base, at):
-    """A finished export counts only when it surely was made at this line; one that still runs is joined."""
+    """A finished export counts only when it surely was made at this line; one that still runs is waited for."""
     if not store.check([base + "/result"]):
         return False
     return at is None or json.loads(bytes(store.get(base + "/writer")))["at"] != at
@@ -129,9 +129,7 @@ def _wait(store, base, what, target):
     payload = _store_codec.decode(store.get(base + "/result"))
     writer = writer or json.loads(bytes(store.get(base + "/writer")))
     store.add(base + "/read", 1)
-    if payload[0] != "ok":
-        raise RuntimeError(f"Unsloth: `{what}` failed on process {writer['rank']}: {payload[1]}")
-    return payload[1]
+    return payload, writer
 
 
 def export_once(
@@ -175,7 +173,12 @@ def export_once(
         # The process that held the store has left, so nobody else is exporting with us.
         return _write(None, None, what, call, model)
     if not mine:
-        return _wait(store, base, what, target)
+        (state, result), writer = _wait(store, base, what, target)
+        if writer["at"] != at:  # it was still writing the export of an earlier line
+            return export_once(target, what, call, model, options)
+        if state != "ok":
+            raise RuntimeError(f"Unsloth: `{what}` failed on process {writer['rank']}: {result}")
+        return result
     if rank and not _ALONE:
         _ALONE.append(what)
         print(

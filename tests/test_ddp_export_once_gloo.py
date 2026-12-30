@@ -263,6 +263,15 @@ def _turns(rank, world, tmp):
             export("callback on process 1", f"checkpoint{step}", step)
     train()
     if rank == 1:
+        export("still writing", "busy", "old", 2.0)
+        train()
+    else:
+        time.sleep(0.7)
+        ahead = dist.all_reduce(torch.ones(1), async_op = True)
+        export("still writing", "busy", "new")
+        ahead.wait()
+    train()
+    if rank == 1:
         export("folder used before", "best", "old")
     train()
     if rank == 0:
@@ -401,6 +410,7 @@ def test_each_process_gets_the_export_of_its_own_call():
     first, second = _run("_turns")
     # (result, wrote it, waited for process 0)
     assert second["callback on process 1"] == [(0, True, True), (1, True, False), (2, True, False)]
+    assert first["still writing"] == [("new", True, False)]
     assert second["folder used before"] == [("old", True, False)]
     assert first["folder used before"] == [("new", True, False)]
     assert first["guarded, then every process"][-1] == ("final", True, False)
@@ -436,10 +446,12 @@ def test_exports_under_ddp():
         assert res["merged gives the trained model back"]
         assert (res["torchao"], res["openvino"], res["push"]) == (1, 1, 1)
         assert res["push waited"] == (rank == 0)  # an upload holds nobody else
-    # Process 0 had the error; the other stops too and says whose it was.
+    # One process had the error; the other stops too and says whose it was.
     texts = [res["broken"] for res in results]
     assert all("conversion failed (exit 1)" in t for t in texts), texts
-    assert "failed on process 0" in texts[1] and "failed on process" not in texts[0], texts
+    assert ["failed on process 1" in texts[0], "failed on process 0" in texts[1]].count(
+        True
+    ) == 1, texts
 
 
 class _Store(dict):
@@ -482,5 +494,5 @@ def test_waiting_for_a_long_export_says_so_once_and_has_no_time_limit(monkeypatc
     monkeypatch.setattr(ddp_export, "_SAY_AFTER_SECONDS", 0.2)
     late = threading.Timer(2.0, store.set, ("x/result", _store_codec.encode(("ok", "file"))))
     late.start()
-    assert ddp_export._wait(store, "x", "save", "folder") == "file"
+    assert ddp_export._wait(store, "x", "save", "folder")[0] == ("ok", "file")
     assert capsys.readouterr().out.count("waiting for process 0, which writes folder") == 1
