@@ -251,9 +251,15 @@ def test_auto_with_offload_takes_expert_parallel_before_streaming():
     # Not when the experts' halves do not fit, and never over a layer count or a VRAM budget of the user.
     small = pp.plan(request, _host(), _moe(20.0, 11.0, expert_gb = 4.0, **moe))
     assert small["mode"] == "ddp" and "offload_layers" not in small, small
-    for own in ({"offload_layers": 8}, {"offload_vram_gb": 6}):
-        plan = pp.plan({**request, **own}, _host(), _moe(20.0, 11.0, **moe))
-        assert plan["mode"] != "ep" and "offload_layers" not in plan, (own, plan)
+    own = (
+        {"offload_layers": 8},
+        {"offload_vram_gb": 6},
+        {"offload_vram_gb_per_device": [None, 6]},
+        {"gpu_ids": [1, 0]},
+    )
+    for host, extra in [(_host(), o) for o in own] + [({**_host(), "device": "rocm"}, {})]:
+        plan = pp.plan({**request, **extra}, host, _moe(20.0, 11.0, **moe))
+        assert plan["mode"] != "ep" and "offload_layers" not in plan, (extra, plan)
 
 
 @pytest.mark.parametrize(

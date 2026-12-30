@@ -1670,9 +1670,13 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     "full copy (DDP), offloading layers only as you asked.",
                     _spec_for(DDP, world, None),
                 )
-            # Core's order: a split of the experts that fits comes before streaming. A VRAM budget needs Auto.
+            # Core's order: a split of the experts that fits comes before streaming. Timed on NVIDIA only.
             alone = host.get("pins_gpu_ids", True) and _fits(need, [largest])
-            if offload == "auto" and not budget and not alone:
+            if (
+                offload == "auto"
+                and host.get("device") == "cuda"
+                and not (budget or gpu_ids or alone)
+            ):
                 expert_parallel = _auto_expert_parallel(offload_off = True)
                 if expert_parallel is not None:
                     return expert_parallel
