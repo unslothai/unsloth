@@ -17908,7 +17908,7 @@ def _model_in_row(path: Optional[str], row: _PromptFreeFloor) -> bool:
         return True
     if not path or not row.hip_archs or row.launch is not None:
         return False
-    # A renamed file needs the room too. Only the rows for every size: the others were measured with one file.
+    # Renamed files match only rows that apply to every launch: the others were measured with one file.
     from utils.models.gguf_metadata import _read_gguf_string
 
     names = (_read_gguf_string(path, key) for key in ("general.name", "general.basename"))
@@ -48654,7 +48654,7 @@ class LlamaCppBackend:
         margin = fit_target_margin_in(user_args or (), None)
         if margin is not None or not os.environ.get("LLAMA_ARG_FIT_TARGET"):
             return margin
-        # llama-server ignores the variable once the command names a target.
+        # On ROCm, llama-server ignores the variable once the command names a target.
         if backend() == "rocm" and _single_device_fit_margin(cmd, None) is not None:
             return None
         return fit_target_margin_in((), os.environ)

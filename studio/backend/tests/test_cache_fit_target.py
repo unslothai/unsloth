@@ -1104,7 +1104,6 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
     }
     arms = {f"typed{ctx}": {**card, "ctx": ctx} for ctx in (32768, 65536)}
     arms["small"] = {**card, "total_mib": 8176, "free_mib": 5000}
-    # llama-server ignores the variable: Studio's own flag wins.
     arms |= {
         f"env{n}{arm}": {**arms[arm], "env": {"LLAMA_ARG_FIT_TARGET": n}}
         for n in ("864", "2048")
@@ -1131,7 +1130,6 @@ def test_qwen4_with_a_typed_context_keeps_more_room_on_a_free_16gb_radeon_card(t
             env.get("LLAMA_MOE_CACHE_DEVICE"),
         )
         small = ("864", "320", "1") if "iq3" in cid else ("912", "240", "1")
-        # A launch that lends K/V keeps its own target.
         typed = ("1120" if "LLAMA_KV_LEND" in env else "1152", "384", "1")
         assert have == (small if cid.endswith("small") else typed), cid
 
