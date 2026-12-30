@@ -2418,13 +2418,14 @@ def clear_accelerator_runtime_failures() -> None:
     _persist_refused_builds({})
 
 
+_INVALID_KERNEL_IMAGE = "device kernel image is invalid"
 # Decisive: the build has no code for this card or this driver.
 _ACCELERATOR_DECISIVE_FAILURE_MARKERS: tuple[str, ...] = (
     "hipblassetstream",
     "cublas_status_invalid_value",
     "hiperrornobinaryforgpu",
     "no kernel image is available",
-    "device kernel image is invalid",
+    _INVALID_KERNEL_IMAGE,
     "invalid device function",
     "errorincompatibledriver",
     "vk_error_incompatible_driver",
@@ -3295,7 +3296,13 @@ def note_accelerator_failure_from_output(
             else "the message does not establish the build as the cause, counting it",
             fallback_accelerator_for(accelerator),
         )
-        note_accelerator_runtime_failure(accelerator, proven = decisive, card = card)
+        fingerprint = None
+        if _INVALID_KERNEL_IMAGE in output.lower():
+            # The driver is too old for the build: its update lifts the record.
+            fingerprint = {**_accelerator_fingerprint(), "libraries": _library_fingerprint()}
+        note_accelerator_runtime_failure(
+            accelerator, proven = decisive, fingerprint = fingerprint, card = card
+        )
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record the sd.cpp accelerator failure: %s", exc)
 
