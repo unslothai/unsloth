@@ -59694,6 +59694,7 @@ async def diffusion_download_plan(
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
+            **({"pinned_path": request.pinned_path} if request.pinned_path else {}),
             **_component_file_kwargs(request),
             # The probe only reads capability, never allocates; without it a GGUF pick's plan reports 21 GB short.
             memory_verdict = not training,

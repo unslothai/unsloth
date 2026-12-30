@@ -1935,6 +1935,14 @@ def canonical_base(repo_id: Optional[str]) -> str:
     return _MIRROR_UPSTREAM.get(base.lower(), base)
 
 
+def pinned_copy_of(path: Optional[str], repo_id: Optional[str]) -> Optional[str]:
+    from .model_ids import hf_cache_repo_id
+
+    held = hf_cache_repo_id(path)
+    same = held and canonical_base(held).lower() == canonical_base(repo_id).lower()
+    return path if same else None
+
+
 _WEIGHT_SUFFIXES = frozenset({".safetensors", ".bin", ".pt", ".ckpt", ".gguf"})
 
 
