@@ -4012,6 +4012,20 @@ def _switch_for_thoughts_that_fit(
     return {**kept, "preserve_thinking": earlier_thoughts_fit(window // 2, prompt, count)}
 
 
+def with_current_reasoning_budget(backend, payload: dict) -> dict:
+    launched = getattr(backend, "_launched_reasoning_budget", None)
+    if launched is None:
+        return payload
+    budget, message = backend._reasoning_budget, backend._reasoning_budget_message
+    if (budget, message) == launched:
+        return payload
+    asked = payload.get("thinking_budget_tokens")
+    if asked is None or asked < 0:
+        # llama-server reads -1 as its launch budget.
+        asked = budget if budget >= 0 else 2_147_483_647
+    return {"reasoning_budget_message": message, **payload, "thinking_budget_tokens": asked}
+
+
 def _with_thoughts_that_fit(backend, payload: dict) -> dict:
     messages, asked = payload["messages"], payload.get("chat_template_kwargs")
     kwargs = _switch_for_thoughts_that_fit(backend, messages, payload.get("tools"), asked)
@@ -25276,6 +25290,7 @@ class LlamaCppBackend:
         self._reasoning_budget_message: str = ""
         self._requested_reasoning_budget: int = -1
         self._requested_reasoning_budget_message: str = ""
+        self._launched_reasoning_budget: Optional[tuple[int, str]] = None
         self._reasoning_style: str = "enable_thinking"
         self._reasoning_effort_levels: list = []
         self._supports_preserve_thinking: bool = False
@@ -25953,6 +25968,10 @@ class LlamaCppBackend:
     @property
     def reasoning_budget_message(self) -> str:
         return self._reasoning_budget_message
+
+    @property
+    def reasoning_budget_without_reload(self) -> bool:
+        return getattr(self, "_launched_reasoning_budget", None) is not None
 
     @property
     def extra_args_source(self) -> Optional[tuple[str, Optional[str]]]:
@@ -26885,14 +26904,6 @@ class LlamaCppBackend:
             return False
 
         extra_args = list(effective_extra_args) if effective_extra_args is not None else None
-        # Compare requests: an inherited LLAMA_ARG_THINK_BUDGET* would never converge.
-        if not self._is_diffusion and (
-            self._requested_reasoning_budget
-            != resolve_reasoning_budget(extra_args, intent.reasoning_budget)
-            or self._requested_reasoning_budget_message
-            != resolve_reasoning_budget_message(extra_args, intent.reasoning_budget_message)
-        ):
-            return False
         # Judge on the flag, not value equality: a deliberately stripped list must not read as inheriting.
         _invoked_extras = self.requested_extra_args if intent.extra_args_inherited else extra_args
         if self._requested_cache_types != _planned_main_cache_types(
@@ -27969,6 +27980,13 @@ class LlamaCppBackend:
         except Exception:
             return True
         return build is None or build >= cls._THOUGHT_CONTINUATION_BUILD
+
+    # Older builds let the launch budget (ggml-org/llama.cpp#24517) or its message (#23116) win.
+    _REQUEST_REASONING_BUDGET_BUILD = 9982
+
+    @classmethod
+    def _requests_set_reasoning_budget(cls, binary: Optional[str]) -> bool:
+        return (cls.probe_build_number(binary) or 0) >= cls._REQUEST_REASONING_BUDGET_BUILD
 
     _ADVERTISED_DEFAULT_RE = re.compile(r"\(default:\s*(-?\d+)")
 
@@ -43605,6 +43623,7 @@ class LlamaCppBackend:
         self._reasoning_budget_message = ""
         self._requested_reasoning_budget = -1
         self._requested_reasoning_budget_message = ""
+        self._launched_reasoning_budget = None
         self._swa_full = False
         self._kv_cache_unified = False
         self._memory_state = None
@@ -64171,6 +64190,11 @@ class LlamaCppBackend:
                 )
                 self._reasoning_budget = reasoning_budget
                 self._reasoning_budget_message = reasoning_budget_message
+                self._launched_reasoning_budget = (
+                    (reasoning_budget, reasoning_budget_message)
+                    if self._requests_set_reasoning_budget(binary)
+                    else None
+                )
 
                 # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
                 _image_detail_flags: list = []
@@ -71401,12 +71425,45 @@ class LlamaCppBackend:
             return False
         if not self._runtime_matches_intent(intent, candidate_extra_args):
             return False
+        if not self._is_diffusion and not self._take_reasoning_budget(intent, candidate_extra_args):
+            return False
         self._record_matching_gpu_request(
             list(intent.gpu_ids) if intent.gpu_ids is not None else None
         )
         if _effective_tensor_parallel(candidate_extra_args, intent.tensor_parallel):
             # Adopted by a tensor request: no longer Auto's own pick.
             self._auto_tensor_parallel = False
+        return True
+
+    def _take_reasoning_budget(self, intent: GgufLoadIntent, extra_args: list) -> bool:
+        budget = resolve_reasoning_budget(extra_args, intent.reasoning_budget)
+        message = resolve_reasoning_budget_message(extra_args, intent.reasoning_budget_message)
+        if (budget, message) == (
+            self._requested_reasoning_budget,
+            self._requested_reasoning_budget_message,
+        ):
+            return True
+        if not self.reasoning_budget_without_reload:
+            return False
+        from core.inference.gpu_arbiter import other_accounts_active
+        from utils.account_context import current_account_id
+
+        if other_accounts_active(current_account_id()):
+            return False
+        effective = resolve_reasoning_budget_with_env(extra_args, budget)
+        effective_message = resolve_reasoning_budget_message_with_env(extra_args, message)
+        self._requested_reasoning_budget = budget
+        self._requested_reasoning_budget_message = message
+        self._reasoning_budget = effective
+        self._reasoning_budget_message = effective_message
+        previous = self._last_load_intent
+        if previous is not None:
+            self._last_load_intent = replace(
+                previous,
+                reasoning_budget = intent.reasoning_budget,
+                reasoning_budget_message = intent.reasoning_budget_message,
+            )
+            self._refresh_reused_gguf(previous, matching = True)
         return True
 
     def _hand_added_projector_since_launch(self, extra_args: list) -> bool:
@@ -71664,6 +71721,7 @@ class LlamaCppBackend:
             self._reasoning_budget_message = ""
             self._requested_reasoning_budget = -1
             self._requested_reasoning_budget_message = ""
+            self._launched_reasoning_budget = None
             self._reasoning_style = "enable_thinking"
             self._reasoning_effort_levels = []
             self._reasoning_default = True
@@ -74433,6 +74491,7 @@ class LlamaCppBackend:
                 **payload,
                 "messages": turns_the_template_takes(payload["messages"], template),
             }
+            payload = with_current_reasoning_budget(self, payload)
         from core.rag.conversation_archive import inference_running
 
         stream_timeout = httpx.Timeout(connect = 10, read = 0.5, write = 10, pool = 10)
