@@ -241,6 +241,7 @@ def test_split_only_where_it_is_faster(model):
         return most_adapters(model, [layer], ids, (), dict(max_new_tokens = tokens))
 
     assert most(card, on_card) == 8
+    assert most(card, on_card, tokens = 8) == 4
     assert most(card, on_card, tokens = 7) == 1
     assert most(card, ids) == 1
     assert most(torch.nn.Linear(1, 1), on_card) == 1  # a layer kept in host memory

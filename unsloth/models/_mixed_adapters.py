@@ -96,6 +96,7 @@ def _most_adapters(model, layers, ids, args, kwargs):
     from ._decode_promote import _live_swap
     from ._lora_fold_generate import requested_new_tokens
 
+    tokens = requested_new_tokens(model, args, kwargs)
     weights = [next(base.parameters(recurse = False), None) for base in layers]
     if any(type(base).__name__ == "Linear8bitLt" for base in layers):
         return 0  # an LLM.int8 step costs more than the routing
@@ -103,10 +104,10 @@ def _most_adapters(model, layers, ids, args, kwargs):
         ids.device.type != "cuda"
         or _live_swap(model) is not None  # each call would bring the layers in again
         or any(weight is not None and weight.device.type != "cuda" for weight in weights)
-        or requested_new_tokens(model, args, kwargs) < MIN_NEW_TOKENS
+        or tokens < MIN_NEW_TOKENS
     ):
         return 1
-    return MAX_SPLIT
+    return min(MAX_SPLIT, tokens // 2)  # the start of a call costs about two mixed steps
 
 
 def _rows_per_adapter(model, args, kwargs):
