@@ -91,6 +91,7 @@ from . import (
     hub_replay,
     numpy_huge_pages,
     page_read_ahead,
+    pin_pace,
 )
 from .diffusion_comfy_quant import (
     comfy_fp8_backend,
@@ -229,6 +230,7 @@ from .diffusion_memory import (
     finish_background_pins,
     release_pinned_host_memory,
     request_background_pins,
+    resume_background_pins,
     request_fast_pins,
     safetensors_prefix_mib,
     settled_snapshot_device_memory,
@@ -19389,7 +19391,10 @@ class VideoBackend:
                                         denoiser_streamed = "stream"
                                         denoiser_single_host_copy = True
                             # Must run after the top-level pin and before the residency fit.
-                            from .video_minimax_h3_residency import install_h3_stream_prefetch
+                            from .video_minimax_h3_residency import (
+                                finish_block_pins,
+                                install_h3_stream_prefetch,
+                            )
 
                             covered = 0
                             try:
@@ -19400,8 +19405,7 @@ class VideoBackend:
                                 logger.warning("video.h3_stream_prefetch: %s", exc)
                             if block_pinner is not None and not covered:
                                 # Only the prefetcher's onload is sure to wait for a group's pin.
-                                while not block_pinner.join(0.25):
-                                    stop_check()
+                                finish_block_pins(block_pinner, stop_check, logger)
                         if h3_dit_resident_enabled() and denoiser_streamed in (
                             "stream",
                             "stream_lazy",
@@ -20049,8 +20053,8 @@ class VideoBackend:
 
             if h3_te_resident_enabled():
                 if block_pinner is not None:
-                    while not block_pinner.join(0.25):
-                        stop_check()
+                    from .video_minimax_h3_residency import finish_block_pins
+                    finish_block_pins(block_pinner, stop_check, logger)
                 # The pins above freed their pageable sources; untrimmed, that RAM reads as used.
                 freed_mib = trim_host_heap_after_video_load(logger)
                 keep_h3_te_resident(
@@ -21615,7 +21619,10 @@ class VideoBackend:
                 self._state_device_target(state)
                 # A render racing the post-load pinner slows every later render.
                 waited = finish_background_pins(
-                    getattr(state, "pipe", None), cancel, include_late = False
+                    getattr(state, "pipe", None),
+                    cancel,
+                    include_late = False,
+                    limit = pin_pace.wait_limit_s(),
                 )
                 trim_host_heap_after_pins(getattr(state, "pipe", None), logger)
                 numpy_huge_pages.refresh()  # after the pins: they take the RAM
@@ -23346,6 +23353,7 @@ class VideoBackend:
                     video_stream_residency.discard_request(getattr(state, "pipe", None))
                 finally:
                     i2v_swap.close()
+                    resume_background_pins(getattr(state, "pipe", None))
                 if bg_token is not None:
                     bg_compile._FORCE_EAGER.reset(bg_token)
                 with self._lock:
