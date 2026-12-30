@@ -578,9 +578,14 @@ def _copy_chat_files(
     local_refs = set()
     if stored:
         by_id = {message["id"]: message for message in stored}
+        new = {message["id"] for message in messages}
         for message in original:
             saved = by_id.get(message["id"])
             if not saved:
+                # A reply deleted here may have held the latest version, so copy its files again.
+                if message["id"] not in new:
+                    for _, result, names, _ in _file_refs(message, session_id):
+                        used.get(result["sessionId"], set()).difference_update(names)
                 continue
             local = {}
             for i, ref, _, _ in _file_refs(saved):

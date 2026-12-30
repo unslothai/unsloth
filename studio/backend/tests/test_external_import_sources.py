@@ -1606,6 +1606,34 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
+def test_unsloth_import_does_not_link_an_older_file_after_its_reply_is_deleted(other, monkeypatch):
+    from core.inference import tools
+
+    folder = other / "sandbox" / "t2"
+    folder.mkdir(parents = True)
+    tid = thread_id_for(unsloth.SOURCE, "t2")
+
+    def reply(n, content):
+        with monkeypatch.context() as m:
+            m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+            details = {"responseDetails": {"sessionId": "t2"}}
+            message = _msg("t2", n, f"t2-m{n - 1}", "assistant", content, metadata = details)
+            studio_db.sync_chat_messages("t2", [message], prune_missing = False)
+        run_import(unsloth.SOURCE, home = other)
+        return studio_db.list_chat_messages(tid)
+
+    for n, data in ((3, b"first"), (4, b"second")):
+        (folder / "report.csv").write_bytes(data)
+        result = {"sessionId": "t2", "files": [{"name": "report.csv"}]}
+        call = {"type": "tool-call", "toolCallId": f"c{n}", "toolName": "python", "result": result}
+        rows = reply(n, [call])
+    studio_db.sync_chat_messages(tid, rows[:-1], prune_missing = True)
+    session = reply(5, _text("[report](report.csv)"))[-1]["metadata"]["responseDetails"][
+        "sessionId"
+    ]
+    assert (Path(tools.reply_workdir(session)) / "report.csv").read_bytes() == b"second"
+
+
 @pytest.mark.parametrize("case", ["same", "cleared", "parent", "directory", "streaming"])
 def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch, case):
     from core.inference import tools
