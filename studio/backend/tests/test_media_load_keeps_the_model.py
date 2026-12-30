@@ -267,3 +267,27 @@ def test_video_stops_when_the_hosted_denoiser_cannot_be_fetched(hub, monkeypatch
         _load_token = backend._load_token,
     )
     assert bool(loads) is not loaded
+
+
+def test_a_twin_that_does_not_exist_does_not_hide_a_failed_download(hub, monkeypatch):
+    from core.inference.diffusion_prequant import PrequantSource
+
+    errors = {".safetensors": _answer(503), ".pt": _answer(404)}
+
+    def fetch(repo, name, token, **_kw):
+        raise next(error for suffix, error in errors.items() if name.endswith(suffix))
+
+    monkeypatch.setattr("utils.hf_xet_fallback.hf_hub_download_with_xet_fallback", fetch)
+    source = PrequantSource("repo", MIRROR, "W-INT8.safetensors", ("W-INT8.pt",))
+    failed = _video()._fetch_denoiser_prequant([source], None, scheme = "int8")
+    assert failed is errors[".safetensors"]
+
+
+def test_a_local_folder_with_the_full_weights_needs_no_hosted_denoiser(hub, tmp_path):
+    folder = tmp_path / "Wan2.2-TI2V-5B-Diffusers"
+    for name in FILES:
+        (folder / name).parent.mkdir(parents = True, exist_ok = True)
+        (folder / name).write_text(FILES[name])
+    files_not_here.fetch_denoiser_or_stop(
+        lambda: _answer(503), lambda: True, (str(folder),), ("transformer",)
+    )

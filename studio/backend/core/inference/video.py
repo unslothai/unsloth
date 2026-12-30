@@ -13222,7 +13222,7 @@ class VideoBackend:
         scheme: Optional[str] = None,
         on_fallback: Optional[Callable[[Any, str], None]] = None,
     ) -> Optional[Exception]:
-        """The error of a source that none of its files could be fetched for."""
+        """The error of a source that none of its files could be fetched for, a failed download before a refusal."""
         failed: Optional[Exception] = None
         cancel = cancel_event if cancel_event is not None else self._cancel_event
         from core.inference.diffusion_prequant import (
@@ -13232,9 +13232,12 @@ class VideoBackend:
         )
         from utils.hf_xet_fallback import hf_hub_download_with_xet_fallback
 
+        from .files_not_here import refused
+
         for source in sources:
             if getattr(source, "kind", None) != "repo":
                 continue
+            error: Optional[Exception] = None
             names = list(dict.fromkeys(candidate_filenames_of(source)))
             # the resolver's filter: readable names, unless that leaves none
             names = [n for n in names if restricted_prequant_load_supported(scheme, n)] or names
@@ -13264,6 +13267,8 @@ class VideoBackend:
                 except Exception as exc:  # noqa: BLE001 -- the injection re-resolves and falls back
                     if cancel.is_set():
                         raise
+                    if error is None or refused(error):
+                        error = exc
                     if index == len(names) - 1:
                         logger.warning(
                             "video.denoiser_prequant_fetch_failed: %s/%s: %s",
@@ -13271,7 +13276,7 @@ class VideoBackend:
                             name,
                             exc,
                         )
-                        failed = exc
+                        failed = error
         return failed
 
     @staticmethod

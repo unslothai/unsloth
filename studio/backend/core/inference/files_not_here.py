@@ -75,12 +75,21 @@ def _weights_here(repos: Iterable[Optional[str]], components: Iterable[str]) -> 
 
 def _copies(repos: Iterable[Optional[str]]) -> list[Path]:
     from .diffusion import DiffusionBackend
-    return [
-        copy
-        for repo in dict.fromkeys(repo for repo in repos if repo)
-        for root in DiffusionBackend._hub_cache_repo_dirs(repo)
-        for copy in (root / "snapshots").glob("*")
-    ]
+
+    copies = []
+    for repo in dict.fromkeys(repo for repo in repos if repo):
+        local = Path(repo).expanduser()
+        if local.is_dir():
+            copies.append(local)
+            continue
+        for root in DiffusionBackend._hub_cache_repo_dirs(repo):
+            copies.extend((root / "snapshots").glob("*"))
+    return copies
+
+
+def refused(exc: BaseException) -> bool:
+    """The Hub answered that the file does not exist or may not be read."""
+    return hub_reachability._status(exc) in (401, 403, 404)
 
 
 def copy_is_whole(
@@ -112,13 +121,7 @@ def fetch_denoiser_or_stop(
     """``fetch`` gives back its error. A load without that file takes the full weights and downloads them after the
     unload, so while a model is loaded and they are not here: one more try, then the load stops."""
     failed = fetch()
-    if failed is None or not loaded() or _weights_here(repos, components):
-        return
-    if hub_reachability._status(failed) in (
-        401,
-        403,
-        404,
-    ):  # Not there to be had: the full weights are the way.
+    if failed is None or refused(failed) or not loaded() or _weights_here(repos, components):
         return
     failed = fetch()
     if failed is not None:
