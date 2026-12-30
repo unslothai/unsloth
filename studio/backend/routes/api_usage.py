@@ -14,7 +14,7 @@ from routes import auth
 from storage.api_usage_report import usage_csv, usage_report
 from storage.profile_stats_db import MAX_TZ_OFFSET_MINUTES
 
-# As the key list itself: a keyless caller must not learn the names of the keys.
+# Keyless callers must not learn key names.
 router = APIRouter(
     dependencies = [Depends(auth._require_a_credential_of_its_own("Reading API usage"))]
 )
@@ -35,7 +35,6 @@ def get_api_usage(
     zone: dict[str, Any] = Depends(_zone),
     current_subject: str = Depends(get_current_subject),
 ) -> dict[str, Any]:
-    """The caller's API token usage, bucketed in the caller's timezone."""
     return {
         **usage_report(range, subject = current_subject, **zone),
         "recording": api_monitor.enabled,

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Must run under node --test, which cannot resolve the "@/" alias.
+// Runs under node --test: no "@/" alias.
 
 export const USAGE_RANGES = ["24h", "7d", "30d", "90d"] as const;
 export type UsageRange = (typeof USAGE_RANGES)[number];
@@ -16,7 +16,6 @@ export function usageRange(value: unknown): UsageRange {
 export interface UsageTokens {
   requests: number;
   inputTokens: number;
-  /** Part of the input; null when no engine reported it. */
   cachedTokens: number | null;
   outputTokens: number;
   totalTokens: number;
@@ -29,7 +28,6 @@ export interface UsageRow extends UsageTokens {
 }
 
 export interface UsageBucket extends UsageTokens {
-  /** Epoch ms. */
   start: number;
 }
 
@@ -77,12 +75,10 @@ export function cacheShare(tokens: UsageTokens): number | null {
     : tokens.cachedTokens / tokens.inputTokens;
 }
 
-/** A sliver still shows as something. */
 export function shareLabel(share: number): string {
   return share > 0 && share < 0.005 ? "<1%" : `${Math.round(share * 100)}%`;
 }
 
-/** Null without an earlier period to compare with. */
 export function trendPercent(now: number, before: number): number | null {
   return before > 0 ? Math.round(((now - before) / before) * 100) : null;
 }

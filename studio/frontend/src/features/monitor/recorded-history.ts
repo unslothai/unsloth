@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Must run under node --test, which cannot resolve the "@/" alias.
+// Runs under node --test: no "@/" alias.
 
 import type { MonitorGpu } from "../../components/monitor-cards.ts";
 import type { SystemInfoResponse } from "../../hooks/use-system.ts";
@@ -10,7 +10,6 @@ import type { MonitorSample } from "./live-history.ts";
 type GpuValues = Record<"load" | "vram" | "temp" | "power", number | null>;
 
 export interface RecordedSample {
-  /** Epoch seconds. */
   t: number;
   cpu: number | null;
   cpu_temp: number | null;
@@ -29,7 +28,7 @@ export interface RecordedHistory {
   samples: RecordedSample[];
 }
 
-/** The recorder's name for this card (monitor_history.py). */
+/** Must match _gpu_readings in monitor_history.py. */
 export function recordedGpuKey(
   system: Pick<SystemInfoResponse, "gpu"> | null,
   gpu: MonitorGpu,
@@ -84,7 +83,6 @@ export function recordedSamples(
   }));
 }
 
-/** Live samples win; recorded ones fill the stretches when no monitor was open. */
 export function fillGaps(
   live: readonly MonitorSample[],
   recorded: readonly MonitorSample[],
@@ -109,7 +107,6 @@ export function fillGaps(
     });
 }
 
-/** Ends at the live reading, so a chart of old history still runs up to now. */
 export function endNow(
   recorded: readonly MonitorSample[],
   live: MonitorSample | undefined,

@@ -24,7 +24,7 @@ MAX_SUBJECT_CHARS = 256
 MAX_ENDPOINT_CHARS = 512
 MAX_MODEL_CHARS = 1024
 MAX_STATUS_CHARS = 64
-# A caller let in without a key; NULL means the request predates the column.
+# Keyless caller; NULL predates the column.
 NO_API_KEY = 0
 
 _WRITE_BUSY_TIMEOUT_SECONDS = 0.05
@@ -50,7 +50,6 @@ class ApiUsageReceipt:
     created_at: int
     kind: str = "request"
     via_api_key: bool = True
-    # Part of prompt_tokens; None when the engine did not say.
     cached_tokens: Optional[int] = None
     api_key_id: Optional[int] = None
 

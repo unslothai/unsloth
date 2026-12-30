@@ -23,7 +23,6 @@ export function normalizeCustomMinutes(value: unknown): number | null {
 }
 
 const HOUR_MS = 3_600_000;
-/** Drawn from the server's recording, which is off until the owner turns it on. */
 export const HISTORY_WINDOWS_MS = [
   HOUR_MS,
   24 * HOUR_MS,

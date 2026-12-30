@@ -261,7 +261,6 @@ class ApiMonitorEntry:
         return self.tok_per_sec
 
     def _decode_span(self, now: float) -> Optional[tuple[float, float, float]]:
-        """(start, end, tokens per second)."""
         rate = self._live_rate() if self.status == "running" else self._final_rate()
         end = now if self.finished_monotonic is None else self.finished_monotonic
         start = self.first_decode_monotonic
@@ -369,7 +368,7 @@ class ApiMonitorEntry:
 
 
 def _busy_rate(spans: list[Optional[tuple[float, float, float]]], since: float) -> float:
-    """Tokens per second while at least one span ran: parallel replies add up, successive ones do not."""
+    """Parallel replies add up, successive ones do not."""
     clipped = sorted((max(s[0], since), s[1], s[2]) for s in spans if s and s[1] > since)
     tokens = busy = 0.0
     reached = since
@@ -1082,7 +1081,6 @@ class ApiMonitor:
             )
 
     def generation_speed(self, seconds: float) -> Optional[float]:
-        """Tokens per second over the last `seconds`, all accounts."""
         if not self._enabled:
             return None
         now = time.monotonic()

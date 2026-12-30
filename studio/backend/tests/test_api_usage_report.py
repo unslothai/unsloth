@@ -129,7 +129,6 @@ def test_breakdowns_name_models_keys_and_endpoints():
 def test_the_trend_compares_with_the_same_part_of_the_previous_period():
     _use(NOW, 100, 0)
     _use(NOW - timedelta(days = 7, hours = 1), 40, 0)
-    # Later in the day than now: this period has not reached it yet.
     _use(NOW - timedelta(days = 7) + timedelta(hours = 1), 900, 0)
     assert _report()["previousTotalTokens"] == 40
 

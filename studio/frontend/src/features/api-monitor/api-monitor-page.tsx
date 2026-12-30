@@ -356,7 +356,6 @@ function servedModels(
   return rows.sort((a, b) => Number(b.active) - Number(a.active));
 }
 
-// Charts load only for those who open it.
 const UsageView = lazy(() =>
   import("./usage/usage-view").then((module) => ({ default: module.UsageView })),
 );
@@ -1128,7 +1127,6 @@ export function ApiMonitorPage(): ReactElement {
   const [view, setView] = useState<ApiView>("live");
   const touring = tour.open;
   useEffect(() => {
-    // The tour points at the request log.
     if (touring) {
       setView("live");
     }

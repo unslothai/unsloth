@@ -116,7 +116,6 @@ def test_minutes_keep_the_average_and_the_peak_after_the_detail_expires():
     assert [s["cpu"] for s in store.load(3600, 400, now = later)["samples"]] == [5]
     week = store.load(7 * 24 * 3600, 1000, now = later)["samples"]
     assert week[0]["cpu"] == 20 and week[0]["peak"]["cpu"] == 70
-    # A short reply is not averaged away.
     assert week[0]["decode"] == 90
     gpu = week[0]["gpus"][0]
     assert (gpu["load"], gpu["peak"]["load"], gpu["temp"], gpu["peak"]["temp"]) == (

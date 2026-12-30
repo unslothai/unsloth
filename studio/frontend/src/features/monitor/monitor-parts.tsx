@@ -54,7 +54,6 @@ export function formatChartTime(t: number, windowMs: number): string {
   );
 }
 
-/** A line for the highs an averaged range hides; nothing on live samples. */
 export function peakSeries(
   color: string,
   values: readonly (number | null | undefined)[],

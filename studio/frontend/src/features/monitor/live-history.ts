@@ -61,7 +61,6 @@ export interface GpuSample {
   vramUsedGb: number | null;
   temperatureC: number | null;
   powerW: number | null;
-  /** Set when a recorded sample averages several readings. */
   peak?: Omit<GpuSample, "key" | "peak">;
 }
 

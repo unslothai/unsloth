@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Recorded Monitor readings: numbers only, in a file of their own so they never contend with chats."""
 
 from __future__ import annotations
 
@@ -95,7 +94,6 @@ def _connect() -> Iterator[sqlite3.Connection]:
 
 
 def _folded(names: Sequence[str], peaks: Sequence[str]) -> str:
-    """One bucket's columns: averages, then peaks. A detail row has no peak of its own."""
     folds = [f"{'MAX' if n in _BEST else 'AVG'}({n}) AS {n}" for n in names]
     return ", ".join(folds + [f"MAX(COALESCE({n}_peak, {n})) AS {n}_peak" for n in peaks])
 
@@ -109,7 +107,7 @@ def _summarize(conn: sqlite3.Connection, now: int) -> None:
     done = conn.execute("SELECT MAX(t) FROM readings WHERE step = ?", (SUMMARY_STEP_S,)).fetchone()[
         0
     ]
-    # Again from the last summary: a restart can leave that minute half counted.
+    # Redo the last summary: a restart can leave it half counted.
     since = 0 if done is None else min(done, minute - SUMMARY_STEP_S)
     window = (SUMMARY_STEP_S, SUMMARY_STEP_S, SUMMARY_STEP_S, DETAIL_STEP_S, since, minute)
     for table, names, peaks, extra in (

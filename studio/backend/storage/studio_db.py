@@ -512,7 +512,6 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         """
     )
     usage_cols = {row[1] for row in conn.execute("PRAGMA table_info(api_usage_events)").fetchall()}
-    # Nullable: requests from before these columns read as not recorded.
     for column in ("cached_tokens", "api_key_id"):
         if column not in usage_cols:
             conn.execute(f"ALTER TABLE api_usage_events ADD COLUMN {column} INTEGER")

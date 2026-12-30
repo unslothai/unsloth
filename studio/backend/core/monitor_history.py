@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Opt-in recorder behind the Monitor page's long ranges. Off: no thread, no readings."""
 
 from __future__ import annotations
 
@@ -17,10 +16,9 @@ from utils.bool_settings import read_bool_setting, save_bool_setting
 logger = get_logger(__name__)
 
 SETTING_KEY = "monitor_history_enabled"
-# Written once a minute, so an idle disk is not woken for every reading.
+# One write a minute lets an idle disk sleep.
 _WRITE_EVERY = 6
 
-# {"ram_used_gb": float | None, "gpu": ..., "inference_gpu": ...}, as /api/system reports them.
 ReadSystem = Callable[[], dict[str, Any]]
 
 
@@ -36,7 +34,7 @@ def _gpu_readings(source: str, info: Any) -> Iterable[GpuReading]:
     for position, device in enumerate(info.get("devices") or []):
         index = device.get("index")
         yield GpuReading(
-            # The Monitor page builds the same key from its live reading (recorded-history.ts).
+            # Must match recordedGpuKey in recorded-history.ts.
             key = ":".join(
                 (
                     source,
@@ -109,7 +107,6 @@ class MonitorHistoryRecorder:
             self.flush()
 
     def _slot(self, at: float) -> int:
-        """The clock's nearest step, so two recorders on one install share rows."""
         return round(round(at / self._step_s) * self._step_s)
 
     def _run(self) -> None:
@@ -118,7 +115,7 @@ class MonitorHistoryRecorder:
                 self.take()
             except Exception as exc:
                 logger.debug("monitor history reading failed: %s", exc)
-            # At least half a step away: rates over a sliver of time are noise.
+            # Never a sliver of a step: its rates are noise.
             now = time.time()
             self._stop.wait(self._slot(now) + self._step_s - now)
 
@@ -128,7 +125,7 @@ class MonitorHistoryRecorder:
 
         counters, at = read_counters(), time.time()
         elapsed = at - self._counted_at
-        # A longer wait means the machine slept; its rates would average the gap.
+        # Longer means the machine slept.
         fresh = self._counters is not None and 0 < elapsed <= 3 * self._step_s
         rates = build_reading(counters, self._counters if fresh else None)
         speed = api_monitor.generation_speed(elapsed if fresh else self._step_s)
@@ -177,7 +174,6 @@ def start(read_system: ReadSystem) -> None:
 
 
 def shutdown() -> None:
-    """Overlapping app lifespans share the recorder; the last one out stops it."""
     global _read_system, _users
     with _state_lock:
         _users = max(0, _users - 1)

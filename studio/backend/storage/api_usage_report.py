@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Token usage of one account's API requests, by time, model, key and endpoint."""
 
 from __future__ import annotations
 
@@ -19,10 +18,9 @@ from storage.profile_stats_db import _csv_text, _model_label, _resolve_zone, _ro
 from storage.studio_db import get_connection
 from utils.account_context import current_account
 
-# "24h" is the last 24 hours by the hour; the rest are calendar days, today included.
 RANGES = {"24h": 1, "7d": 7, "30d": 30, "90d": 90}
 _HOUR_MS = 3_600_000
-# Every timezone's hours and days start on a quarter hour.
+# Every timezone aligns to a quarter hour.
 _SLOT_MS = 900_000
 
 
@@ -66,9 +64,7 @@ def _ms(moment: datetime) -> int:
 
 
 def _buckets(range_name: str, zone, now_ms: int) -> list[int]:
-    """Each bucket's first millisecond, then the end of the last."""
     if range_name == "24h":
-        # Zones off by a half hour start their hours there too.
         local = datetime.fromtimestamp(now_ms / 1000, tz = zone)
         last = now_ms // 60_000 * 60_000 - local.minute * 60_000
         return [last - back * _HOUR_MS for back in range(23, -2, -1)]
@@ -112,7 +108,7 @@ def _read(subject: str, since_ms: int, until_ms: int) -> list[_Row]:
 
 def _key_names(subject: str) -> dict[int, dict[str, Any]]:
     account = current_account()
-    # The owner's older keys carry no account id.
+    # The owner's older keys have no account id.
     scope = None if account.is_owner else account.account_id
     rows = auth_storage.list_api_keys(subject, include_internal = True, account_id = scope)
     return {key["id"]: key for key in rows}
@@ -171,7 +167,7 @@ def usage_report(
         series[position].add(row.tokens)
         totals.add(row.tokens)
 
-    # As much of the previous period as has passed of this one, or a new day always reads as a drop.
+    # Only as much of the previous period as has passed of this one.
     earlier = _Tokens()
     span = edges[-1] - edges[0]
     for row in _read(owner, edges[0] - span, now_ms - span):
@@ -218,7 +214,6 @@ def usage_csv(
     tz_name: str = "",
     now_ms: Optional[int] = None,
 ) -> str:
-    """The report's rows: one per hour or day, model, key and endpoint."""
     zone, now_ms, edges = _window(range_name, tz_offset_minutes, tz_name, now_ms)
     keys = _key_names(subject)
     groups: dict[tuple, _Tokens] = defaultdict(_Tokens)

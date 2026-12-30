@@ -31,7 +31,6 @@ export async function exportUsageCsv(range: UsageRange): Promise<string> {
   return (await fetchUsage("/export", range)).text();
 }
 
-/** Keeps the last report on screen while the next one loads. */
 export function useUsageReport(range: UsageRange): {
   report: UsageReport | null;
   error: string | null;
@@ -53,7 +52,7 @@ export function useUsageReport(range: UsageRange): {
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
-          // Another range's numbers must not stand in for this one's.
+          // Never show another range's numbers.
           setReport((last) => (last?.range === range ? last : null));
           setError(
             cause instanceof Error

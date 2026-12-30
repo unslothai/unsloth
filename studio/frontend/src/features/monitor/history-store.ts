@@ -13,7 +13,6 @@ export interface HistoryStatus {
   step_s: number;
   keep_days: number;
   size_bytes: number;
-  /** Epoch seconds; null when nothing is saved. */
   oldest_at: number | null;
 }
 
@@ -36,7 +35,6 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 interface HistoryState {
   status: HistoryStatus | null;
-  /** Moves when saved history is cleared, so open charts drop it. */
   cleared: number;
   refresh: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
@@ -61,13 +59,11 @@ export const useMonitorHistoryStore = create<HistoryState>((set) => ({
   },
 }));
 
-/** Null for other accounts and until the server answers. */
 export function useHistoryStatus(): HistoryStatus | null {
   const isOwner = useIsAccountOwner();
   const status = useMonitorHistoryStore((state) => state.status);
   useEffect(() => {
     if (isOwner) {
-      // An older server has no history: the ranges stay hidden.
       void useMonitorHistoryStore
         .getState()
         .refresh()
@@ -85,7 +81,6 @@ function isHistoryWindow(windowMs: number): boolean {
   return (HISTORY_WINDOWS_MS as readonly number[]).includes(windowMs);
 }
 
-/** A long range follows the recorder; a live one is read once, to fill what the page missed. */
 export function useRecordedHistory(
   windowMs: number,
   available: boolean,
@@ -121,7 +116,7 @@ export function useRecordedHistory(
         setLoaded({ windowMs, cleared, history });
         wait = Math.min(wait, history.bucket_s * 1000);
       } catch {
-        // Keeps the last answer on screen.
+        // Keep the last answer.
       }
       if (live && long) {
         timer = window.setTimeout(() => void load(), wait);

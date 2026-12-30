@@ -51,7 +51,6 @@ const PERIOD = {
   "90d": "90 days",
 } as const;
 
-// The Monitor page's context ring colors the same three kinds alike.
 const KINDS = {
   cached: { label: "Cached input", color: "var(--chart-5)" },
   fresh: { label: "New input", color: "var(--chart-3)" },
@@ -333,7 +332,6 @@ export function UsageView(): ReactElement {
   const [by, setBy] = useState<Breakdown>("models");
   const { report, error } = useUsageReport(range);
 
-  // The last report stays up while the next range loads, under its own name.
   const period = PERIOD[report?.range ?? range];
   const hourly = report?.resolution === "hour";
   const timeLabel = (start: number, full: boolean): string =>
@@ -358,7 +356,7 @@ export function UsageView(): ReactElement {
     try {
       window.localStorage.setItem(RANGE_KEY, next);
     } catch {
-      // Storage blocked: kept for this visit only.
+      // Storage blocked.
     }
   };
 

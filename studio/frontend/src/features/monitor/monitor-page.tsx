@@ -438,7 +438,7 @@ function ModelCard({
   const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
     (entry) => entry.started_at >= serverNow - windowMs / 1000,
   );
-  // The request log is short, so it cannot speak for a whole day.
+  // The log is too short to cover a day.
   const span = windowMs < DAY_MS ? `in ${windowLabel(windowMs)}` : "in the recent log";
   const outputInWindow = inWindow.reduce(
     (sum, entry) => sum + (entry.completion_tokens ?? 0),
@@ -1623,7 +1623,6 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     [recorded, system],
   );
   const samples = useMemo(() => {
-    // Averages start at a day; below that, live samples keep their detail.
     if (hasHistory && windowMs >= DAY_MS) {
       return endNow(
         samplesInWindow(history ?? [], now, windowMs),
