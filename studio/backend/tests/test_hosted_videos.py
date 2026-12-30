@@ -569,6 +569,7 @@ def _polled(
     api,
     answer,
     stop_at = None,
+    handle = None,
 ):
     """The seconds at which Studio asks for one clip, on a clock that only its own waits move."""
     now, asked = 0.0, []
@@ -581,6 +582,7 @@ def _polled(
         provider = "P",
         generator = "p/m",
         connect = None,
+        handle = handle,
     )
 
     async def nothing(*_args):
@@ -619,6 +621,7 @@ def _polled(
     monkeypatch.setattr(hosted_videos, "poll", poll)
     monkeypatch.setattr(hosted_videos, "cancel", refuse)
     monkeypatch.setattr(job, "connect", nothing)
+    monkeypatch.setattr(gallery, "get_record", lambda _id: None)
     asyncio.run(hosted_video_jobs._make(job))
     return asked
 
@@ -637,7 +640,19 @@ def test_openrouter_is_not_asked_more_often_than_before(monkeypatch):
     assert asked == [4, 10, 19, 32.5, 47.5, 62.5]
 
 
-def test_a_provider_that_fails_or_refuses_is_asked_less_often_until_it_answers(monkeypatch):
+def test_a_clip_followed_after_a_restart_is_asked_for_as_often(monkeypatch):
+    asked = _polled(monkeypatch, "gemini", lambda _count, now: now > 30, handle = "h")
+    assert asked == [4, 9, 14, 19, 24, 29, 34]
+
+
+def test_after_too_many_requests_a_clip_keeps_the_longer_waits(monkeypatch):
+    busy = hosted_videos.Unreachable("too many requests")
+    busy.status = 429
+    asked = _polled(monkeypatch, "gemini", lambda count, _now: busy if count == 8 else count >= 12)
+    assert [b - a for a, b in zip(asked, asked[1:])] == [5] * 7 + [15] * 4
+
+
+def test_a_provider_that_fails_is_asked_less_often_until_it_answers(monkeypatch):
     def answer(count, _now):
         return hosted_videos.Unreachable("busy") if 8 <= count < 11 else count >= 13
 
