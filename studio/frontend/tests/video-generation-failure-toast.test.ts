@@ -81,7 +81,6 @@ test("a failure is told once: a reopened page asks before it repeats the server'
   assert.equal(failureTold(null), false, "a failure without a name is always told");
   store.clear();
   assert.equal(failureTold("one"), false);
-  // Clips that rendered beside the followed one are told by the same helper.
   assert.match(readSrc("features/video/use-more-clips.ts"), /tryAgain\(reading\.progress\), clip\.videoId\);/);
 });
 
