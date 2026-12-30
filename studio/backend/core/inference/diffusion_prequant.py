@@ -2214,7 +2214,11 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
 
     from .diffusion_families import detect_family
     from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
-    from .diffusion_te_prequant import _dense_component_cached, hosted_text_encoder_cached
+    from .diffusion_te_prequant import (
+        _dense_component_cached,
+        _local_te_path,
+        hosted_text_encoder_cached,
+    )
     from .media_locality import _component_present
     from .video_families import detect_video_family
 
@@ -2232,10 +2236,7 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
             continue
         if name == "vae":
             source = hosted_vae_source(fam, repo_id) if hosted_vae_enabled() else None
-            if source is not None and any(
-                _cached_in_root(PrequantSource("repo", source[0], source[1]), root)
-                for root in _twin_cache_roots(None)
-            ):
+            if source is not None and _local_te_path(*source) is not None:
                 continue
         elif hosted_text_encoder_cached(fam, repo_id, name):
             continue

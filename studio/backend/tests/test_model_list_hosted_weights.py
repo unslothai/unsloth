@@ -45,6 +45,8 @@ WAN_TEXT_ENCODER = {"Wan2.2-TI2V-5B-text_encoder-FP8.safetensors": 5000}
 def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(huggingface_hub.constants, "HF_HUB_CACHE", str(tmp_path))
     monkeypatch.setattr(dp, "_twin_cache_roots", lambda _dir: (str(tmp_path),))
+    # Without torchao no INT8 / FP8 file counts, and some CI runners have none.
+    monkeypatch.setattr(dp, "restricted_prequant_load_supported", lambda *_a, **_k: True)
     monkeypatch.setattr(
         cache_inventory.hf_cache_scan, "is_snapshot_partial", lambda *_a, **_k: False
     )
@@ -109,6 +111,19 @@ def test_a_file_that_went_away_unlists_the_model(hub, gone):
     hub.add(QWEN_FP8, QWEN_HOSTED)
     (hub.repos[-1].revisions[0].snapshot_path / gone).unlink()
     assert QWEN not in hub.rows()
+
+
+def test_a_vae_in_the_local_mirror_counts_as_on_disk(hub, tmp_path, monkeypatch):
+    vae = "vae/qwen_image_2.1_vae_bf16.safetensors"
+    hub.add(QWEN, QWEN_SETTINGS)
+    hub.add(QWEN_FP8, {k: v for k, v in QWEN_HOSTED.items() if k != vae})
+    assert QWEN not in hub.rows()
+    for name in QWEN_HOSTED:
+        path = tmp_path / "mirror" / QWEN_FP8 / name
+        path.parent.mkdir(parents = True, exist_ok = True)
+        path.write_bytes(b"x")
+    monkeypatch.setenv(dp.PREQUANT_MIRROR_ENV, str(tmp_path / "mirror"))
+    assert not hub.rows()[QWEN]["partial"]
 
 
 def test_an_encoder_left_in_an_older_revision_does_not_complete_the_model(hub, tmp_path):
