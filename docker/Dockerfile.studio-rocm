@@ -143,12 +143,9 @@ COPY studio_home.sh /usr/local/bin/unsloth-studio-home
 # kernels) into the Studio venv that the base deliberately leaves out.
 #
 # fetch+checkout FETCH_HEAD, not `clone --branch`: CI passes a commit SHA.
-# The uv cache is a BuildKit cache mount, so a rebuild after a new commit (which always misses this layer: the ref is
-# pinned) reuses the ~15 GB of wheels instead of downloading them again. It never lands in a layer, so the venvs are
-# unchanged; UV_LINK_MODE=copy because the mount is another filesystem than the venvs. The cache path is only handed to
-# install.sh; the marker it records is reset to the image's UV_CACHE_DIR below, as without the mount.
-# npm's cache (~/.npm, from the frontend's npm ci) gets its own mount: it is reused the same way, and it no longer
-# ends up in the image (the cleanup below removes /root/.cache but not /root/.npm, about 217 MB).
+# The uv and npm caches are BuildKit cache mounts: a rebuild after a new commit, which always misses this layer, reuses
+# ~15 GB of wheels, and neither cache lands in the image. copy: the mount is another filesystem than the venvs.
+# Only install.sh gets the mount's path; the marker it records goes back to the image's UV_CACHE_DIR.
 RUN --mount=type=cache,id=unsloth-studio-rocm-uv,target=/var/cache/unsloth-studio-uv,sharing=locked \
     --mount=type=cache,id=unsloth-studio-rocm-npm,target=/root/.npm,sharing=locked \
     set -eux \
