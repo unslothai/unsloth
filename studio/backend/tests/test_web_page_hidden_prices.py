@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -218,8 +219,11 @@ def test_page_metadata_keeps_the_offer_and_variant_separate_from_visible_prices(
         {"@type":"Offer","sku":"blue","price":"99.99","priceCurrency":"EUR"},
         {"@type":"Offer","price":"missing currency"}]}</script>"""
     result = _read("<p>Now £49.99</p>" + details)
-    assert "Now £49.99" in result and "may differ" in result
-    assert '"red", "offer": "89.90 GBP"' in result
-    assert '"blue", "offer": "99.99 EUR"' in result
+    assert "Now £49.99" in result and "report conflicting offers separately" in result
+    offers = [json.loads(line) for line in result.splitlines() if line.startswith("{")]
+    assert [(row["product"], row["sku"], row["offer"]) for row in offers] == [
+        ("Boots", "red", "89.90 GBP"),
+        ("Boots", "blue", "99.99 EUR"),
+    ]
     assert "missing currency" not in result
     assert _read('<script type="application/ld+json">broken</script>') == _read("")
