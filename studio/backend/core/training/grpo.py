@@ -1153,12 +1153,14 @@ _INFINITY = _re.compile(
 )
 
 
-def _infinity_sign(text: str) -> Optional[int]:
-    """1 or -1 if the last line is only an infinity, 0 without any infinity, else None."""
+def _infinity_sign(text: str, is_reference: bool) -> Optional[int]:
+    """1 or -1 if the answer is only an infinity, 0 without any infinity, else None."""
     if "∞" not in text and "inf" not in text.lower():
         return 0
-    line = _re.sub(r"[*`]", "", _MATH_LAYOUT.sub(" ", text)).strip(" \r\n\t.").rpartition("\n")[2]
-    if len(line) > 256:
+    text = _re.sub(r"[*`]", "", _MATH_LAYOUT.sub(" ", text)).strip(" \r\n\t.")
+    earlier, _, line = text.rpartition("\n")
+    # An expected answer with several lines may hold several answers.
+    if len(line) > 256 or (is_reference and earlier):
         return None
     before, box, inside = line.partition("\\boxed{")
     if box and inside.endswith("}"):
@@ -1183,7 +1185,7 @@ def _numeric_match(spec: dict) -> Callable:
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
             if mode != "last_number":
-                signs = _infinity_sign(reference), _infinity_sign(text)
+                signs = _infinity_sign(reference, True), _infinity_sign(text, False)
                 if None not in signs and any(signs):
                     scores.append(1.0 if signs[0] == signs[1] else 0.0)
                     continue

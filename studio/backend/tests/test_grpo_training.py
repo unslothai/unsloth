@@ -883,10 +883,16 @@ def test_numeric_match_keeps_finite_answers_next_to_an_infinity():
         (r"(2, \infty)", "The interval is\n(2, ∞)\nUpper limit: ∞"),
         (r"\{1, \infty\}", "1\n∞"),
         ("2\n\\infty", r"2, \infty"),
+        ("2\n\\infty", r"\boxed{2}"),
     ],
 )
 def test_numeric_match_keeps_several_answers_with_an_infinity(mode, answer, reply):
-    assert _score({"type": "numeric_match", "extract": mode}, [reply], [answer]) == [1]
+    spec = {"type": "numeric_match", "extract": mode}
+    assert _score(spec, [reply, "∞"], [answer] * 2) == [1, 0]
+
+
+def test_numeric_match_reads_an_expected_infinity_in_display_math():
+    assert _score({"type": "numeric_match"}, ["∞", "-∞"], ["\\[\n\\infty\n\\]"] * 2) == [1, 0]
 
 
 def test_numeric_match_reads_scientific_notation_answers():
