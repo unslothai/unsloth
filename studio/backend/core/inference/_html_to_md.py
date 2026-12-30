@@ -3637,7 +3637,6 @@ class _Microdata(HTMLParser):
     def _pop_to(self, i):
         for _, record, key, pieces in self.stack[i:]:
             if pieces:
-                # 89<sup>99</sup> is 89.99, so it must not read as 8999.
                 text = re.sub(r"(?<=\d)\0(?=\d)", " ", "\0".join(pieces))
                 self._put(record, key, _field(text.replace("\0", "")))
         del self.stack[i:]
@@ -3705,14 +3704,12 @@ class _Microdata(HTMLParser):
                 break
 
     def handle_data(self, data):
-        # What is inside a template has no record.
         if self.stack and self.stack[-1][1] and self.stack[-1][0] not in ("style", "script"):
             for _, _, key, pieces in self.stack:
                 if key and len(pieces) < 16:
                     pieces.append(data[:160])
 
 
-# Any other key makes it the price of a quantity, a period or a kind of customer.
 _PLAIN_PRICE_KEYS = frozenset(
     {"@type", "@id", "price", "priceCurrency", "priceType", "valueAddedTaxIncluded", "validThrough"}
 )
@@ -3724,7 +3721,6 @@ def _items(value):
 
 def _field(value):
     if type(value) in (str, int, float):
-        # JSON can hold half of a surrogate pair, which cannot be sent on as UTF-8.
         text = str(value).encode("utf-8", "replace").decode("utf-8")
         return " ".join(text.split())[:120]
     return ""
@@ -3812,7 +3808,6 @@ def business_details(source_html: str) -> str:
         records += [("JSON-LD", record) for record in _json_ld(source_html)]
     if "itemscope" in lowered:
         reader = _Microdata()
-        # Past a limit, what was read whole is kept.
         with contextlib.suppress(AssertionError, ValueError):
             reader.feed(source_html[:_MAX_MICRODATA_CHARS])
             # End tags are optional at the end of a page, but a cut page may stop inside a value.

@@ -361,7 +361,6 @@ def test_text_inside_a_metadata_value_belongs_to_it():
         '<meta itemprop="priceCurrency" content="GBP">'
         '<b itemprop="price"><i>89</i>.<i>99</i></b></div></div>'
     )
-    # Digits split over elements can be pounds and pence, so that offer is not guessed.
     assert re.findall('"product": "(.*?)".*"offer": "(.*?)"', out) == [("Phone X", "89.99 GBP")]
 
 

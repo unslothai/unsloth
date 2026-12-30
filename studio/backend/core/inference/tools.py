@@ -20694,7 +20694,6 @@ def _between_lines(text: str, cut: int) -> int:
     from ._html_to_md import METADATA_RECORD  # noqa: PLC0415
 
     line = text.rfind("\n", 0, cut) + 1
-    # A clipped offer can change its meaning, so a metadata record moves whole to the next read.
     if line and METADATA_RECORD.match(text, line):
         return line
     since = cut - min(cut // 8, 400)
@@ -20936,7 +20935,6 @@ def _render_page(
             footer = footer[: footer.rfind("\n", 0, room + 1)]
         if footer.strip("\n-"):
             text += footer
-    # Keep metadata records whole. A clipped offer can change its meaning.
     if details:
         heading, *records = details.strip().splitlines()
         for line in records:
