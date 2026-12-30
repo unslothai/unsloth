@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import functools
+from numbers import Integral
 
 from ._method_to_wrap import method_to_wrap
 
@@ -45,16 +46,21 @@ _RL_SCORING_METHODS = {
 def allow_rows_rounded_up(args, data_collator, *models):
     """Collators round the width up after they truncate, so a limit of 1000 gets rows of 1024.
 
-    TRL >= 1.16 does so by default on H100 / B200 cards ("auto": 128). Cut hidden states would not fit the labels.
+    TRL >= 1.20 does so by default on H100 / B200 cards ("auto": 128). Cut hidden states would not fit the labels.
+    Longer rows are still cut, so nothing else changes for the model after this trainer.
     """
     from ..utils.packing import _fast_backbones
 
     multiples = [getattr(x, "pad_to_multiple_of", None) for x in (args, data_collator)]
-    multiples = [128 if x == "auto" else x for x in multiples]
+    multiples = [128 if isinstance(x, str) and x == "auto" else x for x in multiples]
+    multiples = [int(x) for x in multiples if isinstance(x, Integral) and x > 1]
     for model in _fast_backbones(models):
         limit = model.max_seq_length
-        if limit and any(type(x) is int and x > 1 and limit % x for x in multiples):
-            model._unsloth_allow_packed_overlength = True
+        if limit and any(limit % x for x in multiples):
+            widths = [-(-limit // x) * x for x in multiples]
+            model._unsloth_rows_rounded_to = max(
+                *widths, getattr(model, "_unsloth_rows_rounded_to", 0)
+            )
 
 
 def wrap_rl_scoring_overlength(trainer_cls, trainer_file):
