@@ -592,6 +592,7 @@ def _left_out(repo: Repo, status: _Status) -> tuple[list[str], list[str], list[s
 def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
     """A file with the same stamp as before still has the same uncommitted diff."""
 
+    @functools.lru_cache(maxsize = None)
     def on_disk(path: str) -> str:
         try:
             now = os.lstat(os.path.join(repo.root, path))
@@ -605,14 +606,12 @@ def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
     ]
     if renames:
         renames += [on_disk(path) for path in status.new if status.files[path] != "untracked"]
-    attributes = [
-        on_disk(path)
-        for path in {".gitattributes", *status.files}
-        if path.endswith(".gitattributes")
-    ]
     stamps = {}
     for path, was in list(status.before.items())[: project_files.CHANGES_MAX]:
-        parts = [status.files[path], was, on_disk(path), *sorted(attributes)]
+        parts = [status.files[path], was, on_disk(path), on_disk(".gitattributes")]
+        parts += [
+            on_disk(f"{path[:at]}/.gitattributes") for at, mark in enumerate(path) if mark == "/"
+        ]
         if path in status.new:
             parts += renames
         found = hashlib.blake2b(_packed(parts), digest_size = 8).hexdigest()

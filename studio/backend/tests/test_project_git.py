@@ -222,6 +222,16 @@ def test_a_stamp_changes_when_only_another_file_or_a_commit_moves_the_diff(repo)
     assert "rename from" in before[1] and "rename from" not in now[1]
     assert now[0] != before[0]
 
+    repo.save("Deep", {"deep/er/in.txt": "one", "deep/.gitattributes": ""})
+    repo.write({"deep/er/in.txt": "two", "out.txt": "new"})
+    before, out = seen("deep/er/in.txt"), seen("out.txt")
+    repo.write({"deep/.gitattributes": "*.txt binary"})
+    repo.git("add deep/.gitattributes", "commit -qm Attributes")
+    now = seen("deep/er/in.txt")
+    assert now[1] != before[1]
+    assert now[0] != before[0]
+    assert seen("out.txt") == out
+
     repo.git("rm -q --cached kept.txt")
     before = seen("kept.txt")
     repo.git("commit -qm Untracked")
