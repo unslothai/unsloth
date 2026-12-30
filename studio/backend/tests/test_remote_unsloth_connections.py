@@ -573,6 +573,54 @@ def test_a_peer_lookup_for_a_missing_sandbox_file_is_not_passed_on(monkeypatch, 
     assert asked == ["out.csv"]
 
 
+@pytest.mark.parametrize("name", ["out/report.html", "plot.png"])
+def test_a_live_page_uses_the_recorded_peer_and_version(monkeypatch, tmp_path, name):
+    import hashlib
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from core.inference import tools
+
+    content = _PNG if name.endswith(".png") else b"<p>remote</p>"
+    version = hashlib.sha256(content).hexdigest()
+    query = {"session_id": "project-r@0", "filename": name, "version": version}
+    requests = []
+
+    def reply(request):
+        assert request.url.path == "/api/inference/sandbox-page"
+        assert request.headers[remote_unsloth.PEER_LOOKUP_HEADER] == "1"
+        requests.append(dict(request.url.params))
+        return httpx.Response(200, content = content)
+
+    monkeypatch.setattr(remote_unsloth, "_remote_sessions", {})
+    remote_unsloth.remember_session("project-r", "owner", "http://peer/v1", {})
+    monkeypatch.setattr(ri, "_sandbox_dir_for", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(ri, "_authenticate_header_or_query", lambda *a, **k: _noop())
+    monkeypatch.setattr(ri, "_caller_may_use_saved_key", lambda *a: True)
+    monkeypatch.setattr(ri, "current_account_id", lambda: "owner")
+    app = FastAPI()
+    app.include_router(ri.studio_router)
+    with TestClient(app) as client:
+        peer = httpx.AsyncClient(transport = httpx.MockTransport(reply))
+        monkeypatch.setattr(ri, "_external_http_client", lambda: peer)
+        try:
+
+            def get(**kw):
+                return client.get("/sandbox-page", params = query, **kw)
+
+            assert get().content == content
+            assert requests == [dict(query, session_id = "project-r")]
+            assert get(headers = {remote_unsloth.PEER_LOOKUP_HEADER: "1"}).status_code == 404
+            assert len(requests) == 1
+            query["version"] = "a" * 64
+            assert get().status_code == 404
+            query["version"] = version
+            monkeypatch.setattr(tools, "_PAGE_IMAGES_MAX_BYTES", 1)
+            monkeypatch.setattr(tools, "_SANDBOX_PAGE_MAX_BYTES", 1)
+            assert get().status_code == 404
+        finally:
+            asyncio.run(peer.aclose())
+
+
 def test_a_remote_file_is_asked_for_by_the_plain_project_id(monkeypatch, tmp_path):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient

@@ -28,6 +28,7 @@ function listedFiles(part: unknown): SavedPage[] {
   const { toolName, result } = part as { toolName?: unknown; result?: unknown };
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName) || !isSandboxToolResult(result)) return [];
   const sessionId = folderSession(result);
+  if (result.filesUncertain) return [{ sessionId, file: "", fault: "fileMissing" }];
   const { files } = result as { files?: SandboxFile[] | null };
   const pictures = files?.[0]?.pictures;
   const page = (file: string, version?: string | null, size?: number | null): SavedPage => {
@@ -49,11 +50,12 @@ function listedFiles(part: unknown): SavedPage[] {
 }
 
 function atBlock(page: SavedPage, newestFirst: SavedPage[]): SavedPage[] {
-  if (!page.version) return [page];
   const updates = new Set<Record<string, string>>();
   for (const row of newestFirst) {
     if (row === page) break;
-    if (row.sessionId === page.sessionId && row.pictures) updates.add(row.pictures);
+    if (row.sessionId !== page.sessionId) continue;
+    if (!row.file) return [];
+    if (page.version && row.pictures) updates.add(row.pictures);
   }
   if (!updates.size) return [page];
   const pictures = Object.assign(Object.create(null), page.pictures);

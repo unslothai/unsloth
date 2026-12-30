@@ -4061,6 +4061,24 @@ def test_a_snapshot_stops_hashing_once_it_has_read_enough(tmp_path, monkeypatch)
     assert any(key[2] is None for key in snapshot.values()), "nothing fell back"
 
 
+def test_an_overlapping_project_call_marks_uncertain_files_only_for_the_ui(tmp_path):
+    from core.inference import tools
+    from core.inference.tool_loop_controller import strip_result_for_model
+
+    root = str(tmp_path)
+    first = tools._call_started(root)
+    second = tools._call_started(root)
+    try:
+        before = tools._snapshot_and_history_begin(root, second, "project-p1")
+        (tmp_path / "report.html").write_bytes(b"new answer")
+        suffix = tools._created_file_sentinels(root, before, token = second)
+        assert suffix == "\n__FILES__:[]"
+        assert strip_result_for_model("ok" + suffix, "python") == "ok"
+    finally:
+        tools._call_finished(second)
+        tools._call_finished(first)
+
+
 def test_a_call_that_shared_its_workdir_claims_nothing(tmp_path):
     from core.inference import tools
 

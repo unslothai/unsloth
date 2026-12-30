@@ -104,6 +104,22 @@ test("a listed project page stays in its original folder", () => {
   assert.deepEqual(savedPages("beam.html", messages, "m", 1), [{ ...PAGE, sessionId: "project-p@3" }]);
 });
 
+test("a shared write invalidates earlier reports until the next receipt", async () => {
+  const { extractCreatedFiles } = await import("../src/components/assistant-ui/sandbox-files.ts");
+  const tool = (output: string) => ({
+    type: "tool-call", toolName: "python",
+    result: { images: [], sessionId: "project-p", ...extractCreatedFiles(output) },
+  });
+  const report = tool('ok\n__FILES__:' + JSON.stringify([{ name: "report.html", version: VERSION }]));
+  const parts = [tool("no changes"), tool("overlap\n__FILES__:[]"), report];
+  const messages = [{ id: "a", parts: [report] }, { id: "b", parts }];
+  const page = (end: number) => savedPages("report.html", messages, "b", end);
+  assert.equal(page(1)?.[0].version, VERSION);
+  assert.deepEqual(page(2), []);
+  assert.equal(page(3)?.[0].version, VERSION);
+  assert.deepEqual(savedPages("report.html", [{ id: "a", parts: [report, parts[1]] }], "a", 2), []);
+});
+
 test("project calls without file receipts cannot claim the last writer's report", async () => {
   const reply = (files: { name: string }[]) => [{
     id: "m", parts: [{ type: "tool-call", toolName: "python",

@@ -60,6 +60,7 @@ export function extractCreatedFiles(raw: string): {
   text: string;
   files: SandboxFile[];
   folder?: number;
+  filesUncertain?: true;
 } {
   const ran = FOLDER_MARKER.exec(raw);
   if (ran) return { ...extractCreatedFiles(raw.replace(ran[0], "")), folder: Number(ran[1]) };
@@ -74,7 +75,7 @@ export function extractCreatedFiles(raw: string): {
     if (!Array.isArray(parsed) || !parsed.every(isSandboxFile)) {
       return { text: raw, files: [] };
     }
-    return { text: raw.slice(0, start) + raw.slice(end), files: parsed };
+    return { text: raw.slice(0, start) + raw.slice(end), files: parsed, ...(parsed.length ? {} : { filesUncertain: true }) };
   } catch {
     return { text: raw, files: [] };
   }
@@ -91,7 +92,7 @@ export function isSandboxFileList(val: unknown): boolean {
   );
 }
 
-type RanIn = { sessionId: string; folder?: number };
+type RanIn = { sessionId: string; folder?: number; filesUncertain?: true };
 
 export function folderSession({ sessionId, folder = 0 }: RanIn): string {
   return sessionId.startsWith("project-") ? `${sessionId}@${folder}` : sessionId;

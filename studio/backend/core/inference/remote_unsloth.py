@@ -408,6 +408,9 @@ async def fetch_remote_sandbox_file(
     account_id: str,
     chat: Optional[str] = None,
     method: str = "GET",
+    *,
+    version: Optional[str] = None,
+    limit: int = _REMOTE_FILE_MAX_BYTES,
 ) -> "Optional[tuple[bytes, bool]]":
     from urllib.parse import quote
 
@@ -418,20 +421,31 @@ async def fetch_remote_sandbox_file(
     ):
         return None
     # Query form: a "/" in the session id would be split by the peer's path router.
-    path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
+    if version:
+        path = "/api/inference/sandbox-page"
+        params = {"session_id": session_id, "filename": filename, "version": version}
+    else:
+        path = f"/api/inference/sandbox/_/{quote(filename, safe = '/')}"
+        params = {"session": session_id, **({"chat": chat} if chat else {})}
     for base_url, headers in reversed(list(_remote_sessions[account_id][session_id].items())):
         try:
             async with _peer_stream(
                 http,
                 method,
                 _native_server_path(base_url, path),
-                params = {"session": session_id, **({"chat": chat} if chat else {})},
+                params = params,
                 headers = {**headers, PEER_LOOKUP_HEADER: "1"},
                 timeout = _REMOTE_FILE_TIMEOUT,
             ) as response:
                 if response.status_code == 200:
-                    data = await _read_capped(response)
-                    return None if data is None else (data, FILE_CHANGED_HEADER in response.headers)
+                    data = await _read_capped(response, limit)
+                    if data is None:
+                        if version:
+                            continue
+                        return None
+                    if version and hashlib.sha256(data).hexdigest() != version:
+                        continue
+                    return data, FILE_CHANGED_HEADER in response.headers
         except httpx.HTTPError:
             continue
     return None

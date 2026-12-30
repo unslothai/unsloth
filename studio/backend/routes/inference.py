@@ -45453,21 +45453,22 @@ async def serve_sandbox_file(
     return StreamingResponse(_read(), media_type = media_type, headers = headers)
 
 
-def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> bytes:
-    from core.inference import file_history
-    from core.inference.tools import (
-        _PAGE_IMAGES_MAX_BYTES,
-        _SANDBOX_PAGE_MAX_BYTES,
-        _is_page,
-        _read_changed_file,
-    )
+def _sandbox_page_limit(filename: str, version: Optional[str]) -> int:
+    from core.inference.tools import _PAGE_IMAGES_MAX_BYTES, _SANDBOX_PAGE_MAX_BYTES, _is_page
 
     image = os.path.splitext(filename)[1].lower() in _SANDBOX_MEDIA_TYPES
     if not _is_page(filename) and not (image and version):
         raise HTTPException(status_code = 404, detail = "Not found")
     if version is not None and not _re.fullmatch(r"[0-9a-f]{64}", version):
         raise HTTPException(status_code = 404, detail = "Not found")
-    limit = _PAGE_IMAGES_MAX_BYTES if image else _SANDBOX_PAGE_MAX_BYTES
+    return _PAGE_IMAGES_MAX_BYTES if image else _SANDBOX_PAGE_MAX_BYTES
+
+
+def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> bytes:
+    from core.inference import file_history
+    from core.inference.tools import _read_changed_file
+
+    limit = _sandbox_page_limit(filename, version)
     sandbox_dir, _path = _contained_sandbox_path(session_id, filename)
     name = "/".join(p for p in filename.replace("\\", "/").split("/") if p not in ("", "."))
     page = None
@@ -45507,7 +45508,26 @@ async def get_sandbox_page(
     from starlette.concurrency import run_in_threadpool
 
     await _authenticate_header_or_query(request, token)
-    page = await run_in_threadpool(_sandbox_page, session_id, filename, version)
+    try:
+        page = await run_in_threadpool(_sandbox_page, session_id, filename, version)
+    except HTTPException as exc:
+        if (
+            exc.status_code != 404
+            or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
+            or not _caller_may_use_saved_key(request, token)
+        ):
+            raise
+        limit = _sandbox_page_limit(filename, version)
+        plain, _ = await run_in_threadpool(split_folder_session, session_id)
+        account = current_account_id()
+        if not remote_unsloth.ran_remotely(plain, account):
+            raise
+        found = await remote_unsloth.fetch_remote_sandbox_file(
+            _external_http_client(), plain, filename, account, version = version, limit = limit
+        )
+        if found is None:
+            raise
+        page, _ = found
     return Response(
         content = page,
         media_type = _SANDBOX_MEDIA_TYPES.get(

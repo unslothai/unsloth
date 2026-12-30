@@ -27597,6 +27597,7 @@ def _snapshot_and_history_begin(
     workdir: "str | None", call_token: dict, session_id: "str | None"
 ) -> dict:
     call_token["folder"] = _folder_sentinel(session_id, workdir)
+    call_token["project"] = (session_id or "").startswith(_PROJECT_SESSION_PREFIX)
     if file_history.current_turn() is None or call_token.get("workdir") != workdir:
         before = _snapshot_workdir_files(workdir)
         _history_begin(call_token, session_id)
@@ -27748,9 +27749,10 @@ def _created_file_sentinels(
 ) -> str:
     """The __IMAGES__ and __FILES__ sentinels are stripped before the model sees the result."""
     folder = (token or {}).get("folder", "")
+    # An explicit empty receipt invalidates earlier reports. No marker means nothing changed.
+    uncertain = folder + "\n__FILES__:[]" if token and token.get("project") else folder
     if token is not None and token.get("shared") and token.get("history") is None:
-        # Shared workdir: nothing here is ours, and a missing card beats another chat's file.
-        return folder
+        return uncertain
     if token is not None and token.get("history") is not None and token.get("workdir") == workdir:
         after, walked = _snapshot_card_and_history(workdir)
         _history_end(token, walked)
@@ -27758,8 +27760,7 @@ def _created_file_sentinels(
         after = _snapshot_workdir_files(workdir)
         _history_end(token)
     if token is not None and token.get("shared"):
-        # Calls started mid-walk write into `after`, indistinguishable from ours.
-        return folder
+        return uncertain
     with _scratch_lock:
         scratch = set(_active_scratch)
     scratch.discard(exclude)
