@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Imports nothing of Unsloth: the ranks of a tensor parallel load can run without an accelerator."""
+"""Imports nothing of Unsloth so tensor parallel ranks can run without an accelerator."""
 
 import json
 import os
@@ -12,7 +12,7 @@ def checkpoint_file_taken(
     config = None,
     variant = None,
 ):
-    """The weight file or index transformers takes from `folder`, which can hold more than one save, else None."""
+    """The weight file or index transformers loads from `folder`, or None."""
     if config is not None:
         named = getattr(config, "transformers_weights", None)
     else:
