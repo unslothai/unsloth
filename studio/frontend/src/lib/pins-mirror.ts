@@ -21,7 +21,7 @@ const STORAGE_KEYS: Record<PinList, string> = {
 const LISTS = Object.keys(STORAGE_KEYS) as PinList[];
 // The list both sides had after the last sync. What differs from it is unsent, reloads included.
 const baseKey = (list: PinList) => `unsloth_pins_synced:${list}`;
-// A change sent without a reply, which the server may have saved, so it is replayed first.
+// A change whose request failed, which the server may still have saved, so it is replayed first.
 const sentKey = (list: PinList) => `unsloth_pins_sent:${list}`;
 
 const restorers: Partial<Record<PinList, () => void>> = {};
@@ -111,7 +111,6 @@ async function runSync(): Promise<void> {
         ? [[list, { base: base ?? [], pins }] as const]
         : [],
     );
-    for (const [list, { pins }] of changes) save(sentKey(list), pins);
     let server: Partial<Record<PinList, Pins>>;
     try {
       const res = await request(
@@ -123,15 +122,17 @@ async function runSync(): Promise<void> {
             }
           : undefined,
       );
-      if (!res.ok) return;
+      if (!res.ok) throw new Error(String(res.status));
       server = await res.json();
-      for (const { list, pins } of sent) {
-        if (!samePins(read(sentKey(list)), pins)) continue;
-        unsaved.delete(sentKey(list));
-        localStorage.removeItem(sentKey(list));
-      }
     } catch {
+      for (const [list, { pins }] of changes) save(sentKey(list), pins);
       return;
+    }
+    for (const { list, pins } of sent) {
+      const replay = read(sentKey(list));
+      if (replay === null || !samePins(replay, pins)) continue;
+      unsaved.delete(sentKey(list));
+      localStorage.removeItem(sentKey(list));
     }
     if (accountTransitionPending() || !sameBrowserAccount(account, localStorage))
       return;
