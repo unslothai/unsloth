@@ -246,7 +246,14 @@ def test_sequence_classification_trainable_embeddings_default_to_false(ddp_env):
 
 
 @pytest.mark.parametrize(
-    "modules_to_save", [["embed_tokens", "lm_head"], ["lm_head"], ["embed_tokens"]]
+    "modules_to_save",
+    [
+        ["embed_tokens", "lm_head"],
+        ["lm_head"],
+        ["embed_tokens"],
+        ["model.embed_tokens"],
+        ["model.embed_tokens", "lm_head"],
+    ],
 )
 def test_trainable_embeddings_default_to_false(ddp_env, modules_to_save):
     model = _lora(_llama(), modules_to_save = modules_to_save)

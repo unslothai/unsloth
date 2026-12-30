@@ -170,7 +170,7 @@ def _lora_uses_every_trainable_param(model):
     classifier = type(base).__name__.endswith("ForSequenceClassification")
     # modules_to_save that run every forward: a classifier head, or embed_tokens / lm_head.
     always_run = set(_CLASSIFIER_HEADS) if classifier else set()
-    always_run |= _embedding_leaf_names(base)
+    always_run |= _embedding_names(base)
     for attr in ("modules_to_save", "target_parameters"):
         value = getattr(cfg, attr, None)
         if attr == "modules_to_save" and value and set(value) <= always_run:
@@ -224,7 +224,7 @@ def _module_param_ids(base, getter):
         return set()
 
 
-def _embedding_leaf_names(base):
+def _embedding_names(base):
     targets = []
     for getter in ("get_input_embeddings", "get_output_embeddings"):
         try:
@@ -239,7 +239,9 @@ def _embedding_leaf_names(base):
     try:
         for name, module in base.named_modules():
             if name and any(module is t for t in targets):
-                names.add(name.rsplit(".", 1)[-1])
+                # modules_to_save takes any ending of the path: embed_tokens or model.embed_tokens.
+                parts = name.split(".")
+                names.update(".".join(parts[i:]) for i in range(len(parts)))
     except Exception:
         pass
     return names
