@@ -277,6 +277,48 @@ def test_the_qwen38_engine_cap_holds(tmp_path, free_ram, free_gib, entry):
     assert nc.plan_context(model, files, 16384).context_length == 16377
 
 
+# Peak RAM of FastFlowLM 1.0.17 on Strix Halo after several unrelated long prompts, weights included.
+@pytest.mark.parametrize(
+    "entry, ctx, measured_gib",
+    [
+        (QWEN38_27B, 8192, 24.2),
+        (QWEN38_27B, 16377, 28.1),
+        (QWEN38_DFLASH2, 8192, 22.4),
+        (QWEN38_DFLASH2, 16377, 22.9),
+    ],
+)
+def test_the_qwen38_ram_estimate_covers_what_was_measured(entry, ctx, measured_gib):
+    estimate = entry[2] + nc._measured_cost(entry[1])(ctx) / 1024**3
+    assert measured_gib <= estimate <= measured_gib + 0.3
+
+
+@pytest.mark.parametrize(
+    "entry, free_gib, expected",
+    [
+        # A PC with 32 GB has about 27 GiB free: the KV formula alone would plan 16377 here.
+        (QWEN38_27B, 27.0, 9216),
+        (QWEN38_27B, 29.9, 15360),
+        (QWEN38_27B, 30.5, 16377),
+        (QWEN38_DFLASH2, 24.0, 8192),
+        (QWEN38_DFLASH2, 25.5, 16377),
+    ],
+)
+def test_auto_leaves_room_for_what_qwen38_really_uses(
+    tmp_path, free_ram, entry, free_gib, expected
+):
+    free_ram["mib"] = int(free_gib * _GIB)
+    model = _model(*entry, 262144)
+    plan = nc.plan_context(model, _files(tmp_path, _QWEN38_27B), None)
+    assert plan.context_length == expected
+
+
+def test_the_windows_npu_window_still_caps_a_measured_model(tmp_path, free_ram):
+    free_ram["mib"] = int(60 * _GIB)
+    free_ram["window_gb"] = npu_memory.npu_memory_window_gb(32, "win32")
+    plan = nc.plan_context(_model(*QWEN38_27B, 262144), _files(tmp_path, _QWEN38_27B), None)
+    assert plan == nc.ContextPlan(context_length = 8192, fits = 0)
+
+
 def test_a_pin_wins_and_a_pin_that_will_not_fit_is_logged(tmp_path, free_ram, caplog):
     free_ram["mib"] = int(23.9 * _GIB)
     model = _model(*QWEN36_35B, 262144)
