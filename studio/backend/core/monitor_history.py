@@ -16,7 +16,6 @@ from utils.bool_settings import read_bool_setting, save_bool_setting
 logger = get_logger(__name__)
 
 SETTING_KEY = "monitor_history_enabled"
-# One write a minute lets an idle disk sleep.
 _WRITE_EVERY = 6
 
 ReadSystem = Callable[[], dict[str, Any]]
@@ -125,7 +124,6 @@ class MonitorHistoryRecorder:
 
         counters, at = read_counters(), time.time()
         elapsed = at - self._counted_at
-        # Longer means the machine slept.
         fresh = self._counters is not None and 0 < elapsed <= 3 * self._step_s
         rates = build_reading(counters, self._counters if fresh else None)
         speed = api_monitor.generation_speed(elapsed if fresh else self._step_s)

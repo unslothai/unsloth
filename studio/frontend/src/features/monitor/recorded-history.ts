@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-// Runs under node --test: no "@/" alias.
-
 import type { MonitorGpu } from "../../components/monitor-cards.ts";
 import type { SystemInfoResponse } from "../../hooks/use-system.ts";
 import type { MonitorSample } from "./live-history.ts";
@@ -28,7 +26,6 @@ export interface RecordedHistory {
   samples: RecordedSample[];
 }
 
-/** Must match _gpu_readings in monitor_history.py. */
 export function recordedGpuKey(
   system: Pick<SystemInfoResponse, "gpu"> | null,
   gpu: MonitorGpu,

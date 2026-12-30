@@ -31,7 +31,6 @@ _HOST = (
 )
 _HOST_PEAKS = ("cpu", "ram")
 _GPU = ("load", "vram", "temp", "power")
-# An average would dilute a short reply.
 _BEST = frozenset({"decode"})
 
 

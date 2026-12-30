@@ -52,7 +52,6 @@ export function useUsageReport(range: UsageRange): {
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
-          // Never show another range's numbers.
           setReport((last) => (last?.range === range ? last : null));
           setError(
             cause instanceof Error
