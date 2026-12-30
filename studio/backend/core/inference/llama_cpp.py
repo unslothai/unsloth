@@ -39504,7 +39504,7 @@ class LlamaCppBackend:
                 drive = pagefile.short_drive or "C:"
                 short = grows - lock_grown + pagefile.lock_below_mib
                 notices.append(
-                    f"This model runs slower, down to half the speed, because drive {drive} with the "
+                    f"This model runs slower{'' if keep else ', down to half the speed'}, because drive {drive} with the "
                     f"Windows page file has too little free space. Free about {math.ceil(short / 1024)} GB on {drive}, or move the "
                     f"page file to another drive, under {self._GPU_COMMIT_SETTINGS_PATH}."
                 )

@@ -20,7 +20,7 @@ import _launch_plan_harness as H  # noqa: E402
 QWEN4 = "qwen4_35b_a3b_q4kxl"
 LINE = "Windows will make its page file about"
 SLOWER = re.compile(
-    r"runs slower, down to half the speed, because drive C: .* Free about (\d+) GB on C:"
+    r"runs slower(?:, down to half the speed)?, because drive C: .* Free about (\d+) GB on C:"
 )
 SHORT = {
     "pagefile_growth": 24 * 1024,
@@ -206,8 +206,10 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
     off = [plan["off", 8, rule] for rule in ("old", "new")]
     assert off[0]["env_added"].keys() == off[1]["env_added"].keys()
     assert _value(off[0]["argv"], "--cache-ram") == _value(off[1]["argv"], "--cache-ram")
-    limit = plan["limit", 8, "new"]["env_added"]["LLAMA_MOE_CACHE_PIN_MAX_MIB"]
-    assert int(limit) >= 1024
+    limit = plan["limit", 8, "new"]
+    assert int(limit["env_added"]["LLAMA_MOE_CACHE_PIN_MAX_MIB"]) >= 1024
+    assert "runs slower, because drive C:" in limit["warning"]
+    assert "runs slower, down to half the speed" in plan["locked", 8, "new"]["warning"]
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
