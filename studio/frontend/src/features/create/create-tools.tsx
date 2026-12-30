@@ -6,7 +6,7 @@ import { useRouterState } from "@tanstack/react-router";
 import { type CSSProperties, Fragment, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { openFullInstall, upgradeAction } from "@/lib/full-install-prompt";
+import { openFullInstall } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
 import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useT } from "@/i18n";
@@ -126,7 +126,7 @@ function ToolButtons({
 }) {
   const t = useT();
   const canInstall = useFullInstallUpgrade() !== null;
-  const asksForPyTorch = Boolean(apart?.blocked && apart.needsPyTorch && canInstall);
+  const asksForPyTorch = (tool: CreateTool) => Boolean(tool.blocked && tool.needsPyTorch && canInstall);
   const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
   const favorites = useOnlyFavorites();
   const [checking, setChecking] = useState(false);
@@ -136,13 +136,10 @@ function ToolButtons({
     setChecking(false);
   };
   const press = (tool: CreateTool) => {
-    if (tool.blocked) {
-      const install = tool.needsPyTorch ? upgradeAction(page) : undefined;
-      toast.info(tool.blocked, { id: "create-tool", action: install ?? fix });
-      return;
-    }
     endCheck();
-    onPick(tool.id);
+    if (asksForPyTorch(tool)) openFullInstall(page);
+    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: fix });
+    else onPick(tool.id);
   };
   const pressApart = () => {
     if (!apart) return;
@@ -158,7 +155,7 @@ function ToolButtons({
           endCheck();
           toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
         });
-    } else if (asksForPyTorch) openFullInstall(page);
+    } else if (asksForPyTorch(apart)) openFullInstall(page);
     else if (apart.blocked) toast.info(apart.blocked, { id: "create-tool" });
     else apart.onOpen();
   };
@@ -174,7 +171,8 @@ function ToolButtons({
   useEffect(() => {
     if (checked) finishCheck();
   }, [checked]);
-  const button = (tool: CreateTool, onClick: () => void, opens = !tool.blocked) => {
+  const button = (tool: CreateTool, onClick: () => void) => {
+    const opens = !tool.blocked || asksForPyTorch(tool);
     const on = value === tool.id;
     return (
       <button
@@ -252,7 +250,6 @@ function ToolButtons({
           {button(
             checking ? { ...apart, busy: true, hint: t("shell.navigation.trainChecking") } : apart,
             pressApart,
-            asksForPyTorch || !apart.blocked,
           )}
         </>
       )}

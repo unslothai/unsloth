@@ -1280,6 +1280,7 @@ export function VideoPage({
       localRefusal={refused ? refusal : null}
       cpuExperimental={hardware.videoCpuExperimental}
       nativeOnly={hardware.videoNativeOnly}
+      restyleRefusal={hardware.videoRestyleRefusal}
     />
   );
 }
@@ -1307,6 +1308,7 @@ function VideoGenerator({
   onInitialReady,
   cpuExperimental = false,
   nativeOnly = false,
+  restyleRefusal = null,
   connectedModels,
   localRefusal,
 }: {
@@ -1315,6 +1317,7 @@ function VideoGenerator({
   onInitialReady?: () => void;
   cpuExperimental?: boolean;
   nativeOnly?: boolean;
+  restyleRefusal?: string | null;
   connectedModels: ConnectedVideoModel[];
   localRefusal: string | null;
 }) {
@@ -4655,9 +4658,9 @@ function VideoGenerator({
         label: "Restyle",
         icon: MagicWand01Icon,
         hint: "Redraw a clip in another style",
-        needsPyTorch: nativeOnly,
+        needsPyTorch: nativeOnly && restyleRefusal === null,
         blocked: nativeOnly
-          ? "Restyling a video needs PyTorch."
+          ? (restyleRefusal ?? "Restyling a video needs PyTorch.")
           : localRefusal !== null
             ? "Restyling a video is not available here."
             : undefined,

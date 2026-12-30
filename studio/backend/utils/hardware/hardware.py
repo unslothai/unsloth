@@ -2305,6 +2305,16 @@ def _native_video_available() -> bool:
         return False
 
 
+def _restyle_gpu_refusal() -> Optional[str]:
+    """Why Restyle would still not run once PyTorch is installed."""
+    try:
+        from core.inference.video_restyle_setup import gpu_plan
+        return gpu_plan()["refusal"]
+    except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
+        logger.debug("video_capability: Restyle GPU check failed (%s)", exc)
+        return None
+
+
 def _video_capability_verdict() -> dict:
     if get_device() in (DeviceType.CUDA, DeviceType.XPU):
         return {
@@ -2391,6 +2401,7 @@ def _video_capability_verdict() -> dict:
             "video_unsupported_reason": None,
             "video_unsupported_message": None,
             "video_native_only": True,
+            "video_restyle_refusal": _restyle_gpu_refusal(),
         }
     return {
         "video_supported": False,

@@ -118,19 +118,21 @@ def _sized_plan(vram: float, short: str) -> dict[str, Any]:
     }
 
 
-def hardware_plan(
+def hardware_plan(**probes: Any) -> dict[str, Any]:
+    """PyTorch is asked for only where the GPU could then run Restyle."""
+    plan = gpu_plan(**probes)
+    if plan["refusal"] is None and torch_absent():
+        return {**plan, "weights": None, "refusal": torch_required_for("Setting up Restyle")}
+    return plan
+
+
+def gpu_plan(
     *,
     platform: Optional[str] = None,
     devices: Any = "probe",
     working_set: Any = "probe",
 ) -> dict[str, Any]:
     """devices: [] means no CUDA, None unknown (not refused); working_set is Metal's bytes, else None."""
-    if torch_absent():
-        return {
-            "weights": None,
-            "vram_gib": None,
-            "refusal": torch_required_for("Setting up Restyle"),
-        }
     platform = sys.platform if platform is None else platform
     if platform == "darwin":
         if working_set == "probe":

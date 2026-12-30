@@ -100,6 +100,17 @@ def test_restyle_setup_says_so_before_its_download(monkeypatch, absent):
     assert _is_the_common_refusal(refusal) if absent else refusal is None
 
 
+@pytest.mark.parametrize(
+    "devices, said", [([], "NVIDIA GPU"), ([("", False, 24 << 30, "card")], "at least 31 GB")]
+)
+def test_restyle_does_not_ask_for_pytorch_where_the_gpu_could_not_run_it(monkeypatch, devices, said):
+    from core.inference import video_restyle_setup as setup
+
+    monkeypatch.setattr(setup, "torch_absent", lambda: True)
+    refusal = setup.hardware_plan(platform = "linux", devices = devices)["refusal"]
+    assert said in refusal and "PyTorch" not in refusal
+
+
 def test_a_torch_that_is_installed_but_broken_counts_as_installed(monkeypatch):
     monkeypatch.setitem(torch_free.sys.modules, "torch", None)
     monkeypatch.setattr(torch_free, "_torch_spec", object)

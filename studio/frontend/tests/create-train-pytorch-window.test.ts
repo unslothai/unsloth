@@ -255,15 +255,24 @@ test("Video passes on the server's reason unless only PyTorch is missing", () =>
   assert.equal(tools.useVideoTrainBlocked("Upgrade to the full install to add it."), "Training needs PyTorch.");
 });
 
-test("the other blocked tools keep their message and button", async () => {
+test("Restyle opens the window too, and a tool blocked for another reason keeps its message", async () => {
   on();
   const page = rail(() => ({}));
   await page.press("restyle");
-  assert.equal(page.greyed("restyle"), true);
-  assert.deepEqual(page.seen().toasts, [["Restyling a video needs PyTorch.", "Install PyTorch"]]);
-  toasts.length = 0;
+  assert.equal(page.greyed("restyle"), false);
+  assert.deepEqual(page.seen(), { asked: true, openAfter: "/video", toasts: [] });
+  prompt.closeFullInstall();
   await page.press("edit");
-  assert.deepEqual(page.seen().toasts, [["This model cannot edit.", "Select model"]]);
+  assert.equal(page.greyed("edit"), true);
+  assert.deepEqual(page.seen(), { ...NOTHING, openAfter: "/video", toasts: [["This model cannot edit.", "Select model"]] });
+});
+
+test("Restyle says why, with no install button, where the window cannot open", async () => {
+  on({ chatOnlyHint: AMD_HINT });
+  const page = rail(() => ({}));
+  await page.press("restyle");
+  assert.equal(page.greyed("restyle"), true);
+  assert.deepEqual(page.seen(), { ...NOTHING, toasts: [["Restyling a video needs PyTorch.", "Select model"]] });
 });
 
 test("the pages and the sidebar feed the window the right answer", () => {
@@ -274,6 +283,11 @@ test("the pages and the sidebar feed the window the right answer", () => {
   assert.match(
     readSrc("features/video/video-page.tsx"),
     /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: trainNeedsPyTorch,\s*unchecked: !canTrain && trainUnchecked,/,
+  );
+  // Its GPU requirement comes from the server; PyTorch is offered only where that is met.
+  assert.match(
+    readSrc("features/video/video-page.tsx"),
+    /needsPyTorch: nativeOnly && restyleRefusal === null,\s*blocked: nativeOnly\s*\? \(restyleRefusal \?\? "Restyling a video needs PyTorch\."\)/,
   );
   assert.match(readSrc("features/images/images-page.tsx"), /needsPyTorch, unchecked: trainUnchecked,/);
   // Music, Change voice, Edit words and Clean & split cannot be trained on any install.
