@@ -82,19 +82,11 @@ def _setter(torch: Any) -> Any:
 
 
 def _vmm_refused(torch: Any) -> bool:
-    """NVIDIA vGPU guests refuse the driver calls behind expandable segments (issue 1446)."""
-    arena = None
     try:
-        from .diffusion_stable_arena import VmmArena
-        arena = VmmArena(1, torch.cuda.current_device())
-        arena.map()
-    except Exception as exc:  # noqa: BLE001
-        return "(CUresult 801)" in str(exc)
-    finally:
-        with contextlib.suppress(Exception):
-            if arena is not None:
-                arena.close()
-    return False
+        from .diffusion_stable_arena import expandable_segments_refused
+        return expandable_segments_refused(torch.cuda.device_count())
+    except Exception:  # noqa: BLE001 - only a clear refusal counts
+        return False
 
 
 def _decide(torch: Any) -> bool:
