@@ -236,7 +236,8 @@ function givesAnotherNumber(
     const shared = lead.filter((term) => found.has(term));
     if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
     const said = [...found];
-    return said.slice(0, said.indexOf(number!)).every((term) => wanted.includes(term));
+    const named = said.slice(0, Math.max(...shared.map((term) => said.indexOf(term))));
+    return named.every((term) => wanted.includes(term));
   });
 }
 
