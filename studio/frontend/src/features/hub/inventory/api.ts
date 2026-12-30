@@ -53,7 +53,8 @@ export interface CachedGgufRepo {
   runtime?: ModelInventoryRuntime | null;
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
-  size_bytes: number;  total_size_bytes?: number | null;
+  size_bytes: number;
+  total_size_bytes?: number | null;
   elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
@@ -81,7 +82,8 @@ export interface CachedModelRepo {
   runtime?: ModelInventoryRuntime | null;
   format_variant?: string | null;
   capabilities?: BackendModelCapabilities | null;
-  size_bytes: number;  total_size_bytes?: number | null;
+  size_bytes: number;
+  total_size_bytes?: number | null;
   elsewhere_size_bytes?: number | null;
   cache_path?: string;
   /** Epoch seconds. */
