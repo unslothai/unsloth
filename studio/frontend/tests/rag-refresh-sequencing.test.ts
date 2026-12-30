@@ -767,7 +767,7 @@ test("a queued prompt knows when a document it waited for fails", async () => {
     resolveProjectId: async () => "project",
     useRagAvailabilityStore: { getState: () => ({ isUnavailable: () => false }) },
   });
-  const item: { target: unknown; failedDocument?: string } = {
+  const item: { target: unknown; failedDocument?: { id: string; filename: string } } = {
     target: {
       isIndexing: () => false,
       getDocumentThreadId: () => "thread",
@@ -780,7 +780,7 @@ test("a queued prompt knows when a document it waited for fails", async () => {
   assert.equal(item.failedDocument, undefined, "an old failure holds nothing");
   rows = rows.map((row) => ({ ...row, status: "failed" }));
   assert.equal(await probe(item), false);
-  assert.equal(item.failedDocument, "doc.pdf");
+  assert.deepEqual(item.failedDocument, { id: "doc", filename: "doc.pdf" });
 });
 
 test("a queued prompt waits for the files its chat is still sent", async () => {

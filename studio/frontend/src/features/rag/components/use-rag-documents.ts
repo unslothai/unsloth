@@ -107,7 +107,7 @@ export type RagDocumentScope =
   | { type: "project"; projectId: string };
 
 type Lister = () => Promise<RagDocument[]>;
-export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null) => void;
+export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null, id: string) => void;
 
 const REFRESH_RETRIES = 3;
 
@@ -152,9 +152,9 @@ export function useRagDocuments(
   useEffect(() => {
     documentsRef.current = documents;
   }, [documents]);
-  const onFailedRef = useRef<((filename: string) => void) | undefined>(undefined);
+  const onFailedRef = useRef<((filename: string, id: string) => void) | undefined>(undefined);
   useEffect(() => {
-    onFailedRef.current = onFailed && ((filename) => onFailed(filename, scope));
+    onFailedRef.current = onFailed && ((filename, id) => onFailed(filename, scope, id));
   }, [onFailed, scope]);
   const failures = useRef<ReturnType<typeof createDocumentFailures> | null>(null);
   const sigByDocId = useRef<Map<string, string>>(new Map());
@@ -242,7 +242,7 @@ export function useRagDocuments(
           sigByDocId.current.delete(documentId);
           setDocuments((rows) => rows.filter((row) => row.id !== documentId));
         } else if (status === "failed") {
-          if (failures.current?.failed(documentId)) onFailedRef.current?.(filename);
+          if (failures.current?.failed(documentId)) onFailedRef.current?.(filename, documentId);
           sigByDocId.current.delete(documentId);
           patchDoc(documentId, {
             status: "failed",
@@ -356,7 +356,7 @@ export function useRagDocuments(
         );
         if (refreshSeq.current !== requestId) return true;
         const failed = (failures.current ??= createDocumentFailures()).listed(listed);
-        if (failed) onFailedRef.current?.(failed.filename);
+        if (failed) onFailedRef.current?.(failed.filename, failed.id);
         setDocuments((prev) => {
           const prevById = new Map(prev.map((p) => [p.id, p]));
           const merged = rows.map((row) => {
@@ -654,7 +654,7 @@ export function useRagDocuments(
             return false;
           }
         } else {
-          onFailedRef.current?.(name);
+          onFailedRef.current?.(name, tempId);
           if (item.kind === "file") {
             retryItems.current.set(tempId, item);
             patchDoc(tempId, { status: "failed", error: message, progress: null });
@@ -738,7 +738,7 @@ export function useRagDocuments(
           }
         } catch (err) {
           if (generation !== uploadGenerationRef.current) return;
-          onFailedRef.current?.(itemName(fresh[0].item));
+          onFailedRef.current?.(itemName(fresh[0].item), fresh[0].tempId);
           const tempIds = new Set(fresh.map((f) => f.tempId));
           setDocuments((rows) => rows.filter((row) => !tempIds.has(row.id)));
           toast.error("Couldn't attach documents", {

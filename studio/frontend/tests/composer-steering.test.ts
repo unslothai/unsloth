@@ -80,6 +80,7 @@ const names = [
 ];
 const js = productionFunctions("components/assistant-ui/thread.tsx", names);
 const probeJs = productionFunctions("components/assistant-ui/thread.tsx", ["learnAwaitedDocuments"]);
+const checkJs = productionFunctions("components/assistant-ui/thread.tsx", ["targetHasIndexingDocuments"]);
 
 type Target = ReturnType<typeof makeTarget>;
 type Item = {
@@ -105,6 +106,8 @@ function makeTarget(id: string, running = true) {
     getDocumentThreadId: () => id || null,
     knowledgeBaseIds: ["reports"],
     usesThreadDocuments: false,
+    getQueueProjectId: () => null,
+    isIndexing: () => false,
     running,
     awaitingAnswer: () => false,
     usesLocalModel: true,
@@ -127,7 +130,7 @@ function makeTarget(id: string, running = true) {
     },
   };
 }
-function world(trackDocuments = false) {
+function world(trackDocuments = false, listKnowledgeBaseDocuments?: () => Promise<unknown[]>) {
   const runs = new Map<string, Run>();
   const appended: string[] = [];
   const scopedCancels: string[][] = [];
@@ -177,6 +180,10 @@ function world(trackDocuments = false) {
     discardQueuedChatRunSettingsForThread: noop,
     targetHasIndexingDocuments: () => indexing(),
     learnAwaitedDocuments: noop,
+    listKnowledgeBaseDocuments,
+    knowledgeBaseUploadCount: () => 0,
+    indexingDocument: (doc: { status: string }) => doc.status === "running",
+    resolveProjectId: async () => null,
     groupRoundPending: () => false,
     isPromptQueueTakenOver: () => takenOver,
     appendQueuedPrompt: (_run: Run, item: Item) => {
@@ -187,7 +194,7 @@ function world(trackDocuments = false) {
   };
   const engine = new Function(
     ...Object.keys(deps),
-    `${trackDocuments ? probeJs : ""}\n${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue, noteFailedDocument};`,
+    `${trackDocuments ? probeJs : ""}\n${listKnowledgeBaseDocuments ? checkJs : ""}\n${js}\nreturn {startPromptQueue, steerPromptQueueItem, dispatchQueuedPrompt, isPromptQueueRunReadyToDispatch, handlePromptQueueRunState, handlePromptQueueRunFailed, resumePromptQueueRun, pausePromptQueueRun, restorePromptQueue, promptQueueRunIsHeld, setPromptQueueItemEditDraft, editPromptQueueItem, handleQueuedPromptAppendFailure, clearPromptQueue, noteFailedDocument};`,
   )(...Object.values(deps)) as {
     handlePromptQueueRunFailed: (
       threadId?: string,
@@ -202,7 +209,7 @@ function world(trackDocuments = false) {
     ) => void;
     promptQueueRunIsHeld: (run: Run) => boolean;
     clearPromptQueue: (runId: string) => void;
-    noteFailedDocument: (threadIds: string[], filename: string, scope: { type: "kb"; kbId: string }) => void;
+    noteFailedDocument: (threadIds: string[], filename: string, scope: { type: "kb"; kbId: string }, id: string) => void;
     setPromptQueueItemEditDraft: (id: string, draft: string | null) => boolean;
     editPromptQueueItem: (id: string, prompt: string) => boolean;
     handleQueuedPromptAppendFailure: (
@@ -274,7 +281,7 @@ test("queued prompts pause when their document fails, and Resume sends them", as
   w.startPromptQueue(["answering", "about the file", "more"], target);
   const run = w.run();
   run.items[0].dispatched = true;
-  w.noteFailedDocument(["chat"], "report.pdf", { type: "kb", kbId: "reports" });
+  w.noteFailedDocument(["chat"], "report.pdf", { type: "kb", kbId: "reports" }, "doc");
   assert.equal(run.paused, false, "the reply under way is left alone");
   assert.equal(target.cancels, 0);
   run.index = 1;
@@ -289,10 +296,31 @@ test("queued prompts pause when their document fails, and Resume sends them", as
 test("switching knowledge bases does not pause an unrelated queue", async () => {
   const w = world();
   w.startPromptQueue(["first"], makeTarget("chat", false));
-  w.noteFailedDocument(["chat"], "other.pdf", { type: "kb", kbId: "other" });
+  w.noteFailedDocument(["chat"], "other.pdf", { type: "kb", kbId: "other" }, "other-doc");
   await w.dispatchQueuedPrompt(w.run(), w.run().items[0]);
   assert.deepEqual(w.appended, ["first"]);
 });
+
+for (const lateNotice of [false, true]) {
+  test(`one Resume covers separate sends waiting on the same file, late notice: ${lateNotice}`, async () => {
+    let status = "running";
+    const w = world(true, async () => [{ id: "doc", filename: "report.pdf", status }]);
+    const target = makeTarget("chat", false);
+    w.startPromptQueue(["one"], target);
+    w.startPromptQueue(["two"], target);
+    const run = w.run();
+    status = "failed";
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    assert.equal(run.paused, true);
+    w.resumePromptQueueRun(["chat"]);
+    if (lateNotice) w.noteFailedDocument(["chat"], "report.pdf", { type: "kb", kbId: "reports" }, "doc");
+    await w.dispatchQueuedPrompt(run, run.items[0]);
+    run.index = 1;
+    await w.dispatchQueuedPrompt(run, run.items[1]);
+    assert.deepEqual(w.appended, ["one", "two"]);
+    assert.equal(w.errors.length, 1);
+  });
+}
 
 test("a batch shares one initial document check and waits for it before dispatch", async () => {
   const w = world(true);
