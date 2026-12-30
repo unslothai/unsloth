@@ -129,17 +129,28 @@ for kind in ("SFT", "DPO", "KTO"):
     edited = build(kind, args, 512).args
     out[kind]["edited"] = edited.max_length or edited.max_seq_length
 
-    def checkpointing(args, limit, mode):
-        return build(kind, args, limit, checkpointing = mode).args.gradient_checkpointing
+    # Transformers 5.23 renamed the setting and keeps the old name; training reads the new one.
+    names = [
+        name
+        for name in ("gradient_checkpointing", "activation_checkpointing")
+        if hasattr(config(kind), name)
+    ]
 
-    out[kind]["checkpointing"] = []
-    # Transformers 5.23 renamed the setting and keeps the old name.
-    for name in ("gradient_checkpointing", "activation_checkpointing"):
-        args = config(kind)
-        if hasattr(args, name):
-            off = [checkpointing(args, limit, False) for limit in (64, 64, 512)]
-            setattr(args, name, True)
-            out[kind]["checkpointing"].append([*off, checkpointing(args, 1024, False)])
+    def checkpointing(args, limit):
+        used = build(kind, args, limit, checkpointing = False).args
+        values = {getattr(used, name) for name in names}
+        return values.pop() if len(values) == 1 else "mixed"
+
+    args = config(kind)
+    out[kind]["checkpointing"] = [checkpointing(args, limit) for limit in (64, 64, 512)]
+    out[kind]["written"] = []
+    for name in names:
+        for value in (True, False):
+            for limit in (64, 512):
+                args = config(kind)
+                checkpointing(args, 64)
+                setattr(args, name, value)
+                out[kind]["written"].append([value, checkpointing(args, limit)])
 
     def rounding(args, limit, attention):
         return build(kind, args, limit, attention = attention).data_collator.pad_to_multiple_of

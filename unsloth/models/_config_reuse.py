@@ -39,6 +39,8 @@ _FIELDS = (
 )
 # Resolved from each trainer's train rows, so a copied config drops them.
 _FROM_ROWS = ("_unsloth_completion_only_loss", "_unsloth_resolved_completion_only")
+# Two names of one setting since Transformers 5.23.
+_CHECKPOINTING = ("gradient_checkpointing", "activation_checkpointing")
 # id(config) -> (weak reference, {field: (caller's value, filled value)}, what the model decides).
 # Kept off the config, which is saved in training_args.bin and sent to worker processes.
 _FILLED = {}
@@ -66,16 +68,22 @@ def _what_the_model_decides(model):
         str(dtype),
         getattr(model, "vllm_engine", None) is not None,
         getattr(config, "_attn_implementation", None),
+        getattr(getattr(config, "text_config", None), "_attn_implementation", None),
         *(getattr(model, name, None) for name in names),
     )
 
 
 def set_by_caller(config, name, value):
     object.__setattr__(config, name, value)
-    if id(config) in _FILLED:
-        _FILLED[id(config)][1].pop(name, None)
-        if name in ("gradient_checkpointing", "activation_checkpointing"):
-            _FILLED[id(config)][1].pop("_unsloth_gradient_checkpointing_explicit", None)
+    if id(config) not in _FILLED:
+        return
+    record = _FILLED[id(config)][1]
+    record.pop(name, None)
+    if name in _CHECKPOINTING:
+        record.pop("_unsloth_gradient_checkpointing_explicit", None)
+        for other in _CHECKPOINTING:
+            if record.pop(other, None) is not None:
+                object.__setattr__(config, other, value)
 
 
 def _callers_values(args, record):
