@@ -440,3 +440,19 @@ def test_a_ddp_plan_counts_the_gradient_buckets():
     ]
     ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 7, world_size = 2))
     assert len(state.extended) == 1 and len(state.extended[0]) == 1
+
+
+@pytest.mark.parametrize("size, more", [(3 * GIB, 3), (GIB // 2, 0)])
+def test_a_ddp_plan_makes_room_for_the_gradients_of_a_large_lora_at_the_planned_batch(size, more):
+    ns, state, model = _loaded(free = 2 * GIB, swapped = 3)
+    model._unsloth_offload_layers_auto_ddp = True
+    model.parameters = lambda: [
+        types.SimpleNamespace(
+            nbytes = size, requires_grad = True, numel = lambda: 0, element_size = lambda: 4
+        )
+    ]
+    ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 2, world_size = 2))
+    assert sum(map(len, state.extended)) == more
+    model._unsloth_offload_layers_auto_ddp = False
+    assert ns["replan_auto_offload_for_trainer"](_trainer(model, batch_size = 2)) is not None
+    assert sum(map(len, state.extended)) == more  # one process: nothing changes
