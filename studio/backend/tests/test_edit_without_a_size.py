@@ -178,6 +178,17 @@ def test_a_klein_edit_starts_small_only_on_the_processor(
     assert _answer(app, init_image = _photo(PORTRAIT), workflow = workflow) == (expected, workflow)
 
 
+@pytest.mark.parametrize("family", ["flux.3-klein", "qwen-image-2.1"])
+def test_a_pytorch_edit_starts_small_unless_a_detail_is_named(
+    studio, fake_runtime, tmp_path, family
+):
+    app = studio(_pytorch(tmp_path, PYTORCH[family]))
+    body = {"init_image": _photo(PORTRAIT), "workflow": "edit"}
+    assert _answer(app, **body) == (_matched(PYTORCH[family]), "edit")
+    if family == "qwen-image-2.1":
+        assert _answer(app, reference_resolution = 1024, **body)[0] == (768, 1376)
+
+
 @pytest.mark.parametrize(
     "family, on_card",
     [("flux.3-klein", None), ("qwen-image-2.1", 2048), ("minimax-h3-image", None)],

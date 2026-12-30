@@ -21947,7 +21947,11 @@ class DiffusionBackend:
                             width, height = match_source_size(
                                 fam,
                                 init_pil.size,
-                                ref_resolution or edit_start_side(fam.name, state.device),
+                                reference_resolution
+                                or min(
+                                    ref_resolution or REFERENCE_OUTPUT_SIDE,
+                                    edit_start_side(fam.name, state.device),
+                                ),
                             )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
