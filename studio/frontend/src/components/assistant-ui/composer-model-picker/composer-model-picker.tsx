@@ -1902,8 +1902,17 @@ function RowButtons({
   width: number;
   render: () => ReactNode;
 }) {
-  const built = useContext(BuiltPortions).has(portionOf(index));
-  return now || built ? (
+  const shown = useContext(BuiltPortions).has(portionOf(index)) || now;
+  const [late] = useState(!shown);
+  if (shown && late) {
+    // Under a resting pointer they fade in like any others, so they start from unseen.
+    return (
+      <span className="contents starting:[&_button]:opacity-0!">
+        <Drawn render={render} />
+      </span>
+    );
+  }
+  return shown ? (
     <Drawn render={render} />
   ) : (
     <span
