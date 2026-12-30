@@ -61,7 +61,7 @@ import {
   osShort,
   toMarkdown,
   toCsv,
-  tuneVerdict,
+  simplestTied,
   variantLoad,
   withPin,
 } from "../src/features/benchmarks/lib/bench-math.ts";
@@ -322,12 +322,10 @@ test("auto-tune covers off, MTP depths, ngram and the pair, and prefers the simp
     "MTP + ngram · 3 draft tokens": 40,
   };
   for (const [label, tps] of Object.entries(rates)) results.push(result(label, 0, tps));
-  const verdict = tuneVerdict(aggregate(results, variants, null), variants);
+  const verdict = simplestTied(aggregate(results, variants, null), variants);
   assert.ok(verdict);
   assert.equal(verdict.pick.label, "MTP · 2 draft tokens");
   assert.equal(verdict.fastest?.label, "MTP + ngram · 2 draft tokens");
-  assert.equal(verdict.off?.label, "Speculation off");
-  assert.equal(Math.round(verdict.gain ?? 0), 38);
 });
 
 test("os strings read as a person would say them", () => {
@@ -458,7 +456,7 @@ test("the fastest tile names the baseline when nothing beats it, and the ratio d
     [auto, gpu12],
     auto.label,
   );
-  const hl = highlights(rows);
+  const hl = highlights(rows, { sweep: "offload", variants: [auto, gpu12] });
   assert.equal(hl.best?.label, "Auto fit");
   assert.ok(hl.speedup !== null && hl.speedup < 0.05);
 });
@@ -1012,7 +1010,7 @@ test("a row inside the baseline's spread reads as a tie, not a win", () => {
   assert.equal(vsBaselineText(off as AggRow), "\u221237%");
 });
 
-test("auto-tune and the fastest tile take the simpler row when the faster one is inside its spread", () => {
+test("auto-tune takes the simpler row when the faster one is inside its spread, and a sweep keeps the fastest", () => {
   const variants = [OFF, NGRAM, MTP2, PAIR2];
   // MTP + ngram is nominally fastest here, but its reps overlap MTP alone (8% apart, beyond the margin).
   const results = [
@@ -1023,14 +1021,19 @@ test("auto-tune and the fastest tile take the simpler row when the faster one is
   ];
   const rows = aggregate(results, variants, OFF.label);
   assert.equal(rows[0].label, PAIR2.label);
-  const verdict = tuneVerdict(rows, variants);
+  const verdict = simplestTied(rows, variants);
   assert.equal(verdict?.pick.label, MTP2.label);
   assert.equal(verdict?.fastest?.label, PAIR2.label);
-  const hl = highlights(rows, variants);
-  assert.equal(hl.best?.label, MTP2.label);
-  assert.equal(hl.fastest?.label, PAIR2.label);
-  // The speedup is the picked row's, the number shown beside it, not the raw fastest row's.
-  assert.equal(hl.speedup, (hl.best?.mean ?? 0) / (hl.baseline?.mean ?? 1));
+  // The speedup is the shown row's own, whichever of the two that is.
+  for (const [sweep, best, other] of [
+    ["tune", MTP2, PAIR2],
+    ["spec", PAIR2, MTP2],
+  ] as const) {
+    const hl = highlights(rows, { sweep, variants });
+    assert.equal(hl.best?.label, best.label);
+    assert.equal(hl.tiedWith?.label, other.label);
+    assert.equal(hl.speedup, (hl.best?.mean ?? 0) / (hl.baseline?.mean ?? 1));
+  }
   // Tight reps and a real gap keep the faster, more complex row.
   const clear = aggregate(
     [
@@ -1040,7 +1043,7 @@ test("auto-tune and the fastest tile take the simpler row when the faster one is
     variants,
     null,
   );
-  assert.equal(tuneVerdict(clear, variants)?.pick.label, PAIR2.label);
+  assert.equal(simplestTied(clear, variants)?.pick.label, PAIR2.label);
 });
 
 test("the headline won't call a win when the fastest row ties the baseline", () => {

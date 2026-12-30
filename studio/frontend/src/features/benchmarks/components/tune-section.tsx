@@ -13,8 +13,9 @@ import {
   aggregate,
   familyOf,
   fmtRate,
+  inSentence,
   ranToEnd,
-  tuneVerdict,
+  simplestTied,
 } from "../lib/bench-math";
 import { useBenchmarksStore } from "../stores/benchmarks-store";
 import { BENCH_CARD, HAIRLINE } from "./bench-ui";
@@ -34,7 +35,7 @@ export function TuneVerdictCard({
     const done = new Set(
       run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
     );
-    return tuneVerdict(
+    return simplestTied(
       aggregate(run.results, run.config.variants, null).filter((r) =>
         done.has(r.label),
       ),
@@ -66,26 +67,12 @@ export function TuneVerdictCard({
             />
             {verdict.pick.label}
           </span>
-          <span className="text-ui-12p5 text-muted-foreground">
-            <span className="font-semibold tabular-nums text-foreground">
-              {fmtRate(verdict.pick.mean)}
+          {verdict.fastest && (
+            <span className="text-ui-12p5 text-muted-foreground">
+              Ties {inSentence(verdict.fastest.label)} (
+              {fmtRate(verdict.fastest.mean)}), so the simpler setting wins
             </span>
-            {verdict.gain !== null && verdict.off && (
-              <>
-                {" "}
-                · {verdict.gain >= 0 ? "+" : ""}
-                {Math.round(verdict.gain)}% over speculation off (
-                {fmtRate(verdict.off.mean)})
-              </>
-            )}
-            {verdict.fastest && (
-              <>
-                {" "}
-                · {verdict.fastest.label} was {fmtRate(verdict.fastest.mean)},
-                inside the noise, so the simpler setting wins
-              </>
-            )}
-          </span>
+          )}
         </div>
         <Button
           onClick={() => void applyToChat(run)}

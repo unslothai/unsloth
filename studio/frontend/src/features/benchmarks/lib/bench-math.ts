@@ -399,14 +399,6 @@ function complexity(v: Variant | undefined): number {
   );
 }
 
-export interface TuneVerdict {
-  pick: AggRow;
-  /** The raw fastest row, when the pick gave it up for a simpler setting inside the noise. */
-  fastest: AggRow | null;
-  off: AggRow | null;
-  gain: number | null;
-}
-
 /** Within 3% of the fastest, the simpler setting wins: the difference is noise, the extra work is not. */
 export const TUNE_MARGIN = 0.03;
 
@@ -424,7 +416,8 @@ export function tied(a: Spread, b: Spread): boolean {
   return a.min <= b.max && b.min <= a.max;
 }
 
-/** The fastest row, or the simplest one tied with it (fewer drafters, then lower depth). */
+/** The fastest row, or the simplest one tied with it (fewer drafters, then lower depth): Auto-tune's pick.
+ *  `fastest` is set when the pick gave it up for a simpler setting. */
 export function simplestTied<T extends Spread & { label: string }>(
   rows: T[],
   variants: Variant[],
@@ -442,6 +435,19 @@ export function simplestTied<T extends Spread & { label: string }>(
   return { pick, fastest: pick === fastest ? null : fastest };
 }
 
+/** The row that sums a run up: Auto-tune's pick, else the fastest. `tiedWith` is the other one of the two. */
+export function bestOf<T extends Spread & { label: string }>(
+  rows: T[],
+  config: { sweep: SweepKind; variants: Variant[] },
+): { best: T; tiedWith: T | null } | null {
+  const chosen = simplestTied(rows, config.variants);
+  if (!chosen) return null;
+  const { pick, fastest } = chosen;
+  return config.sweep === "tune" || !fastest
+    ? { best: pick, tiedWith: fastest }
+    : { best: fastest, tiedWith: pick };
+}
+
 /** Over the baseline, for the pick when it beats it, else the fastest challenger (below 1 when nothing did). */
 export function speedupOver(
   pick: Spread | null,
@@ -451,26 +457,6 @@ export function speedupOver(
   if (!challenger || !base || base.mean <= 0) return null;
   const row = pick && pick.mean > base.mean ? pick : challenger;
   return row.mean / base.mean;
-}
-
-export function tuneVerdict(
-  rows: AggRow[],
-  variants: Variant[],
-): TuneVerdict | null {
-  const chosen = simplestTied(rows, variants);
-  if (!chosen) return null;
-  const { pick, fastest } = chosen;
-  const byLabel = new Map(variants.map((v) => [v.label, v]));
-  const off =
-    rows.find((r) => familyOf(byLabel.get(r.label)?.load ?? {}) === "off") ??
-    null;
-  return {
-    pick,
-    fastest,
-    off,
-    gain:
-      off && off.mean > 0 ? ((pick.mean - off.mean) / off.mean) * 100 : null,
-  };
 }
 
 /** Never below what the server runs: after a small explicit load, max_context_length reports that load's window. */
@@ -1337,23 +1323,20 @@ export function headline(rows: AggRow[]): string | undefined {
 
 export interface Highlights {
   best: AggRow | null;
-  /** The raw fastest row, when `best` is a simpler setting tied with it. */
-  fastest: AggRow | null;
+  tiedWith: AggRow | null;
   baseline: AggRow | null;
   speedup: number | null;
   bestAccept: AggRow | null;
 }
 
-export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights {
+export function highlights(
+  rows: AggRow[],
+  config: { sweep: SweepKind; variants: Variant[] },
+): Highlights {
   const baseline = rows.find((r) => r.isBaseline) ?? null;
   const others = rows.filter((r) => !r.isBaseline);
-  // The fastest row, which can be the baseline, or the simplest tied with it.
-  const chosen = simplestTied(rows, variants);
-  const speedup = speedupOver(
-    chosen?.pick ?? null,
-    others[0] ?? null,
-    baseline,
-  );
+  const top = bestOf(rows, config);
+  const speedup = speedupOver(top?.best ?? null, others[0] ?? null, baseline);
   const withAccept = others.filter((r) => r.acceptRate !== null);
   const bestAccept = withAccept.length
     ? withAccept.reduce((a, b) =>
@@ -1361,8 +1344,8 @@ export function highlights(rows: AggRow[], variants: Variant[] = []): Highlights
       )
     : null;
   return {
-    best: chosen?.pick ?? null,
-    fastest: chosen?.fastest ?? null,
+    best: top?.best ?? null,
+    tiedWith: top?.tiedWith ?? null,
     baseline,
     speedup,
     bestAccept,

@@ -283,7 +283,7 @@ export function RunResults({
     run.outcomes.filter((o) => o.state === "done").map((o) => o.label),
   );
   const ranked = rows.filter((r) => done.has(r.label));
-  const hl = highlights(ranked, run.config.variants);
+  const hl = highlights(ranked, run.config);
   const idleNote = ngramIdleNote(run, rows);
   const ramping = rampingRows(rows);
   const skipped = run.outcomes.filter(
@@ -503,7 +503,7 @@ export function RunResults({
       )
     : visibleRows(rows, expanded);
 
-  // Auto-tune can settle for a simpler setting than the fastest, so its number isn't "best".
+  // The card above already names Auto-tune's pick, which can be a simpler setting than the fastest.
   const tune = run.config.sweep === "tune";
   const measuredCount = ranked.length;
   const tie = ranked.find((r) => !r.isBaseline)?.tie;
@@ -515,26 +515,24 @@ export function RunResults({
       <StatStrip>
         <StatTile
           label={
-            tune
-              ? live
-                ? "Leading so far"
-                : "Picked"
-              : live
-                ? "Best so far"
-                : "Best"
+            tune ? "Speed" : live ? "Best so far" : "Best"
           }
           value={hl.best ? rateNumber(hl.best.mean) : "–"}
           unit={hl.best ? "tok/s" : undefined}
           detail={
-            hl.best
-              ? hl.fastest && !tune
-                ? `${hl.best.label}, tied for first`
-                : hl.best.label
-              : "Waiting on the first row"
+            !hl.best
+              ? "Waiting on the first row"
+              : tune
+                ? hl.best.n > 1
+                  ? `${rateNumber(hl.best.min)}–${rateNumber(hl.best.max)} from run to run`
+                  : "One measured run"
+                : hl.tiedWith
+                  ? `${hl.best.label}, tied for first`
+                  : hl.best.label
           }
           detailTitle={
-            hl.best && hl.fastest
-              ? `Ties ${inSentence(hl.fastest.label)} (${fmtRate(hl.fastest.mean)}), so the simpler setting wins`
+            hl.tiedWith && !tune
+              ? `Ties ${inSentence(hl.tiedWith.label)} (${fmtRate(hl.tiedWith.mean)}), a simpler setting`
               : hl.best?.label
           }
         />
