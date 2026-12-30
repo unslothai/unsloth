@@ -44,6 +44,7 @@ _RL_SCORING_METHODS = {
 
 
 def allow_rows_rounded_up(args, data_collator, *models):
+    """Collators round the width up after truncating (TRL >= 1.20 on H100 / B200: to 128), so 1000 becomes 1024."""
     from ..utils.packing import _fast_backbones
 
     multiples = [getattr(x, "pad_to_multiple_of", None) for x in (args, data_collator)]
