@@ -600,29 +600,28 @@ function amountsIn(element: Element, multiple = false): string[] {
   return value.split(/,?(?:[ \t\n\r;]+|$)/).filter(Boolean);
 }
 
-function readAmounts(texts: string[]): number[] {
+function readAmounts(texts: string[], unit: string): number[] {
   const numbers = texts.map(readWrittenNumber);
   const mark = settledMark([numbers.filter((number) => number !== null)], ".");
-  const timesOf = (unit: string) => TIMES[unit.replace(/\p{Sc}/gu, "")] ?? 0;
-  const used = new Set(numbers.flatMap((number) => (number ? timesOf(number.unit) : [])));
-  const all = (used.size === 1 && Math.max(...used)) || 1;
   return numbers.map((number, i) => {
-    const times = ((number && timesOf(number.unit)) || all) / all;
+    const suffix = number?.unit.replace(/\p{Sc}/gu, "") ?? "";
+    const times = suffix !== unit && Object.hasOwn(TIMES, suffix) ? TIMES[suffix] : 1;
     const value = number ? (number.values[mark] ?? number.values["."] ?? number.values[","]) : Number.parseFloat(texts[i].replace(/,/g, ""));
-    return value !== undefined && Number.isFinite(value) ? value * times : Number.NaN;
+    const amount = (value ?? Number.NaN) * times;
+    return Number.isFinite(amount) ? amount : Number.NaN;
   });
 }
 
 function drawChart(page: Element, svg: Element, bars: Element[], levels: Element[]): Rect[] {
   const labels = (svg.getAttribute("names") ?? "").split(",").map((name) => name.trim()).filter(Boolean);
   const written = bars.map((bar) => amountsIn(bar, labels.length > 1).slice(0, SERIES.length));
-  const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")]);
+  const unit = svg.getAttribute("unit")?.trim() ?? "";
+  const amounts = readAmounts([...written.flat(), ...levels.map((level) => level.getAttribute("value") ?? "")], unit);
   const ticks = ticksFor(amounts.filter(Number.isFinite));
   const values = written.map((texts) => amounts.splice(0, texts.length));
   const [low, high] = [ticks[0], ticks[ticks.length - 1]];
   const series = Math.max(1, ...values.map(({ length }) => length));
   const names = labels.slice(0, series);
-  const unit = svg.getAttribute("unit") ?? "";
   const asLines = /(?:^|\s)line(?:\s|$)/.test(svg.getAttribute("class") ?? "");
   let top = 10;
   if (names.length > 0) {
@@ -700,7 +699,7 @@ function drawPie(page: Element, svg: Element, bars: Element[]): ViewBox {
   const radius = 120;
   const unit = svg.getAttribute("unit") ?? "";
   const shares = bars.map((bar) => amountsIn(bar)[0] ?? "");
-  const amounts = readAmounts(shares);
+  const amounts = readAmounts(shares, unit);
   const zeros: string[] = [];
   const parts = bars.flatMap((bar, i) => {
     const [written, value] = [shares[i], amounts[i]];

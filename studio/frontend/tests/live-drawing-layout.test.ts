@@ -37,6 +37,16 @@ const overlap = (a: Place, b: Place) =>
   Math.min(a.x + a.w, b.x + b.w) - Math.max(a.x, b.x) > 1 && Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y) > 1;
 const between = ([[x, y], [toX, toY]]: number[][]): Place => ({ x: Math.min(x, toX) - 1, y: Math.min(y, toY) - 1, w: Math.abs(toX - x) + 2, h: Math.abs(toY - y) + 2 });
 
+test("abbreviations on a line chart retain their magnitude on the axis", () => {
+  const axis = (a: string, b: string, unit = "users") =>
+    draw(`<svg class="chart line" unit="${unit}"><bar text="A" value="${a}"/><bar text="B" value="${b}"/></svg>`)
+      .words.map(({ text }) => text);
+  for (const [suffix, factor] of Object.entries({ k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 })) {
+    assert.deepEqual(axis("1" + suffix, "2" + suffix), axis(String(factor), String(2 * factor)));
+  }
+  assert.deepEqual(axis("300 K", "320 K", "K"), axis("300", "320", "K"));
+});
+
 test("a reference line and the bars share one scale even with mixed suffixes", () => {
   const chart = (a: string, b: string, mean: string) => {
     const { rects, all } = draw(`<svg class="chart" unit="users">
