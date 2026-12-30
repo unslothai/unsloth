@@ -9,7 +9,7 @@ import json
 import math
 from fractions import Fraction
 from functools import lru_cache
-from typing import Any, Callable, Iterable, Optional
+from typing import Any, Callable, Iterable, NamedTuple, Optional
 
 try:  # `regex` matchers take a timeout; plain `re` is the fallback.
     import regex as _re
@@ -723,7 +723,28 @@ def _uses_scientific_notation(text: str) -> bool:
     return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
 
 
-_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
+class _Number(NamedTuple):
+    value: float
+    text: str
+
+
+def _coordinate_number(part: str) -> Optional[_Number]:
+    text = "".join(part.split())
+    value = parse_number(text)
+    return _Number(value, text) if value is not None else None
+
+
+def _close(got: _Number, want: _Number, tolerance: float) -> bool:
+    # An absolute tolerance would accept 0 for 1.6e-19. Check each component separately.
+    if 0 < abs(want.value) <= tolerance <= DEFAULT_TOLERANCE and (
+        _uses_scientific_notation(want.text) or _uses_scientific_notation(got.text)
+    ):
+        tolerance *= abs(want.value)
+    return abs(got.value - want.value) <= tolerance
+
+
+_E_NUMBER = r"(?:\d+(?:\.\d*)?|\.\d+)[eE][+-]?\d+"
+_COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_E_NUMBER}|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"
 _COORDINATES = _re.compile(rf"\s*{_COORDINATE}(?:\s*,\s*{_COORDINATE}){{1,7}}\s*")
 _ORDERED_ANSWER = _re.compile(rf"\(({_COORDINATES.pattern})\)")
 _THOUSANDS = _re.compile(r"(?<![\d.,])[1-9]\d{0,2}(?:,\d{3})+(?!\d|,\d)")
@@ -734,7 +755,7 @@ _ASSIGNED = _re.compile(r"\b[A-Za-z]\s*=")
 _AND = _re.compile(r"(?:,\s*)?(?:\\text\s*\{\s*and\s*\}|\band\b)")
 
 
-def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
+def _coordinates(text: str, is_reference: bool) -> Optional[list[_Number]]:
     """The numbers of an ordered answer such as (2, 3), else None."""
     if "," not in text and "=" not in text:
         return None
@@ -763,7 +784,7 @@ def _coordinates(text: str, is_reference: bool) -> Optional[list[float]]:
         return None
     if _re.search(r",\s", inner):
         inner = grouped
-    values = [parse_number("".join(part.split())) for part in inner.split(",")]
+    values = [_coordinate_number(part) for part in inner.split(",")]
     return None if None in values else values
 
 
@@ -790,7 +811,7 @@ def _name(text: str) -> str:
     return _re.sub(r"\\(?:var(?=[a-z]))?|[_{}\s]", "", text)
 
 
-def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
+def _names_in(line: str) -> list[tuple[str, Optional[_Number]]]:
     """The names a line assigns; None is a value that is not read, such as \\sqrt{4}."""
     pairs = []
     for operator, names, numbers, name, number in _NAMED.findall(line):
@@ -798,13 +819,13 @@ def _names_in(line: str) -> list[tuple[str, Optional[float]]]:
             numbers = _THOUSANDS.sub(lambda m: m[0].replace(",", ""), numbers)
         names, numbers = (names or name).split(","), (numbers or number).split(",")
         if not operator and len(names) == len(numbers):
-            values = [parse_number("".join(number.split())) for number in numbers]
+            values = [_coordinate_number(number) for number in numbers]
             pairs += zip(map(_name, names), values)
     return pairs
 
 
-def _named_values(text: str, is_reference: bool) -> dict[str, float]:
-    """{"q": 2, "p": 7} for an answer such as q=2, p=7 or (q, p) = (2, 7), else {}."""
+def _named_values(text: str, is_reference: bool) -> dict[str, _Number]:
+    """Map names to numbers for answers such as q=2, p=7 or (q, p) = (2, 7), else {}."""
     if "=" not in text or (is_reference and len(text) > 500):
         return {}
     text = _plain_math(text).replace(r"\\", "\n").replace("&", "").replace(r"\boxed{", " ")
@@ -833,14 +854,14 @@ def _named_values(text: str, is_reference: bool) -> dict[str, float]:
     return {name: value for name, value in values.items() if value is not None}
 
 
-def _all_close(found: list[float], values: list[float], tolerance: float) -> bool:
+def _all_close(found: list[_Number], values: list[_Number], tolerance: float) -> bool:
     return len(found) == len(values) and all(
-        abs(got - want) <= tolerance for got, want in zip(found, values)
+        _close(got, want, tolerance) for got, want in zip(found, values)
     )
 
 
 def _named_match(
-    want: dict[str, float], text: str, completion: Any, mode: str, tolerance: float
+    want: dict[str, _Number], text: str, completion: Any, mode: str, tolerance: float
 ) -> Optional[bool]:
     """Whether the reply gives each name its value; None if that cannot be told."""
     text = text.rpartition("</think>")[2]
@@ -865,7 +886,7 @@ def _named_match(
             lines += [line for line in whole.splitlines() if "\\boxed{" in line or "####" in line]
             seen = {_name(name).casefold() for name in _ANY_NAME.findall(" ".join(lines))}
             return None if missing & seen else False
-        return all(abs(got[name] - value) <= tolerance for name, value in want.items())
+        return all(_close(got[name], value, tolerance) for name, value in want.items())
     found = _coordinates(text, False)
     if found is None:
         several = len(_NUMBER.findall(text)) >= len(want) or boxes > 1 or mode == "last_line"
@@ -909,13 +930,7 @@ def _numeric_match(spec: dict) -> Callable:
             if want is None or got is None:
                 scores.append(0.0)
                 continue
-            limit = tolerance
-            # Absolute, the default would accept 0 for 1.6 \times 10^{-19}; a wider tolerance stays absolute.
-            if 0 < abs(want) <= tolerance <= DEFAULT_TOLERANCE and (
-                _uses_scientific_notation(reference) or _uses_scientific_notation(text)
-            ):
-                limit = tolerance * abs(want)
-            scores.append(1.0 if abs(got - want) <= limit else 0.0)
+            scores.append(float(_close(_Number(got, text), _Number(want, reference), tolerance)))
         return scores
 
     return reward
