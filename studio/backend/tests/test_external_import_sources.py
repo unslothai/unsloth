@@ -539,6 +539,36 @@ def test_unsloth_late_compare_pane_does_not_move_its_imported_pair(other, monkey
     assert get_sidebar_layout().get("sectionByChatId", {}) == {}
 
 
+def test_unsloth_later_import_keeps_the_source_order(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    def save(sections, chats, rows):
+        filed = {name: {"name": name, "sort": "manual"} for name in sections}
+        layout = {"sections": filed, "sectionByChatId": chats, "sectionByProjectId": {"p1": "b"}}
+        studio_db.upsert_app_settings(
+            {"sidebarSections": {**layout, "sectionOrder": sections, "rowOrder": {"b": rows}}}
+        )
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        save(["b"], {"t2": "b"}, ["p1", "t2"])
+    run_import(unsloth.SOURCE, home = other)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid in ("new", "solo"):
+            studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": tid})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        save(["a", "b"], {"t2": "b", "new": "b", "solo": "a"}, ["p1", "new", "gone", "t2"])
+    run_import(unsloth.SOURCE, home = other)
+
+    layout = get_sidebar_layout()
+    chats = {tid: _thread(unsloth.SOURCE, tid)["id"] for tid in ("t2", "new", "solo")}
+    a, b = (layout["sectionByChatId"][chats[tid]] for tid in ("solo", "t2"))
+    assert [key for key in layout["sectionOrder"] if key in (a, b)] == [a, b]
+    project = _thread(unsloth.SOURCE, "t1")["projectId"]
+    assert layout["rowOrder"][b] == [project, chats["new"], chats["t2"]]
+
+
 def test_unsloth_partial_import_respects_deleted_sections(other, monkeypatch):
     from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
 

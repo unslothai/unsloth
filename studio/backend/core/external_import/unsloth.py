@@ -186,14 +186,30 @@ def copy_sections(home: Path, summary: ImportSummary) -> None:
     by_project = assignments(saved.sectionByProjectId, summary.new_project_rows)
     if not ids:
         return
-    order = {"pinned": "pinned", "projects": "projects", **ids}
+    # Rows and sections from an earlier import stay in the order, so new ones land beside them.
+    current = get_sidebar_layout()
+    kept = {key: stable_id("unsloth-section", key) for key in saved.sections}
+    kept = {old: new for old, new in kept.items() if new in current.get("sections", {})}
+    order = {"pinned": "pinned", "projects": "projects", **kept, **ids}
+
+    def ranked(section, rows):
+        placed = current.get("rowOrder", {}).get(ids[section], ())
+        for row in rows:
+            earlier = (
+                thread_id_for(SOURCE, row),
+                stable_id("unsloth-pair", row),
+                project_id_for(SOURCE, row),
+            )
+            if new := ranks[section].get(row) or next((x for x in earlier if x in placed), None):
+                yield new
+
     layout = Layout(
         sections = {new: saved.sections[old] for old, new in ids.items()},
         sectionByChatId = by_chat,
         sectionByProjectId = by_project,
         sectionOrder = [order[key] for key in saved.sectionOrder if key in order],
         rowOrder = {
-            ids[key]: [ranks[key][row] for row in values if row in ranks[key]]
+            ids[key]: list(ranked(key, values))
             for key, values in saved.rowOrder.items()
             if key in ids
         },
