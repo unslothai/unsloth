@@ -101,7 +101,7 @@ export function Box({
       data-testid="audio-composer"
       className={cn(
         CARD,
-        "create-composer unsloth-composer-surface @container/composer relative grid gap-3 p-3.5! outline-none",
+        "create-composer unsloth-composer-surface @container/composer relative grid grid-cols-1 gap-3 p-3.5! outline-none",
       )}
     >
         {children}

@@ -246,6 +246,7 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
+    "LLAMA_MMPROJ_VISIT_FREE_MIB",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -6008,6 +6009,38 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     (tmp_path / "win").mkdir()
     assert _run(_build(tmp_path / "win", {"mtmd.dll": (env,)}), [*PICTURES, cpu]) == on
+
+
+def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monkeypatch):
+    visit, keep = "LLAMA_MMPROJ_VISIT", "LLAMA_MMPROJ_VISIT_FREE_MIB"
+    binary = _build(tmp_path, {"libmtmd.so.0": (visit, keep)})
+    args = [*PICTURES, "--no-mmproj-offload"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+    assert _run(binary, args, **card) == ([visit, keep], {visit: "1", keep: "320"})
+    assert _run(binary, args, env = {keep: "700"}, **card) == ([visit], {visit: "1", keep: "700"})
+    assert _run(binary, args, env = {visit: "0"}, **card) == ([], {visit: "0"})
+    assert _run(binary, PICTURES, **card) == ([], {})
+    alone = ([visit], {visit: "1"})
+    for other in (
+        dict(arch = "qwen35"),
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = 120),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert _run(binary, args, **{**card, **other}) == alone, other
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB", "off")
+    assert _run(binary, args, **card) == alone
+    monkeypatch.delenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB")
+    with monkeypatch.context() as wsl:
+        wsl.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, args, **card) == alone
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "win").mkdir()
+    windows = _build(tmp_path / "win", {"mtmd.dll": (visit, keep)})
+    assert _run(windows, args, **card) == alone
 
 
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])

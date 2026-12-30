@@ -575,6 +575,7 @@ from routes.media_catalog_updates import router as media_catalog_updates_router
 from routes.audio_tools import router as audio_tools_router
 from routes.npu import router as npu_router
 from routes.system_live import router as system_live_router
+from routes.monitor_history import router as monitor_history_router
 from routes.preview import router as preview_router
 from routes.editor_preview import (
     FRAME_UPLOAD_PATH,
@@ -610,6 +611,7 @@ from routes.characters import personas_router
 from routes.characters import router as characters_router
 from routes.library import router as library_router
 from routes.profile_stats import router as profile_stats_router
+from routes.usage import router as usage_router
 from auth import policy as auth_policy, storage
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from hub.utils.host_paths import redact_inventory_host_paths
@@ -1285,6 +1287,9 @@ async def lifespan(app: FastAPI):
     from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
 
     _gpu_dropout_watch = _start_gpu_dropout_watch()
+    from core import monitor_history as _monitor_history
+
+    await asyncio.to_thread(_monitor_history.start, _monitor_history_system)
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
@@ -1313,6 +1318,7 @@ async def lifespan(app: FastAPI):
     await asyncio.to_thread(_claude_desktop, "shutdown")
 
     await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
+    await asyncio.to_thread(_monitor_history.shutdown)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
@@ -2452,6 +2458,7 @@ app.include_router(characters_router, prefix = "/api/characters", tags = ["chara
 app.include_router(library_router, prefix = "/api/library", tags = ["library"])
 app.include_router(benchmarks_router, prefix = "/api/benchmarks", tags = ["benchmarks"])
 app.include_router(profile_stats_router, prefix = "/api/profile", tags = ["profile"])
+app.include_router(usage_router, prefix = "/api/usage", tags = ["usage"])
 app.include_router(datasets_router, prefix = "/api/datasets", tags = ["datasets"])
 app.include_router(data_recipe_router, prefix = "/api/data-recipe", tags = ["data-recipe"])
 app.include_router(llama_router, prefix = "/api/llama", tags = ["llama"])
@@ -2459,6 +2466,7 @@ app.include_router(engines_router, prefix = "/api/engines", tags = ["engines"])
 app.include_router(whisper_router, prefix = "/api/whisper", tags = ["whisper"])
 app.include_router(npu_router, prefix = "/api/npu", tags = ["npu"])
 app.include_router(system_live_router, prefix = "/api/system", tags = ["system"])
+app.include_router(monitor_history_router, prefix = "/api/system/history", tags = ["system"])
 app.include_router(export_router, prefix = "/api/export", tags = ["export"])
 app.include_router(external_import_router, prefix = "/api/import", tags = ["import"])
 app.include_router(backup_router, prefix = "/api/backup", tags = ["backup"])
@@ -3574,6 +3582,50 @@ def _dense_quant_schemes() -> list[str]:
     return list(_dense_quant_scheme_ladder)
 
 
+def _host_memory(logger) -> tuple[int, int, float]:
+    import psutil
+
+    memory = psutil.virtual_memory()
+    memory_total = memory.total
+    memory_available = memory.available
+    memory_percent = memory.percent
+    try:
+        from utils import host_memory
+
+        _budgets = host_memory.cgroup_memory_budgets()
+        _headroom_mib = host_memory.cgroup_headroom_mib(_budgets)
+        _limit_mib = host_memory.cgroup_limit_mib(_budgets)
+        if _limit_mib is not None:
+            memory_total = min(memory_total, _limit_mib * 1024**2)
+        if _headroom_mib is not None:
+            memory_available = min(memory_available, _headroom_mib * 1024**2)
+        if _limit_mib is not None or _headroom_mib is not None:
+            memory_available = min(memory_available, memory_total)
+            memory_percent = (
+                round((memory_total - memory_available) / memory_total * 100, 1)
+                if memory_total
+                else memory_percent
+            )
+    except Exception as e:
+        logger.debug(f"Failed to read the cgroup memory limit: {e}")
+    return memory_total, memory_available, memory_percent
+
+
+def _monitor_history_system() -> dict[str, Any]:
+    total, available, _percent = _host_memory(logger)
+    gpu = inference_gpu = None
+    # Can import torch, so only while recording is on.
+    if not _hw_module.DETECTION_COMPLETE.is_set():
+        start_background_detection()
+    else:
+        gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
+    return {
+        "ram_used_gb": max(0, total - available) / 1024**3,
+        "gpu": gpu,
+        "inference_gpu": inference_gpu,
+    }
+
+
 @app.get("/api/system")
 def get_system_info(
     current_subject: str = Depends(get_current_subject),
@@ -3631,29 +3683,7 @@ def get_system_info(
         **({} if gpu_max_age is None else {"max_age_s": _system_gpu_max_age_s(gpu_max_age)}),
     )
 
-    memory = psutil.virtual_memory()
-    memory_total = memory.total
-    memory_available = memory.available
-    memory_percent = memory.percent
-    try:
-        from utils import host_memory
-
-        _budgets = host_memory.cgroup_memory_budgets()
-        _headroom_mib = host_memory.cgroup_headroom_mib(_budgets)
-        _limit_mib = host_memory.cgroup_limit_mib(_budgets)
-        if _limit_mib is not None:
-            memory_total = min(memory_total, _limit_mib * 1024**2)
-        if _headroom_mib is not None:
-            memory_available = min(memory_available, _headroom_mib * 1024**2)
-        if _limit_mib is not None or _headroom_mib is not None:
-            memory_available = min(memory_available, memory_total)
-            memory_percent = (
-                round((memory_total - memory_available) / memory_total * 100, 1)
-                if memory_total
-                else memory_percent
-            )
-    except Exception as e:
-        logger.debug(f"Failed to read the cgroup memory limit: {e}")
+    memory_total, memory_available, memory_percent = _host_memory(logger)
 
     from core.inference.gpu_residency import media_load_frees_host_mib
 

@@ -470,6 +470,172 @@ def test_unsloth_import_keeps_compare_pairs_archived_projects_settings_and_forks
     assert modes["p1"] == "project_only"
 
 
+def test_unsloth_import_merges_only_new_sidebar_rows(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
+
+    _add_source_pair_archive_and_fork(other, monkeypatch)
+    section = {"name": "Travel", "sort": "manual", "createdAt": 5}
+    source = {
+        "sections": {"s": section, "unused": section, "gone": None},
+        "sectionByChatId": {
+            "pair-1": "s",
+            "t2": "s",
+            "f1": "gone",
+            "empty": "unused",
+            "t1": None,
+        },
+        "sectionByProjectId": {"p1": "s"},
+        "sectionByPageId": {"page": "unused"},
+        "sectionOrder": ["pinned", "s", "unused", "projects"],
+        "rowOrder": {"s": ["pair-1", "page", "p1", "missing", "t2"]},
+    }
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_app_settings({"sidebarSections": source})
+        studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": "empty"})
+    local = {
+        "sections": {"s": {"name": "Home", "sort": "updated"}},
+        "sectionOrder": ["s", "pinned", "projects"],
+    }
+    studio_db.upsert_app_settings({"sidebarSections": local})
+
+    assert run_import(unsloth.SOURCE, home = other).skipped == 1
+    layout = get_sidebar_layout()
+    pair = _thread(unsloth.SOURCE, "c1")["pairId"]
+    chat = _thread(unsloth.SOURCE, "t2")["id"]
+    project = _thread(unsloth.SOURCE, "t1")["projectId"]
+    imported = layout["sectionByChatId"][chat]
+    assert layout == {
+        "sections": {**local["sections"], imported: section},
+        "sectionByChatId": {pair: imported, chat: imported},
+        "sectionByProjectId": {project: imported},
+        "sectionByPageId": {},
+        "sectionOrder": ["s", "pinned", imported, "projects"],
+        "rowOrder": {imported: [pair, project, chat]},
+    }
+
+    edited = {
+        **layout,
+        "sectionByChatId": {pair: imported, chat: "s"},
+        "sectionByProjectId": {},
+        "rowOrder": {imported: [pair]},
+    }
+    save_sidebar_layout("edit", layout, edited, importing = False)
+    _add_source_reply(other, monkeypatch, "t1-m2", _text("again"))
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": "new"})
+        studio_db.sync_chat_messages("new", [_msg("new", 1, None, "user", _text("new"))])
+        source["sectionByChatId"].update({"new": "s", "t1": "s"})
+        studio_db.upsert_app_settings({"sidebarSections": source})
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 1
+    edited["sectionByChatId"][_thread(unsloth.SOURCE, "new")["id"]] = imported
+    assert get_sidebar_layout() == edited
+
+
+def test_unsloth_late_compare_pane_does_not_move_its_imported_pair(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    def add_pane(tid, turns):
+        meta = {"id": tid, "title": "Compare", "modelType": tid, "pairId": "pair-1"}
+        studio_db.upsert_chat_thread({**meta, "modelId": "m", "createdAt": 30})
+        studio_db.sync_chat_messages(tid, turns)
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        add_pane("c1", [_msg("c1", 1, None, "user", _text("q"))])
+        add_pane("c2", [])
+    run_import(unsloth.SOURCE, home = other)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        add_pane("c2", [_msg("c2", 1, None, "user", _text("q"))])
+        filed = {"sections": {"s": {"name": "Trip", "sort": "manual"}}}
+        studio_db.upsert_app_settings(
+            {"sidebarSections": {**filed, "sectionByChatId": {"pair-1": "s"}}}
+        )
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 1
+    assert get_sidebar_layout().get("sectionByChatId", {}) == {}
+
+
+def test_unsloth_later_import_keeps_the_source_order(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    def save(sections, chats, rows):
+        filed = {name: {"name": name, "sort": "manual"} for name in sections}
+        layout = {"sections": filed, "sectionByChatId": chats, "sectionByProjectId": {"p1": "b"}}
+        studio_db.upsert_app_settings(
+            {"sidebarSections": {**layout, "sectionOrder": sections, "rowOrder": {"b": rows}}}
+        )
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        save(["b"], {"t2": "b"}, ["p1", "t2"])
+    run_import(unsloth.SOURCE, home = other)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        for tid in ("new", "solo"):
+            studio_db.upsert_chat_thread({**studio_db.get_chat_thread("t2"), "id": tid})
+            studio_db.sync_chat_messages(tid, [_msg(tid, 1, None, "user", _text("q"))])
+        save(["a", "b"], {"t2": "b", "new": "b", "solo": "a"}, ["p1", "new", "gone", "t2"])
+    run_import(unsloth.SOURCE, home = other)
+
+    layout = get_sidebar_layout()
+    chats = {tid: _thread(unsloth.SOURCE, tid)["id"] for tid in ("t2", "new", "solo")}
+    a, b = (layout["sectionByChatId"][chats[tid]] for tid in ("solo", "t2"))
+    assert [key for key in layout["sectionOrder"] if key in (a, b)] == [a, b]
+    project = _thread(unsloth.SOURCE, "t1")["projectId"]
+    assert layout["rowOrder"][b] == [project, chats["new"], chats["t2"]]
+
+
+def test_unsloth_partial_import_respects_deleted_sections(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout, save_sidebar_layout
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        source = {
+            "sections": {"s": {"name": "Trip", "sort": "manual"}},
+            "sectionByProjectId": {"p1": "s"},
+            "sectionByChatId": {"t2": "s"},
+            "rowOrder": {"s": ["p1", "t2"]},
+        }
+        studio_db.upsert_app_settings({"sidebarSections": source})
+    run_import(unsloth.SOURCE, home = other, exclude = frozenset({"p1"}))
+    layout = get_sidebar_layout()
+    chat = _thread(unsloth.SOURCE, "t2")["id"]
+    assert layout["sectionByProjectId"] == {}
+    assert layout["rowOrder"] == {layout["sectionByChatId"][chat]: [chat]}
+    empty = {k: type(v)() for k, v in layout.items()}
+    save_sidebar_layout("delete", layout, empty, importing = False)
+    assert run_import(unsloth.SOURCE, home = other).projects == 1
+    assert get_sidebar_layout() == empty
+
+
+def test_unsloth_import_files_a_project_without_chats(other, monkeypatch):
+    from storage.sidebar_sections import get_sidebar_layout
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        studio_db.upsert_chat_project({"id": "p2", "name": "Plans", "createdAt": 1, "updatedAt": 1})
+        source = {
+            "sections": {"s": {"name": "Trip", "sort": "manual"}},
+            "sectionByProjectId": {"p2": "s"},
+        }
+        studio_db.upsert_app_settings({"sidebarSections": source})
+    run_import(unsloth.SOURCE, home = other)
+    layout = get_sidebar_layout()
+    section = layout["sectionByProjectId"][project_id_for(unsloth.SOURCE, "p2")]
+    assert layout["sections"][section]["name"] == "Trip"
+
+
+def test_unsloth_invalid_sidebar_does_not_prevent_chat_import(other, monkeypatch):
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        source = {"sections": {"s": {"sort": "bad"}}, "sectionByChatId": {"t2": "s"}}
+        studio_db.upsert_app_settings({"sidebarSections": source})
+    assert run_import(unsloth.SOURCE, home = other).new_chats == 2
+    assert studio_db.get_app_setting("sidebarSections") is None
+
+
 def test_unsloth_import_restores_the_same_chat_settings_as_a_backup_restore():
     ts = Path(__file__).parents[2] / "frontend/src/features/chat/utils/studio-backup-import.ts"
     block = re.search(

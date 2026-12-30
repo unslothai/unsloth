@@ -78,6 +78,17 @@ test("the other rows of that PC stay as they were", () => {
     assert.equal(curatedPickerFit(id, VIDEO_CATALOG, budget(100))?.status, "exceeds");
 });
 
+test("a Windows PC that keeps 32 of 128 GB is offered LTX-2.5 only", () => {
+  const extraOffloadFitTiers = normalizeReportedOffloadFitTiers({
+    "lightricks/ltx-2.5-diffusers": [
+      { gpu_gb: 100, system_ram_gb: 0, requires_quantised_streaming: false, shared_memory: true },
+    ],
+  });
+  const pc = budget(107.9, { extraOffloadFitTiers });
+  assert.equal(curatedPickerFit(LTX, VIDEO_CATALOG, pc)?.status, null);
+  assert.equal(curatedPickerFit(H3, VIDEO_CATALOG, pc)?.status, "exceeds");
+});
+
 test("a row offered by its measured memory names the RAM it needs", () => {
   const turbo = "Qwen/Qwen-Image-2.1-Turbo";
   const fit = curatedPickerFit(turbo, IMAGE_CATALOG, {

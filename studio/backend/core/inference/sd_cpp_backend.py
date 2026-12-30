@@ -2313,7 +2313,10 @@ def processor_notice(
             klass, why = installed, "does not find the graphics card"
         elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
             why = "does not run on this PC"
-            if not _library_update_lifts_failure(klass):
+            if cuda_build_lacks_card(klass):
+                why = "has no code for this graphics card and its Vulkan build cannot be used here"
+                remedy = "Update the graphics card's driver, then restart Studio and load the model again."
+            elif not _library_update_lifts_failure(klass):
                 remedy = "Studio tries the card again after the next update of the engine."
         elif not native_package_missing(preferred):
             klass, why = preferred, "is not installed"
@@ -2635,6 +2638,47 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
+def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
+    """A GTX 10 or older: our CUDA build starts there and then has no code to run."""
+    if _accelerator_class_of(accelerator) != "cuda":
+        return False
+    try:
+        lacks_host = _installer_module().pinned_cuda_lacks_host
+        # The higher floor first: a newer card never pays for reading the CUDA line from disk.
+        return lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major"))
+    except Exception as exc:  # noqa: BLE001 -- an unread card keeps the CUDA build
+        logger.debug("could not compare the CUDA build with the card: %s", exc)
+        return False
+
+
+_old_nvidia_card_logged = False
+
+
+def _build_for_old_nvidia_card() -> str:
+    global _old_nvidia_card_logged
+    from core.inference.diffusion_engine_router import nvidia_runs_vulkan_build
+
+    build = "vulkan" if sd_cpp_vulkan_fallback_enabled() and nvidia_runs_vulkan_build() else "cpu"
+    if not _old_nvidia_card_logged:
+        _old_nvidia_card_logged = True
+        logger.info(
+            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build has no code for this graphics card; "
+            "using the %s build",
+            build,
+        )
+    return build
+
+
+def engine_build_info(wanted: Optional[str], binary: Optional[str]) -> Optional[dict[str, str]]:
+    """For the page: the engine's build, when it is not the usual one for the card."""
+    if not cuda_build_lacks_card(wanted) or _installed_accelerator_of(binary) != "vulkan":
+        return None
+    return {
+        "name": _GRAPHICS_BUILD_NAMES["vulkan"],
+        "reason": "The CUDA build of the engine has no code for this graphics card, so the Vulkan build is used.",
+    }
+
+
 def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None) -> str:
     """Runs first in an ensure ladder, so a crashed build is not installed again."""
     global _windows_rocm_skip_logged
@@ -2659,6 +2703,8 @@ def preferred_accelerator(accelerator: Optional[str], card: Optional[str] = None
                     _hip_sdk_url(),
                 )
         chosen = klass = "vulkan"
+    if cuda_build_lacks_card(klass):
+        chosen = klass = _build_for_old_nvidia_card()
     seen: set[str] = set()
     while klass not in seen:
         seen.add(klass)
@@ -3576,6 +3622,7 @@ class _SdState:
     # Set at load, so status polls never spawn a --help.
     weights_prompt: bool = True
     processor_notice: Optional[str] = None
+    engine_build: Optional[dict] = None
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -3910,28 +3957,35 @@ def _streamed_room_mib(files: Any) -> int:
     return CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
 
 
-def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
+def _roomier_nvidia_card(
+    files: Any,
+    binary: Optional[str],
+    planned: Optional[int] = None,
+) -> Optional[int]:
+    """With weights in RAM the engine takes the first card, not the emptiest; another than it, or than the planned
+    one, only if that lacks room."""
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
-        return None
+        return planned
     try:
         free = [row[0] for row in _nvidia_card_rows()]
     except Exception as exc:  # noqa: BLE001
         logger.debug("sd_cpp.placement: NVIDIA cards unreadable: %s", exc)
-        return None
-    if len(free) < 2:
-        return None
+        return planned
+    first = planned or 0
+    if len(free) < 2 or first >= len(free):
+        return planned
     need = _streamed_room_mib(files)
     best = max(range(len(free)), key = lambda card: (free[card], -card))
-    if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
-        return None
+    if free[first] >= need or free[best] - free[first] <= _CARD_TIE_MIB:
+        return planned
     if sd_cpp_device_name_for_ordinal(binary, best) is None:
-        return None
+        return planned
     logger.info(
-        "sd_cpp.placement: graphics card %s (%s MiB free) instead of the first one (%s of %s MiB free)",
+        "sd_cpp.placement: graphics card %s (%s MiB free) instead of card %s (%s of %s MiB free)",
         best,
         free[best],
-        free[0],
+        first,
+        free[first],
         need,
     )
     return best
@@ -4979,6 +5033,9 @@ def _assert_pick_is_not_speech(
 _UNREAD_LOADING_CARD = object()
 
 
+_PLAN_PARTS = {"diffusion_model": "model", "vae": "vae", "tokenizer": "tokenizer"}
+
+
 class SdCppDiffusionBackend:
     _loading_cards = None
     _committed_loading_card: Optional[str] = None
@@ -5100,6 +5157,11 @@ class SdCppDiffusionBackend:
         from core.inference.diffusion_engine_router import image_install_accelerator
         backend = getattr(resolve_diffusion_device_target(), "backend", "cpu")
         return processor_notice(image_install_accelerator(backend), binary, self._loading_card)
+
+    def _engine_build(self, binary: Optional[str]) -> Optional[dict[str, str]]:
+        from core.inference.diffusion_engine_router import image_install_accelerator
+        backend = getattr(resolve_diffusion_device_target(), "backend", "cpu")
+        return engine_build_info(image_install_accelerator(backend), binary)
 
     def _load_accelerator(self) -> str:
         card = self._loading_card
@@ -5547,8 +5609,9 @@ class SdCppDiffusionBackend:
                     and _igpu_reserved_holds_model(files, binary, read)
                 ):
                     return placed, _IGPU_RESIDENT_FLAGS
-                if unmeasured and klass == "cuda" and gpu_ordinal is None:
-                    selected_ordinal = _roomier_nvidia_card(files, binary)
+                engine_may_choose = unmeasured and klass == "cuda" and not gpu_explicit
+                if engine_may_choose:
+                    selected_ordinal = _roomier_nvidia_card(files, binary, gpu_ordinal)
                 if unmeasured and _offload_would_exhaust_host_ram(
                     files,
                     klass,
@@ -5558,7 +5621,8 @@ class SdCppDiffusionBackend:
                     unmeasured = automatic = False
                 policy = _memory_policy(memory_mode, cpu_offload or unmeasured)
                 if policy == OFFLOAD_NONE:
-                    selected_ordinal = gpu_ordinal  # auto-fit chooses, and may use every card
+                    # Auto-fit chooses, and may use every card.
+                    selected_ordinal = None if engine_may_choose else gpu_ordinal
                 flags = tuple(
                     _offload_vae_flags(
                         policy,
@@ -5892,6 +5956,9 @@ class SdCppDiffusionBackend:
                 )
                 if mode == "server":
                     spawn_env = _with_mask(spawn_env)
+                if selected_ordinal != gpu_ordinal:
+                    from core.inference.gpu_residency import note_picture_card
+                    note_picture_card(selected_ordinal, cancel_event)
                 state = _SdState(
                     repo_id = repo_id,
                     display_repo_id = display_repo_id,
@@ -5960,6 +6027,7 @@ class SdCppDiffusionBackend:
                     processor_notice = (
                         self._processor_notice(_running()[1]) if off_torch is None else None
                     ),
+                    engine_build = (self._engine_build(_running()[1]) if off_torch is None else None),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -6086,6 +6154,10 @@ class SdCppDiffusionBackend:
         total = 0
         from core.inference.diffusion import DiffusionBackend
 
+        part_of = {
+            (fetch_repo[repo], filename): _PLAN_PARTS.get(kind, "text_encoder")
+            for repo, filename, kind in specs
+        }
         for repo, names in by_repo.items():
             total += int(sum(sizes.get((repo, n), 0) for n in names))
             # A stale live-root copy can shadow a good one.
@@ -6103,6 +6175,7 @@ class SdCppDiffusionBackend:
                     "bytes": int(sum(sizes.get((repo, n), 0) for n in missing)),
                     "gguf_filename": gguf_filename if repo == fetch_repo_id else None,
                     "checkpoint": repo == fetch_repo_id and gguf_filename in missing,
+                    "missing_parts": sorted({part_of.get((repo, n), "") for n in missing} - {""}),
                 }
             )
         return {
@@ -8246,6 +8319,7 @@ class SdCppDiffusionBackend:
             "device": state.device,
             "default_size": cpu_start_size(state.family.name, state.device),
             "processor_notice": state.processor_notice,
+            "engine_build": state.engine_build,
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,

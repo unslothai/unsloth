@@ -1546,15 +1546,17 @@ _INTERNAL_MTP_SAVE = contextvars.ContextVar("unsloth_internal_mtp_save", default
 
 @contextmanager
 def _dtensor_state_dict_outside_inference_mode(model):
-    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather."""
-    sharded = False
+    """Inference mode breaks state_dict() on DTensor params left by an adapter-only gather and on torchao weights."""
+    wrapped = False
     if torch.is_inference_mode_enabled() and isinstance(model, torch.nn.Module):
         try:
             from torch.distributed.tensor import DTensor
         except Exception:
             DTensor = None
-        sharded = DTensor is not None and any(isinstance(p, DTensor) for p in model.parameters())
-    if not sharded:
+        torchao = getattr(sys.modules.get("torchao.utils"), "TorchAOBaseTensor", None)
+        kinds = tuple(cls for cls in (DTensor, torchao) if isinstance(cls, type))
+        wrapped = bool(kinds) and any(isinstance(p, kinds) for p in model.parameters())
+    if not wrapped:
         yield
         return
     with torch.inference_mode(False), torch.no_grad():
@@ -2150,7 +2152,8 @@ def unsloth_save_model(
             tags = tags,
         )
         _model_push = getattr(model, "original_push_to_hub", model.push_to_hub)
-        _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
+        with _dtensor_state_dict_outside_inference_mode(model):
+            _model_push(**_filter_push_to_hub_kwargs(_model_push, _push_kwargs))
         if tokenizer is not None:
             with _left_padding_side(tokenizer, model):
                 _tokenizer_push = getattr(tokenizer, "original_push_to_hub", tokenizer.push_to_hub)
@@ -4173,6 +4176,48 @@ def _keep_hub_model_card(
     except Exception as exc:
         print(f"Unsloth: Could not check {repo_id} for a model card ({exc}), so none is uploaded.")
         return True
+
+
+def _say_if_a_lora_stays_on_the_hub(
+    repo_id,
+    token = None,
+    folder = "",
+):
+    """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
+    try:
+        repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
+        name = f"{folder}/adapter_config.json" if folder else "adapter_config.json"
+        if HfApi(token = token).file_exists(repo_id, name):
+            print(
+                f"Unsloth: {repo_id} still holds a LoRA adapter ({name}) from an earlier upload. Nothing was "
+                "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
+                "model instead of them. Delete that file on the Hub, or push to a new repo."
+            )
+    except Exception:
+        pass  # Only a hint: the upload itself is done.
+
+
+def _checks_the_hub_for_an_old_lora(fn):
+    import inspect
+
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        result = fn(*args, **kwargs)
+        given = signature.bind(*args, **kwargs).arguments
+        repo_id = given.get("repo_id")
+        if repo_id is None and given.get("push_to_hub"):
+            repo_id = given["save_directory"]
+        if (
+            repo_id is not None
+            and given.get("is_main_process", True)
+            and not _is_adapter_save_method(given.get("save_method"))
+        ):
+            _say_if_a_lora_stays_on_the_hub(repo_id, given.get("token"))
+        return result
+
+    return wrapper
 
 
 def _hub_model_card_with(api, repo_id, revision, tags, datasets):
@@ -10533,6 +10578,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
+@_checks_the_hub_for_an_old_lora
 def unsloth_generic_save_pretrained_merged(
     self,
     save_directory: Union[str, os.PathLike],
@@ -10711,6 +10757,7 @@ def unsloth_generic_save_pretrained_merged(
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
+@_checks_the_hub_for_an_old_lora
 def unsloth_generic_push_to_hub_merged(
     self,
     repo_id: str,
@@ -10871,12 +10918,37 @@ def unsloth_generic_push_to_hub_merged(
     _collect_garbage()
 
 
+def _refuse_public_torchao_push(repo_id, private, token):
+    if private:
+        repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
+        _refuse_private_push_to_public_repo(repo_id, private, token = token)
+
+
+def _push_torchao_model(
+    model,
+    tokenizer,
+    repo_id,
+    token,
+    private = None,
+):
+    for item in (model, tokenizer):
+        # Only Transformers 4 takes these, and without use_temp_dir it saves into a local folder named like the repo.
+        keywords = (
+            {"safe_serialization": False, "use_temp_dir": True}
+            if _honours_safe_serialization(item.push_to_hub)
+            else {}
+        )
+        item.push_to_hub(repo_id, token = token, private = private, **keywords)
+    _say_if_a_lora_stays_on_the_hub(repo_id, token)
+
+
 def _unsloth_save_torchao_with_attached_config(
     model,
     save_directory: Union[str, os.PathLike],
     tokenizer,
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
+    private: Optional[bool] = None,
 ):
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # The LoRA merge cannot read in-place quantized int4 layers: merge in 16-bit, then quantize the reload.
@@ -10894,8 +10966,12 @@ def _unsloth_save_torchao_with_attached_config(
             push_to_hub = push_to_hub,
             token = token,
             untied_lm_head = untied_lm_head,
+            private = private,
         )
         return
+
+    if push_to_hub:
+        _refuse_public_torchao_push(save_directory, private, token)
 
     with keep_compile_settings():
         _convert_torchao_model(model)
@@ -10905,8 +10981,7 @@ def _unsloth_save_torchao_with_attached_config(
 
     with _torchao_hf_quantizer_attached(model):
         if push_to_hub:
-            model.push_to_hub(save_directory, safe_serialization = safe_serialization, token = token)
-            tokenizer.push_to_hub(save_directory, token = token)
+            _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
             model.save_pretrained(save_directory, safe_serialization = safe_serialization)
             tokenizer.save_pretrained(save_directory)
@@ -11188,6 +11263,7 @@ def _unsloth_save_torchao_with_given_config(
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
     untied_lm_head = None,
+    private: Optional[bool] = None,
 ):
     """`torchao_config`: https://docs.pytorch.org/ao/main/api_ref_quantization.html#inference-apis-for-quantize"""
 
@@ -11204,6 +11280,8 @@ def _unsloth_save_torchao_with_given_config(
     del arguments["torchao_config"]
     del arguments["untied_lm_head"]
     torchao_save_directory = os.fspath(save_directory) + "-torchao"
+    if push_to_hub:
+        _refuse_public_torchao_push(torchao_save_directory, private, token)
 
     # Stage beside the output, not in TMPDIR: a tmpfs /tmp cannot hold the 16-bit merge.
     import tempfile
@@ -11294,10 +11372,9 @@ def _unsloth_save_torchao_with_given_config(
             safe_serialization = False
 
             if push_to_hub:
-                quantized_model.push_to_hub(
-                    torchao_save_directory, safe_serialization = safe_serialization, token = token
+                _push_torchao_model(
+                    quantized_model, tokenizer, torchao_save_directory, token, private
                 )
-                tokenizer.push_to_hub(torchao_save_directory, token = token)
             else:
                 quantized_model.save_pretrained(
                     torchao_save_directory, safe_serialization = safe_serialization
@@ -12330,6 +12407,7 @@ def unsloth_save_pretrained_torchao(
     torchao_config = None,
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
+    private: Optional[bool] = None,
 ):
     """Save a torchao quantized checkpoint. `torchao_config` is optional only for models trained with `qat_scheme`."""
     from .import_fixes import require_torchao
@@ -12358,6 +12436,7 @@ def unsloth_save_pretrained_torchao(
             torchao_config = torchao_config,
             push_to_hub = push_to_hub,
             token = token,
+            private = private,
         )
     else:
         assert has_qat_config, (
@@ -12371,6 +12450,7 @@ def unsloth_save_pretrained_torchao(
             tokenizer = tokenizer,
             push_to_hub = push_to_hub,
             token = token,
+            private = private,
         )
 
     if torchao_config is None and getattr(self._torchao_config, "_unsloth_builtin_recipe", False):

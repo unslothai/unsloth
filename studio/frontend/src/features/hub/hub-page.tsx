@@ -51,6 +51,7 @@ import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
+import { handMediaPick } from "@/lib/media-pick-handoff";
 import { audioCppCardGb } from "@/lib/gguf-fit";
 import { subscribeModelLifecycle } from "@/lib/model-lifecycle-events";
 import { cn } from "@/lib/utils";
@@ -133,6 +134,7 @@ import { resultServesTool, withAudioCppResults } from "./lib/audio-cpp-models";
 import { inventoryRowMatches } from "./lib/inventory-search";
 import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
+import { isOwnFileModel, ownMediaPickMeta } from "./lib/own-media-model";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
   createHubModelConfigHandoff,
@@ -1950,6 +1952,20 @@ export function ModelsPage() {
       if (mediaPage) {
         runConfigOpenCoordinator.cancel();
         setRunConfigOpening(null);
+        if (isOwnFileModel(selectedModel) && selectedModel.loadId) {
+          handMediaPick({
+            page: mediaPage,
+            id: selectedModel.loadId,
+            meta: ownMediaPickMeta(
+              selectedModel,
+              taskForMediaPick(selectedModel.pipelineTag, selectedModel.task),
+              selection,
+            ),
+            audioTools: selection.audioTools ?? selectedModel.audioTools,
+          });
+          void navigate({ to: `/${mediaPage}`, search: {} });
+          return;
+        }
         if (
           !selectedModel.hubRepoId ||
           !routableToMediaPage(selectedModel.kind, selectedModel.localSource)

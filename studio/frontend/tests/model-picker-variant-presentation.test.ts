@@ -57,7 +57,7 @@ test("MiniMax H3 variants are grouped by generation workflow", () => {
       {
         key: "reference-media",
         title: "Reference media",
-        description: "Generate using reference images, video, or audio.",
+        description: "Add a reference picture or video. Sound is optional.",
         files: [referenceQ8.filename, referenceQ4.filename],
       },
     ],
