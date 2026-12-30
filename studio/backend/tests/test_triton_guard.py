@@ -373,10 +373,10 @@ def build():
         ([(5, 2), (6, 1)], None, False),
         ([(7, 0)], None, True),
         ([(7, 5)], None, True),
-        ([(6, 1), (8, 6)], None, True),
+        ([(8, 6), (6, 1)], None, True),
         ([(6, 1)], "7.2", True),
     ],
-    ids = ["gtx10", "gtx900_and_gtx10", "volta", "gtx16", "gtx10_beside_rtx", "rocm"],
+    ids = ["gtx10", "gtx900_and_gtx10", "volta", "gtx16", "rtx_with_a_gtx10_beside_it", "rocm"],
 )
 def test_a_card_older_than_triton_supports_never_tries_a_compile(cards, hip, on):
     got = _run(
@@ -405,6 +405,71 @@ out(verdicts = verdicts, kept = sys.modules["triton"] is stub, builds = len(buil
             f"Triton and torch.compile stay off: Card 0 has compute capability {major}.{minor}, and Triton needs 7.0 "
             "or newer. Pictures and videos still work, only slower."
         ]
+
+
+_USES_OF_TRITON = """
+from core.inference import diffusion_vae_fused as vae
+vae.is_rocm_torch = lambda torch: False
+vae._toolchain_ok = lambda: True
+vae._kernels = lambda: types.SimpleNamespace()
+"""
+
+
+def test_a_load_on_the_old_card_of_two_takes_triton_from_every_kernel():
+    """The fused VAE and its like only ask whether Triton is there, so the load's own card decides."""
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + _USES_OF_TRITON
+        + """
+steps = []
+for ordinal in (0, 1, 0, 1):
+    verdict = guard.ensure_triton_builds(ordinal = ordinal)
+    steps.append([verdict, vae.runtime_ok(), bool(torch._dynamo.config.disable), sys.modules["triton"] is stub])
+out(steps = steps, told = told)
+"""
+    )
+    assert got["steps"] == [
+        [True, True, False, True],
+        [False, False, True, False],
+        [False, False, True, False],
+        [False, False, True, False],
+    ]
+    assert got["told"] == [
+        "Triton and torch.compile stay off: Card 1 has compute capability 6.1, and Triton needs 7.0 or newer. "
+        "Pictures and videos still work, only slower. Restart Studio before using the newer card again."
+    ]
+
+
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_checks_the_card_it_goes_to_and_a_poll_checks_none(backend):
+    got = _run(
+        _STUB_TRITON
+        + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
+        + f"""
+if {backend!r} == "image":
+    from core.inference import diffusion as mod
+    instance = mod.DiffusionBackend()
+    mod.detect_family_for_pick = lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here"))
+else:
+    from core.inference import video as mod
+    instance = mod.VideoBackend()
+    mod._detect_load_family = lambda *a, **k: (_ for _ in ()).throw(ValueError("stop here"))
+asked = []
+own = guard.card_below_triton
+guard.card_below_triton = lambda index = None: asked.append(index) or own(index)
+for poll in ("status", "load_progress", "generate_progress"):
+    getattr(instance, poll)()
+polled = list(asked)
+import threading
+load = threading.Thread(target = instance._run_load, kwargs = dict(repo_id = "a/b", gpu_ordinal = 1, _load_token = instance._load_token))
+load.start()
+load.join()
+out(polled = polled, first = asked[:1], off = guard.triton_off_reason())
+"""
+    )
+    assert got["polled"] == []
+    assert got["first"] == [1] and got["off"].startswith("Card 1 has compute capability 6.1")
 
 
 def test_beside_a_newer_card_only_the_old_one_unpacks_gguf_uncompiled():

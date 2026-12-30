@@ -10432,7 +10432,7 @@ class VideoBackend:
         try:
             from .._triton_guard import ensure_triton_builds
 
-            ensure_triton_builds(logger)
+            ensure_triton_builds(logger, kwargs.get("gpu_ordinal"))
             fam = _detect_load_family(
                 kwargs["repo_id"],
                 kwargs.get("gguf_filename"),

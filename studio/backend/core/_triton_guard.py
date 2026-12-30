@@ -90,10 +90,24 @@ def card_below_triton(index: int | None = None) -> str | None:
     return f"{name} has compute capability {major}.{minor}, and Triton needs {lowest} or newer"
 
 
-def _only_cards_below_triton() -> str | None:
+def _off_for_the_card(ordinal: int | None, log: logging.Logger) -> bool:
+    """Most Triton kernels ask for Triton, not for the card, so a load on an old card switches it off for all."""
+    global _CHECKED
     import torch  # noqa: PLC0415
-    reasons = [card_below_triton(i) for i in range(torch.cuda.device_count())]
-    return reasons[0] if reasons and all(reasons) else None
+
+    count = torch.cuda.device_count()
+    too_old = card_below_triton(ordinal) if count else None
+    if too_old is None:
+        return False
+    _switch_off(too_old)
+    _CHECKED = True
+    newer = any(card_below_triton(i) is None for i in range(count))
+    log.info(
+        "Triton and torch.compile stay off: %s. Pictures and videos still work, only slower.%s",
+        too_old,
+        " Restart Studio before using the newer card again." if newer else "",
+    )
+    return True
 
 
 def _off_already() -> str | None:
@@ -310,17 +324,19 @@ def _give_up(exc: BaseException, log: logging.Logger) -> None:
     log.debug("Triton could not start", exc_info = exc)
 
 
-def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
+def ensure_triton_builds(log: logging.Logger | None = None, ordinal: int | None = None) -> bool:
     """Call before a load uses the GPU; False means Triton is off until Studio restarts."""
     global _CHECKED
     log = log or logger
-    if _CHECKED:
-        return _OFF_REASON is None
+    if _OFF_REASON is not None:
+        return False
     if not _enabled():
         return True
     with _LOCK:
+        if _OFF_REASON is not None:
+            return False
         if _CHECKED:
-            return _OFF_REASON is None
+            return not _off_for_the_card(ordinal, log)
         try:
             import torch  # noqa: PLC0415
 
@@ -340,14 +356,7 @@ def ensure_triton_builds(log: logging.Logger | None = None) -> bool:
                 )
                 _CHECKED = True
                 return False
-            too_old = _only_cards_below_triton()
-            if too_old is not None:
-                _switch_off(too_old)
-                log.info(
-                    "Triton and torch.compile stay off: %s. Pictures and videos still work, only slower.",
-                    too_old,
-                )
-                _CHECKED = True
+            if _off_for_the_card(ordinal, log):
                 return False
             try:
                 import triton  # noqa: PLC0415
