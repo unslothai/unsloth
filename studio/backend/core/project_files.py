@@ -12,6 +12,7 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -851,11 +852,12 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
 
 _NET_DIFFS_KEPT_BYTES = 16 * 1024 * 1024
 _net_diffs: OrderedDict[tuple, dict] = OrderedDict()
+_net_diffs_bytes = 0
 _net_diffs_lock = threading.Lock()
 
 
 def _kept_bytes(change: dict) -> int:
-    return 512 + len(change["path"]) + len(change["diff"] or "")
+    return 512 + sys.getsizeof(change["path"]) + sys.getsizeof(change["diff"])
 
 
 def kept_net_file_diff(
@@ -863,6 +865,7 @@ def kept_net_file_diff(
 ) -> Optional[dict]:
     """``net_file_diff``, kept for the same contents: a running chat asks for all of its files after
     each tool call, and lines that moved take over a second to compare."""
+    global _net_diffs_bytes
     if before == after:
         return net_file_diff(path, before, after)
     key = (path, *(data and hashlib.sha256(data).digest() for data in (before, after)))
@@ -874,10 +877,11 @@ def kept_net_file_diff(
     change = net_file_diff(path, before, after)
     if change is not None:
         with _net_diffs_lock:
-            _net_diffs[key] = change
-            size = sum(map(_kept_bytes, _net_diffs.values()))
-            while size > _NET_DIFFS_KEPT_BYTES:
-                size -= _kept_bytes(_net_diffs.popitem(last = False)[1])
+            if key not in _net_diffs:
+                _net_diffs[key] = change
+                _net_diffs_bytes += _kept_bytes(change)
+            while _net_diffs_bytes > _NET_DIFFS_KEPT_BYTES:
+                _net_diffs_bytes -= _kept_bytes(_net_diffs.popitem(last = False)[1])
         change = dict(change)
     return change
 

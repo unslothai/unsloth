@@ -2696,6 +2696,7 @@ def test_a_change_is_compared_once_for_the_same_contents(chat, monkeypatch):
 
     workdir, _history = chat
     monkeypatch.setattr(project_files, "_net_diffs", type(project_files._net_diffs)())
+    monkeypatch.setattr(project_files, "_net_diffs_bytes", 0)
     compared = []
     compare = project_files.net_file_diff
     monkeypatch.setattr(
@@ -2728,14 +2729,18 @@ def test_kept_changes_stay_within_their_size(monkeypatch):
     from core import project_files
 
     monkeypatch.setattr(project_files, "_net_diffs", type(project_files._net_diffs)())
+    monkeypatch.setattr(project_files, "_net_diffs_bytes", 0)
     monkeypatch.setattr(project_files, "_NET_DIFFS_KEPT_BYTES", 4000)
     for at in range(20):
         project_files.kept_net_file_diff(f"{at}.txt", None, b"line\n" * 100)
     kept = project_files._net_diffs
     assert 0 < sum(map(project_files._kept_bytes, kept.values())) <= 4000
+    assert project_files._net_diffs_bytes == sum(map(project_files._kept_bytes, kept.values()))
     assert next(reversed(kept))[0] == "19.txt"
-    project_files.kept_net_file_diff("big.txt", None, b"line\n" * 5000)
-    assert not kept
+    # One wide character makes Python hold the whole text at four bytes each.
+    wide = ("\U0001f600\n" + "line\n" * 400).encode()
+    project_files.kept_net_file_diff("wide.txt", None, wide)
+    assert not kept and project_files._net_diffs_bytes == 0
 
 
 def test_a_file_too_large_to_compare_is_left_out_unless_restored(chat, monkeypatch):
