@@ -4801,7 +4801,7 @@ def group_run_once_companions(
     return run_once_companions(pipe)
 
 
-# Plan estimate: the card fits streaming only with run-once companions streamed, unpinned if need be.
+# Plan estimate: the card fits streaming or group offload only with run-once companions streamed, unpinned if need be.
 STREAM_COMPANIONS_UNPINNED_KEY = "stream_run_once_companions_unpinned"
 
 
@@ -9615,6 +9615,8 @@ def apply_memory_plan(
         resident_te_mib = getattr(plan, "resident_text_encoder_mib", None)
         if resident_te_mib and group_kwargs["stream_text_encoders"]:
             group_kwargs["resident_text_encoder_mib"] = int(resident_te_mib)
+        if streams_companions_unpinned(plan):
+            group_kwargs["stream_companions_unpinned"] = True
         parked_ordinal = getattr(plan, "parked_ordinal", None)
         if parked_ordinal is not None and getattr(plan, "parked_components", None):
             group_kwargs["parked"] = (int(parked_ordinal), tuple(plan.parked_components))
@@ -10066,7 +10068,8 @@ def _retry_group_offload_lower(
             )
         return None
     # Outside the catch: a raise leaves hooks on part of the pipe, which whole-module fallback rejects.
-    if not _apply_group_offload(pipe, placement, logger, stream_text_encoders = True):
+    companions = {"stream_companions_unpinned": True} if streams_companions_unpinned(plan) else {}
+    if not _apply_group_offload(pipe, placement, logger, stream_text_encoders = True, **companions):
         return None
     estimates = dict(plan.estimates or {})
     estimates.update(resident_transformer_mib = 0, resident_text_encoder_mib = 0, setup_oom_retry = True)
@@ -13158,6 +13161,7 @@ def _apply_group_offload(
     resident_text_encoder_mib: Optional[int] = None,
     denoiser: str = "transformer",
     parked: Optional[tuple[int, tuple[str, ...]]] = None,
+    stream_companions_unpinned: bool = False,
 ) -> bool:
     """Returns False on failure so the caller falls back; raises if hooks remain installed."""
     transformer = getattr(pipe, denoiser, None)
@@ -13583,7 +13587,7 @@ def _apply_group_offload(
         for name, module in companions.items():
             if not companions_pinned:
                 if (
-                    _companion_widens_from_host(module)
+                    (stream_companions_unpinned or _companion_widens_from_host(module))
                     and host_pinning_allowed(onload)
                     and _stream_companion_unpinned(module, onload, logger)
                 ):
@@ -13619,6 +13623,10 @@ def _apply_group_offload(
                     )
                 _remove_group_offload_hooks(module)
                 _drop_deferred_pinning(pipe, module)
+                if stream_companions_unpinned and _stream_companion_unpinned(
+                    module, onload, logger
+                ):
+                    continue
                 module.to(onload)
         return True
     except Exception as exc:  # noqa: BLE001 - fall back to whole-module offload
