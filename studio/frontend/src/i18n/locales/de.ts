@@ -3030,6 +3030,7 @@ export const de = {
         datasetsDescription: "Datasets und seine Abhängigkeiten für Vorschauen und die Verarbeitung vorbereiten.",
         mediaLabel: "Bild- und Videomodelle",
         mediaDescription: "Diffusers und gemeinsam genutzte Modellabhängigkeiten vorbereiten.",
+        mediaAutomatic: "Automatisch aktiviert, weil in den letzten 14 Tagen ein Bild- oder Videomodell geladen wurde.",
         advanced: "Erweitert",
         quantizationLabel: "Vorabprüfungen für die Bildquantisierung",
         quantizationDescription: "Die Unterstützung vor dem ersten Laden eines quantisierten Bildmodells prüfen. Kann den RAM-Verbrauch kurzzeitig erhöhen.",

@@ -7618,6 +7618,10 @@ class DiffusionStatusResponse(BaseModel):
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
     )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
+    )
     # declare provenance explicitly because Pydantic extra="ignore" would otherwise discard it.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(
         None,
@@ -9750,6 +9754,10 @@ class VideoStatusResponse(BaseModel):
     load_notice: Optional[str] = Field(
         None,
         description = "What to tell the user about the last load: a damaged model file it did not use (null when none)",
+    )
+    processor_notice: Optional[str] = Field(
+        None,
+        description = "Why the loaded model runs on the processor of a computer with a graphics card (null when it does not)",
     )
     # Additive per-control provenance, same shape as the diffusion status; null when nothing is loaded.
     resolved: Optional[Dict[str, DiffusionResolvedControl]] = Field(

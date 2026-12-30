@@ -3053,6 +3053,7 @@ export const zhTW = {
         datasetsDescription: "準備 Datasets 及其相依套件，以供預覽和處理使用。",
         mediaLabel: "圖片與影片模型",
         mediaDescription: "準備 Diffusers 及模型共用的相依套件。",
+        mediaAutomatic: "過去 14 天內載入過圖片或影片模型，因此已自動開啟。",
         advanced: "進階",
         quantizationLabel: "圖片量化預先檢查",
         quantizationDescription: "在首次載入量化圖片模型前檢查支援情況。可能短暫增加 RAM 用量。",
