@@ -146,6 +146,7 @@ from .grpo import (
     grpo_config_kwargs,
     merged_rl_metrics,
     GRPO_EVAL_MAX_PROMPTS,
+    hold_out_problems,
     total_grpo_steps,
 )
 from .preference import (
@@ -5852,7 +5853,20 @@ class UnslothTrainer:
         elif split_for_eval:
             split_result = self._resolve_eval_split_from_dataset(mapped)
             if split_result is not None:
-                mapped, eval_mapped = split_result
+                train, eval_mapped = hold_out_problems(mapped, *split_result)
+                if not len(eval_mapped):
+                    self._record_warning(
+                        "This run has no evaluation: every held-out problem fills too many other rows of the "
+                        "training data. Add a separate evaluation file to evaluate."
+                    )
+                    train, eval_mapped = mapped, None
+                elif repeated := len(split_result[0]) - len(train):
+                    self._record_warning(
+                        f"Left {repeated:,} of {len(mapped):,} rows out of training: they repeat one of the "
+                        f"{len(eval_mapped):,} evaluation problems, which must be new to the model. Add a separate "
+                        "evaluation file to train on every row."
+                    )
+                mapped = train
         if eval_mapped is not None and len(eval_mapped) > GRPO_EVAL_MAX_PROMPTS:
             logger.info(
                 f"GRPO eval: using the first {GRPO_EVAL_MAX_PROMPTS} of {len(eval_mapped):,} eval prompts\n"
