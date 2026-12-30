@@ -108,6 +108,17 @@ test("the plain Q2_K of MiniMax-H3, which breaks the video, never leads while an
   assert.equal(lead(h3, host(10), onDisk)?.quant, "minimax_h3_fl2va_pruned-Q3_K");
 });
 
+test("the Hub starts on a MiniMax-H3 file on the disk, whichever task it is for", () => {
+  const h3 = "unsloth/MiniMax-H3-GGUF";
+  const start = (onDisk: string[], gpuGb = 12, ram = 24) =>
+    leadingMediaGguf(h3, filesOf(h3, onDisk), REPOS[h3].default, false, host(gpuGb, ram), true)?.quant;
+  const [text, reference] = ["minimax_h3_fl2va_pruned-Q3_K", "minimax_h3_ref2va_pruned-Q3_K"];
+  assert.equal(start([reference]), reference);
+  assert.equal(start([reference, text]), text);
+  assert.equal(start(["minimax_h3_ref2va_pruned-Q2_K"]), REPOS[h3].default);
+  assert.equal(start(["minimax_h3_ref2va_pruned-Q8_0"], 6, 12), start([], 6, 12), "too large to run");
+});
+
 test("of two files on the disk the recommended one starts", () => {
   const ltx = ["distilled/ltx-2.5-22b-distilled-Q2_K", "distilled/ltx-2.5-22b-distilled-UD-Q4_K_XL"];
   for (const card of [8, 12, 24]) {

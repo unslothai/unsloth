@@ -862,6 +862,7 @@ export function GgufDownloadCard({
           defaultVariant,
           mediaPage === "images",
           mediaGgufHost(repoId),
+          true,
         )
       : null;
   const start = startQuant

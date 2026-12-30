@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import type { GgufFitClass, GgufVariantSizes } from "../../../../lib/gguf-fit.ts";
+import { type GgufFitClass, type GgufVariantSizes, classifyVariantFitOnCard } from "../../../../lib/gguf-fit.ts";
 import { classifyMediaGgufFit } from "./model-catalog.ts";
 import { pickerOrderedGgufVariants } from "./variant-order.ts";
+import { isUnusableH3Quant } from "./variant-presentation.ts";
 
 /** Zero on a host pool, where offload frees nothing. */
 export function mediaRamBudgetGb(systemRamGb: number, hostPooled: boolean): number {
@@ -64,10 +65,13 @@ export function leadingMediaGguf<
   defaultVariant: string | null,
   image: boolean,
   host: MediaGgufHost,
+  /** MiniMax-H3: a file on the disk for the other task goes before a download. */
+  anyTask = false,
 ): T | null {
   const anyBudget = host.gpuGb > 0 || host.systemRamGb > 0;
+  const fitOf = (bytes: number) => mediaGgufFit(bytes, host);
   const { ordered } = pickerOrderedGgufVariants(variants, defaultVariant, {
-    fitOf: (bytes) => mediaGgufFit(bytes, host),
+    fitOf,
     anyBudget,
     budgetKnown: host.budgetKnown,
     cardGb: 0,
@@ -79,5 +83,11 @@ export function leadingMediaGguf<
     repoId,
     recommendedLeads: true,
   });
-  return ordered[0] ?? null;
+  const onDisk = anyTask
+    ? ordered.find(
+        (file) =>
+          file.downloaded && !isUnusableH3Quant(file.filename) && classifyVariantFitOnCard(fitOf, file, 0) !== "oom",
+      )
+    : undefined;
+  return onDisk ?? ordered[0] ?? null;
 }

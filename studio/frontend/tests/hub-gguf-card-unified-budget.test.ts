@@ -262,6 +262,13 @@ test("the Hub card of a picture model starts on the file the Images page offers"
   for (const gpuGb of [8, 11, 12, 24]) assert.equal(pick(gpuGb, "images"), "Q4_K_M", `${gpuGb} GB`);
   assert.equal(pick(12), "Q2_K", "a chat model keeps the largest file that fits on the card");
   assert.equal(pick(12, "images", "Q8_0"), "Q8_0", "a stopped download goes on");
+  const h3 = ["fl2va_pruned-UD-Q3_K_XL", "ref2va_pruned-Q3_K"].map((name, i) => ({
+    quant: `minimax_h3_${name}`, filename: `minimax_h3_${name}.gguf`, size_bytes: 8 * GiB, downloaded: i === 1,
+  }));
+  const card = loadCard(undefined, h3, 12).GgufDownloadCard({
+    repoId: "unsloth/MiniMax-H3-GGUF", gpuGb: 12, gpuCount: 1, systemRamGb: 24, mediaPage: "video",
+  });
+  assert.equal(elements(card).find((node) => "lookupTableBytes" in node.props)?.props.quant, h3[1].quant, "the file on the disk");
 });
 
 test("the Hub GGUF card recommends a quant inside the Mac's Metal load budget", () => {
