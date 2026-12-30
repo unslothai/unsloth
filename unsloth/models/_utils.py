@@ -8635,7 +8635,9 @@ def _kept_outputs_step(trainer, inputs):
 
         swap = _live_swap(getattr(trainer, "model", None))
         swap = swap if getattr(swap, "blocks", None) else None
-        packed = swap is None and _trains_packed_gguf(trainer.model) and _decodes_packed(trainer)
+        gguf = _trains_packed_gguf(getattr(trainer, "model", None))
+        decodes, compiled = _packed_facts(trainer) if gguf else (False, False)
+        packed = swap is None and decodes
         if packed:
             # With every layer on the card the copies of a packed model's outputs have the link for themselves.
             swap = trainer.model
@@ -8665,16 +8667,21 @@ def _kept_outputs_step(trainer, inputs):
         )
         on = kept._setting() != "off" and (packed or kept.LINEARS[0])
         _dequant_cache.WINDOWS_MAY_KEEP[0] = on
-        if on and not _KEPT_OUTPUTS_KIND["windows"] and _trains_packed_gguf(trainer.model):
+        # Compiled layers read the switch while they are traced: it stays as it is, or all of them compile again.
+        eager = on and gguf and not compiled and not _KEPT_OUTPUTS_KIND["windows"]
+        if eager:
             on = _packed_step_keeps(kept, state, phase)
-        if phase == "plain" and state.phase == "fill":
-            # Over before it page-locks or frees any RAM: with nothing to keep, or for a gain that RAM could eat up.
-            if not (any(state.layer.values()) or any(state.used.values())) or (
-                packed and not _ram_for_kept_outputs(state)
-            ):
-                state.phase, on = "off", False
+        if (
+            phase == "plain"
+            and state.phase == "fill"
+            and not (any(state.layer.values()) or any(state.used.values()))
+        ):
+            # Nothing to keep: over, before the trial frees the page-locked RAM that others use.
+            state.phase = "off"
         if packed:
-            on = _bound_the_fill(kept, state, phase) and on
+            _bound_the_fill(kept, state, phase)
+        if eager and state.phase == "off":
+            on = False
         return on
     except Exception:
         return False
@@ -8706,14 +8713,6 @@ def _packed_step_keeps(kept, state, before):
     return state.phase != "off" or kept._setting() == "on"
 
 
-def _ram_for_kept_outputs(state):
-    """Whether free RAM is far above what the outputs take: near its end every new block makes the others give way."""
-    from unsloth_zoo.memory_budget import host_memory_bytes, spare_host_ram_bytes
-
-    need = sum(n for k, n in state.used.items() if isinstance(k, str)) * 9 // 8
-    return need <= min(spare_host_ram_bytes(), host_memory_bytes()[1] // 3)
-
-
 def _bound_the_fill(kept, state, before):
     """Page-locking the first outputs may take as long as one training step. Past that the trial ends, as a gain of
     some percent would need too many steps to pay for it."""
@@ -8741,7 +8740,6 @@ def _bound_the_fill(kept, state, before):
             return block
 
         device.take = bounded
-    return state.phase != "off"
 
 
 def _trains_packed_gguf(model):
@@ -8758,15 +8756,22 @@ def _trains_packed_gguf(model):
     return known
 
 
-def _decodes_packed(trainer):
-    """Whether training decodes enough packed weights for kept outputs to save time. Linears that run in int8 decode
-    none, and the one or two left out of int8 for accuracy are too few."""
-    seen, answer = trainer.__dict__.get("_unsloth_decodes_packed", (0, False))
+def _packed_facts(trainer):
+    """(whether training decodes enough packed weights for kept outputs to save time, whether layers are compiled).
+    Linears that run in int8 decode none, and the one or two left out of int8 for accuracy are too few."""
+    seen, facts = trainer.__dict__.get("_unsloth_packed_facts", (0, None))
     if seen < 2:  # the first step may still switch the base to int8 or back
         from .gguf_packed import UnslothGGUFLinear
 
-        decoded = whole = 0
+        decoded, whole, compiled = 0, 0, False
         for name, m in trainer.model.named_modules():
+            forward = getattr(m, "forward", None)
+            compiled = (
+                compiled
+                or getattr(forward, "_unsloth_block_compiled", False)
+                or hasattr(forward, "_torchdynamo_orig_callable")
+                or getattr(m, "_compiled_call_impl", None) is not None
+            )
             if isinstance(m, UnslothGGUFLinear):
                 if re.search(r"\.\d+\.", f"{name}."):  # not the head, which no checkpoint replays
                     n = m.out_features * m.in_features
@@ -8776,9 +8781,9 @@ def _decodes_packed(trainer):
             for p in m._parameters.values():
                 if getattr(p, "packed_format", None) == "gguf":
                     whole, decoded = whole + p.numel(), decoded + p.numel()
-        answer = decoded > 0.05 * whole
-        trainer.__dict__["_unsloth_decodes_packed"] = (seen + 1, answer)
-    return answer
+        facts = decoded > 0.05 * whole, compiled
+        trainer.__dict__["_unsloth_packed_facts"] = (seen + 1, facts)
+    return facts
 
 
 def _unsloth_model_parallel_marker(model, flag):

@@ -247,9 +247,17 @@ def test_only_training_steps_of_offloaded_or_packed_models_keep(fresh_state, mon
     assert train(_Swap()) == {False}
 
 
+class _Compiled(torch.nn.Module):
+    def forward(self, x):
+        return x
+
+    forward._unsloth_block_compiled = True
+
+
+@pytest.mark.parametrize("compiled", [False, True])
 @pytest.mark.parametrize("offloaded", [False, True])
 @pytest.mark.parametrize("faster", [True, False])
-def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, offloaded):
+def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, offloaded, compiled):
     if not dequant_cache.GGUF_OPS_SYMBOLIC:
         pytest.skip("needs the packed product as an op")
     from unsloth.kernels import gguf_reference as ref
@@ -305,6 +313,8 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
         h.sum().backward()
         return taken() - before, len(decodes)
 
+    if compiled:
+        model.block = _Compiled()
     n = len(model.layers)
     assert step() == (0, 2 * n)
     trainer = types.SimpleNamespace(model = model, args = None)
@@ -314,16 +324,18 @@ def test_the_trial_decides_for_a_chain_of_packed_layers(monkeypatch, faster, off
             trainer, {"input_ids": torch.zeros(1, 8)}
         )
         ran, phase = step(), KO._STATE.phase
-        if phase in ("warmup", "plain", "off"):
+        if compiled:  # a layer would compile again
+            assert dequant_cache.KEEPING == [True]
+        elif phase in ("warmup", "plain", "off"):
             # As without the feature, but for the untimed first steps, which count the outputs.
             assert dequant_cache.KEEPING[0] == (phase == "warmup")
             assert ran == ((0, 3 * n) if phase == "warmup" else (0, 2 * n))
             counted += phase == "warmup"
         now[0] += 1.0 if not ran[0] else 0.8 if faster else 1.2
-    assert counted == 2 and len(KO._STATE.plain_s) == 3
+    assert counted == (0 if compiled else 2) and len(KO._STATE.plain_s) == 3
     assert KO._STATE.phase == ("on" if faster else "off")
-    assert dequant_cache.KEEPING == [faster]
-    assert ran == ((n, 2 * n) if faster else (0, 2 * n))
+    assert dequant_cache.KEEPING == [faster or compiled]
+    assert ran == ((n, 2 * n) if faster else (0, (3 if compiled else 2) * n))
     KO.reset_kept_outputs()
 
 
@@ -416,10 +428,8 @@ def test_no_trial_for_a_packed_model_that_runs_in_int8(monkeypatch):
     KO.reset_kept_outputs()
 
 
-@pytest.mark.parametrize("why", ["fits", "little RAM", "slow to page-lock"])
+@pytest.mark.parametrize("why", ["fits", "slow to page-lock"])
 def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
-    from unsloth_zoo import memory_budget
-
     taken, freed, now, begin = [], [], [0.0], KO.step_begin
     gib, block = 1 << 30, torch.zeros(1, dtype = torch.uint8)
 
@@ -437,8 +447,6 @@ def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
     monkeypatch.setattr(KO, "step_begin", lambda tokens: begin(tokens, clock = lambda: now[0]))
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_KIND", {"windows": False, "others": []})
     monkeypatch.setattr(_utils, "_KEPT_OUTPUTS_SWAP", [lambda: None])
-    available = (8 if why == "little RAM" else 24) * gib
-    monkeypatch.setattr(memory_budget, "host_memory_bytes", lambda: (32 * gib, available))
     clock = [0.0]
     locking = 0.6 if why == "slow to page-lock" else 0.001
     slow = types.SimpleNamespace(
@@ -466,8 +474,6 @@ def test_filling_ram_costs_a_packed_model_at_most_one_step(monkeypatch, why):
         now[0] += 1.0
     if why == "fits":
         assert asked[5] == 20 and phases[5:7] == ["fill", "kept"] and not freed
-    elif why == "little RAM":
-        assert not any(asked) and "fill" not in phases and phases[-1] == "off" and not freed
     else:
         # The step takes 1 s: after two blocks of 0.6 s no more are asked for, and the trial is over.
         assert asked[5:] == [2, 0, 0] and phases[5:] == ["fill", "off", "off"] and freed
