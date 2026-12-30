@@ -6,10 +6,10 @@
 import json
 import os
 import shutil
-import subprocess
 from pathlib import Path
 
 import pytest
+from unsloth_pwsh_runner import run_pwsh
 
 SETUP = Path(__file__).resolve().parents[3] / "studio" / "setup.ps1"
 SHELL = shutil.which("pwsh") or shutil.which("powershell")
@@ -59,7 +59,7 @@ def test_a_refused_torch_is_kept(tmp_path, error, build, tag, rebuild, reinstall
     script = tmp_path / "run.ps1"
     script.write_text(_SCRIPT)
     env = {"SETUP": str(SETUP), "VENV": str(tmp_path), "PROBE_ERROR": error}
-    done = subprocess.run(
+    done = run_pwsh(
         [SHELL, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(script)],
         env = {**os.environ, **env},
         capture_output = True,
