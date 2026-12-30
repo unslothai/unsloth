@@ -3,12 +3,13 @@
 
 """Fewer file system calls while `import unsloth` runs: each takes 0.1 to 0.2 ms on Colab and Kaggle. Stdlib only."""
 
+import errno
 import inspect
 import os
 import stat
 import sys
 
-from ._import_transformers_index import _Finder
+from ._import_transformers_index import run_after_import
 
 __all__ = ["install", "uninstall"]
 
@@ -50,8 +51,8 @@ def install(owner = None):
     """owner: the module being imported; Python's own function is back as soon as its import failed."""
     if _TORCH_UTILS in sys.modules:
         _cheap_op_source(sys.modules[_TORCH_UTILS])
-    elif not any(getattr(x, "target", None) == _TORCH_UTILS for x in sys.meta_path):
-        sys.meta_path.insert(0, _Finder(_TORCH_UTILS, _cheap_op_source))
+    else:
+        run_after_import(_TORCH_UTILS, _cheap_op_source)
     external = _importlib()
     original = getattr(external, "_path_stat", None)
     if original is None or hasattr(original, "_unsloth_original"):
@@ -59,12 +60,23 @@ def install(owner = None):
     installed = _installed_folders()
     inside = tuple(x + os.sep for x in installed)
     name = getattr(owner, "__name__", None)
-    folders, files = {}, {}
+    compiled = {"__init__" + x for x in getattr(external, "EXTENSION_SUFFIXES", ())}
+    folders, files, listed = {}, {}, [None, ()]
 
     def _path_stat(path):
         if owner is not None and sys.modules.get(name) is not owner:
             uninstall(_path_stat)
             return original(path)
+        # A package is first asked for three compiled __init__ files, which hardly one has: one listing answers all.
+        folder, _, file = path.rpartition(os.sep)
+        if file in compiled and folder.startswith(inside):
+            if listed[0] != folder:
+                try:
+                    listed[:] = folder, os.listdir(folder)
+                except OSError:
+                    return original(path)
+            if file not in listed[1]:
+                raise FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), path)
         # Python asks for the folder and twice for the file of each module: "is it a file", then its time and size.
         found = files.pop(path, None) or folders.get(path)
         if found is None:

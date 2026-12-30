@@ -17,9 +17,37 @@ _FORMAT = 1
 _KEEP = 8
 
 
-def _cache_dir():
+def cache_dir():
     base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     return os.path.join(base, "unsloth", "import_index")
+
+
+def is_off():
+    return os.environ.get("UNSLOTH_IMPORT_INDEX", "1").strip().lower() in (
+        "0",
+        "off",
+        "false",
+        "no",
+    )
+
+
+def write_json(path, value):
+    folder = os.path.dirname(path)
+    temporary = f"{path}.{os.getpid()}.tmp"
+    os.makedirs(folder, exist_ok = True)
+    try:
+        with open(temporary, "w", encoding = "utf-8") as file:
+            json.dump(value, file)
+        os.replace(temporary, path)
+    except BaseException:
+        try:
+            os.remove(temporary)
+        except OSError:
+            pass
+        raise
+    files = [os.path.join(folder, x) for x in os.listdir(folder) if x.endswith(".json")]
+    for old in sorted(files, key = os.path.getmtime)[:-_KEEP]:
+        os.remove(old)
 
 
 def _signature(models, import_utils):
@@ -61,7 +89,7 @@ def _decode(rows):
 class _Index:
     def __init__(self, models, import_utils):
         name = hashlib.sha256(models.encode("utf-8", "surrogatepass")).hexdigest()[:16]
-        self.path = os.path.join(_cache_dir(), f"transformers-{name}.json")
+        self.path = os.path.join(cache_dir(), f"transformers-{name}.json")
         self.signature = _signature(models, import_utils)
         self.scans = {}
         try:
@@ -81,22 +109,7 @@ class _Index:
         if _decode(rows) != structure:
             return
         self.scans[prefix or ""] = rows
-        folder = os.path.dirname(self.path)
-        temporary = f"{self.path}.{os.getpid()}.tmp"
-        os.makedirs(folder, exist_ok = True)
-        try:
-            with open(temporary, "w", encoding = "utf-8") as file:
-                json.dump(dict(signature = self.signature, scans = self.scans), file)
-            os.replace(temporary, self.path)
-        except BaseException:
-            try:
-                os.remove(temporary)
-            except OSError:
-                pass
-            raise
-        files = [os.path.join(folder, x) for x in os.listdir(folder) if x.endswith(".json")]
-        for old in sorted(files, key = os.path.getmtime)[:-_KEEP]:
-            os.remove(old)
+        write_json(self.path, dict(signature = self.signature, scans = self.scans))
 
 
 def _remembering(module):
@@ -145,11 +158,7 @@ def _remembering(module):
 class _Finder:
     """Runs after(module) once, right after the module named target is imported."""
 
-    def __init__(
-        self,
-        target = _TARGET,
-        after = _remembering,
-    ):
+    def __init__(self, target, after):
         self.target = target
         self.after = after
 
@@ -183,7 +192,12 @@ class _Finder:
 
 
 def install():
-    if os.environ.get("UNSLOTH_IMPORT_INDEX", "1").strip().lower() in ("0", "off", "false", "no"):
-        return
-    if _TARGET not in sys.modules and not any(isinstance(x, _Finder) for x in sys.meta_path):
-        sys.meta_path.insert(0, _Finder())
+    if not is_off():
+        run_after_import(_TARGET, _remembering)
+
+
+def run_after_import(target, after):
+    if target not in sys.modules and not any(
+        isinstance(x, _Finder) and x.target == target for x in sys.meta_path
+    ):
+        sys.meta_path.insert(0, _Finder(target, after))

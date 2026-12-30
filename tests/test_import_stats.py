@@ -2,6 +2,8 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
 import importlib
+import importlib.machinery
+import importlib.util
 import inspect
 import os
 import subprocess
@@ -65,6 +67,23 @@ def test_a_module_costs_one_stat_instead_of_three(stats, site):
     fewer = _import_ten(site)
     stats.uninstall(token)
     assert stock >= 30 and fewer <= 12, (stock, fewer)
+
+
+def test_a_compiled_package_is_found_and_a_plain_one_asked_once(stats, site):
+    suffix = importlib.machinery.EXTENSION_SUFFIXES[-1]
+    compiled = site.package.parent / "stat_compiled"
+    compiled.mkdir()
+    (compiled / f"__init__{suffix}").write_bytes(b"")
+    token = stats.install()
+    del site.asked[:]
+    assert importlib.util.find_spec("stat_compiled").origin.endswith(suffix)
+    assert importlib.util.find_spec("stat_probe").origin.endswith("__init__.py")
+    assert not [x for x in site.asked if x.endswith(suffix) and "stat_probe" in x]
+    with pytest.raises(FileNotFoundError):
+        sys.modules["_frozen_importlib_external"]._path_stat(
+            os.path.join(str(site.package), f"__init__{suffix}")
+        )
+    stats.uninstall(token)
 
 
 def test_a_package_installed_meanwhile_is_found(stats, site):
@@ -145,6 +164,18 @@ def test_another_get_source_is_left_alone(stats):
     utils.get_source = other = lambda stacklevel, more = 0: "elsewhere"
     stats._cheap_op_source(utils)
     assert utils.get_source is other
+
+
+def test_both_finders_are_installed_side_by_side(stats, monkeypatch):
+    index = sys.modules[stats.run_after_import.__module__]
+    wanted = {index._TARGET, stats._TORCH_UTILS}
+    for name in wanted:
+        monkeypatch.delitem(sys.modules, name, raising = False)
+    monkeypatch.setattr(sys, "meta_path", [])
+    stats.uninstall(stats.install())
+    index.install()
+    index.install()
+    assert {x.target for x in sys.meta_path} == wanted and len(sys.meta_path) == 2
 
 
 def test_the_installed_torch_is_recognised():

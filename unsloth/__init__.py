@@ -25,6 +25,11 @@ from ._import_transformers_index import install as _install_transformers_index
 _install_transformers_index()
 del _install_transformers_index
 
+from ._triton_key import install as _install_triton_key
+
+_install_triton_key()
+del _install_triton_key
+
 _trl_modules_loaded_before = frozenset(x for x in sys.modules if x.startswith("trl."))
 _import_runs = True  # until all is imported; read by models._lazy_trainers
 

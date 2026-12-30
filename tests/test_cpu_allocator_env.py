@@ -70,6 +70,7 @@ def test_runs_before_anything_imports_torch():
         "_import_metadata_cache",
         "_import_stats",
         "_import_transformers_index",
+        "_triton_key",
         "_windows_refused_libraries",
         "_windows_without_scipy",
         "_windows_empty_cuda_mask",
