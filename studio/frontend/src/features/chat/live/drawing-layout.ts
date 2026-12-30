@@ -562,12 +562,18 @@ function drawSequence(page: Element, elements: Element[], arrowElements: Element
     drawArrow(part, element, points, false);
     const turn = steps.indexOf(arrow);
     if (turn === -1) continue;
-    const at = [turn + 0.05, turn + 0.95].map((time) => (time / steps.length).toFixed(4));
+    const at = points.map((_, i) => ((turn + 0.05 + 0.9 * i / (points.length - 1)) / steps.length).toFixed(4));
     const dot = add(part, "circle", { cx: start, cy: points[0][1], r: 6, fill: "var(--flow)", stroke: "none", opacity: 0 });
     const loop = { dur: `${seconds}s`, repeatCount: "indefinite" };
-    add(dot, "animate", { attributeName: "cx", values: [start, start, points[points.length - 1][0], end].join(";"), keyTimes: ["0", ...at, "1"].join(";"), ...loop });
-    add(dot, "animate", { attributeName: "opacity", values: "0;1;0;0", keyTimes: ["0", ...at, "1"].join(";"), calcMode: "discrete", ...loop });
-    if (from === to) add(dot, "animate", { attributeName: "cy", values: [points[0][1], points[0][1], points[3][1], points[3][1]].join(";"), keyTimes: ["0", ...at, "1"].join(";"), ...loop });
+    const keyTimes = [0, ...at, 1].join(";");
+    const move = (axis: 0 | 1) => {
+      const stops = points.map((point) => point[axis]);
+      const values = [stops[0], ...stops, stops[stops.length - 1]].join(";");
+      add(dot, "animate", { attributeName: axis ? "cy" : "cx", values, keyTimes, ...loop });
+    };
+    move(0);
+    if (from === to) move(1);
+    add(dot, "animate", { attributeName: "opacity", values: "0;1;0;0", keyTimes: [0, at[0], at[at.length - 1], 1].join(";"), calcMode: "discrete", ...loop });
   }
   for (const box of boxes) {
     const x = middle(box);
@@ -655,10 +661,10 @@ function drawChart(page: Element, svg: Element, bars: Element[], levels: Element
     const part = group(page, bar);
     const middle = left + (i + 0.5) * slot;
     if (!asLines) {
+      const own = series === 1 && OUR_FILL_RE.exec(bar.getAttribute("fill") ?? "")?.[0];
       values[i].forEach((value, one) => {
         const x = middle + (one - values[i].length / 2) * barWidth + space / 2;
         const [y, end] = [yOf(Math.max(0, value || 0)), yOf(Math.min(0, value || 0))];
-        const [own] = OUR_FILL_RE.exec(bar.getAttribute("fill") ?? "") ?? [];
         if (!Number.isNaN(value)) add(part, "rect", { x, y, width: barWidth - space, height: Math.max(1, end - y), rx: 3, fill: own ? `var(--${own})` : SERIES[one], stroke: "none" });
         const words = { lines: [written[i][one]], size: 12, w: 0, h: 0 };
         if (numbered) write(part, words, x + (barWidth - space) / 2, value < 0 ? end + 2 : y - 18, "middle", "var(--ink)");

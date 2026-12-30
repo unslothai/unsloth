@@ -83,6 +83,29 @@ test("arrows prefer an exact id over a label or an id with different casing", ()
   assert.equal(tip("CACHE", "cache"), redis);
 });
 
+test("a self-call follows both corners of the return arrow", () => {
+  const { all } = draw(`<svg class="sequence"><box id="shop"/><box id="bank"/>
+    <arrow class="flow" from="bank" to="bank" text="Check"/></svg>`);
+  const stops = (axis: string) => {
+    const move = all("animate").find((el) => el.getAttribute("attributeName") === axis)!;
+    const values = move.getAttribute("values")!.split(";").map(Number);
+    assert.equal(move.getAttribute("keyTimes")!.split(";").length, values.length);
+    return values.slice(1, -1);
+  };
+  const [start, out, turn, end] = stops("cx");
+  const [top, across, down, back] = stops("cy");
+  assert.ok(out < end && end < start && turn === out);
+  assert.ok(top === across && top < down && down === back);
+});
+
+test("a highlight never changes the series colors in a grouped chart", () => {
+  const { all } = draw(`<svg class="chart" names="London, Cairo">
+    <bar text="Jan" value="55 2" fill="var(--flow)"/><bar text="Feb" value="20 5"/></svg>`);
+  const fills = (tag: string) => all(tag).map((el) => el.getAttribute("fill"));
+  const legend = fills("circle");
+  assert.deepEqual(fills("rect"), [...legend, ...legend]);
+});
+
 test("a pie keeps zero results in the labels, not the slices", () => {
   for (const passed of [100, 0]) {
     const pie = draw(`<svg class="chart pie" unit="%"><bar text="Passed" value="${passed}"/><bar text="Failed" value="0"/></svg>`);
