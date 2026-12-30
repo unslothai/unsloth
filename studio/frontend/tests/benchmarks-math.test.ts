@@ -29,6 +29,7 @@ import {
   vsBaselineText,
   completionTokens,
   spilled,
+  tooSlowReason,
   repRate,
   generationStop,
   lanePromptIndex,
@@ -1357,4 +1358,13 @@ test("rows left out for one reason share a line", () => {
       { labels: ["Ngram"], reason: "" },
     ],
   );
+});
+
+test("a row that sits in RAM on purpose isn't said to have spilled out of VRAM", () => {
+  const manual = (gpu_layers: number, n_cpu_moe = 0) =>
+    ({ gpu_memory_mode: "manual", gpu_layers, n_cpu_moe }) as Variant["load"];
+  for (const load of [manual(12), manual(999, 24)])
+    assert.match(tooSlowReason(1.8, load), /^ran at 1\.8 tok\/s, too slow to use with this much of the model in RAM/);
+  for (const load of [manual(999), {}])
+    assert.match(tooSlowReason(1.8, load), /usually means it spilled out of VRAM/);
 });
