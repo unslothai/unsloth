@@ -757,7 +757,13 @@ def _mlp_output_unobserved(layer, mlp):
         return False
     if "_hf_hook" in layer_slots or "_old_forward" in layer_slots:
         return False
-    return not layer_slots.get("_forward_hooks")
+    if not layer_slots.get("_forward_hooks"):
+        return True
+    try:
+        from unsloth_zoo.gradient_checkpointing import forward_hooks_read_output
+    except ImportError:
+        return False
+    return not forward_hooks_read_output(layer)
 
 
 def arm_mlp_output_unread(layer, mlp):

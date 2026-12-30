@@ -49,8 +49,10 @@ import { ggufQuantLabel } from "@/features/model-picker/model-config/model-ident
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
 import type {
   ExternalModelOption,
+  ModelDownloadFootprintResolver,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
+import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import {
@@ -75,6 +77,7 @@ import {
   fetchAudioBlob,
   setAudioSlotModel,
   uploadAudioInput,
+  getAudioDownloadPlan,
 } from "./api";
 import {
   type AudioBusy,
@@ -254,7 +257,6 @@ import {
   SIMPLE_TOOLS,
   VERBS,
   pairOf,
-  pairOnTop,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -1083,7 +1085,12 @@ export function AudioPage({
         const { lyrics, about, durationS } = songRecipe(clip);
         if (clip.settings?.mode === "sfx") {
           store.setMode("sfx");
-          store.patchDraft("sfx", { prompt: clip.prompt, durationS });
+          store.patchDraft("sfx", { durationS });
+          replaceText({
+            before: store.sfx.prompt,
+            text: clip.prompt,
+            put: (prompt) => store.patchDraft("sfx", { prompt }),
+          });
         } else {
           store.setMode("song");
           store.patchDraft("song", { durationS });
@@ -1101,7 +1108,9 @@ export function AudioPage({
           );
         }
       } else if (clip.prompt === DESIGN_LINE && typeof clip.settings?.instructions === "string") {
-        useSimpleMode.setState({ job: "design", voice: clip.settings.instructions });
+        const { voice, setVoice } = useSimpleMode.getState();
+        useSimpleMode.setState({ job: "design" });
+        replaceText({ before: voice, text: clip.settings.instructions, put: setVoice });
         return focusText("speak");
       } else writeInCreate(clip.prompt);
       if (["story", "talk", "long"].includes(clip.role ?? ""))
@@ -1169,8 +1178,9 @@ export function AudioPage({
         return;
       }
       if (!transitionWorkflow("clone")) return;
-      useAudioCloneStore.getState().setText("");
-      useAudioCloneStore.getState().adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
+      const { text, setText, adoptReference } = useAudioCloneStore.getState();
+      replaceText({ before: text, text: "", put: setText });
+      adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
       arrive("choose");
       focusText("clone");
     },
@@ -2052,6 +2062,16 @@ export function AudioPage({
     toolKey,
     pagePrefs,
   ]);
+  const resolveDownloadFootprint = useCallback<ModelDownloadFootprintResolver>(async (repoId, meta) => {
+    if (meta.isGguf) return null;
+    const plan = await getAudioDownloadPlan(repoId, hfApiToken(getHfToken()));
+    if (!plan.required_bytes) return null;
+    return {
+      requiredBytes: plan.required_bytes,
+      checkpointBytes: plan.checkpoint_bytes ?? 0,
+      downloadBytes: plan.total_bytes,
+    };
+  }, []);
   const setSpeakConnectionId = speakConnection.setModelId;
   const selectModel = useCallback(
     (id: string, meta: Parameters<typeof handleModelSelect>[1]) => {
@@ -2143,7 +2163,7 @@ export function AudioPage({
   const [ideasPrompt, setIdeasPrompt] = musicDraft
     ? ([music[musicDraft].prompt, (text: string) => useAudioMusicStore.getState().patchDraft(musicDraft, { prompt: text })] as const)
     : described
-      ? ([audioInstructions, setAudioInstructions] as const)
+      ? ([audioInstructions, (text: string) => setAudioInstructions(text, "music")] as const)
       : ttsWorkflow === "clone"
         ? ([cloneText, setCloneText] as const)
         : ([prompt, setPrompt] as const);
@@ -2265,6 +2285,7 @@ export function AudioPage({
       }
       rowFilter={selectorRowFilter}
       moreModels={selectorMoreModels}
+      resolveDownloadFootprint={resolveDownloadFootprint}
       loadedModelIdOverride={
         mode === "transcribe" && sttReady
           ? (selectedSttRepo ?? undefined)
@@ -2942,7 +2963,7 @@ export function AudioPage({
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) && !pairOnTop(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
+          className={pairOf(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}
@@ -2990,12 +3011,10 @@ export function AudioPage({
                 event.target.value = "";
               }}
             />
-            {simpleVoice && <VoiceChip
-              voice={simpleVoice}
-              tight={speechHint !== null || saysHow || connection !== null} />}
+            {sideSwitch}
+            {simpleVoice && <VoiceChip voice={simpleVoice} tight={speechHint !== null} />}
             <StartChips
               hint={speechHint}
-              tight={marks.toggle !== null || saysHow || longName}
               onStory={() => setStoryOpen("story")}
               onPodcast={() => setStoryOpen("podcast")}
             />
@@ -3267,9 +3286,10 @@ export function AudioPage({
                 viewing={viewing}
                 onView={setViewing}
                 onUse={(text) => {
-                  if (job === "design") useSimpleMode.getState().setVoice(text);
+                  if (job === "design")
+                    replaceText({ before: designed, text, put: useSimpleMode.getState().setVoice });
                   else if (ttsWorkflow === "speak") writeInCreate(text, prompt);
-                  else setIdeasPrompt(text);
+                  else replaceText({ before: ideasPrompt, text, put: setIdeasPrompt });
                   focusText(ttsWorkflow);
                 }}
                 changing={changingSong}

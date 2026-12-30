@@ -230,6 +230,7 @@ from .vision import (
 )
 from .gguf_packed import gguf_packed_planner_inputs as _gguf_packed_planner_inputs
 from .loader_utils import is_distributed as _is_distributed
+from ..out_of_memory import out_of_memory_errors
 
 from transformers.models.llama.modeling_llama import (
     LlamaAttention,
@@ -492,12 +493,14 @@ def _keep_input_dtype(module) -> None:
         module.register_forward_hook(_cast_output_to_input_dtype)
 
 
-def _match_promoted_copies(model) -> None:
+def _match_promoted_copies(model, with_head = False) -> None:
     """Promoted float32 copies need an input cast that autocast hides; the fused losses decline a hooked lm_head."""
     get_output_head = getattr(model, "get_output_embeddings", None)
     output_head = get_output_head() if callable(get_output_head) else None
     for module in model.modules():
-        if not isinstance(module, ModulesToSaveWrapper) or module is output_head:
+        if not isinstance(module, ModulesToSaveWrapper):
+            continue
+        if module is output_head and not with_head:
             continue
         if not any(p.dtype == torch.float16 for p in module.original_module.parameters()):
             continue
@@ -1728,6 +1731,9 @@ def LlamaModel_fast_forward(
         getattr(self, "_unsloth_allow_packed_overlength", False)
         or ("packed_seq_lengths" in kwargs)
         or ("prefix_seg_info" in kwargs and kwargs["prefix_seg_info"] is not None)
+        or (getattr(self, "max_seq_length", None) or 0)
+        < seq_length
+        <= getattr(self, "_unsloth_rows_rounded_to", 0)
     )
     if (
         allow_overlength
@@ -4213,7 +4219,7 @@ def _decline_fused_lora_for_fsdp(model, reason = None) -> int:
         from .gguf_packed import drop_gguf_int8_codes, mark_gguf_int8_fsdp
         mark_gguf_int8_fsdp(model)
         drop_gguf_int8_codes(model)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -5241,6 +5247,9 @@ class FastLlamaModel:
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
 
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -6230,7 +6239,7 @@ class FastLlamaModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)

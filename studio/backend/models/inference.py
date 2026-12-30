@@ -2556,6 +2556,9 @@ class LoadResponse(_InferenceRuntimeFields):
     is_lora: bool = Field(False, description = "Whether model is a LoRA adapter")
     is_gguf: bool = Field(False, description = "Whether model is a GGUF model (llama.cpp)")
     gguf_variant: Optional[str] = Field(None, description = "Loaded GGUF quantization")
+    native_load_id: Optional[str] = Field(
+        None, description = "Opaque identity of a native GGUF load whose path cannot be published."
+    )
     is_local_model: bool = Field(
         False, description = "Whether the loaded model came from a local filesystem path"
     )
@@ -4293,6 +4296,11 @@ class NetworkDecisionRequest(BaseModel):
     request_id: str = Field(min_length = 1, max_length = 64)
     decision: Literal["allow", "always", "deny"]
     clicked: bool = False
+    source_message_id: Optional[str] = Field(default = None, max_length = 512)
+
+
+class NetworkSitesRequest(BaseModel):
+    hosts: list[Annotated[str, Field(max_length = 253)]] = Field(max_length = 8)
 
 
 class ToolApprovalStatusRequest(BaseModel):
@@ -6568,6 +6576,9 @@ class GalleryImage(BaseModel):
     reference_resolution: Optional[int] = Field(
         None, description = "Condition-image preprocessing resolution, when the model has one"
     )
+    edit_match_source: Optional[bool] = Field(
+        None, description = "The edit took its size from Image 1, not an explicit width and height"
+    )
     localized_edit: Optional[str] = Field(
         None, description = "Localized edit convention used: annotate, paint or mask"
     )
@@ -7072,6 +7083,12 @@ class DiffusionDownloadPlanResponse(BaseModel):
         "the card), or null when nothing known rules it out. Null as a whole when no family was resolved. The global NVFP4 switch is "
         "reported separately.",
     )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "planned model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when no family was resolved.",
+    )
 
 
 class ChatImageModelRow(BaseModel):
@@ -7273,6 +7290,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate or queue with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -7283,6 +7304,12 @@ class DiffusionStatusResponse(BaseModel):
         "refused for the loaded family on its card (the family deny list, a measured NVFP4 gate failure, or a recorded kernel-probe failure on "
         "the card), or null when nothing known rules it out. Null as a whole when nothing is loaded. The global NVFP4 switch is "
         "reported separately.",
+    )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when nothing is loaded.",
     )
     precision_options_card: Optional[int] = Field(
         None,
@@ -9447,6 +9474,7 @@ class VideoGenerationDefaults(BaseModel):
         False,
         description = "Whether every clip runs at these steps and guidance, whatever a request asks",
     )
+    from_lora: bool = Field(False, description = "Steps and guidance are those of an active LoRA")
     num_frames: int = Field(..., description = "Default frame count")
     fps: int = Field(..., description = "Default playback frame rate")
     fps_range: Optional[list[int]] = Field(
@@ -9541,6 +9569,10 @@ class VideoStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -9551,6 +9583,12 @@ class VideoStatusResponse(BaseModel):
         "refused for the loaded family on its card (the family deny list, a measured NVFP4 gate failure, or a recorded kernel-probe failure on "
         "the card), or null when nothing known rules it out. Null as a whole when nothing is loaded. The global NVFP4 switch is "
         "reported separately.",
+    )
+    text_encoder_options: Optional[Dict[str, Optional[str]]] = Field(
+        None,
+        description = "Explicit text encoder precision (fp8, fp8_dynamic, int8, nvfp4) -> why it is not offered for the "
+        "loaded model (the model has no such encoder file and no way to make it, or the card cannot run it), or null when it "
+        "can be asked for. Null as a whole when nothing is loaded.",
     )
     precision_options_card: Optional[int] = Field(
         None,

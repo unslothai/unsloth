@@ -1106,6 +1106,21 @@ def test_only_an_approved_call_is_marked_approved(executed, monkeypatch, verdict
         assert executed == []
 
 
+def test_an_approved_call_carries_the_paths_its_card_named(executed, monkeypatch):
+    from core.inference.tools import ApprovedPaths
+
+    scope = ApprovedPaths(reads = ("/srv/a.csv",), writes = (), dropped = ())
+    monkeypatch.setattr(loop_mod, "sandbox_paths_for_card", lambda *args: scope)
+    monkeypatch.setattr(loop_mod, "begin_tool_decision", lambda session, approval: object())
+    monkeypatch.setattr(
+        loop_mod, "wait_tool_decision", lambda slot, approval, cancel_event = None: "allow"
+    )
+    monkeypatch.setattr(loop_mod, "abort_tool_decision", lambda slot, approval: None)
+    _run(_shared_setup_1(), tools = [PY], permission_mode = "auto", confirm_calls = True)
+
+    assert executed[0]["host_access_approved"] is scope
+
+
 def test_forced_choice_is_cleared_after_the_first_execution(executed):
     transport = FakeTransport(
         [

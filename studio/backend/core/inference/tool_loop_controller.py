@@ -1198,6 +1198,15 @@ def _strip_images_sentinel(result: str) -> str:
     return result if cut == -1 else result[:cut].rstrip()
 
 
+def _strip_table_sentinel(result: str) -> str:
+    body, marker, payload = result.rpartition("\n__TABLE__:")
+    try:
+        valid = bool(marker) and isinstance(json.loads(payload), dict)
+    except (ValueError, RecursionError):
+        valid = False
+    return body if valid else result
+
+
 def _source_documents(sources: list) -> dict[int, str]:
     documents = {}
     for source in sources:
@@ -1323,6 +1332,9 @@ def strip_result_for_model(
         result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
+    # Last: it precedes the other envelopes.
+    if tool_name is None or tool_name in _SANDBOX_TOOLS:
+        result = _strip_table_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
         result, _ = _split_rag_sources(result)
     return redact_studio_credentials(result) if redact else result
