@@ -7492,6 +7492,7 @@ def _trial_backend(backend):
         _ONE_CARD_PLAN,
         _MOE_EDGE_PLAN,
         _SPILL_EDGE_PLAN,
+        _LENT_CONTEXT_PLAN,
         _COMMIT_PLAN,
     )
     saved = [dict(vars(plans)) for plans in inner]
@@ -7598,6 +7599,39 @@ class _CommitPlan(Exception):
 
 
 _COMMIT_PLAN = threading.local()
+
+
+class _LentContextPlan(Exception):
+    """Plan again with a context that leaves the memory of other programs free."""
+
+
+_LENT_CONTEXT_PLAN = threading.local()
+
+
+def _plan_again_for_lent_context(load: Callable):
+    """Without the expert cache the K/V cache lends nothing, so its context must fit beside other programs."""
+
+    @functools.wraps(load)
+    def wrapped(
+        self,
+        intent: GgufLoadIntent,
+        load_cancel_event: Optional[threading.Event] = None,
+    ):
+        with self._serial_load_lock:
+            try:
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            except _LentContextPlan:
+                if self._cancel_event.is_set() or (
+                    load_cancel_event is not None and load_cancel_event.is_set()
+                ):
+                    logger.info("Load cancelled while Auto planned a shorter context")
+                    return False
+                _LENT_CONTEXT_PLAN.off = True
+                return load(self, intent, load_cancel_event = load_cancel_event)
+            finally:
+                _LENT_CONTEXT_PLAN.off = False
+
+    return wrapped
 
 
 def _plan_again_within_commit(load: Callable):
@@ -49770,6 +49804,7 @@ class LlamaCppBackend:
     @_plan_again_on_one_card
     @_plan_again_for_moe_edge
     @_plan_again_at_spill_edge
+    @_plan_again_for_lent_context
     @_plan_again_within_commit
     def load_model(
         self,
@@ -51625,6 +51660,7 @@ class LlamaCppBackend:
                 _windows_commit_gap_mib = 0
                 _amd_others_mib = self._amd_others_fit_mib = self._amd_others_ctx_mib = 0
                 _desktop_mib = _ctx_others_mib = 0
+                _ctx_lent = False
                 _commit_fit_left_mib = 0
                 # {physical id: (commit gap MiB, commit free MiB)} this launch's --fit-target carries.
                 self._windows_commit_gap_plan = {}
@@ -51931,7 +51967,8 @@ class LlamaCppBackend:
                                 _gpu_mem[0][1] + _desktop_mib,
                             )
                             or (
-                                self._architecture in _QWEN4_ARCHS
+                                _ctx_lent := self._architecture in _QWEN4_ARCHS
+                                and not getattr(_LENT_CONTEXT_PLAN, "off", False)
                                 and not (
                                     _model_file_name(model_path).startswith(_QWEN4_Q4_K_M)
                                     and (
@@ -63162,6 +63199,18 @@ class LlamaCppBackend:
                         mtp_overhead_fn = None
                         _mtp_kv_unsized = False
 
+                if (
+                    _ctx_lent
+                    and not explicit_ctx
+                    and _model_file_name(model_path).startswith(_QWEN4_Q4_K_M)
+                    and not (_moe_cache_candidate and _moe_cache_ram_ok)
+                ):
+                    logger.info(
+                        "Auto context: planning again beside the %d MiB of other programs; without "
+                        "the expert cache the K/V cache cannot lend its memory.",
+                        _ctx_others_mib,
+                    )
+                    raise _LentContextPlan
                 # Outside placement catch (falls back to --fit on); route evicts and retries.
                 if _metal_alongside_shortfall is not None:
                     need_mib, budget_mib = _metal_alongside_shortfall

@@ -190,6 +190,21 @@ def test_a_reserve_of_your_own_keeps_ud_q4_k_m_as_it_was(tmp_path, typed):
     assert _flag(now[cid], "-c") == _flag(before[cid], "-c")
 
 
+def test_a_longer_context_never_costs_ud_q4_k_m_its_expert_cache(tmp_path):
+    held = {"own": TOTAL, "Dedicated Usage": 2560, "Shared Usage": 0, "Total Committed": 2560}
+    profiles = {f"ram{mib}": {**Q4_K_M, "wddm": held, "avail_mib": mib} for mib in (23000, 27000)}
+    cids = [f"rocm-win|{QWEN}|v16|g4|r32|{name}" for name in profiles]
+    runs = [(cids, env, {"LAUNCH_PLAN_RELEASE": "1"}) for env in ({}, {"UNSLOTH_KV_LEND": "off"})]
+    now, before = H.plan_variants(tmp_path, runs, profiles)
+    short, enough = cids
+    # Little RAM: the longer context would leave too little of it for the experts.
+    for name in ("-c", "--moe-cache-mib", "--cache-type-k"):
+        assert _flag(now[short], name) == _flag(before[short], name)
+    assert "--moe-cache-mib" in now[short][0]["argv"]
+    assert int(_flag(now[enough], "-c")) > int(_flag(before[enough], "-c"))
+    assert "--moe-cache-mib" in now[enough][0]["argv"]
+
+
 def test_ud_q4_k_m_lends_only_with_the_room_for_it(tmp_path):
     on, off = {}, {L._WINDOWS_AMD_COUNTS_OTHERS_ENV: "0"}
     profiles = {
