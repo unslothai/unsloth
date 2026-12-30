@@ -1,13 +1,10 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Collators that a user derives from the Transformers ones: their batches must reach the trainer."""
-
 from collections.abc import Mapping
 
 
 def is_own_collator(collator, base):
-    """A subclass of `base` with its own batch function, which may make or mask the labels."""
     if type(collator) is base or not isinstance(collator, base):
         return False
     return any(
@@ -70,12 +67,10 @@ class _PaddingProcessor(_StandIn):
 
 
 def labels_if_missing(collator):
-    """The user's collator; a batch it leaves without labels trains on all tokens, as with the stock ones."""
     return collator if type(collator) is _Labelled else _Labelled(collator)
 
 
 def let_processor_pad(collator):
-    """A processor cannot pad, so what it lacks comes from the tokenizer inside it."""
     held = getattr(collator, "tokenizer", None)
     if not hasattr(held, "pad") and hasattr(held, "tokenizer"):
         collator.tokenizer = _PaddingProcessor(held)

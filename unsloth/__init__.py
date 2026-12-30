@@ -1610,7 +1610,6 @@ if _IS_MLX:
             if not klass.__module__.startswith("transformers.") and (
                 {"__call__", "torch_call", "numpy_call"} & set(vars(klass))
             ):
-                # A user's subclass with its own batches is not redundant.
                 return False
         return False
 
