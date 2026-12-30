@@ -327,7 +327,6 @@ def _question(request: Any) -> tuple[str, str, tuple[str, str, Optional[str]]]:
 
 
 def _listings(session: _Session, repo: str) -> Iterator[bytes]:
-    """Every answer at hand that lists the repo's files."""
     with session.lock:
         answers = dict(session.answers)
     with _sharing:
@@ -459,7 +458,6 @@ def _key(kind: str, settings: dict, token: Optional[str]) -> str:
 
 
 def _same_load(kind: str, settings: dict, token: Optional[str]) -> str:
-    """The same for a load and the plan before it, which differ in what only one of them is told."""
     told = {name: value for name, value in settings.items() if name not in _TOLD_TO_ONE}
     return _key(kind.removesuffix("-plan"), told, token)
 

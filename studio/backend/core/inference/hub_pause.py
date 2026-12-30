@@ -1,9 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After the Hub refuses, times out or takes very long, loads read the files on disk and leave it alone for some minutes.
-
-A file that is not on disk is still asked for at once. ``hub_replay`` calls this for every question of a load."""
+"""After the Hub refuses, times out or is slow, loads read files on disk for some minutes; a file not on disk is asked for at once."""
 
 from __future__ import annotations
 
@@ -28,11 +26,9 @@ from .hub_reachability import (
 logger = get_logger(__name__)
 
 SERVER_ERROR_SECONDS = 60.0
-DECIDING_SECONDS = (
-    60.0  # A network that is back must not leave a load with the family's default base.
-)
+DECIDING_SECONDS = 60.0
 SLOW_SECONDS = 5.0
-LISTINGS, FILES = "listings", "files"  # the Hub limits the two apart
+LISTINGS, FILES = "listings", "files"
 _RESET = re.compile(r"\bt=(\d+)")
 _INDEXES = ("model_index.json", "modular_model_index.json")
 _SMALL = (".json", ".jinja", ".txt")
@@ -120,8 +116,6 @@ def reset() -> None:
 
 
 class Load:
-    """What one load or download plan knows about its files on disk."""
-
     def __init__(self, model: Any, file: Optional[str], settings: str) -> None:
         self.model, self.file, self.settings = str(model or ""), file, settings
         self.repos: set[str] = set()
@@ -131,7 +125,6 @@ class Load:
         self._kept: Any = ...
 
     def finished(self) -> None:
-        """The load needed no file that is not on disk now, nor one it was refused."""
         if not self.held:
             return
         from .hub_replay import _repo_state
@@ -234,7 +227,6 @@ class Load:
 
 
 def _snapshot(repo: str, revision: str) -> Optional[Path]:
-    """The folder huggingface_hub would read in the active cache."""
     from .hub_replay import _FIXED_REVISION, _hub_caches
 
     root = _hub_caches()[0] / ("models--" + repo.replace("/", "--"))

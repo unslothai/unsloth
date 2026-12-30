@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""After the Hub refuses a request, loads read the files on disk and do not ask at every load again."""
-
 from __future__ import annotations
 
 import json
@@ -103,7 +101,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(_hub_http, "time", clock)
     try:
         from core.inference import hub_pause
-    except ImportError:  # on the code before this repair the tests below fail one by one
+    except ImportError:
         hub_pause = types.SimpleNamespace(reset = lambda: None)
     else:
         monkeypatch.setattr(hub_pause, "time", clock)
@@ -134,7 +132,6 @@ def _load(
     listings = 2,
     **settings,
 ):
-    """What a load asks: the listing more than once, then every file."""
     body = {"model_path": REPO, "model_kind": "gguf", "gguf_filename": GGUF, "hf_token": token}
     request = DiffusionLoadRequest(**{**body, **settings})
     result = types.SimpleNamespace(paths = [], listings = [], absent = [])
@@ -239,7 +236,7 @@ def test_a_slow_hub_is_asked_for_each_listing_once_and_for_no_file_on_disk(hub):
     assert [listing.sha for listing in slow.listings] == [OLD, OLD]
     hub.took = 0.0
     hub.now += 301
-    assert _load(hub).seen == [f"HEAD {GGUF}"]  # the listing is kept, the file is checked again
+    assert _load(hub).seen == [f"HEAD {GGUF}"]
     assert _load(hub).seen == []
 
 
@@ -338,7 +335,7 @@ def test_a_token_typed_in_settings_asks_at_once_and_shares_no_refusal(hub):
     _load(hub)
     hub.listings = hub.files = (200, {})
     assert _load(hub, token = "hf_typed").listings[0].sha == OLD
-    assert _load(hub).seen == []  # the refusal of the other credential still holds
+    assert _load(hub).seen == []
 
 
 def test_refused_listings_do_not_hold_back_files(hub):
@@ -352,7 +349,7 @@ def test_a_quick_answer_ends_a_pause_after_a_timeout(hub):
     _load(hub)
     hub.fails, hub.took = None, 0.0
     hub.remote["vae/model.safetensors"] = 4
-    _load(hub, "vae/model.safetensors", listings = 0)  # missing, so asked for, and answered
+    _load(hub, "vae/model.safetensors", listings = 0)
     assert "GET /api/models/org/model" in _load(hub, listings = 1).seen
 
 
@@ -390,7 +387,7 @@ def test_the_plan_before_a_load_asks_nothing_either(hub):
 def test_a_pipeline_that_loaded_is_not_looked_up_again(hub):
     _refuse(hub)
     whole = dict(model_kind = "pipeline", gguf_filename = None)
-    assert len(_load(hub, INDEX, **whole).seen) == 3  # its index names a VAE that is not here
+    assert len(_load(hub, INDEX, **whole).seen) == 3
     assert _load(hub, INDEX, **whole).seen == []
     (hub.snapshot / INDEX).unlink()
     with pytest.raises(LocalEntryNotFoundError):
@@ -405,5 +402,5 @@ def test_a_load_with_a_healthy_hub_keeps_no_notes(hub, monkeypatch):
     real = hub_replay._repo_state
     monkeypatch.setattr(hub_replay, "_repo_state", lambda repo: walks.append(repo) or real(repo))
     _load(hub)
-    assert walks == [REPO]  # the record of the answers, as before
+    assert walks == [REPO]
     assert hub_pause._finished == {}

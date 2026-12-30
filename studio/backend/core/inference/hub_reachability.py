@@ -13,7 +13,6 @@ METADATA_TIMEOUT_SECONDS = 10.0
 
 _UNREACHABLE: dict[str, float] = {}
 _lock = threading.Lock()
-# Set while a question is asked whose answer decides what loads.
 answer_decides: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "hub_answer_decides", default = False
 )
