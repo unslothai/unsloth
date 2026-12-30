@@ -490,3 +490,22 @@ def test_a_file_known_as_damaged_leaves_the_former_model_running(backend, monkey
     with pytest.raises(DamagedModelFile):
         _reload(backend)
     assert slow_read.events == []
+
+
+def test_a_load_that_waits_for_its_turn_leaves_the_running_check_alone(
+    backend, monkeypatch, slow_read
+):
+    _damage(slow_read.path)
+    thread, result = _load_in_thread(backend, monkeypatch)
+    assert slow_read.up.wait(20)
+    gate = threading.Event()
+    waiting = threading.Thread(
+        target = lc._with_gguf_load_marker(lambda *_a, **_k: gate.wait(20)),
+        args = (backend, GgufLoadIntent(REPO, gguf_path = str(slow_read.path))),
+    )
+    waiting.start()
+    slow_read.read.set()
+    thread.join(20)
+    gate.set()
+    waiting.join(20)
+    assert isinstance(result.get("error"), DamagedModelFile)

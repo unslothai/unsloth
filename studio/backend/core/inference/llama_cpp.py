@@ -6255,6 +6255,8 @@ def _snapshot_variant(path: str) -> Optional[str]:
 
 # Shards are read side by side.
 _FILE_CHECK_READERS = 4
+# The check of the load on this thread: one that waits for its turn must not replace that of the running load.
+_FILE_CHECK = threading.local()
 
 
 class _FileCheck:
@@ -6393,7 +6395,7 @@ def _with_gguf_load_marker(load: Callable):
     ):
         hf_repo = intent.hf_repo
         cached_repo = None if hf_repo else hf_cache_repo_id(intent.gguf_path)
-        check = self._file_check = _FileCheck(
+        check = _FILE_CHECK.now = _FileCheck(
             lambda: self._cancel_event.is_set()
             or bool(load_cancel_event is not None and load_cancel_event.is_set())
         )
@@ -50207,6 +50209,7 @@ class LlamaCppBackend:
                 load_cancel_event is not None and load_cancel_event.is_set()
             )
 
+        self._file_check = _FILE_CHECK.now
         _load_entry_epoch = self._unload_epoch
         self._restart_guard_intent = intent
         download_cancel_event = (
@@ -65732,17 +65735,18 @@ class LlamaCppBackend:
                     else None
                 )
 
-                self._file_check.add(
-                    (
-                        model_path,
-                        launch_mmproj_path if effective_is_vision else None,
-                        engram_path,
-                        _extra_args_device(extra_args, _LOCAL_DRAFT_FLAGS)
-                        or _last_flag_value(spec_flags, _LOCAL_DRAFT_FLAGS),
-                    ),
-                    _engram_skip_shard,
-                    hf_variant or _snapshot_variant(model_path),
-                )
+                if not _as_auto_silent:
+                    self._file_check.add(
+                        (
+                            model_path,
+                            launch_mmproj_path if effective_is_vision else None,
+                            engram_path,
+                            _extra_args_device(extra_args, _LOCAL_DRAFT_FLAGS)
+                            or _last_flag_value(spec_flags, _LOCAL_DRAFT_FLAGS),
+                        ),
+                        _engram_skip_shard,
+                        hf_variant or _snapshot_variant(model_path),
+                    )
                 if _load_cancelled():
                     logger.info("Load cancelled before llama-server started")
                     return False
