@@ -362,7 +362,10 @@ def sources(
                 continue
             if name not in FILES:
                 for source in _walk(path, prefix + name, skill = name == "skills"):
-                    if source.name == prefix + VOICE_DICTIONARY and (workspace / PRONUNCIATIONS).is_file():
+                    if (
+                        source.name == prefix + VOICE_DICTIONARY
+                        and (workspace / PRONUNCIATIONS).is_file()
+                    ):
                         continue
                     yield source
                 continue

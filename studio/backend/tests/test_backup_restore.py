@@ -1879,7 +1879,9 @@ def test_a_backup_with_damaged_client_preferences_restores_with_defaults(root, d
 
 @pytest.mark.parametrize("media", [False, True])
 @pytest.mark.parametrize("moved", [False, True])
-def test_pronunciations_restore_without_needing_the_gallery(root, tmp_path, monkeypatch, media, moved):
+def test_pronunciations_restore_without_needing_the_gallery(
+    root, tmp_path, monkeypatch, media, moved
+):
     from core.inference import audio_gallery, audio_pronounce
     from utils.paths import studio_root
 

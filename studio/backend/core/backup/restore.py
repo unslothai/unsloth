@@ -531,9 +531,10 @@ class _Swap:
         for account_id in (None, *accounts):
             prefix = contents.account_prefix(account_id)
             # Old backups without a dictionary must leave existing rules alone.
-            if not (self.staged / prefix / contents.PRONUNCIATIONS).is_file() and not (
-                self.staged / prefix / contents.VOICE_DICTIONARY
-            ).is_file():
+            if (
+                not (self.staged / prefix / contents.PRONUNCIATIONS).is_file()
+                and not (self.staged / prefix / contents.VOICE_DICTIONARY).is_file()
+            ):
                 names.remove(prefix + contents.PRONUNCIATIONS)
             name = prefix + "studio.db"
             current, staged = self.root / name, self.staged / name
