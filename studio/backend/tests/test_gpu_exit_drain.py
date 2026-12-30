@@ -196,9 +196,19 @@ def test_the_image_training_child_ends_through_the_drain(monkeypatch, account):
     monkeypatch.setattr(
         gpu_exit_drain, "end_child_on_windows_rocm", lambda status = 0: order.append("end")
     )
-    config = {} if account is None else {"_job_account": account}
-    service._default_target(event_queue = None, stop_queue = None, config = config)
     ran = service._run_diffusion_child if account is None else account_jobs.run_account_child
+
+    def run():
+        config = {} if account is None else {"_job_account": account}
+        service._default_target(event_queue = None, stop_queue = None, config = config)
+
+    monkeypatch.setattr(service.mp, "parent_process", lambda: None)
+    run()
+    assert order == [ran.__name__]  # called in process: the caller must live on
+
+    order.clear()
+    monkeypatch.setattr(service.mp, "parent_process", object)
+    run()
     assert order == [ran.__name__, "end"]
 
 

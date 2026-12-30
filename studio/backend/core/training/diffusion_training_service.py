@@ -164,9 +164,9 @@ def _default_target(
             **({"download_phase": download_phase} if download_phase is not None else {}),
         )
     # The service counts the run as active until this process is gone.
-    from utils.gpu_exit_drain import end_child_on_windows_rocm
-
-    end_child_on_windows_rocm()
+    if mp.parent_process() is not None:
+        from utils.gpu_exit_drain import end_child_on_windows_rocm
+        end_child_on_windows_rocm()
 
 
 _METRIC_CAP = 4000
