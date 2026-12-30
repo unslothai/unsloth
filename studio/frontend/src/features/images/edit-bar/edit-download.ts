@@ -29,6 +29,7 @@ export interface EditDownload {
   progress: { downloadedBytes: number; totalBytes: number } | null;
   onDisk: () => void;
   stop: () => void;
+  failed: () => void;
   ready: Promise<LoadedEditModel>;
 }
 

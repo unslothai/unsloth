@@ -254,7 +254,7 @@ test("an edit sent while its model downloads runs once it loads, and stopping ne
 });
 
 test("files a downloaded model still needs are fetched before its load, which makes room for it", async () => {
-  type Now = { offer: { entries: { repoId: string }[] }; onDisk: () => void };
+  type Now = { offer: { entries: { repoId: string }[] }; onDisk: () => void; failed: () => void };
   const downloads = loadWithStubs<{ useEditDownload: zustand.StoreApi<{ now: Now | null }> }>(
     new URL("../src/features/images/edit-bar/edit-download.ts", import.meta.url),
     { zustand, "@/lib/diffusion-pipeline-load-target": loadTarget },
@@ -301,6 +301,14 @@ test("files a downloaded model still needs are fetched before its load, which ma
   job.stopEdit();
   assert.equal(await stopped, false);
   assert.deepEqual(calls, [["plan", "u/klein"]], "stopped: nothing was unloaded, and nothing failed");
+
+  calls.length = 0;
+  const failed = job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) });
+  await new Promise((resolve) => setTimeout(resolve));
+  now()?.failed();
+  assert.equal(await failed, false);
+  assert.deepEqual(calls.map(([what]) => what), ["plan", "error"], "a failed download is said once, and nothing was unloaded");
+  assert.equal(now(), null);
 
   plan = { entries: [] };
   await send();

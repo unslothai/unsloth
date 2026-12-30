@@ -145,17 +145,19 @@ export function fetchEditModel(offer: EditModelOffer): Extract<EditModel, { kind
   let stopped = false;
   let onDisk = () => {};
   let stop = () => {};
+  let failed = () => {};
   const ready = new Promise<void>((resolve, reject) => {
     onDisk = resolve;
     stop = () => {
       stopped = true;
       reject(new Stopped());
     };
+    failed = () => reject(new Error(translate("translate.errors.downloadFailed")));
   }).then(() => {
     patchEditDownload({ phase: "loading" });
     return load({ ...offer, body: { ...offer.body, local_files_only: true } }, () => stopped);
   });
-  const now = { offer, phase: "downloading", progress: null, onDisk, stop, ready } as const;
+  const now = { offer, phase: "downloading", progress: null, onDisk, stop, failed, ready } as const;
   useEditDownload.setState({ now });
   if (offer.entries.length === 0) onDisk();
   void ready
