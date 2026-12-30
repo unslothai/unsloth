@@ -35,6 +35,14 @@ test("an exact path beats a recent basename, and ambiguous aliases aren't guesse
   assert.deepEqual(savedPages("index.html", messages, "two", 1), [{ sessionId: "chat", file: "index.html" }]);
 });
 
+test("a calculation with no output files keeps the version from the earlier reply", () => {
+  const messages = [[{ name: "beam.html", version: VERSION }], []].map((files, i) => ({
+    id: String(i),
+    parts: [{ type: "tool-call", toolName: "python", result: { text: "4", images: [], sessionId: "chat", files } }],
+  }));
+  assert.deepEqual(savedPages("beam.html", messages, "1", 1), [PAGE]);
+});
+
 test("a listed project page stays in its original folder", () => {
   const result = { text: "", images: [], sessionId: "project-p", folder: 3, files: [{ name: "beam.html", version: VERSION }] };
   const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];

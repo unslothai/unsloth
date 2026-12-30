@@ -355,8 +355,16 @@ def test_a_server_that_gets_no_live_page_guide_keeps_the_tool_that_makes_pages(m
     assert ("render_html" in inf._catalog_names(seen["policy"].tools)) is not guided
 
 
-def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch):
-    inf = _install(monkeypatch, "openai")
+@pytest.mark.parametrize("provider", ["openai", "llama_cpp"])
+def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch, provider):
+    inf = _install(monkeypatch, provider)
+    if provider == "llama_cpp":
+        monkeypatch.setattr(
+            FakeExternalClient,
+            "served_template",
+            "{% if not tools and messages[0]['role'] != 'system' %}<system>Keep it brief.</system>{% endif %}"
+            "{% for m in messages %}<{{ m.role }}>{{ m.content }}</{{ m.role }}>{% endfor %}",
+        )
     _run(
         inf,
         _payload(
@@ -370,6 +378,8 @@ def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch):
     sent = FakeExternalClient.last["passthrough"]
     assert "```html live" in str(sent["messages"])
     assert not sent.get("tools")
+    if provider == "llama_cpp":
+        assert sent["messages"][0]["content"].endswith("Keep it brief.")
 
 
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):

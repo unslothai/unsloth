@@ -36708,7 +36708,7 @@ async def _proxy_to_external_provider(
             model,
             _request_local_date(request),
             payload = payload,
-            tools = bool(external_studio_tools or payload.tools),
+            tools = bool(_tools_beside_guide or payload.tools),
             kept = not _external_nudge,
         )
         _served_template = _own_prompt.template

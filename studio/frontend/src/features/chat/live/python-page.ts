@@ -3,7 +3,6 @@
 
 import {
   SANDBOX_FILE_TOOLS,
-  SANDBOX_RUN_TOOLS,
   type SandboxFile,
   folderSession,
   isSandboxToolResult,
@@ -65,11 +64,7 @@ export function savedPages(
     if (current.includes(newest)) return [newest];
     earlier = newest;
   }
-  const unlisted = before.some((part) => {
-    const { toolName } = part as { toolName?: unknown };
-    return typeof toolName === "string" && SANDBOX_RUN_TOOLS.has(toolName) && listedFiles(part).length === 0;
-  });
-  return unlisted ? [...now, earlier] : [earlier];
+  return [earlier];
 }
 
 export function savedPageKey(page: SavedPage | undefined): string | null {
