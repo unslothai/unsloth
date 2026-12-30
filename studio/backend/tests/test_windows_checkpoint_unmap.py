@@ -61,7 +61,7 @@ def test_the_idle_job_swaps_the_table_under_the_generation_lock(windows, monkeyp
     def wait_quiet():
         seen.append((lock.locked(), module.table.data_ptr() == table))
         if len(seen) == 3:
-            lock.release()  # the render ends
+            lock.release()
         return True
 
     monkeypatch.setattr(job, "_wait_quiet", wait_quiet)
