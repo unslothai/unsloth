@@ -135,7 +135,7 @@ def test_a_processor_without_the_needed_instructions_is_named_not_the_model_file
     fake, monkeypatch, machine
 ):
     monkeypatch.setenv("FAKE_OLD_PROCESSOR", "1")
-    monkeypatch.setattr(srv.platform, "machine", lambda: machine)
+    monkeypatch.setattr("platform.machine", lambda: machine)
     with pytest.raises(srv.AudioCppUnavailableError, match = "processor") as err:
         srv.AudioCppServer.start(MODEL, "/models/fake.gguf")
     message = str(err.value)
