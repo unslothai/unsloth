@@ -13,7 +13,11 @@ import unsloth.kernels.flex_attention as flex_module
 import unsloth.models.gemma2 as gemma2_module
 import unsloth.utils.attention_dispatch as ad
 from transformers import Gemma2Config
-from transformers.models.gemma2.modeling_gemma2 import Gemma2Attention, Gemma2RotaryEmbedding
+from transformers.models.gemma2.modeling_gemma2 import (
+    Gemma2Attention,
+    Gemma2DecoderLayer,
+    Gemma2RotaryEmbedding,
+)
 from unsloth.models.gemma2 import Gemma2Attention_fast_forward
 
 TOKENS = 8
@@ -140,6 +144,70 @@ def test_flash_attention_gets_the_dropout_and_a_replay_takes_its_route(
             Gemma2Attention_fast_forward(attn, x.clone().requires_grad_(grad))
     assert asked == [dropout] * 2
     assert seen == [([dropout] * 2, bool(dropout)), ([dropout] * 2, True)]
+
+
+@pytest.mark.parametrize("dropout", [0.0, 0.25])
+def test_block_compile_leaves_layers_with_dropout_eager(attention, monkeypatch, dropout):
+    from unsloth.models import _block_compile as bc
+
+    monkeypatch.delenv("UNSLOTH_COMPILE_DISABLE", raising = False)
+    monkeypatch.delenv("UNSLOTH_BLOCK_COMPILE", raising = False)
+    monkeypatch.setattr(
+        gemma2_module, "fast_rms_layernorm", lambda norm, X, **_: X * norm.weight.add(1)
+    )
+    layers = torch.nn.ModuleList()
+    for idx in range(3):
+        attn, x, _ = attention(dropout)
+        layer = Gemma2DecoderLayer(attn.config, idx % 2)
+        layer.self_attn = attn
+        layers.append(layer)
+    for cls in {type(module) for module in layers.modules()}:
+        for name, value in list(vars(cls).items()):
+            if callable(value):
+                monkeypatch.setattr(cls, name, value)
+    monkeypatch.setattr(Gemma2Attention, "forward", Gemma2Attention_fast_forward)
+    monkeypatch.setattr(
+        Gemma2DecoderLayer, "forward", gemma2_module.Gemma2DecoderLayer_fast_forward
+    )
+    model = torch.nn.Module()
+    model.layers = layers.train()
+    ran, real = [], torch.compile
+
+    def backend(graph, _):
+        return lambda *args: ran.append(1) or graph(*args)
+
+    def grads(checkpointed):
+        model.zero_grad()
+        torch.manual_seed(1)
+        hidden = X = x.clone().requires_grad_()
+        for layer in model.layers:
+
+            def run(h, layer = layer):
+                return layer(h, causal_mask = MASK)[0]
+
+            hidden = (
+                torch.utils.checkpoint.checkpoint(run, hidden, use_reentrant = True)
+                if checkpointed
+                else run(hidden)
+            )
+        hidden.square().sum().backward()
+        return [X.grad, *(p.grad for p in model.parameters())]
+
+    want = grads(False)
+    with monkeypatch.context() as install:
+        install.setattr(torch.cuda, "is_available", lambda: True)
+        install.setattr(torch, "compile", lambda fn = None, **_: real(fn, backend = backend))
+        assert bc.patch_block_compile(model)
+    try:
+        for checkpointed, calls in ((False, 3), (True, 6)):
+            grads(checkpointed)
+            ran.clear()
+            got = grads(checkpointed)
+            assert len(ran) == (0 if dropout else calls)
+            for a, b in zip(got, want):
+                torch.testing.assert_close(a, b)
+    finally:
+        torch._dynamo.reset()
 
 
 def test_a_rate_that_only_the_config_has_is_ignored_and_said(attention, monkeypatch, capsys):
