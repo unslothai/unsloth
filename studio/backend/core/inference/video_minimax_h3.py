@@ -11,6 +11,8 @@ import os
 import platform
 import re
 import tempfile
+import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -531,15 +533,63 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+class _TorchlessCards:
+    """nvidia-smi asked once per step of a clip; a driver that does not answer in time is left alone for a while."""
+
+    WAIT_S, KEEP_S, PAUSE_S = 3.0, 2.0, 600.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: Optional[tuple[float, int, list[dict[str, Any]]]] = None
+        self._paused_until = 0.0
+
+    def forget(self) -> None:
+        self._kept = None
+
+    def read(self) -> list[dict[str, Any]]:
+        from utils import gpu_memory_events
+
+        from .diffusion_device import torchless_cuda_cards
+        with self._lock:
+            now = time.monotonic()
+            if now < self._paused_until:
+                return []
+            kept, generation = self._kept, gpu_memory_events.generation()
+            if kept is not None and now < kept[0] and kept[1] == generation:
+                return kept[2]
+            found: list[list[dict[str, Any]]] = []
+
+            def ask() -> None:
+                try:
+                    found.append(torchless_cuda_cards() or [])
+                except Exception:  # noqa: BLE001 -- unreadable cards leave the plan as it is
+                    found.append([])
+
+            reader = threading.Thread(
+                target = contextvars.copy_context().run, args = (ask,), daemon = True
+            )
+            reader.start()
+            reader.join(self.WAIT_S)
+            if not found:
+                self._paused_until = time.monotonic() + self.PAUSE_S
+                return []
+            self._kept = (time.monotonic() + self.KEEP_S, generation, found[0])
+            return found[0]
+
+
+_torchless_cards = _TorchlessCards()
+
+
 def h3_visible_cards(*, no_context: bool = True) -> list[dict[str, Any]]:
     """Without PyTorch the hardware reading lists no card, so the NVIDIA cards come from nvidia-smi."""
-    from .diffusion_device import torchless_cuda_cards
+    from .torch_free import torch_absent
 
-    cards = torchless_cuda_cards()
-    if cards is None:
+    if not torch_absent():
         from utils.hardware import get_visible_gpu_utilization
         return get_visible_gpu_utilization(no_context = no_context).get("devices", [])
-    return [{**card, "vram_total_gb": card.get("memory_total_gb")} for card in cards]
+    return [
+        {**card, "vram_total_gb": card.get("memory_total_gb")} for card in _torchless_cards.read()
+    ]
 
 
 def _h3_gguf_fits_a_gpu() -> bool:
@@ -3150,8 +3200,6 @@ class H3NativeServerSlot:
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
         extra_args: "tuple[str, ...]" = (),
     ) -> None:
-        import threading
-
         self.server_binary = server_binary
         self.files = files
         self.offload_flags = tuple(offload_flags)
@@ -3203,8 +3251,6 @@ class H3NativeServerSlot:
         launch_transform: "Optional[Callable[[tuple[str, ...]], Any]]" = None,
     ) -> Any:
         """pre_spawn runs only before a start; it returns the flags or raises to refuse."""
-        import threading
-
         from .sd_cpp_backend import register_tree_holder, unregister_tree_holder
         from .sd_cpp_engine import SdCppCancelled, is_managed_binary
         from .sd_cpp_server import SdCppServer
@@ -3292,6 +3338,7 @@ class H3NativeServerSlot:
                 return None
             reason = self._release_pending
         if reason is None and self.pressure_probe is not None:
+            _torchless_cards.forget()
             try:
                 reason = self.pressure_probe()
             except Exception:  # noqa: BLE001 -- an unreadable probe keeps the idle timeout as the bound
@@ -3367,6 +3414,7 @@ class H3NativeServerSlot:
             server.stop()
         finally:
             self._stopping = None
+            _torchless_cards.forget()
             unregister_tree_holder(self)
 
     def _cancel_timer_locked(self) -> None:
@@ -3376,8 +3424,6 @@ class H3NativeServerSlot:
             timer.cancel()
 
     def _arm_timer_locked(self, idle_s: float) -> None:
-        import threading
-
         self._cancel_timer_locked()
         token = self._timer_token
         ref = weakref.ref(self)

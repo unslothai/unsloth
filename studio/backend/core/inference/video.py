@@ -5228,6 +5228,8 @@ def _h3_read_card_memory_bytes(
 
         with gpu_query.fresh_reads():
             devices = h3_visible_cards(no_context = no_context)
+        if ordinal is None and len(devices) > 1 and torch_absent():
+            return None, None  # The engine picks the card itself.
         want = 0 if ordinal is None else int(ordinal)
         for entry in devices:
             if entry.get("visible_ordinal") != want:

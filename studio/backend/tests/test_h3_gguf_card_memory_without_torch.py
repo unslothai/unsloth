@@ -3,16 +3,21 @@
 
 """Without PyTorch a MiniMax-H3 GGUF clip is planned with the NVIDIA card's memory, as it is with PyTorch."""
 
+import threading
+import time
+
 import pytest
 
 pytest.importorskip("av")
 
 from core.inference import diffusion_device, diffusion_memory, sd_cpp_backend, video as v
-from core.inference import video_minimax_h3 as h3
+from core.inference import video_minimax_h3 as h3, video_sd_cpp as native
 
 from .test_video_sd_cpp_native import (  # noqa: F401
     NVIDIA,
     RADEON,
+    WAN5B,
+    _clip,
     _no_torch,
     engine,
     h3_on,
@@ -32,6 +37,7 @@ def cards(monkeypatch):
             {"index": i, "visible_ordinal": i, "memory_total_gb": total, "vram_used_gb": used}
             for i, (total, used) in enumerate(rows)
         ]
+        monkeypatch.setattr(h3, "_torchless_cards", h3._TorchlessCards())
         monkeypatch.setattr(diffusion_device, "torchless_cuda_cards", lambda: found)
         monkeypatch.setattr(diffusion_memory, "user_budget_reserve_share", lambda: reserve)
         monkeypatch.setattr(v, "_user_reserve_bytes", lambda _device, total: int(total * reserve))
@@ -83,6 +89,56 @@ def test_each_of_two_cards_is_read_by_its_own_number(cards):
     assert free == [11, 22] and v._h3_visible_card_count("cuda") == 2
     # The engine chooses the card itself: no single reading is right.
     assert v._h3_card_free_bytes("cuda", None, single_card_only = True) is None
+
+
+@pytest.mark.parametrize("rows", [((96.0, 1.0), (8.0, 0.5)), ((8.0, 0.5), (96.0, 1.0))])
+def test_the_plan_for_two_cards_without_a_choice_reads_neither(cards, h3_on, served, rows):  # noqa: F811
+    cards(*rows)
+    h3_on("linux", NVIDIA, NVIDIA)
+    line = _engine_line(served)
+    assert "--offload-to-cpu" in line and _budget(line) == -1
+    cards((24.0, 23.9), (24.0, 1.0))
+    assert v._h3_native_server_pressure("cuda", None) is None
+    assert "free VRAM" in v._h3_native_server_pressure("cuda", 0)
+
+
+def test_an_nvidia_smi_that_hangs_is_asked_once_and_then_left_alone(cards, monkeypatch):
+    cards()
+    asked, release = [], threading.Event()
+    monkeypatch.setattr(
+        diffusion_device, "torchless_cuda_cards", lambda: asked.append(1) or release.wait(30)
+    )
+    monkeypatch.setattr(h3._TorchlessCards, "WAIT_S", 0.2)
+    started = time.monotonic()
+    try:
+        for _ in range(5):
+            assert v._h3_card_memory_bytes("cuda", None) == (None, None)
+            h3._torchless_cards.forget()
+    finally:
+        release.set()
+    assert len(asked) == 1 and time.monotonic() - started < 5
+
+
+def test_one_reading_serves_a_clip_until_the_engine_ends(cards, monkeypatch):
+    cards((48.0, 1.0))
+    asked = []
+    found = diffusion_device.torchless_cuda_cards()
+    monkeypatch.setattr(diffusion_device, "torchless_cuda_cards", lambda: asked.append(1) or found)
+    for _ in range(3):
+        assert v._h3_card_free_bytes("cuda", None) >> 30 == 47
+    assert len(asked) == 1
+    h3._torchless_cards.forget()
+    v._h3_card_free_bytes("cuda", None)
+    assert len(asked) == 2
+
+
+def test_another_video_model_that_fills_the_card_keeps_its_engine(cards, served, monkeypatch):  # noqa: F811
+    cards((24.0, 23.0))
+    monkeypatch.setattr(native, "host_device", lambda: "cuda")
+    served.load(WAN5B)
+    _clip(served)
+    _clip(served, seed = 4)
+    assert len(served.seen("start")) == 1
 
 
 def test_the_default_files_fit_a_large_card(cards):
