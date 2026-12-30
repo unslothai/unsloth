@@ -3446,6 +3446,12 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    from ._utils import _nested_qwen3_5_key_mapping
+
+    nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
+    if nested_names:
+        # Copies made without the renames hold random weights.
+        cache_name += "-renamed"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3455,7 +3461,11 @@ def _offline_quantize_to_fp8(
         shutil.rmtree(new_model_name, ignore_errors = True)
     converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
     if converted:
-        from ._utils import _apply_text_only_key_mapping
+        from ._utils import (
+            _apply_text_only_key_mapping,
+            _drop_text_only_key_mapping,
+            _merge_key_mapping,
+        )
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
@@ -3473,6 +3483,8 @@ def _offline_quantize_to_fp8(
         if text_config is not None:
             _apply_text_only_key_mapping(load_kwargs, config, text_config)
             config = text_config
+        if nested_names:
+            _merge_key_mapping(load_kwargs, nested_names)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
@@ -3518,6 +3530,7 @@ def _offline_quantize_to_fp8(
                 token = token,
                 **load_kwargs,
             )
+        _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
@@ -4891,8 +4904,15 @@ def _decompress_like_a_full_load(module, dense = None):
         else:
             # decompress_module skips modules with no quantization_scheme (and may be absent), so decode them here.
             _dequantize_in_place_without_compressed_tensors(module)
+    _leave_compressed_tensors_out(module)
+
+
+def _leave_compressed_tensors_out(module):
+    hook = _accelerate_offload_hook(module)
     for name in _CT_QUANT_PARAMS:
         module._parameters.pop(name, None)
+        if hook is not None:
+            hook.original_devices.pop(name, None)  # Else taking the hook off fails.
     for attr in ("quantization_scheme", "quantization_status"):
         module.__dict__.pop(attr, None)
     for p in module.parameters(recurse = False):
@@ -5963,7 +5983,9 @@ def _remove_same_device_compressed_tensors_offload(model):
         offload = getattr(cache, "offload_device", None)
         if onload is not None:
             onload_devices.add(torch.device(onload))
-        if onload is None or offload is None or torch.device(onload) != torch.device(offload):
+        if onload is None or offload is None or str(offload) == "disk":
+            continue
+        if torch.device(onload) != torch.device(offload):
             continue
         same_device.append(module)
     split = len(onload_devices) > 1
@@ -6054,6 +6076,14 @@ def unpack_compressed_tensors_while_loading(state):
         state.evict = unpack_and_evict
 
 
+def _has_decompress_module():
+    try:
+        from compressed_tensors.compressors import decompress_module  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
 def _decompress_compressed_tensors_model(model):
     """Decompress at load: PEFT skips the first-forward hook, and in `generate` it yields inference tensors."""
     if getattr(model, "_unsloth_compressed_tensors_fp8", 0) or getattr(
@@ -6071,17 +6101,29 @@ def _decompress_compressed_tensors_model(model):
     if any(getattr(module, "_unsloth_mxfp4_packed_linear", False) for module in model.modules()):
         return False
     unpacked = [m for m in model.modules() if m.__dict__.pop("_unsloth_ct_unpacked", False)]
+    offloaded = any(_accelerate_offload_hook(module) is not None for module in model.modules())
     if not unpacked and not any(
         str(getattr(getattr(module, "quantization_status", None), "value", "")) == "compressed"
         for module in model.modules()
     ):
+        if offloaded:
+            # Newer compressed-tensors would take away accelerate's hooks in the middle of the first forward.
+            _remove_compressed_tensors_decompress_hook(model)
         return False
     compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
     if compressor is None or not hasattr(compressor, "decompress_model"):
         return False
     # fsdp2_load._PRELOAD: a rank's rows from native FSDP2 sharded loading (attribute read, no import).
-    if any(getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()):
-        # Not decompress_model under torch.distributed: it broadcasts rank 0's tensors, not each rank's rows.
+    preloaded = any(
+        getattr(p, "_unsloth_fsdp2_preload", None) is not None for p in model.parameters()
+    )
+    if preloaded or (
+        offloaded
+        and _has_decompress_module()
+        and not _compressed_tensors_converts_offloading(model)
+    ):
+        # Not decompress_model: under torch.distributed it broadcasts rank 0's tensors, not each rank's rows, and it
+        # replaces accelerate's offloading.
         try:
             from compressed_tensors.compressors import decompress_module
             from compressed_tensors.quantization import QuantizationStatus
@@ -6093,6 +6135,11 @@ def _decompress_compressed_tensors_model(model):
             return False
         with torch.inference_mode(False), torch.no_grad():
             for module in [m for m in model.modules() if is_module_quantized(m)]:
+                if not _is_compressed(module):
+                    continue
+                if _is_packed_int8_embedding(module):
+                    _decompress_like_a_full_load(module)
+                    continue
                 decompress_module(module, getattr(compressor, "force_compression_format", None))
         if getattr(compressor, "quantization_config", None) is not None:
             compressor.quantization_config.quantization_status = QuantizationStatus.DECOMPRESSED
@@ -6228,7 +6275,148 @@ def _prepare_compressed_tensors_full_finetuning(model):
     return moved
 
 
+def _accelerate_offload_hook(module):
+    hook = getattr(module, "_hf_hook", None)
+    for part in getattr(hook, "hooks", None) or (hook,):
+        if getattr(part, "offload", False) and getattr(part, "weights_map", None) is not None:
+            return part
+    return None
+
+
+def _offload_store(hook):
+    store, prefix = hook.weights_map, ""
+    while hasattr(store, "prefix") and hasattr(store, "dataset"):
+        store, prefix = store.dataset, store.prefix + prefix
+    return store, prefix
+
+
+def _read_packed_layers_in_their_own_dtype(model):
+    """Transformers 5.0 to 5.12 has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to
+    garbage, an NVFP4 scale to infinity in fp16."""
+    for name, module in model.named_modules():
+        hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
+        if hook is None:
+            continue
+        store, prefix = _offload_store(hook)
+        on_disk = getattr(store, "index", None) or {}
+        for key, tensor in (*module._parameters.items(), *module._buffers.items()):
+            entry = on_disk.get(prefix + key)
+            dtype = None if tensor is None else str(tensor.dtype).removeprefix("torch.")
+            if not entry or dtype is None or entry.get("dtype", dtype) == dtype:
+                continue
+            if "safetensors_file" not in entry:
+                raise RuntimeError(
+                    f"Unsloth: `{name}.{key}` of this quantized checkpoint is on disk as {entry['dtype']} instead of "
+                    f"{dtype}, so its values are lost. Load the model with more GPU or CPU memory, so that no layer "
+                    "goes to disk, or load the 16-bit model with `load_in_4bit = True`."
+                )
+            on_disk[prefix + key] = {**entry, "dtype": dtype}
+
+
+def _store_offloaded_tensors(module, hook, old_names):
+    """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
+    from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
+
+    store, prefix = _offload_store(hook)
+    in_memory = getattr(store, "state_dict", store)
+    on_disk = getattr(store, "index", None) or {}
+    to_disk = getattr(store, "save_folder", None) is not None and any(
+        prefix + name in on_disk and prefix + name not in in_memory for name in old_names
+    )
+    for name in old_names:
+        in_memory.pop(prefix + name, None)
+        on_disk.pop(prefix + name, None)
+    tensors = dict(
+        named_module_tensors(
+            module, include_buffers = hook.offload_buffers, remove_non_persistent = True
+        )
+    )
+    for name, value in tensors.items():
+        value = value.detach().cpu()
+        if to_disk:
+            offload_weight(value, prefix + name, store.save_folder, index = on_disk)
+        else:
+            in_memory[prefix + name] = value
+        set_module_tensor_to_device(module, name, "meta")
+    home = next(iter(getattr(hook, "original_devices", {}).values()), torch.device("meta"))
+    hook.original_devices = dict.fromkeys(tensors, home)
+    return store
+
+
+def _compressed_tensors_converts_offloading(model):
+    """compressed-tensors >= 0.19 takes over accelerate's offloading, and LoRA trains only on that. Its NVFP4 layers
+    cannot use it: the ones on the card stay packed, so the whole model is never decompressed."""
+    compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
+    decompress = inspect.unwrap(getattr(type(compressor), "decompress_model", len))
+    if "from_accelerate" not in getattr(getattr(decompress, "__code__", None), "co_names", ()):
+        return False
+    return os.environ.get("UNSLOTH_COMPRESSED_TENSORS_NVFP4_KERNELS", "1") == "0" or not any(
+        _nvfp4_scheme_supported(module.__dict__.get("quantization_scheme"))
+        for module in model.modules()
+    )
+
+
+def _unpack_offloaded_compressed_tensors(model):
+    """compressed-tensors 0.15 to 0.18 reads an offloaded layer as garbage. Unpacked here, it stays an ordinary
+    offloaded 16-bit layer."""
+    # Packed MXFP4 layers run from their bytes and have no weight to unpack into.
+    hooks = {
+        module: _accelerate_offload_hook(module)
+        for module in model.modules()
+        if _is_compressed(module) and not getattr(module, "_unsloth_mxfp4_packed_linear", False)
+    }
+    hooks = {module: hook for module, hook in hooks.items() if hook is not None}
+    if not hooks or _compressed_tensors_converts_offloading(model):
+        return ()
+    try:
+        from accelerate.utils import named_module_tensors
+        from compressed_tensors.compressors import decompress_module
+    except ImportError:
+        return ()  # compressed-tensors < 0.15 reads offloaded layers itself.
+    compressor = getattr(getattr(model, "hf_quantizer", None), "compressor", None)
+    force = getattr(compressor, "force_compression_format", None)
+    dtype = _fp8_dequant_target_dtype(model)
+    stores = {}
+    with torch.inference_mode(False), torch.no_grad():
+        for module, hook in hooks.items():
+            old_names = [name for name, _ in named_module_tensors(module)]
+            hook.pre_forward(module)
+            # Else accelerate hands the packed copy of a tied weight to whatever reuses its address.
+            for pointer, device in getattr(hook, "tied_pointers_to_remove", ()):
+                hook.tied_params_map[pointer].pop(device, None)
+            if _is_packed_int8_embedding(module):
+                _decompress_like_a_full_load(module)
+            else:
+                decompress_module(module, force)
+            weight = module._parameters.get("weight")
+            if weight is not None and weight.is_floating_point() and weight.dtype != dtype:
+                module.weight = torch.nn.Parameter(weight.to(dtype), requires_grad = False)
+            store = _store_offloaded_tensors(module, hook, old_names)
+            stores[id(store)] = store
+    for store in stores.values():
+        if hasattr(store, "all_keys"):
+            store.all_keys = list({**store.state_dict, **store.index})
+    return tuple(hooks)
+
+
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
+    disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
+    onload = inspect.unwrap(getattr(disk, "onload", len))
+    if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, disk):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _read_packed_layers_in_their_own_dtype(model)
+    offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
         _decompress_compressed_tensors_model(model)
@@ -6236,9 +6424,14 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
         return
     _tag_compressed_tensors_modules(model)
     if _route_compressed_tensors_nvfp4_to_unsloth(model):
+        # The layers on the card stay packed; the offloaded ones run and save as plain 16-bit layers.
+        for module in offloaded:
+            _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 
@@ -6782,6 +6975,34 @@ def warn_if_bitsandbytes_quantized_nothing(
     return True
 
 
+def stop_for_mlx_checkpoint(
+    model_config,
+    model_name,
+    token = None,
+):
+    """MLX writes its bits and group size as a quantization_config without a method, which nothing here can read."""
+    quant = getattr(model_config, "quantization_config", None)
+    if not isinstance(quant, dict) or quant.get("quant_method"):
+        return
+    if "bits" not in quant or "group_size" not in quant:
+        return
+    original = None
+    if not os.path.exists(str(model_name)):
+        try:
+            from huggingface_hub import HfApi
+
+            card = HfApi().model_info(model_name, token = token, timeout = 5).card_data
+            original = getattr(card, "base_model", None)
+            original = original[0] if isinstance(original, list) and original else original
+        except Exception:
+            pass
+    instead = f'"{original}"' if isinstance(original, str) else "the original model"
+    raise ValueError(
+        f"Unsloth: `{model_name}` is quantized for MLX, which only runs on a Mac with Apple Silicon. "
+        f"Load {instead} instead, with `load_in_4bit = True` if memory is short."
+    )
+
+
 def check_and_disable_bitsandbytes_loading(
     model_config,
     load_in_4bit = True,
@@ -6839,6 +7060,8 @@ def check_and_disable_bitsandbytes_loading(
         ):
             quant_method = get_quant_type(model_config)
 
+    if quant_method is None:
+        stop_for_mlx_checkpoint(model_config, model_name, token)
     if quant_method is None or quant_method == "bitsandbytes":
         return load_in_4bit, load_in_8bit, quant_method
 

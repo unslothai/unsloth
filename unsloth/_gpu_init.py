@@ -487,6 +487,7 @@ from .import_fixes import (
     fix_transformers_fp8_unscaled_checkpoint_linears,
     fix_transformers_bnb_dense_checkpoint_linears,
     fix_transformers_quantizer_unquantized_converters,
+    fix_transformers_4_global_scale_cast,
     fix_transformers_awq_gptqmodel_meta_import,
     fix_transformers_validate_rope_ignore_keys,
     fix_transformers5_remote_code_legacy_defaults,
@@ -503,6 +504,7 @@ from .import_fixes import (
     fix_torchao_nf4tensor_move,
     fix_compressed_tensors_activation_quant_gradient,
     fix_compressed_tensors_kv_cache_in_training,
+    fix_transformers_init_of_integer_weights,
     fix_compressed_tensors_model_setup,
     fix_torchao_safe_int_mm_repr_probe,
     check_vllm_torch_sm100_compatibility,
@@ -513,6 +515,7 @@ from .import_fixes import (
     fix_cudnn_sdpa_known_bad_shapes,
     fix_rocm_windows_fused_sdpa,
     fix_rocm_wide_head_sdpa,
+    fix_rocm_flash_backward_layout,
     raise_open_file_limit,
     fix_triton_compiled_kernel_missing_attrs,
     fix_dynamo_config_thread_visibility,
@@ -555,10 +558,12 @@ from .import_fixes import (
     fix_transformers_torchao_checkpoint_message,
     patch_accelerate_recursively_apply,
 )
+from ._config_versions import fix_transformers_configs_of_other_versions
 
 fix_transformers5_legacy_config_types()
 # transformers >= 5.18 no longer stamps config._commit_hash; Unsloth pins loads and probes to it.
 fix_transformers_config_commit_hash()
+fix_transformers_configs_of_other_versions()
 # Must run first: guards PretrainedConfig before vLLM defines its config classes.
 fix_transformers5_bare_annotation_configs()
 # Must run before model imports so plain generate is covered.
@@ -584,6 +589,7 @@ fix_transformers_fp8_modulelist_experts()
 fix_transformers_fp8_unscaled_checkpoint_linears()
 fix_transformers_bnb_dense_checkpoint_linears()
 fix_transformers_quantizer_unquantized_converters()
+fix_transformers_4_global_scale_cast()
 fix_transformers_awq_gptqmodel_meta_import()
 fix_transformers_validate_rope_ignore_keys()
 fix_transformers5_remote_code_legacy_defaults()
@@ -605,6 +611,7 @@ fix_vllm_weight_transfer_module()
 fix_torchao_nf4tensor_move()
 fix_compressed_tensors_activation_quant_gradient()
 fix_compressed_tensors_kv_cache_in_training()
+fix_transformers_init_of_integer_weights()
 fix_compressed_tensors_model_setup()
 fix_torchao_safe_int_mm_repr_probe()
 # Must run before vLLM is imported.
@@ -620,6 +627,7 @@ fix_cudnn_sdpa_known_bad_shapes()
 fix_rocm_windows_fused_sdpa()
 # Windows ROCm, and gfx11 cards on Linux: fused SDPA miscomputes heads wider than 256.
 fix_rocm_wide_head_sdpa()
+fix_rocm_flash_backward_layout()
 raise_open_file_limit()
 fix_triton_compiled_kernel_missing_attrs()
 from .out_of_memory import load_triton_kernels_on_a_full_card
@@ -679,6 +687,7 @@ patch_accelerate_recursively_apply()
 del fix_transformers5_bare_annotation_configs
 del fix_transformers5_legacy_config_types
 del fix_transformers_config_commit_hash
+del fix_transformers_configs_of_other_versions
 del fix_transformers_untrusted_config_fields
 del fix_transformers_chat_template_path_traversal
 del fix_transformers_tokenizer_config_vocab_file_override
@@ -689,6 +698,7 @@ del fix_transformers_fp8_modulelist_experts
 del fix_transformers_fp8_unscaled_checkpoint_linears
 del fix_transformers_bnb_dense_checkpoint_linears
 del fix_transformers_quantizer_unquantized_converters
+del fix_transformers_4_global_scale_cast
 del fix_transformers_awq_gptqmodel_meta_import
 del fix_transformers_validate_rope_ignore_keys
 del fix_transformers_longcat_lsa_config
@@ -704,6 +714,7 @@ del fix_vllm_weight_transfer_module
 del fix_torchao_nf4tensor_move
 del fix_compressed_tensors_activation_quant_gradient
 del fix_compressed_tensors_kv_cache_in_training
+del fix_transformers_init_of_integer_weights
 del fix_compressed_tensors_model_setup
 del fix_torchao_safe_int_mm_repr_probe
 del check_vllm_torch_sm100_compatibility
@@ -715,6 +726,7 @@ del fix_cudnn_sdpa_backward_grad_layout
 del fix_cudnn_sdpa_known_bad_shapes
 del fix_rocm_windows_fused_sdpa
 del fix_rocm_wide_head_sdpa
+del fix_rocm_flash_backward_layout
 del raise_open_file_limit
 del fix_triton_compiled_kernel_missing_attrs
 del load_triton_kernels_on_a_full_card
@@ -1096,6 +1108,18 @@ from unsloth_zoo.rl_environments import (
 try:
     from ._accelerate_amp_scope import install_accelerate_amp_scope
     install_accelerate_amp_scope()
+except Exception:
+    pass
+
+try:
+    from ._full_clock import install_full_clock
+    install_full_clock()
+except Exception:
+    pass
+
+try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
 except Exception:
     pass
 

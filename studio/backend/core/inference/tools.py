@@ -205,6 +205,7 @@ _RESOLVE_FAILED = "Failed to resolve host"
 
 # Splits the UI source-map from the result; loops strip it (like __IMAGES__).
 RAG_SOURCES_SENTINEL = "\n__RAG_SOURCES__:"
+TABLE_SENTINEL = "\n__TABLE__:"
 
 # A search that produced nothing usable: not a tool error, so callers must test for these.
 EMPTY_SEARCH_RESULTS = (
@@ -11422,7 +11423,7 @@ def _host_path_operands(kind: str, text: str) -> "list[tuple[str, bool]]":
         if kind == "python":
             tree, error = _parse_python(text)
             if error is None:
-                found = list(_path_gate._python_path_operands(tree))
+                found = list(_path_gate._python_followed_operands(tree))
         else:
             # Must lex exactly as _reaches_host_paths does.
             for variant, tokens in _host_path_lexings(text):
@@ -11528,8 +11529,11 @@ def _approved_host_grants(
                 dropped.append(path)
             continue
         bucket = writes if writing else reads
-        if grant not in bucket and len(reads) + len(writes) < _MAX_APPROVED_GRANTS:
-            bucket.append(grant)
+        if grant not in bucket:
+            if len(reads) + len(writes) >= _MAX_APPROVED_GRANTS:
+                dropped.append(path)
+            else:
+                bucket.append(grant)
     return (
         tuple(path for path in reads if path not in writes),
         tuple(writes),
@@ -11546,11 +11550,57 @@ def _approved_grant_limitations(reads, writes, dropped) -> "tuple[str, ...]":
     )
 
 
+@dataclasses.dataclass(frozen = True)
+class ApprovedPaths:
+    reads: "tuple[str, ...]"
+    writes: "tuple[str, ...]"
+    dropped: "tuple[str, ...]"
+    folders: "frozenset[str]" = frozenset()
+
+    @classmethod
+    def capture(cls, name: str, text: str) -> "ApprovedPaths":
+        reads, writes, dropped = _approved_host_grants(name, text)
+        folders = frozenset(path for path in (*reads, *writes) if os.path.isdir(path))
+        return cls(reads, writes, dropped, folders)
+
+    def card(self) -> dict:
+        reads, writes = self.reads, self.writes
+        if sys.platform == "win32":
+            # MXC grants folders, so a file grant opens its parent (mxc_policy._approved_grants).
+            reads, writes = (
+                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
+                for paths in (reads, writes)
+            )
+            reads = tuple(p for p in reads if p not in writes)
+        return {"read": list(reads), "write": list(writes)}
+
+    def grants(self) -> "tuple[tuple[str, ...], tuple[str, ...], tuple[str, ...]]":
+        reads = tuple(path for path in self.reads if self._still_grantable(path, False))
+        writes = tuple(path for path in self.writes if self._still_grantable(path, True))
+        gone = (path for path in (*self.reads, *self.writes) if path not in (*reads, *writes))
+        return reads, writes, (*self.dropped, *gone)
+
+    def _still_grantable(self, path: str, writing: bool) -> bool:
+        try:
+            # MXC grants a file's parent, so a folder replaced by a file would widen the grant.
+            if os.path.realpath(path) != path or os.path.isdir(path) != (path in self.folders):
+                return False
+            return _vetted_host_grant(path, writing) in (path, os.path.dirname(path))
+        except Exception:  # noqa: BLE001
+            return False
+
+
+def _approved_reach(approved: "bool | ApprovedPaths", kind: str, text: str):
+    if isinstance(approved, ApprovedPaths):
+        return approved
+    return approved and _reaches_host_paths(kind, text)
+
+
 def approval_sandbox_paths(
     name: str,
     arguments,
     session_id = None,
-) -> "dict | None":
+) -> "ApprovedPaths | None":
     if name not in ("python", "terminal"):
         return None
     if isinstance(arguments, str):
@@ -11562,6 +11612,9 @@ def approval_sandbox_paths(
         return None
     text = str(arguments.get("code" if name == "python" else "command") or "")
     try:
+        if name == "terminal":
+            # Read the command as _bash_exec runs it.
+            text = _with_script_runner(text)
         if not _reaches_host_paths(name, text):
             return None
         capability = os_sandbox.cached_tool_capability(name)
@@ -11572,17 +11625,9 @@ def approval_sandbox_paths(
         chosen = _chosen_project(session_id, workdir) if workdir else None
         if chosen is not None and not chosen.get("sandboxWorkingFolder"):
             return None
-        reads, writes, _dropped = _approved_host_grants(name, text)
-        if sys.platform == "win32":
-            # MXC grants folders, so a file grant opens its parent (mxc_policy._approved_grants).
-            reads, writes = (
-                tuple(dict.fromkeys(p if os.path.isdir(p) else os.path.dirname(p) for p in paths))
-                for paths in (reads, writes)
-            )
-            reads = tuple(p for p in reads if p not in writes)
+        return ApprovedPaths.capture(name, text)
     except Exception:  # noqa: BLE001 - the card line is informational
         return None
-    return {"read": list(reads), "write": list(writes)}
 
 
 def approval_grants_host_access(name: str, arguments) -> bool:
@@ -11609,7 +11654,7 @@ def _api_host_access_refused() -> bool:
 def _prepare_tool_launch(
     plan,
     *,
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     user_folder: bool = False,
     host_paths: "tuple[str, str] | None" = None,
     forced_required: bool = False,
@@ -11637,11 +11682,18 @@ def _prepare_tool_launch(
     ):
         return _software_safeguards_launch(plan, "user_approved_host_access")
     granted = None
+    scoped = isinstance(host_access_approved, ApprovedPaths)
     if host_access_approved and grantable:
         # Approval never unjails the call; it grants only the paths the card named.
-        granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
+        if scoped:
+            granted = host_access_approved.grants()
+        else:
+            granted = _approved_host_grants(*host_paths) if host_paths else ((), (), ())
         plan = dataclasses.replace(
-            plan, approved_read_paths = granted[0], approved_write_paths = granted[1]
+            plan,
+            approved_read_paths = granted[0],
+            approved_write_paths = granted[1],
+            host_fallback = not scoped,
         )
     if user_folder and plan.requested_mode == "auto":
         if not folder_sandboxed:
@@ -11659,6 +11711,10 @@ def _prepare_tool_launch(
             plan = dataclasses.replace(plan, approved_read_paths = reads)
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
+        record = prepared.execution_record
+        if granted is not None and scoped and not (record and record.os_isolation):
+            prepared.cleanup()
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, "no OS isolation")
         if folder_sandboxed:
             _ignore_sandbox_caches(plan.workdir)
         if plan.preexec_fn is not None and prepared.preexec_fn is None:
@@ -11683,11 +11739,13 @@ def _prepare_tool_launch(
     except (os_sandbox.WorkdirUnsafeError, os_sandbox.SandboxBuildError):
         # Tool code can induce these failures; fallback would let it remove its own boundary.
         raise
-    except os_sandbox.SandboxUnavailableError:
+    except os_sandbox.SandboxUnavailableError as exc:
         if plan.requested_mode == "required" or (
             plan.requested_mode not in os_sandbox.TOOL_EXECUTION_MODES
         ):
             raise
+        if granted is not None and scoped:
+            raise os_sandbox.lost_promised_sandbox(plan.execution_kind, str(exc)) from exc
         logger.warning(
             "The sandbox backend is no longer available, running with software safeguards",
             exc_info = True,
@@ -12340,32 +12398,42 @@ def _delete_recorded_workspace(project_id: str, workspace: str, root: "str | Non
 
 def collect_orphaned_project_workspaces() -> None:
     """Only pending records; skipped while a tool call is still running there or a chat shows its files."""
-    from storage.studio_db import sandbox_is_referenced_elsewhere
-    for record_id, workspace, root, pending, is_chat in list_orphaned_projects():
-        if not pending:
-            continue
-        try:
-            session = record_id if is_chat else project_session_id(record_id)
-            # The id can be reused by a newer chat or project that now owns the folder.
-            recreated = (
-                _thread_exists(record_id, unknown = True)
-                if is_chat
-                else live_project_owns(record_id, workspace, root)
-            )
-            if recreated:
-                logger.info("Kept %s: it was created again", record_id)
-                continue
-            if not wait_for_sessions_idle([session], timeout = 0.0):
-                continue
-            if sandbox_is_referenced_elsewhere(session):
-                continue
-            if is_chat:
-                remove_session_sandbox(session, delete_files = True)
-            else:
-                _delete_recorded_workspace(record_id, workspace, root)
-            forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
-        except Exception:  # noqa: BLE001 - a stuck record must not break a delete
-            logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
+    from storage.studio_db import one_reference_scan, sandbox_is_referenced_elsewhere
+
+    records = [
+        (
+            record_id if is_chat else project_session_id(record_id),
+            record_id,
+            workspace,
+            root,
+            is_chat,
+        )
+        for record_id, workspace, root, pending, is_chat in list_orphaned_projects()
+        if pending
+    ]
+    with one_reference_scan([record[0] for record in records]):
+        for session, record_id, workspace, root, is_chat in records:
+            try:
+                # The id can be reused by a newer chat or project that now owns the folder.
+                recreated = (
+                    _thread_exists(record_id, unknown = True)
+                    if is_chat
+                    else live_project_owns(record_id, workspace, root)
+                )
+                if recreated:
+                    logger.info("Kept %s: it was created again", record_id)
+                    continue
+                if not wait_for_sessions_idle([session], timeout = 0.0):
+                    continue
+                if sandbox_is_referenced_elsewhere(session):
+                    continue
+                if is_chat:
+                    remove_session_sandbox(session, delete_files = True)
+                else:
+                    _delete_recorded_workspace(record_id, workspace, root)
+                forget_orphaned_project_if_gone(record_id, workspace, root, is_chat)
+            except Exception:  # noqa: BLE001 - a stuck record must not break a delete
+                logger.warning("Could not collect workspace for %s", record_id, exc_info = True)
 
 
 def finish_workspace_delete_when_idle(
@@ -12606,8 +12674,15 @@ def managed_workdir(session_id: str) -> str:
 
 
 def reply_workdir(session_id: str) -> str:
-    from storage.studio_db import ProjectWorkspaceUnavailableError
+    from storage.studio_db import ProjectWorkspaceUnavailableError, split_import_session
 
+    owner, workspace = split_import_session(session_id)
+    if workspace:
+        root = os.path.realpath(resolve_sandbox_workdir(owner))
+        path = os.path.join(root, workspace)
+        if os.path.realpath(path) != path:
+            raise ProjectWorkspaceUnavailableError(path, OSError("Linked workspace"))
+        return path
     session, named = split_folder_session(session_id)
     if named == "managed":
         return managed_workdir(session)
@@ -14982,9 +15057,11 @@ DEEP_RESEARCH_TOOL = {
 
 ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
-_ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_QUESTION_CHARS = 800
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+    r"\n[^\S\n]*\d+[.)]\s"
+    r"|\n[^\S\n]*[-*\u2022]\s(?:.*[?\uff1f\u061f]|(?!(?s:.*)[?\uff1f\u061f]))"
+    r"|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 
 # Not in ALL_TOOLS: only the Studio chat can show the card.
@@ -15116,7 +15193,13 @@ def _ask_user_result(arguments: dict) -> str:
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
+    if len(question) > _ASK_USER_QUESTION_CHARS:
+        return (
+            f"Error: ask_user questions can have at most {_ASK_USER_QUESTION_CHARS} characters, "
+            "and this one was not shown. Ask again with one shorter question, or answer without "
+            "asking."
+        )
+    if _ASK_USER_MULTI_PART.search(asked):
         return (
             "Error: ask_user takes one short question, and this one was not shown. "
             "Ask only the most important question, or answer without asking."
@@ -16674,7 +16757,7 @@ def _run_code_tool_backgroundable(
     disable_sandbox: bool,
     output_callback,
     tool_execution_mode: str,
-    host_access_approved: bool,
+    host_access_approved: "bool | ApprovedPaths",
     python_analyses: "PythonCallAnalyses | None",
 ) -> str:
     from . import tool_tasks
@@ -16780,7 +16863,7 @@ def execute_tool(
     result_budget_tokens: int | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     mcp_image = None,
     mcp_approval: bytes | None = None,
     mcp_still_allowed = None,
@@ -20691,6 +20774,11 @@ def _between_lines(text: str, cut: int) -> int:
     """Moves cut back to the end of a line, sentence or word."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
+    from ._html_to_md import METADATA_RECORD  # noqa: PLC0415
+
+    line = text.rfind("\n", 0, cut) + 1
+    if line and METADATA_RECORD.match(text, line):
+        return line
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
         # One further, to see the space after a sentence that ends at the cut.
@@ -20885,7 +20973,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
+    from ._html_to_md import SiteLinks, business_details, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20907,6 +20995,9 @@ def _render_page(
         if summary:
             return _truncate_page_text(summary, max_chars, start)
     footer = footer_contact(body, url) if text.strip() else ""
+    details = business_details(body)
+    if details and not text.strip():
+        return _truncate_page_text(details.strip(), max_chars, start)
 
     def fits(shown: str) -> bool:
         return (
@@ -20917,10 +21008,13 @@ def _render_page(
         )
 
     # a page that fits keeps same-site links so the model can follow them.
-    if not fits(text):
+    rest = footer + details if details else ""
+    if not fits(text + rest):
         text = site_links.strip(text)
-        if not footer or not fits(text):
-            return _truncate_page_text(text + footer, max_chars, start)
+        if not fits(text + rest):
+            return _truncate_page_text(text + footer + details, max_chars, start)
+    if rest:
+        return text + rest
     if footer:
         room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
         if room < len(footer):
@@ -25578,7 +25672,7 @@ def _model_text_fits(text: str) -> bool:
 
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
-    markers = ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
+    markers = (TABLE_SENTINEL, "\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
     starts = [i for i in map(result.find, markers) if i != -1]
     if not starts:
         return result, ""
@@ -27184,6 +27278,13 @@ _MAX_HISTORY_DIRS = 20000
 
 def _user_path_parts(parts: "list[str]", root: "str | None" = None) -> "list[str]":
     """Pass root so links and wrong-case names are not discounted."""
+    if (
+        parts
+        and parts[0].startswith("workspace-")
+        and re.fullmatch(r"workspace-[0-9a-f]{12}", parts[0])
+    ):
+        if root is None or re.fullmatch(r"unsloth-thread-[0-9a-f]{12}", os.path.basename(root)):
+            parts = parts[1:]
     if not parts or parts[0] != _SANDBOX_TEMP_DIRNAME:
         return parts
     if root is not None and not _is_sandbox_temp_dir(
@@ -27259,7 +27360,7 @@ _HANDOFF_OPENINGS = (
 
 def _defuse_sentinels(text: str) -> str:
     """Adds a space so a program cannot fake sentinel or handoff lines."""
-    for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
+    for marker in (TABLE_SENTINEL, "\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:
         for opening in _HANDOFF_OPENINGS:
@@ -27782,6 +27883,7 @@ _LAST_VALUE_RUNNER = os.path.join(_SANDBOX_SITE_DIR, "_unsloth_last_value.py")
 # These return None or a character count, which is not a result.
 _CALLS_WITHOUT_A_VALUE = frozenset({"print", "write", "writelines", "write_text", "write_bytes"})
 _LAST_VALUE_MAX_BYTES = 12_000_000
+_TABLE_MAX_BYTES = 250_000
 
 
 def _ends_with_a_value(code: str) -> bool:
@@ -27796,19 +27898,31 @@ def _ends_with_a_value(code: str) -> bool:
     return getattr(called, "attr", getattr(called, "id", None)) not in _CALLS_WITHOUT_A_VALUE
 
 
-def _last_value(path: str, written: os.stat_result) -> str:
+def _last_value(path: str, written: os.stat_result) -> "tuple[str, str]":
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
             now = os.fstat(stream.fileno())
             if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
-                return ""
+                return "", ""
             stream.seek(written.st_size)
             left = stream.read(_LAST_VALUE_MAX_BYTES).decode("ascii")
         # Hex, not a literal: the script can write here, and parsing its source could exhaust this process.
-        return bytes.fromhex(left.strip().rpartition("# ")[2]).decode("utf-8")
+        text, _, table = left.strip().rpartition("# ")[2].partition(" ")
+        return bytes.fromhex(text).decode("utf-8"), _table_sentinel(bytes.fromhex(table))
     except (OSError, ValueError):
+        return "", ""
+
+
+def _table_sentinel(payload: bytes) -> str:
+    """Encoded again here: the script can write its own payload, and must not add other sentinels."""
+    if not payload or len(payload) > _TABLE_MAX_BYTES:
         return ""
+    try:
+        table = json.dumps(json.loads(payload), ensure_ascii = False, allow_nan = False)
+    except (ValueError, RecursionError):
+        return ""
+    return TABLE_SENTINEL + table.encode("utf-8", "replace").decode("utf-8")
 
 
 def _python_exec(
@@ -27821,7 +27935,7 @@ def _python_exec(
     thread_id: str | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     task = None,
 ) -> str:
     """disable_sandbox skips safety analysis and rlimits, and uses the host env minus secrets."""
@@ -27897,7 +28011,7 @@ def _python_exec(
             f.write(code)
             f.flush()
             written = os.fstat(f.fileno())
-        shows_value = _ends_with_a_value(code)
+        shows_value, shown, table = _ends_with_a_value(code), "", ""
         runner = (_LAST_VALUE_RUNNER,) if shows_value else ()
 
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
@@ -27961,7 +28075,7 @@ def _python_exec(
                     egress_gate = gate,
                     private_temp_dir = private_temp_dir,
                 ),
-                host_access_approved = host_access_approved and _reaches_host_paths("python", code),
+                host_access_approved = _approved_reach(host_access_approved, "python", code),
                 user_folder = chosen is not None,
                 host_paths = ("python", code),
                 folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder")),
@@ -28005,7 +28119,8 @@ def _python_exec(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if shows_value and proc.returncode == 0 and not timed_out and not output.strip():
-            output = _last_value(tmp_path, written) or output
+            shown, table = _last_value(tmp_path, written)
+            output = shown or output
             if output_callback is not None and output.strip():
                 try:
                     output_callback(output)
@@ -28049,6 +28164,9 @@ def _python_exec(
         hint = _missing_path_hint(result, workdir, full_access = disable_sandbox)
         if proc.returncode != 0:
             hint += add_what_a_run_lacked(result, cancel_event)
+        # The table is drawn instead of the text, so a note in the text rules it out.
+        if hint or result != shown:
+            table = ""
         # Before the fit: defusing inserts characters, growing the result after measurement.
         result = _defuse_sentinels(result)
         result = (
@@ -28068,7 +28186,8 @@ def _python_exec(
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
             files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
-            result = _with_changed_files(result, files, workdir)
+            changed = _with_changed_files(result, files, workdir)
+            result = result + table + files if changed == result + files else changed
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result
@@ -28122,7 +28241,7 @@ def _bash_exec(
     thread_id: str | None = None,
     *,
     tool_execution_mode: str = "auto",
-    host_access_approved: bool = False,
+    host_access_approved: "bool | ApprovedPaths" = False,
     use_host_gh_config: bool = False,
     task = None,
 ) -> str:
@@ -28282,7 +28401,7 @@ def _bash_exec(
                 shell_argv = _owner_shell_argv(shell_argv, safe_env)
         requested_mode = _requested_execution_mode(tool_execution_mode, disable_sandbox)
         firewalled = not disable_sandbox and network_firewall.confines_code()
-        host_reach_approved = host_access_approved and _reaches_host_paths("terminal", command)
+        host_reach_approved = _approved_reach(host_access_approved, "terminal", command)
         # A project folder in Auto runs cmd with software safeguards unless the project keeps the sandbox.
         folder_sandboxed = bool(chosen and chosen.get("sandboxWorkingFolder"))
         host_folder = chosen_folder and not folder_sandboxed

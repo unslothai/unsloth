@@ -196,7 +196,9 @@ def test_control_steps_do_not_use_up_the_trial(monkeypatch, ga, windows_first):
     assert (KO._STATE.steps, dict(KO._STATE.used), KO._STATE.limit) == before
     for step in range(200, 206):
         call(step, True, 1.0, 100 * ga)
-    assert KO._STATE.plain_s == pytest.approx([1.0 / 16] * 3)
+    # seconds per token, or (seconds, tokens, ...) with a newer unsloth_zoo
+    timed = [t[0] / t[1] if isinstance(t, tuple) else t for t in KO._STATE.plain_s]
+    assert timed == pytest.approx([1.0 / 16] * 3)
     assert KO._STATE.phase in ("fill", "kept")
     KO.reset_kept_outputs()
 

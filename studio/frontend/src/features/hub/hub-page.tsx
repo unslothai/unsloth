@@ -51,6 +51,7 @@ import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { usePersistedChoice } from "@/hooks/use-persisted-choice";
 import { useVramBudgetFraction } from "@/hooks/use-vram-budget-fraction";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
+import { handMediaPick } from "@/lib/media-pick-handoff";
 import { audioCppCardGb } from "@/lib/gguf-fit";
 import { subscribeModelLifecycle } from "@/lib/model-lifecycle-events";
 import { cn } from "@/lib/utils";
@@ -133,6 +134,7 @@ import { resultServesTool, withAudioCppResults } from "./lib/audio-cpp-models";
 import { inventoryRowMatches } from "./lib/inventory-search";
 import { modelSearchTerms } from "./lib/search-text";
 import { routableToMediaPage } from "./lib/local-path";
+import { isOwnFileModel, ownMediaPickMeta } from "./lib/own-media-model";
 import { residentModelIdMatches } from "./lib/model-identity";
 import {
   createHubModelConfigHandoff,
@@ -923,6 +925,10 @@ export function ModelsPage() {
     },
     [urlSection, navigate, applyChannel, resetDiscoverFilters],
   );
+  const handleOpenFineTune = useCallback(
+    () => handleOpenList("finetune"),
+    [handleOpenList],
+  );
   const handleBackToFeed = useCallback(() => {
     applyChannel(DEFAULT_DISCOVER_CHANNEL);
     resetDiscoverFilters();
@@ -1229,14 +1235,22 @@ export function ModelsPage() {
     () => discoveryInventorySignature(effectiveCachedRows, effectiveLocalRows),
     [effectiveCachedRows, effectiveLocalRows],
   );
+  const builtDiscoverRows = useMemo(
+    () => ({
+      inventory: modelDiscoveryInventorySignature,
+      rows: new WeakMap<HfModelResult, DiscoverRow>(),
+    }),
+    [modelDiscoveryInventorySignature],
+  );
   const modelDiscoverRows = useMemo<DiscoverRow[]>(
     () =>
       buildDiscoverRows(
         visibleResults,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       ),
-    [visibleResults, modelDiscoveryInventorySignature],
+    [visibleResults, builtDiscoverRows],
   );
 
   const deferredDatasetModalities = useDeferredValue(datasetModalities);
@@ -1369,6 +1383,7 @@ export function ModelsPage() {
         trendingFeed.results,
         effectiveCachedRows,
         effectiveLocalRows,
+        builtDiscoverRows.rows,
       )
         .filter(
           (row) =>
@@ -1404,7 +1419,7 @@ export function ModelsPage() {
       rowFitsDevice,
       trendingFeed.results,
       hiddenEmbeddingModelIds,
-      modelDiscoveryInventorySignature,
+      builtDiscoverRows,
       fitOnDeviceOnly,
       gpu,
       inferenceGpu,
@@ -1937,6 +1952,20 @@ export function ModelsPage() {
       if (mediaPage) {
         runConfigOpenCoordinator.cancel();
         setRunConfigOpening(null);
+        if (isOwnFileModel(selectedModel) && selectedModel.loadId) {
+          handMediaPick({
+            page: mediaPage,
+            id: selectedModel.loadId,
+            meta: ownMediaPickMeta(
+              selectedModel,
+              taskForMediaPick(selectedModel.pipelineTag, selectedModel.task),
+              selection,
+            ),
+            audioTools: selection.audioTools ?? selectedModel.audioTools,
+          });
+          void navigate({ to: `/${mediaPage}`, search: {} });
+          return;
+        }
         if (
           !selectedModel.hubRepoId ||
           !routableToMediaPage(selectedModel.kind, selectedModel.localSource)
@@ -2126,6 +2155,7 @@ export function ModelsPage() {
     ],
   );
 
+  const queryTyped = query.trim() !== "";
   const catalogState = useMemo<ModelsCatalogState>(
     () => {
       const typeFilterActive =
@@ -2140,7 +2170,7 @@ export function ModelsPage() {
         downloadedReady,
         inventoryError,
         inventoryWarning,
-        query,
+        queryTyped,
         searchError:
           searchError ?? (listRows.length === 0 && !hasMore ? audioCppModels.error : null),
         searchFailure,
@@ -2181,7 +2211,7 @@ export function ModelsPage() {
       downloadedReady,
       inventoryError,
       inventoryWarning,
-      query,
+      queryTyped,
       searchError,
       searchFailure,
       online,
@@ -2356,6 +2386,11 @@ export function ModelsPage() {
     steps: useMemo(() => buildHubTourSteps({ catalogCovered }), [catalogCovered]),
   });
 
+  const tourLayer = useMemo(
+    () => <GuidedTour {...tour.tourProps} />,
+    [tour.tourProps],
+  );
+
   const topBar = (
     <HubTopBar>
       <ModelsHeader
@@ -2395,7 +2430,7 @@ export function ModelsPage() {
         onFitOnDeviceOnlyChange={setFitOnDeviceOnly}
         onManageLocalFolders={handleManageLocalFolders}
         onFreeUpSpace={handleFreeUpSpace}
-        onOpenFineTune={() => handleOpenList("finetune")}
+        onOpenFineTune={handleOpenFineTune}
         npuAvailable={npuSource !== undefined}
         inventorySort={inventorySort}
         onInventorySortChange={setInventorySort}
@@ -2410,7 +2445,7 @@ export function ModelsPage() {
 
   return (
     <div className="hub-page flex min-h-0 min-w-0 flex-1 basis-0 flex-col overflow-hidden bg-background">
-      <GuidedTour {...tour.tourProps} />
+      {tourLayer}
       {!isCompactViewport && topBar}
 
       <div

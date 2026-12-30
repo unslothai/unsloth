@@ -212,6 +212,11 @@ async function work(job: StoryJob, mine: number, without: boolean) {
         } catch (error) {
           problem = error;
           if (mine !== turn) return;
+          // Refused: another model is loaded, and the page may name it before a retry.
+          if ((error as { status?: number }).status === 409) {
+            set({ phase: "stopped", now: null, error: message(error), ready: countReady(job), ...pauseClock() });
+            return;
+          }
         }
       }
       if (mine !== turn) return;

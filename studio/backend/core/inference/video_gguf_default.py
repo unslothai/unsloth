@@ -55,6 +55,7 @@ H3_LARGER_DEFAULT_ENV = "UNSLOTH_VIDEO_H3_GGUF_Q4K"
 _H3_LARGER_RAM_GIB = 42.0
 # A Radeon sharing the RAM keeps a text encoder copy there too.
 _H3_LARGER_SHARED_RAM_GIB = 59.0
+_H3_LARGER_SHARED_UNMAPPED_RAM_GIB = 64.0
 # Files mapped from disk: only the denoiser has to stay in RAM.
 _H3_LARGER_MAPPED_RAM_GIB = 28.0
 _H3_LARGER_CARD_GIB = 11.0
@@ -99,7 +100,13 @@ def _h3_larger_file_fits() -> bool:
             return _h3_larger_file_fits_vulkan(ram)
         shares_ram = device_integrated_status()
         if shares_ram is not False:
-            return shares_ram is True and ram >= _H3_LARGER_SHARED_RAM_GIB
+            if shares_ram is not True or ram < _H3_LARGER_SHARED_RAM_GIB:
+                return False
+            if ram >= _H3_LARGER_SHARED_UNMAPPED_RAM_GIB:
+                return True
+            from .video_minimax_h3 import h3_mapping_radeon_shares_ram
+
+            return h3_mapping_radeon_shares_ram() is True
 
         import torch
 
@@ -149,6 +156,11 @@ def _h3_task_of(name: str) -> Optional[str]:
     return next((task for task in _H3_DEFAULT_FILES if leaf.startswith(f"minimax_h3_{task}")), None)
 
 
+def _h3_unusable(name: str) -> bool:
+    """Plain Q2_K breaks the picture, and the sound with references; UD-Q2_K_XL is fine."""
+    return name.lower().endswith("-q2_k.gguf")
+
+
 def _h3_pick(pool: list[str], task: str) -> Optional[str]:
     from hub.utils.gguf import pick_best_gguf
 
@@ -176,6 +188,7 @@ def h3_default_file(
     names = _first_split_shard_only(n for n in names if _h3_task_of(n) == task)
     if not names:
         return None
+    names = [n for n in names if not _h3_unusable(n)] or names
     if repo_id and Path(repo_id).expanduser().is_dir():
         held = list(names)
     else:

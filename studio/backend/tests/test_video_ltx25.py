@@ -3367,6 +3367,7 @@ def test_the_host_copy_is_pinned_once_before_the_first_card_encode(monkeypatch):
         layout = None,
         exact = False,
         device = None,
+        stop = None,
     ):
         calls.append((sorted(host), sorted(buffer_host or {}), exact, device))
         return 3 << 20

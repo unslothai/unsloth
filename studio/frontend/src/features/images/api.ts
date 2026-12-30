@@ -44,6 +44,8 @@ export interface DiffusionStatus {
   chat_swap_model?: string | null;
   loaded: boolean;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
+  native_unused_settings?: Record<string, Record<string, string>> | null;
   precision_options_card?: number | null;
   // False: another account's model; nothing else is sent.
   yours?: boolean;
@@ -111,6 +113,7 @@ export interface DiffusionStatus {
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
   processor_notice?: string | null;
+  engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
   /** The file says which model it is, so its name does not decide the recipe. */
   generation_defaults_from_header?: boolean;
@@ -179,6 +182,7 @@ export interface DiffusionLoadProgress {
 export interface DiffusionLoadRequest {
   model_path: string;
   display_repo_id?: string;
+  pinned_path?: string;
   gguf_filename?: string;
   // Pipelines: only unsloth org repos, official bases or local paths.
   model_kind?: "gguf" | "single_file" | "pipeline";
@@ -567,6 +571,7 @@ export interface DiffusionDownloadPlan {
   memory_notice?: string | null;
   incompatible_code?: string | null;
   precision_options?: Record<string, string | null> | null;
+  text_encoder_options?: Record<string, string | null> | null;
 }
 
 export async function getDiffusionDownloadPlan(
@@ -750,8 +755,9 @@ export async function unloadDiffusionModel(): Promise<DiffusionStatus> {
   return parseJson(await authFetch("/api/inference/images/unload", { method: "POST" }));
 }
 
-export async function listDiffusionLoras(family?: string): Promise<DiffusionLoraInfo[]> {
-  const qs = family ? `?family=${encodeURIComponent(family)}` : "";
+export async function listDiffusionLoras(family?: string, h3Task?: string | null): Promise<DiffusionLoraInfo[]> {
+  const task = family && h3Task ? `&h3_task=${encodeURIComponent(h3Task)}` : "";
+  const qs = family ? `?family=${encodeURIComponent(family)}${task}` : "";
   const data = await parseJson<{ loras: DiffusionLoraInfo[] }>(
     await authFetch(`/api/models/diffusion-loras${qs}`),
   );

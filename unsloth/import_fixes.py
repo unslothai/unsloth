@@ -4741,6 +4741,28 @@ def fix_transformers_bnb_dense_checkpoint_linears():
     keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
 
 
+def fix_transformers_4_global_scale_cast():
+    """Transformers 4 casts the global scale of NVFP4 weights to the model dtype. In float16 it becomes infinite
+    above 65504, which makes the whole layer zero. Transformers 5 keeps the dtype of the file."""
+    try:
+        from transformers import modeling_utils
+    except Exception:
+        return
+    infer = getattr(modeling_utils, "_infer_parameter_dtype", None)
+    if infer is None or getattr(infer, "_unsloth_keeps_global_scale", False):
+        return
+
+    @functools.wraps(infer)
+    def _infer_parameter_dtype(model, param_name, *args, **kwargs):
+        contiguous, dtype = infer(model, param_name, *args, **kwargs)
+        if param_name.endswith("_global_scale"):
+            dtype = None
+        return contiguous, dtype
+
+    _infer_parameter_dtype._unsloth_keeps_global_scale = True
+    modeling_utils._infer_parameter_dtype = _infer_parameter_dtype
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",
@@ -10725,6 +10747,65 @@ def fix_rocm_wide_head_sdpa():
     return True
 
 
+@functools.lru_cache(maxsize = None)
+def _flash_backward_dv_follows_key(device):
+    import torch
+    from torch.utils._python_dispatch import _disable_current_modes
+
+    aten = torch.ops.aten
+    try:
+        # Real tensors outside compile's dispatch modes; autocast casts the forward op but not the backward one.
+        with (
+            _disable_current_modes(),
+            torch.inference_mode(False),
+            torch.no_grad(),
+            torch.autocast("cuda", enabled = False),
+        ):
+            q = torch.zeros(1, 16, 2, 64, device = device, dtype = torch.float16).transpose(1, 2)
+            k = q.contiguous()
+            out, lse, cum_q, cum_k, max_q, max_k, seed, offset, _ = (
+                aten._scaled_dot_product_flash_attention(q, k, q, 0.0, True)
+            )
+            dv = aten._scaled_dot_product_flash_attention_backward(
+                out, q, k, q, out, lse, cum_q, cum_k, max_q, max_k, 0.0, True, seed, offset
+            )[2]
+            return dv.stride() == k.stride()
+    except Exception as e:
+        logger.info(f"Unsloth: Could not probe the ROCm flash attention backward ({e})")
+        return False
+
+
+def _fake_flash_backward(fake_mode, func, grad_out, query, key, value, *args, **kwargs):
+    if key.device.type != "cuda" or not _flash_backward_dv_follows_key(key.device):
+        return NotImplemented
+    import torch
+
+    # Kernel order (batch, tokens, heads, dim), per unsloth_zoo's plan for a repeated key head.
+    with fake_mode:
+        return tuple(torch.empty_like(t.transpose(1, 2)).transpose(1, 2) for t in (query, key, key))
+
+
+def fix_rocm_flash_backward_layout():
+    """ROCm torch allocates flash dv as empty_like(key), but its fake kernel says empty_like(value) (#17548)."""
+    try:
+        import torch
+
+        if not _is_rocm_torch(torch):
+            return
+        version = TrueVersion(TrueVersion(torch.__version__).base_version)
+        if not (TrueVersion("2.7") <= version < TrueVersion("2.12")):
+            return
+        from torch._subclasses.fake_impls import op_implementations_dict
+
+        from unsloth_zoo.torch_config import tag_inductor_cache
+
+        tag_inductor_cache("unsloth/rocm-flash-dv-layout")  # a warm cache replays the old plan
+        op = torch.ops.aten._scaled_dot_product_flash_attention_backward.default
+        op_implementations_dict.setdefault(op, _fake_flash_backward)
+    except Exception as e:
+        logger.info(f"Unsloth: Skipping the ROCm flash attention backward layout fix ({e})")
+
+
 def patch_openspiel_env_async():
     """Apply nest_asyncio; replacing EnvClient's async methods would break scripts with their own sync wrappers."""
     try:
@@ -15591,7 +15672,10 @@ def _make_safe_int_mm(mod, original):
                 return out_dtype(
                     torch.ops.aten.mm.default, torch.int32, input.float(), mat2.float()
                 )
-            return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)
+            rows = input.shape[0]
+            if rows <= 16:  # torch._int_mm refuses so few rows, and a graph has no eager fallback
+                input = torch.nn.functional.pad(input, (0, 0, 0, 24 - rows))
+            return out_dtype(torch.ops.aten.mm.default, torch.int32, input, mat2)[:rows]
 
         assert (
             mat2.device == input.device
@@ -15972,6 +16056,38 @@ def fix_slow_tokenizer_pickling():
     return True
 
 
+def fix_transformers_sentencepiece_protobuf():
+    """sentencepiece 0.2.3 refuses protobuf < 7.36.1 (Colab has 6.33.6): fall back to the definition Transformers
+    itself reads only when sentencepiece is absent."""
+    try:
+        # By name: transformers 4 exports a same-named function that shadows the module.
+        module = importlib.import_module("transformers.convert_slow_tokenizer")
+        original = module.import_protobuf
+    except Exception:
+        return False
+    if getattr(original, "_unsloth_older_protobuf", False):
+        return True
+
+    @functools.wraps(original)
+    def import_protobuf(*args, **kwargs):
+        try:
+            return original(*args, **kwargs)
+        except Exception:
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2_new")
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2")
+            raise
+
+    import_protobuf._unsloth_older_protobuf = True
+    module.import_protobuf = import_protobuf
+    # The tokenizers of Llama, T5 and others copied the name when they were imported.
+    for name, loaded in list(sys.modules.items()):
+        if name.startswith("transformers.") and vars(loaded).get("import_protobuf") is original:
+            loaded.import_protobuf = import_protobuf
+    return True
+
+
 def fix_dill_module_by_value_pickling():
     """No-op unless dill would pickle importable modules by value on this install."""
     if os.environ.get(_DILL_FIX_ENV, "0") in ("1", "True", "true"):
@@ -16259,6 +16375,33 @@ def fix_transformers_awq_gptqmodel_meta_import():
 
     validate_environment._unsloth_gptqmodel_first = True
     quantizer_awq.AwqQuantizer.validate_environment = validate_environment
+
+
+def fix_transformers_init_of_integer_weights():
+    """Transformers 5 also initializes the weights of layers on disk (meta tensors), with no effect, but torch
+    refuses to on int8 ones. Integer weights with memory are missing in the checkpoint and must still fail."""
+    try:
+        from transformers.initialization import TORCH_INIT_FUNCTIONS
+    except Exception:
+        return
+    for name in ("normal_", "trunc_normal_", "xavier_normal_", "kaiming_normal_"):
+        init = TORCH_INIT_FUNCTIONS.get(name)
+        if init is None or getattr(init, "_unsloth_skips_integers", False):
+            continue
+
+        def skip_integers(
+            tensor,
+            *args,
+            _init = init,
+            **kwargs,
+        ):
+            if tensor.is_meta and not (tensor.is_floating_point() or tensor.is_complex()):
+                return tensor
+            return _init(tensor, *args, **kwargs)
+
+        functools.update_wrapper(skip_integers, init)
+        skip_integers._unsloth_skips_integers = True
+        TORCH_INIT_FUNCTIONS[name] = skip_integers
 
 
 def fix_compressed_tensors_kv_cache_in_training():

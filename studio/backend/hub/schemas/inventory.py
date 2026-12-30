@@ -277,6 +277,7 @@ class LocalModelInfo(BaseModel):
     _scan_native_context_length: Optional[int] = PrivateAttr(None)
     # {quant: capabilities}, keyed None for a standalone file
     _scan_chat_capabilities: dict[Optional[str], dict] = PrivateAttr(default_factory = dict)
+    _scan_unfinished: bool = PrivateAttr(False)
 
     id: str = Field(..., description = "Identifier to use for loading/training")
     inventory_id: Optional[str] = Field(
@@ -288,6 +289,19 @@ class LocalModelInfo(BaseModel):
     display_name: str = Field(..., description = "Display label")
     path: str = Field(..., description = "Local path where model data was discovered")
     size_bytes: int = Field(0, description = "Observed model artifact size in bytes")
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "With the text encoder and other files it uses from other repositories, for a "
+        "Hub repository that is one whole model file",
+    )
+    elsewhere_size_bytes: Optional[int] = Field(
+        None, description = "The part of total_size_bytes that lies in other repositories"
+    )
+    one_file_ready: bool = Field(
+        False,
+        description = "One file of this Hub repository is a whole model and every other file it "
+        "loads is here. The row stays partial, because it has no config to load the folder by.",
+    )
     model_format: ModelFormat = Field("unknown", description = "Model file format")
     artifact_kind: LocalArtifactKind = Field(
         "unknown",
@@ -331,6 +345,12 @@ class LocalModelInfo(BaseModel):
     )
     audio_tools: Optional[List[str]] = Field(
         None, description = "audio.cpp only: the Audio page tools this row's files serve"
+    )
+    media_family: Optional[str] = Field(
+        None, description = "Family the Images or Video page would load this row as, e.g. krea-2"
+    )
+    problem: Optional[str] = Field(
+        None, description = "Why this picture or video model cannot run, in words for the person"
     )
     base_model: Optional[str] = Field(
         None,
@@ -414,6 +434,13 @@ class CachedRepoBase(BaseModel):
 
     repo_id: str
     size_bytes: int = 0
+    total_size_bytes: Optional[int] = Field(
+        None,
+        description = "What a picture, video or audio model uses here, also in other repositories. Delete frees size_bytes.",
+    )
+    elsewhere_size_bytes: Optional[int] = Field(
+        None, description = "The part of total_size_bytes in other repositories."
+    )
     cache_path: Optional[str] = None
     # Opaque stand-in for ``cache_path``, stable for the server's life and not reversible.
     cache_ref: Optional[str] = None

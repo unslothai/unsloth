@@ -1207,6 +1207,8 @@ def _int8_masters_to_device(bases):
             state = module.__dict__.get("_unsloth_fp8_lora")
             if state is None or not getattr(state, "offloaded", False):
                 continue
+            if getattr(type(state), "_unsloth_int8_streamed", False):
+                continue  # its 16-bit copy already has a place on the card
             # Registered before the copy: an interrupt inside restore() still rolls this layer back.
             moved.append((module, state, module.weight.data))
             state.restore(module)
@@ -1228,6 +1230,34 @@ def _int8_masters_back_to_host(moved):
     moved.clear()
     if torch.cuda.is_available():
         torch.cuda.empty_cache()
+
+
+_STREAMED_INT8_OFF = "_unsloth_int8_lora_streamed_off"
+_STREAMED_INT8_RUN = "_unsloth_int8_lora_micro_batches"
+# Measured (RTX 3060, Qwen4-35B-A3B, 28 of 40 layers offloaded): 11 to 32 s more compiles, 0.07 s a step won at 1,024 tokens, 0.19 s at 2,048.
+_STREAMED_INT8_RUN_TOKENS = 1 << 19
+
+
+def _settle_streamed_int8(owner, bases, tokens, hidden, device):
+    streamed = [
+        module
+        for module in bases
+        if getattr(type(module.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_streamed", False)
+    ]
+    left = owner.__dict__.get(_STREAMED_INT8_RUN)
+    if not streamed or (
+        tokens >= int8_lora_auto_min_tokens(hidden, None, device)
+        and (left is None or left * tokens >= _STREAMED_INT8_RUN_TOKENS)
+    ):
+        return
+    kernels = _load_fp8_lora_kernels()
+    for module in streamed:
+        kernels.detach_fp8_lora_base(module)
+        module.__dict__.pop("_unsloth_fused_lora_forward", None)
+    gone = {id(module) for module in streamed}
+    owner.__dict__["_unsloth_fp8_lora_bases"] = tuple(m for m in bases if id(m) not in gone)
+    # enable_fp8_lora must not convert them again.
+    owner.__dict__[_STREAMED_INT8_OFF] = True
 
 
 def settle_int8_lora_auto(model, inputs):
@@ -1255,6 +1285,7 @@ def settle_int8_lora_auto(model, inputs):
     sms = _multiprocessor_count(device) if is_cuda else None
     floor = int8_lora_auto_min_tokens(hidden, sms, device if is_cuda else None)
     if tokens >= floor:
+        _settle_streamed_int8(owner, bases, tokens, hidden, device if is_cuda else None)
         return "int8"
     reserve = _int8_revert_reserve_bytes(model, inputs) if is_cuda else 0
     if not _int8_masters_fit_on_device(bases, device, reserve = reserve):
@@ -1652,6 +1683,13 @@ def note_longest_int8_batch(trainer):
     from ._utils import _trainer_batch, _trainer_generates_or_teaches
 
     model = getattr(trainer, "model", None)
+    if _model_attr(model, "_unsloth_int8_lora_auto", bool) is True:
+        state = getattr(trainer, "state", None)
+        total, done = getattr(state, "max_steps", None), getattr(state, "global_step", 0)
+        if isinstance(total, int) and isinstance(done, int) and total > done:
+            per_step = getattr(getattr(trainer, "args", None), "gradient_accumulation_steps", 1)
+            left = (total - done) * max(int(per_step or 1), 1)
+            _fp8_lora_owner(model).__dict__[_STREAMED_INT8_RUN] = left
     if _model_attr(model, "_unsloth_int8_lora_nf4", str) != INT8_LORA_NF4_PENDING:
         return
     if _trainer_generates_or_teaches(trainer):
@@ -2177,7 +2215,15 @@ def int8_lora_from_env(
     """Returns the int8 LoRA recipe or None, decided after loading when the base's precision is known; never raises."""
     if model is None:
         return None
-    if not int8_lora_requested():
+    requested = int8_lora_requested()
+    # The request is for a 16-bit base; a 4-bit one keeps the automatic switch it has without the variable.
+    asked_on_4bit = (
+        requested
+        and _loaded_base_kind(model) is not None
+        and not _fp8_base_convertible(model)
+        and _nf4_base_convertible(model)
+    )
+    if not requested or asked_on_4bit:
         from . import int8_lora_stage
 
         if int8_lora_stage.note_load(model, full_finetuning, qat_scheme, fast_inference):
@@ -2191,7 +2237,12 @@ def int8_lora_from_env(
             )
         except Exception:
             why = "probe failed"
-        if why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
+        if asked_on_4bit and why is not None:
+            if os.environ.get("RANK", "0") == "0":
+                print(
+                    f"Unsloth: UNSLOTH_LORA_BASE_INT8=1 is ignored here: the base stays 4-bit ({why})."
+                )
+        elif why == INT8_LORA_AUTO_PER_BLOCK_SWAP:
             print(
                 f"Unsloth: the automatic int8 LoRA base is off: {why}; training stays in 16 bit. "
                 "UNSLOTH_LORA_BASE_INT8=1 turns it on anyway."
@@ -2620,6 +2671,31 @@ def _block_swapped_modules(model, modules = None) -> set:
         for index in getattr(swapper, "indices", ()) or ():
             if 0 <= index < len(module):
                 out.update(id(m) for m in _modules_and_shards(module[index]))
+    return out
+
+
+def _streamed_int8_enabled() -> bool:
+    # Off unless asked for: against float32 the LoRA gradients are 1.4 to 3.2 times as far off as with the 16-bit base.
+    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
+def _streamed_layers(model) -> dict:
+    out = {}
+    for module in walk_modules(model):
+        swapper = module.__dict__.get("_unsloth_block_swap")
+        if not isinstance(module, torch.nn.ModuleList) or not callable(
+            getattr(swapper, "host_copy", None)
+        ):
+            continue
+        for block, index in zip(swapper.blocks, swapper.indices):
+            if 0 <= index < len(module) and block.home is not None:
+                home = torch.device(block.home)
+                out.update((id(m), (swapper, index, home)) for m in module[index].modules())
     return out
 
 
@@ -3563,6 +3639,15 @@ def _enable_fp8_lora(
     for _, p in model.named_parameters(remove_duplicate = False):
         uses[id(p)] = uses.get(id(p), 0) + 1
     swapped = _block_swapped_modules(model)
+    streams = {}
+    if (
+        int8
+        and swapped
+        and _streamed_int8_enabled()
+        and not _fp8_lora_owner(model).__dict__.get(_STREAMED_INT8_OFF)
+    ):
+        streams = _streamed_layers(model)
+    followers = {}
     offload = _masters_may_offload(fp8_kernels, int8 and int8_lora_ddp.mode(model) is not None)
     tracked_bases = _fp8_lora_owner(model).__dict__
     auto = int8 and _model_attr(model, "_unsloth_int8_lora_auto", bool) is True
@@ -3594,8 +3679,31 @@ def _enable_fp8_lora(
         if base_nf4:
             attached = "_unsloth_fp8_lora" in base.__dict__
             why = None if attached else kernels.nf4_eligible_base(base)
+        elif id(base) in streams:
+            why = kernels.eligible_base(base, streamed = True)
         else:
             why = kernels.eligible_base(base)
+        if why is None and not base_nf4 and id(base) in streams:
+            swapper, index, card = streams[id(base)]
+            if not allow_cpu:
+                why = f"weight for {card}" if card.type != "cuda" else kernels._device_refusal(card)
+            if why is None and uses.get(id(base.weight), 0) > 1:
+                why = "weight shared with another module"
+            if why is None and (_has_variant(module) or _mamba_raw_weight_leaf(model, name)):
+                why = "its 16-bit weight is read directly"  # and is in host RAM while the codes are there
+            if why is not None:
+                skipped[name] = why
+                continue
+            kernels.attach_int8_streamed_base(base, card)
+            fused = _frozen_base_lora_forward()
+            if fused is not None:
+                base.__dict__["_unsloth_fused_lora_forward"] = fused
+            else:
+                base.__dict__.pop("_unsloth_fused_lora_forward", None)
+            followers.setdefault((id(swapper), index), (swapper, []))[1].append(base)
+            _restore_master_before_merge(module)
+            converted.append(name)
+            continue
         if why is None and not allow_cpu:
             state = base.__dict__.get("_unsloth_fp8_lora")
             device = state.device if state is not None and state.offloaded else base.weight.device
@@ -3646,6 +3754,8 @@ def _enable_fp8_lora(
         offloaded += int(state.offloaded)
         _restore_master_before_merge(module)
         converted.append(name)
+    for (_, index), (swapper, bases) in followers.items():
+        swapper.follow(index, kernels.StreamedCodes(bases, swapper, index))
     if from_fp8:
         _drop_fp8_quantization_config(model)
     if offloaded and torch.cuda.is_available():
@@ -3657,6 +3767,8 @@ def _enable_fp8_lora(
     detail = {"skipped": len(skipped)} if skipped else {}
     if offloaded:
         detail["master_offloaded"] = offloaded
+    if followers:
+        detail["streamed"] = sum(len(bases) for _, bases in followers.values())
     if nf4 is not None:
         nvfp4 = any(
             getattr(type(m.__dict__.get("_unsloth_fp8_lora")), "_unsloth_int8_nvfp4", False)

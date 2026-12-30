@@ -111,42 +111,30 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
             sha="$REF"
           else
-            # Query exact refs and pick one, so sha never contains a newline that breaks GITHUB_OUTPUT.
             resolve_ref() {
-              local ref="$1" out want line uniq found
+              local ref="$1" out want line
               out="$(git ls-remote https://github.com/unslothai/unsloth-zoo \
-                "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" "$ref")" || return 1
-              for want in "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref"; do
+                "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" "$ref^{}" "$ref")" || return 1
+              for want in "refs/heads/$ref" "refs/tags/$ref^{}" "refs/tags/$ref" \
+                  "$ref^{}" "$ref" "refs/$ref^{}" "refs/$ref"; do
                 line="$(printf '%s\n' "$out" | awk -v w="$want" '$2 == w { print $1; exit }')"
                 if [ -n "$line" ]; then
                   printf '%s\n' "$line"
                   return 0
                 fi
               done
-              uniq="$(printf '%s\n' "$out" | awk 'NF { print $1 }' | sort -u)"
-              found="$(printf '%s\n' "$uniq" | grep -c . || true)"
-              # No match is retryable; multiple matches are not.
-              if [ "$found" -eq 0 ]; then
-                return 1
-              fi
-              if [ "$found" -ne 1 ]; then
-                return 2
-              fi
-              printf '%s\n' "$uniq"
+              return 1
             }
             sha=""
             for attempt in 1 2 3; do
               if sha="$(resolve_ref "$REF")"; then
-                if [ -n "$sha" ]; then break; fi
-              elif [ "$?" -eq 2 ]; then
-                echo "::error::unsloth_zoo ref '$REF' matches more than one commit on the remote"
-                exit 1
+                break
               fi
               if [ "$attempt" -eq 3 ]; then
                 break
               fi
               delay=$((5 * attempt))
-              echo "::warning::ls-remote failed (attempt $attempt/3), retrying in ${delay}s..."
+              echo "::warning::ls-remote resolved nothing (attempt $attempt/3), retrying in ${delay}s..."
               sleep "$delay"
             done
           fi

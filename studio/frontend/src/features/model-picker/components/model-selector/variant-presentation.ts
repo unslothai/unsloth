@@ -53,6 +53,10 @@ function h3Presentation(
   return h3PresentationFor(variant.filename);
 }
 
+export function isUnusableH3Quant(filename: string): boolean {
+  return h3PresentationFor(filename)?.quantLabel.toLowerCase() === "q2_k";
+}
+
 const QUANT_TOKEN_RE = /^(?:ud-)?(?:bf16|f16|f32|q\d\w*|iq\d\w*|tq\d\w*)$/i;
 
 export function quantDisplayCase(q: string): string {
@@ -134,14 +138,21 @@ export function groupGgufVariantsForPicker<T extends PresentableGgufVariant>(
     {
       key: "text-frames",
       title: "Text / first and last frames",
-      description:
-        "Generate from a prompt, optionally using first and last frame images.",
+      description: `Generate from a prompt, optionally using first and last frame images.${
+        textFrames.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture; choose UD-Q2_K_XL or larger."
+          : ""
+      }`,
       variants: textFrames,
     },
     {
       key: "reference-media",
       title: "Reference media",
-      description: "Generate using reference images, video, or audio.",
+      description: `Add a reference picture or video. Sound is optional.${
+        referenceMedia.some((variant) => isUnusableH3Quant(variant.filename))
+          ? " Q2_K gives a broken picture and noise for sound; choose Q3_K or larger."
+          : ""
+      }`,
       variants: referenceMedia,
     },
   ].filter((group) => group.variants.length > 0);

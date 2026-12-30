@@ -33,6 +33,7 @@ export function DownloadSection({
   unifiedLoadBudgetGb,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
   onConfigure,
   configureIntent,
@@ -72,6 +73,7 @@ export function DownloadSection({
   unifiedLoadBudgetGb?: number | null;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: (selection: HubModelRunSelection) => void;
   onConfigure?: (selection: HubModelRunSelection) => void;
   configureIntent?: number;
@@ -135,6 +137,7 @@ export function DownloadSection({
       isLoadingThisModel={isLoadingThisModel}
       cachePath={cachePath}
       knownBytes={knownBytes}
+      knownTotalBytes={knownTotalBytes}
       onRun={onRun && !foldersOnly ? () => onRun({}) : undefined}
       onConfigure={
         onConfigure && !foldersOnly ? () => onConfigure({}) : undefined

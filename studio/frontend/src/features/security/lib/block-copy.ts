@@ -34,6 +34,12 @@ export function blockCopy(
         body: customCode,
         note: "remoteCode.blockedNote",
       };
+    case "gguf_flagged":
+      return {
+        title: "remoteCode.ggufBlockedTitle",
+        body: "remoteCode.ggufBody",
+        note: "remoteCode.ggufBlockedNote",
+      };
     case "unscanned_weights":
       return {
         title: "remoteCode.unscannedTitle",

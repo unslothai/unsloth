@@ -1547,10 +1547,10 @@ def test_a_call_moved_to_the_background_hides_its_caches_while_it_runs(env):
         {"command": "mkdir -p ~/.npm/_logs; echo x > ~/.npm/_logs/x; sleep 60"},
         timeout = 4,
         session_id = "project-p1",
-        thread_id = "chat-1",
+        thread_id = "own-caches",
         background_tasks = True,
     )
-    (task,) = tool_tasks.thread_tasks("chat-1")
+    (task,) = tool_tasks.thread_tasks("own-caches")
     try:
         assert task.running(), result
         assert _uncommitted(env) == []
@@ -2721,4 +2721,4 @@ def test_approval_card_lists_grants_for_a_sandboxed_project(env, monkeypatch):
     assert env.tools.approval_sandbox_paths("python", args, session_id = "project-p1") is None
     _keep_sandbox(env, True)
     paths = env.tools.approval_sandbox_paths("python", args, session_id = "project-p1")
-    assert paths is not None and paths["read"]
+    assert paths is not None and paths.card()["read"]
