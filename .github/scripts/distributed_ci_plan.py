@@ -624,6 +624,7 @@ class Record:
             words,
             {},
         )
+        self.seconds = {name: record["seconds"] for name, record in data["files"].items()}
         table = data["names"]
         kinds = ("ran", "modules", "reads", "lists", "source", "programs", "called")
         for kind in (*kinds, "imported"):

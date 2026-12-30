@@ -392,6 +392,7 @@ class Selection:
         self.touched: set[tuple[str, str]] = set()
         self.names: list[tuple[str, str, str]] = []
         self.acted: set[tuple[str, str]] = set()
+        self.loading: list[set[str]] = []
         self.statements: dict[str, dict] = {}
         self.definitions: dict[str, dict] = {}
         self.serving: dict[str, set[str]] = {}
@@ -429,6 +430,11 @@ class Selection:
         # Whatever a change reaches, a test that neither loads nor names a changed module does not see it.
         self.tests &= set().union(*(self.near(path) for path, *_ in code))
         self.tests |= others
+        for loaders in self.loading:
+            # A module that no longer loads fails for each test that loads it, so a few of them show it.
+            if not self.tests & loaders:
+                now = loaders & record.words.keys()
+                self.tests |= set(sorted(now, key = lambda t: (record.seconds[t], t))[:3])
         if self.touched:
             self.follow_newer()
 
@@ -500,6 +506,7 @@ class Selection:
             self.tests |= record.ran.get(full, set())
             return
         self.tests |= record.called.get(full, set())
+        self.loading.append(record.ran.get(full, set()))
         owner, _, last = name.rpartition(".")
         owner = owner.rpartition(".")[2]
         found = last[:2] != "__" and self.used_at_load(path, last, bool(owner))
@@ -652,6 +659,8 @@ class Selection:
             elif kind == "s":
                 self.statement(path, name, one, two)
         if before and after:
+            if self.at_load(before) != self.at_load(after):
+                self.loading.append(self.record.of_module.get(path, set()))
             if self.git.moved(before, after):
                 self.loads(path, "other order")
             self.seen_from_outside(path, before, after)
@@ -659,6 +668,14 @@ class Selection:
             self.tests |= self.record.of_module.get(path, set())
         if before is None or after is None:
             self.names.append((path, shared._module(path), NAME))
+
+    def at_load(self, blob: str) -> str:
+        """The code of a module without what is in its functions."""
+        tree = ast.parse(self.git.text(blob))
+        for n in ast.walk(tree):
+            if isinstance(n, shared.FUNCTION):
+                n.body = []
+        return ast.dump(tree)
 
     def seen_from_outside(self, path: str, before: str, after: str) -> None:
         """Parameters and docstrings, which a test or a decorator can read without running the function."""
@@ -756,6 +773,7 @@ class Selection:
             inner = [*(ast.Expr(x) for x in head), *node.body, *getattr(node, "orelse", ())]
             return all(self.effects(path, n) for n in inner)
         if isinstance(node, (ast.Assert, ast.Raise, ast.Pass)):
+            self.loading.append(self.record.of_module.get(path, set()))
             return True
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             for target in getattr(node, "targets", None) or [node.target]:
@@ -897,9 +915,11 @@ class Selection:
         if not unit:
             return
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
-            if any("!" + origin in u[1] for key, u in others.items() if key[0] == "i"):
+            same = [u for key, u in others.items() if key[0] == "i" and "!" + origin in u[1]]
+            both = {target for u in same for target in self.targets(path, u, origin)}
+            targets = [t for t in self.targets(path, unit, origin) if t not in both]
+            if same and not targets:
                 continue
-            targets = self.targets(path, unit, origin)
             if not targets:
                 if added and not shared._in_stdlib(origin, ""):
                     self.loads(path, f"imports {origin}")

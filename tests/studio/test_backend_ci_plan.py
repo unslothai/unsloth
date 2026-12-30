@@ -146,7 +146,7 @@ def _record(repo, extra = None):
         files[name].update(fields)
     loads = {MODULE: [f"{MODULE}:register", f"{MODULE}:Engine"]}
     pack = {
-        "leg": "main", "part": "", "collected": [*RAN], "errors": 1, "files": files, "loads": loads, "imports": {},
+        "leg": "main", "part": "", "collected": [n for n in files if files[n]["tests"]], "errors": 1, "files": files, "loads": loads, "imports": {},
     }  # fmt: skip
     folder = repo.parent / "ran"
     folder.mkdir(exist_ok = True)
@@ -196,12 +196,14 @@ ALL = {ONE, TWO, THREE}
         ("return self.size", "return 2", {TWO}),
         ("size = 1", "size = 2", {TWO}),
         ("return 0", "return 1", set()),
-        ("    def stop", "    def extra(self):\n        return 1\n\n    def stop", set()),
+        ("    def stop", "    def extra(self):\n        return 1\n\n    def stop", ALL),
         ('register("a")', 'register("b")', {TWO}),
         ("TABLE[name] = 1", "TABLE[name] = 2", {TWO}),
         ('register("a")', "path.exists.__dict__.clear()", ALL),
         ("from os import path", "import torch\nfrom os import path", ALL),
-        ("from os import path", "from os import path, sep", set()),
+        ("from os import path", "from os import path, sep", ALL),
+        ("TABLE = {}\n", "TABLE = {}\nassert 1 == 2\n", ALL),
+        ("def helper(x):", "def helper(x: Nothing):", {ONE}),
         ("from os import path", "from core import lonely", ALL),
         ("class Engine:", "class Engine(dict):", {TWO}),
     ],
@@ -226,6 +228,31 @@ def test_a_changed_constant_is_followed_into_other_files(repo):
         ONE
     }
     assert _change(repo, "KIND = 2", "KIND = 3", names) == set()
+
+
+def test_an_import_from_a_package_already_used_is_followed(repo):
+    _commit(
+        repo, {MODULE: BASE[MODULE].replace("import KIND", "import KIND\nfrom core import names")}
+    )
+    more = "from core import names, lonely"
+    with_lonely = {ONE: {"modules": [MODULE, "studio/backend/core/lonely.py"]}}
+    assert _change(repo, "from core import names", more, extra = with_lonely) == {TWO, THREE}
+
+
+def test_a_function_that_runs_while_its_module_loads_can_stop_it(repo):
+    _commit(repo, {MODULE: BASE[MODULE] + "\nUNUSED = register('b')\n"})
+    extra = {TWO: {"ran": [], "called": []}}
+    assert _change(repo, "TABLE[name] = 1", "raise OSError", extra = extra) == ALL
+
+
+def test_a_change_at_load_takes_the_three_fastest_test_files_that_load_it(repo):
+    slow = {f"studio/backend/tests/test_slow{i}.py": f"# {i}\n" for i in range(4)}
+    _commit(repo, slow)
+    ran = {"modules": [MODULE], "tests": 1, "done": 1, "seconds": 90.0}
+    assert (
+        _change(repo, "TABLE = {}\n", "TABLE = {}\nassert 0\n", extra = dict.fromkeys(slow, ran))
+        == ALL
+    )
 
 
 def test_a_common_word_is_followed_only_where_it_is_an_attribute(repo):
