@@ -27,6 +27,14 @@
       "reason": "Loads unsloth/_chat_template_repairs.py of the same tree, by a path relative to this file."
     },
     {
+      "file": "studio/backend/core/_gtx10_attention.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "294559592950e76a",
+      "count": 1,
+      "reason": "Loads unsloth/_gtx10_attention.py of the same tree, by a path relative to this file."
+    },
+    {
       "file": "studio/backend/core/_linux_cc.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",

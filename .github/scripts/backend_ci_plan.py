@@ -60,6 +60,7 @@ LOADED_THROUGH_OTHERS = frozenset(
         "_cpu_allocator_env",
         "_fsspec_reference_guard",
         "_gpu_init",
+        "_gtx10_attention",
         "_import_gc",
         "_linux_cc",
         "_triton_off",
