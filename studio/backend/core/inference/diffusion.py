@@ -3604,14 +3604,20 @@ _PLANNED_SPEED_MODE: contextvars.ContextVar[Any] = contextvars.ContextVar("_PLAN
 _SPEED_UNKNOWN = object()
 
 
+@contextmanager
+def _planning_at_speed(speed_mode: Any):
+    token = _PLANNED_SPEED_MODE.set(speed_mode)
+    try:
+        yield
+    finally:
+        _PLANNED_SPEED_MODE.reset(token)
+
+
 def _plans_at_requested_speed(fn: Callable[..., Any]) -> Callable[..., Any]:
     @functools.wraps(fn)
     def wrapper(*args: Any, **kwargs: Any) -> Any:
-        token = _PLANNED_SPEED_MODE.set(kwargs.get("speed_mode"))
-        try:
+        with _planning_at_speed(kwargs.get("speed_mode")):
             return fn(*args, **kwargs)
-        finally:
-            _PLANNED_SPEED_MODE.reset(token)
 
     return wrapper
 
@@ -8253,9 +8259,10 @@ class DiffusionBackend:
                 return None
             if _gguf_keeps_its_weights_reason(fam, **_weights_pick(kwargs)) is not None:
                 return None
-            with diffusion_device_scope(kwargs.get("gpu_ordinal")):
+            ordinal = kwargs.get("gpu_ordinal")
+            with diffusion_device_scope(ordinal), _planning_at_speed(kwargs.get("speed_mode")):
                 return self._gguf_precision_shortfall_on(
-                    fam, self._target_for_ordinal(fam, kwargs.get("gpu_ordinal")), kwargs
+                    fam, self._target_for_ordinal(fam, ordinal), kwargs
                 )
         except Exception:  # noqa: BLE001
             return None

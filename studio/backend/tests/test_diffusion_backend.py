@@ -16704,6 +16704,36 @@ def test_the_plan_refuses_exactly_what_the_load_cannot_build(pick_hub, monkeypat
     assert refused is not _built(pick_hub, monkeypatch)
 
 
+@pytest.mark.parametrize("speed", [None, "default", "max"])
+def test_the_check_plans_at_the_speed_of_the_load(pick_hub, monkeypatch, speed):
+    from core.inference import diffusion as dmod
+    from core.inference.diffusion_families import detect_family
+
+    _card(monkeypatch, 12)
+    seen, plan_memory = [], DiffusionBackend._plan_memory
+
+    def spy(self, *a, **k):
+        if "device_memory_override" in k:
+            seen.append(dmod._PLANNED_SPEED_MODE.get("unset"))
+        return plan_memory(self, *a, **k)
+
+    monkeypatch.setattr(DiffusionBackend, "_plan_memory", spy)
+    backend = DiffusionBackend()
+    pick_hub.on_card(backend)
+    pick = dict(gguf_filename = "z-image-Q4_K_M.gguf", transformer_quant = "int8", speed_mode = speed)
+    assert backend.download_plan(_PICK_REPO, model_kind = "gguf", **pick)["incompatible_reason"]
+    assert backend.precision_refusal_before_unload(
+        detect_family(_PICK_REPO),
+        _PICK_REPO,
+        kind = "gguf",
+        base_repo = None,
+        hf_token = None,
+        **pick,
+    )
+    assert seen and set(seen) == {speed}
+    assert dmod._PLANNED_SPEED_MODE.get("unset") == "unset"
+
+
 @pytest.mark.parametrize("used", [6, 22])
 def test_a_program_that_can_be_closed_or_a_loaded_model_does_not_refuse_the_download(
     pick_hub, monkeypatch, used
