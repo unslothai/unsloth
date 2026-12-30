@@ -149,18 +149,25 @@ def _keywords(values):
     return {k: [mapping.get(k, _OMITTED) for mapping in mappings] for k in keys}
 
 
+def _merged_pairs(entries):
+    merged = {}
+    for name, value in entries:
+        if name is None:
+            merged = {k: _maybe(v) for k, v in merged.items()}
+        merged[name] = value
+    return _Pairs(merged.items())
+
+
 def _dictionary(keys, row):
     size = len(keys)
     entries = zip(row[:size], row[size:])
     if None not in keys:
         return _Pairs(entries)
-    merged = {}
-    for key, (name, value) in zip(keys, entries):
-        if key is None and isinstance(value, _Pairs):
-            merged.update(value)
-        else:
-            merged[name] = value
-    return _Pairs(merged.items())
+    return _merged_pairs(
+        pair
+        for key, (name, value) in zip(keys, entries)
+        for pair in (value if key is None and isinstance(value, _Pairs) else ((name, value),))
+    )
 
 
 def _index(node):
@@ -531,7 +538,7 @@ class _Values:
                 variants = [base]
                 for edit, guarded in zip(edits, optional):
                     if isinstance(edit, _Update):
-                        changed = [_Pairs(dict((*v, *edit)).items()) for v in variants]
+                        changed = [_merged_pairs((*v, *edit)) for v in variants]
                         variants = (
                             self._kept(dict.fromkeys(variants + changed)) if guarded else changed
                         )
@@ -891,8 +898,9 @@ class _Values:
             return
         spec = callee.node.args
         fields = _parameters(callee.node)[1 if callee.takes_self else 0 :]
+        explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
         given = dict(zip(fields, args))
-        given.update(named)
+        given.update((k, v) for k, v in named.items() if k in explicit)
         if spec.vararg is not None:
             tail = args[len(fields) :]
             given[spec.vararg.arg] = [
@@ -900,7 +908,6 @@ class _Values:
                 for row in _rows(tail) or [(None,) * len(tail)]
             ]
         names = [*fields, *(p.arg for p in (*spec.kwonlyargs, spec.vararg) if p)]
-        explicit = {p.arg for p in (*spec.args, *spec.kwonlyargs)}
         for name in names:
             if name not in given and (None not in named or name not in explicit):
                 given[name] = callee.defaults.get(name, [])

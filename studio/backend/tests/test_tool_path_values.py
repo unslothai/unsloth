@@ -427,6 +427,25 @@ def test_conditional_calls_are_not_definite_writes(write):
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+@pytest.mark.parametrize(
+    "pairs, writing", [("'path': p, **opts", False), ("**opts, 'path': p", True)]
+)
+def test_opaque_overrides_only_affect_earlier_keys(pairs, writing):
+    code = (
+        f"def use(p, opts):\n    cfg = {{{pairs}}}\n    open(cfg['path'], 'w')\n"
+        f"use('{_A}', options())"
+    )
+    assert (_A, writing) in _host_path_operands("python", code)
+
+
+def test_positional_only_name_is_also_available_in_keyword_rest():
+    code = (
+        "def save(p, /, **metadata):\n    open(p, 'w')\n    open(metadata['p'])\n"
+        f"save('{_A}', p='{_B}')"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, True), (_B, False)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
