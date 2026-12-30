@@ -9666,13 +9666,8 @@ const CopyButton: FC = () => {
 
   const handleCopy = () => {
     const attachments = aui.message().getState().attachments;
-    const pasted = attachmentsPastedText(attachments);
-    const annotations = (attachments ?? []).flatMap((attachment) =>
-      (attachment.content ?? []).map((part) =>
-        part.type === "text" ? copyableAnnotationsText(part.text) : "",
-      ),
-    );
-    const text = [replyText(aui.message()), pasted, ...annotations]
+    const copiedAttachments = attachmentsPastedText(attachments, copyableAnnotationsText);
+    const text = [replyText(aui.message()), copiedAttachments]
       .filter((part) => part.length > 0)
       .join("\n\n");
     void copy(text);

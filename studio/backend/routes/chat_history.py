@@ -2514,11 +2514,7 @@ _PASTED_TEXT_PREFIX = "<pasted_text name="
 _ANNOTATIONS_PREFIX = '<document_annotations file="'
 
 
-def _annotation_requests(part: Any) -> Iterator[str]:
-    """Mirror parseAnnotationsContent without indexing the selected source or instructions."""
-    if not isinstance(part, dict) or part.get("type") != "text":
-        return
-    text = part.get("text")
+def _annotation_requests(text: Any) -> Iterator[str]:
     if not isinstance(text, str) or not text.startswith(_ANNOTATIONS_PREFIX):
         return
     start, end = text.find("\n["), text.rfind("]")
@@ -2528,12 +2524,12 @@ def _annotation_requests(part: Any) -> Iterator[str]:
         items = json.loads(text[start + 1 : end + 1], parse_constant = _reject_json_constant)
     except (ValueError, RecursionError):
         return
-    if isinstance(items, list):
-        for item in items:
-            if isinstance(item, dict) and isinstance(item.get("selection"), str):
-                request = item.get("request")
-                if isinstance(request, str) and request.strip():
-                    yield request
+    for item in items:
+        if not isinstance(item, dict) or not isinstance(item.get("selection"), str):
+            continue
+        request = item.get("request")
+        if isinstance(request, str) and request.strip():
+            yield request
 
 
 def _search_view_attachment_part(part: Any) -> bool:
@@ -2681,8 +2677,8 @@ def _search_view_message(message: dict) -> dict:
             for part in attachment["content"]:
                 if _search_view_attachment_part(part):
                     parts.append(part)
-                elif isinstance(out.get("content", []), list):
-                    for request in _annotation_requests(part):
+                elif part.get("type") == "text" and isinstance(out.get("content", []), list):
+                    for request in _annotation_requests(part.get("text")):
                         out.setdefault("content", []).append({"type": "text", "text": request})
             if parts:
                 kept.append({"content": parts})
@@ -2799,7 +2795,7 @@ def _searchable_strings(content: Any, attachments: Any) -> Iterator[Any]:
                 if isinstance(text, str) and text.startswith(_PASTED_TEXT_PREFIX):
                     yield text[max(text.find("\n"), 0) :].removesuffix(_PASTED_TEXT_CLOSING)
                 else:
-                    yield from _annotation_requests(part)
+                    yield from _annotation_requests(text)
     for part in content if isinstance(content, list) else ():
         kind = part.get("type") if isinstance(part, dict) else None
         if kind in ("text", "reasoning"):

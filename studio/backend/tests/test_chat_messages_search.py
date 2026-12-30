@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import json
 import os
 import sys
 import threading
@@ -184,6 +185,15 @@ def test_search_indexes_annotation_comments_without_the_source(client, prompt):
     assert _search(client, "aurora", "maple") == [(["t"], []), (["t"], [])]
     assert _search(client, "quote", "source", "instructions", "malformed") == [([], [])] * 4
     assert _found(client, "edits") == bool(prompt)
+
+
+@pytest.mark.parametrize("term", ['"maple"', r"c:\notes"])
+def test_search_finds_escaped_text_inside_annotation_json(client, term):
+    items = json.dumps([{"selection": "quote", "request": f"Use {term} instead"}])
+    text = f'<document_annotations file="notes">\n{items}\n</document_annotations>'
+    attachments = [{"content": [{"type": "text", "text": text}]}]
+    _save("t", ("user", [], {"attachments": attachments}))
+    assert _search(client, term) == [(["t"], [])]
 
 
 def test_the_same_parts_are_searched_as_in_the_page(client):

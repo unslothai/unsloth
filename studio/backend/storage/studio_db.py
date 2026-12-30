@@ -7421,7 +7421,9 @@ def find_terms_in_chats(
     conn = get_connection()
     try:
         conn.set_progress_handler(stopped, _SEARCH_STOP_CHECK_STEPS)
-        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms)])
+        # Annotation requests are JSON strings inside the attachment JSON.
+        nested = (json.dumps(t)[1:-1] for t in terms if '"' in t or "\\" in t)
+        patterns = json.dumps([r"%\u%", *map(_like_pattern, terms), *map(_like_pattern, nested)])
         sql = _SEARCH_MESSAGES_SQL
         params = [patterns, *map(_like_pattern, attachment_markers)]
         if thread_ids is not None:

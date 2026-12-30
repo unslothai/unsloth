@@ -13,6 +13,7 @@ import {
   parseAnnotationsContent,
   publicUrl,
 } from "../src/features/chat/utils/document-annotations.ts";
+import { attachmentContentText, attachmentsPastedText } from "../src/features/chat/utils/pasted-text.ts";
 
 const annotations = {
   file: 'Copy of "NVIDIA" Asks.docx',
@@ -39,8 +40,16 @@ test("Copy pairs each selected passage with its comment, without prompt instruct
       { quote: "Context", request: "" },
     ],
   });
-  assert.equal(copyableAnnotationsText(text), "> line one\n> line two\nKeep both\n\nAnother comment\n\n> Context");
-  assert.equal(copyableAnnotationsText("<attachment name=notes.txt>\nbody\n</attachment>"), "");
+  const attachments = [
+    text,
+    "<attachment name=notes.txt>\nbody\n</attachment>",
+    attachmentContentText("log", "pasted", true, 6),
+  ].map((text) => ({ content: [{ type: "text", text }] }));
+  assert.equal(attachmentsPastedText(attachments), "pasted");
+  assert.equal(
+    attachmentsPastedText(attachments, copyableAnnotationsText),
+    "> line one\n> line two\nKeep both\n\nAnother comment\n\n> Context\n\npasted",
+  );
 });
 
 test("other attachments are not taken for annotations", () => {

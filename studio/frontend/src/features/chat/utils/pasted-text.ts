@@ -377,13 +377,14 @@ export function pastedTextContentBody(content: string): string {
 
 export function attachmentsPastedText(
   attachments: readonly AttachmentLike[] | undefined,
+  otherText?: (text: string) => string,
 ): string {
   const bodies: string[] = [];
   for (const attachment of attachments ?? []) {
     for (const part of attachment.content ?? []) {
       if (part.type !== "text" || part.text === undefined) continue;
-      const body = pastedTextContentBody(part.text);
-      if (body.length > 0) bodies.push(body);
+      const body = pastedTextContentBody(part.text) || otherText?.(part.text);
+      if (body) bodies.push(body);
     }
   }
   return bodies.join("\n\n");
