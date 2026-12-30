@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import sys
 import threading
 import time
 from pathlib import Path
@@ -1615,6 +1616,32 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     studio_db.fork_chat_thread(tid, None, "local-copy", 45, lambda: next(ids))
     studio_db.delete_chat_threads([tid])
     assert studio_db.sandbox_is_referenced_elsewhere(tid)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason = "Windows file names have no colon")
+@pytest.mark.parametrize("name", ["reports/run_12:30.csv", "run_12:30.csv"])
+@pytest.mark.parametrize("route", ["", "/api/inference/sandbox/t1/"])
+def test_unsloth_import_keeps_a_linked_file_with_a_colon(other, monkeypatch, name, route):
+    from core.inference import tools
+
+    source = other / "sandbox" / "t1" / name
+    source.parent.mkdir(parents = True)
+    source.write_bytes(b"kept")
+    details = {"responseDetails": {"sessionId": "t1"}}
+    href = route + name if route else f"./{name}"
+    sites = (
+        "https://example.com/a.csv",
+        "mailto:a@example.com",
+        "example.com",
+        "docs.site.de/a.html",
+    )
+    links = " ".join(f"[link]({target})" for target in (href, *sites))
+    _add_source_reply(other, monkeypatch, "t1-m2", _text(links), metadata = details)
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    reply = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, "t1"))[-1]
+    session = reply["metadata"]["responseDetails"]["sessionId"]
+    assert (Path(tools.reply_workdir(session)) / name).read_bytes() == b"kept"
+    assert "/api/inference/" not in reply["content"][0]["text"]
 
 
 @pytest.mark.parametrize("case", ["deleted", "unlisted", "missing"])

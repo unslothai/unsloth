@@ -408,14 +408,10 @@ def _relative_routes(text, session, folder):
         prefix, owner, target = match.groups()
         path, _, query = target.partition("#")[0].partition("?")
         named = parse_qs(query).get("session", [unquote(owner)])[0]
-        if (
-            named not in scopes
-            or ":" in path
-            or "%2f" in path.lower()
-            or not is_plain_name(unquote(path))
-        ):
+        if named not in scopes or "%2f" in path.lower() or not is_plain_name(unquote(path)):
             return match[0]
-        return prefix + path
+        # "./" keeps a name such as 12:30.csv from reading as a URL scheme.
+        return prefix + ("./" if ":" in path.partition("/")[0] else "") + path
 
     code = {}
     masked = _mask_code(text, code)
@@ -427,6 +423,13 @@ def _relative_routes(text, session, folder):
         flags = re.MULTILINE,
     )
     return _restore_placeholders(updated, code) if updated != masked else text
+
+
+# Links the chat opens as a site although they have no scheme.
+_HOST = re.compile(
+    r"(?:[\w-]+\.)+(?:[^\W\d_]{2,}(?::\d+)?/|(?:com|org|net|io|ai|dev|app|co|gov|edu)(?::\d+)?$)",
+    re.IGNORECASE,
+)
 
 
 def _reply_links(
@@ -454,10 +457,12 @@ def _reply_links(
                 if child.type not in ("link_open", "image"):
                     continue
                 href = child.attrGet("href" if child.type == "link_open" else "src") or ""
-                path = href.partition("?")[0].partition("#")[0].removeprefix("./")
-                if ":" in path or path.startswith(("/", "www.")) or "%2f" in path.lower():
+                path = href.partition("?")[0].partition("#")[0]
+                if re.match(r"[a-z][a-z0-9+.-]*:|/|www\.", path, re.I) or "%2f" in path.lower():
                     continue
-                name = unquote(path)
+                if child.type == "link_open" and _HOST.match(path):
+                    continue
+                name = unquote(path.removeprefix("./"))
                 if is_plain_name(name) and "." in name.rsplit("/", 1)[-1]:
                     yield name
 
