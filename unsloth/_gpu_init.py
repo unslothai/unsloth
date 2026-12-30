@@ -850,6 +850,11 @@ except Exception as _triton_import_exception:
 else:
     TRITON_IMPORT_ERROR = None
     _TRITON_MISSING = False
+    if DEVICE_TYPE == "hip":
+        # Before the first kernel compiles; torch.compile's Triton kernels go through the same backend.
+        from ._triton_dual_issue import install as _repair_dual_instructions
+        _repair_dual_instructions()
+        del _repair_dual_instructions
 
 if TRITON_IMPORT_ERROR is not None and not _TRITON_OFF:
     if DEVICE_TYPE in ("cuda", "hip") and torch.cuda.is_available():
