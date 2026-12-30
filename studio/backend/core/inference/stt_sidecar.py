@@ -1728,7 +1728,6 @@ class WhisperSttSidecar:
                         torch_backend: Optional[str] = None
                         try:
                             import torch
-
                             if torch.cuda.is_available():
                                 torch_backend = (
                                     "hip" if getattr(torch.version, "hip", None) else "cuda"

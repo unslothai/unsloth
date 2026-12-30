@@ -812,10 +812,7 @@ class MtmdSttSidecar:
             # None is no opinion: a caller sending none cannot move the server.
             if device is None:
                 device_preference = (
-                    (
-                        self._device_preference
-                        or ("cpu" if self._forced_cpu else "auto")
-                    )
+                    (self._device_preference or ("cpu" if self._forced_cpu else "auto"))
                     if self._process_alive()
                     else stt_device_preference(None)
                 )

@@ -461,10 +461,7 @@ def cancel_model_download(model: Optional[str] = None, download_id: Optional[str
 
 def _launches_on_cpu(entry: AudioCppModel, force_cpu: bool) -> bool:
     return (
-        force_cpu
-        or _training_active()
-        or entry.family in CPU_ONLY_FAMILIES
-        or bool(entry.cpu_only)
+        force_cpu or _training_active() or entry.family in CPU_ONLY_FAMILIES or bool(entry.cpu_only)
     )
 
 
@@ -867,7 +864,11 @@ class AudioCppSttSidecar:
                 # Decide under the loading flag: training admission reads is_loading() without the lock.
                 base_cpu = _launches_on_cpu(entry, force_cpu) or runtime_runs_on_cpu()
                 auto_vram_cpu = False
-                if not base_cpu and preference == "auto" and "disk_experts" not in offload_options(entry):
+                if (
+                    not base_cpu
+                    and preference == "auto"
+                    and "disk_experts" not in offload_options(entry)
+                ):
                     binary = ensure_engine_available()
                     from core.inference import audio_cpp_full_runtime
 

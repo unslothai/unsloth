@@ -145,9 +145,7 @@ def _has_gpu_visibility_mask() -> bool:
 
 
 def _probe_vulkan_free_mib(
-    *,
-    binary: Optional[str],
-    target_vk_idx: Optional[int],
+    *, binary: Optional[str], target_vk_idx: Optional[int]
 ) -> tuple[bool, Optional[int]]:
     from core.inference.llama_cpp import LlamaCppBackend
 
@@ -166,7 +164,6 @@ def _probe_vulkan_free_mib(
 def _cuda_integrated_info() -> Optional[list[Any]]:
     try:
         from utils.hardware import nvidia
-
         return nvidia.cuda_device_info_or_torch(sys.modules.get("torch"))
     except Exception as exc:  # noqa: BLE001 - fail open on unreadable CUDA device info
         logger.debug("STT auto VRAM probe: CUDA integrated check failed: %s", exc)
@@ -223,7 +220,6 @@ def _is_unified_hardware_target(hardware: Any, dev_type: Any, target: dict[str, 
         if sys.platform == "win32" or "torch" in sys.modules:
             try:
                 from utils.hardware import hardware as hw_mod
-
                 mod, _ = hw_mod._torch_get_device_module()
                 if mod is not None and hw_mod._rocm_props_are_positively_unified(
                     mod.get_device_properties(ordinal)

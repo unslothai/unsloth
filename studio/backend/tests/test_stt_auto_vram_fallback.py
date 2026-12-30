@@ -101,9 +101,7 @@ def _fake_hw(
             return (0, 0)
 
     monkeypatch.setattr(hw_mod, "_torch_get_device_module", lambda: (_FakeMod, "cuda"))
-    monkeypatch.setattr(
-        hw_mod, "_rocm_props_are_positively_unified", lambda _props: rocm_unified
-    )
+    monkeypatch.setattr(hw_mod, "_rocm_props_are_positively_unified", lambda _props: rocm_unified)
 
 
 def test_stt_device_preference_and_forces_cpu(monkeypatch):
@@ -154,13 +152,27 @@ def test_stt_target_gpu_free_mib_skips_darwin_cpu_metal_unified_and_errors(monke
 
     _fake_hw(
         monkeypatch,
-        devices = [{"visible_ordinal": 0, "vram_total_gb": 32.0, "vram_used_gb": 4.0, "unified_memory": True}],
+        devices = [
+            {
+                "visible_ordinal": 0,
+                "vram_total_gb": 32.0,
+                "vram_used_gb": 4.0,
+                "unified_memory": True,
+            }
+        ],
     )
     assert audio_device.stt_target_gpu_free_mib(backend = "cuda") is None
 
     _fake_hw(
         monkeypatch,
-        devices = [{"visible_ordinal": 0, "vram_total_gb": 16.0, "vram_used_gb": 12.0, "shared_memory": True}],
+        devices = [
+            {
+                "visible_ordinal": 0,
+                "vram_total_gb": 16.0,
+                "vram_used_gb": 12.0,
+                "shared_memory": True,
+            }
+        ],
     )
     assert audio_device.stt_target_gpu_free_mib(backend = "cuda") is None
 
@@ -234,7 +246,9 @@ def test_stt_target_gpu_free_mib_windows_rocm_avoids_mem_get_info(monkeypatch):
     monkeypatch.setattr(
         hw,
         "get_visible_gpu_utilization",
-        lambda **_kw: (_ for _ in ()).throw(AssertionError("must bypass get_visible_gpu_utilization")),
+        lambda **_kw: (_ for _ in ()).throw(
+            AssertionError("must bypass get_visible_gpu_utilization")
+        ),
     )
 
     class _FakeMod:
@@ -326,7 +340,8 @@ def test_stt_target_gpu_free_mib_context_flags_and_vulkan_binary(monkeypatch):
     # An iGPU Vulkan row must answer None directly without falling back to utils.hardware.
     hw_called = []
     monkeypatch.setattr(
-        "utils.hardware.get_device", lambda: hw_called.append(True) or (_ for _ in ()).throw(AssertionError())
+        "utils.hardware.get_device",
+        lambda: hw_called.append(True) or (_ for _ in ()).throw(AssertionError()),
     )
     monkeypatch.setattr(
         LlamaCppBackend,
@@ -368,7 +383,9 @@ def test_stt_target_gpu_free_mib_context_flags_and_vulkan_binary(monkeypatch):
     monkeypatch.setattr(
         LlamaCppBackend,
         "_get_gpu_memory",
-        staticmethod(lambda _b = None: (_ for _ in ()).throw(AssertionError("must not query CUDA/ROCm"))),
+        staticmethod(
+            lambda _b = None: (_ for _ in ()).throw(AssertionError("must not query CUDA/ROCm"))
+        ),
     )
     assert audio_device.stt_target_gpu_free_mib(backend = "vulkan", binary = "/bin/audiocpp") is None
 
@@ -481,7 +498,9 @@ def test_audiocpp_auto_uses_cpu_when_vram_tight_and_gpu_overrides(fake, side, hu
         seen.update(kw)
         return free["mib"]
 
-    monkeypatch.setattr(srv, "select_backend", lambda _b, force_cpu: "cpu" if force_cpu else "vulkan")
+    monkeypatch.setattr(
+        srv, "select_backend", lambda _b, force_cpu: "cpu" if force_cpu else "vulkan"
+    )
     monkeypatch.setattr(srv, "vulkan_amd_device", lambda _b: 1)
     monkeypatch.setattr(audio_device, "stt_target_gpu_free_mib", _probe)
     monkeypatch.setattr(ac_stt, "runtime_runs_on_cpu", lambda: False)
@@ -788,7 +807,9 @@ def test_mtmd_auto_uses_cpu_when_vram_tight_and_gpu_overrides(tmp_path, monkeypa
     monkeypatch.setattr(sidecar, "_read_server_context", lambda *_a, **_kw: 4096)
     monkeypatch.setattr(sidecar, "_schedule_idle_unload_locked", lambda: None)
 
-    sidecar._load_locked("m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096)
+    sidecar._load_locked(
+        "m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096
+    )
     assert seen["backend"] == "vulkan"
     assert seen["binary"] == "/bin/llama-server"
     assert commands[-1][commands[-1].index("-ngl") + 1] == "0"
@@ -809,12 +830,18 @@ def test_mtmd_auto_uses_cpu_when_vram_tight_and_gpu_overrides(tmp_path, monkeypa
     # auto (fallback) -> cpu -> auto after VRAM frees up must clear _cpu_fallback and return to GPU.
     sidecar._release_locked()
     free["mib"] = 1200
-    sidecar._load_locked("m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096)
+    sidecar._load_locked(
+        "m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096
+    )
     assert sidecar._cpu_fallback is True
-    sidecar._load_locked("m", "/bin/llama-server", path_revision = 1, device = "cpu", context_length = 4096)
+    sidecar._load_locked(
+        "m", "/bin/llama-server", path_revision = 1, device = "cpu", context_length = 4096
+    )
     assert sidecar._cpu_fallback is False
     free["mib"] = 16000
-    sidecar._load_locked("m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096)
+    sidecar._load_locked(
+        "m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096
+    )
     assert len(commands) == 4
     assert commands[-1][commands[-1].index("-ngl") + 1] == "99"
     assert sidecar._cpu_fallback is False
@@ -868,7 +895,9 @@ def test_mtmd_auto_training_and_cancel_mid_probe(tmp_path, monkeypatch):
     monkeypatch.setattr(sidecar, "_read_server_context", lambda *_a, **_kw: 4096)
     monkeypatch.setattr(sidecar, "_schedule_idle_unload_locked", lambda: None)
 
-    sidecar._load_locked("m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096)
+    sidecar._load_locked(
+        "m", "/bin/llama-server", path_revision = 1, device = "auto", context_length = 4096
+    )
     assert commands[-1][commands[-1].index("-ngl") + 1] == "0"
     assert "--no-mmproj-offload" in commands[-1]
     assert sidecar._cpu_fallback is False

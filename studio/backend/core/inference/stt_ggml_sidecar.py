@@ -805,7 +805,6 @@ class GgmlSttSidecar:
                     ggml_backend = marker.get("backend") if isinstance(marker, dict) else None
                     if not ggml_backend:
                         from core.inference.llama_cpp import LlamaCppBackend
-
                         if LlamaCppBackend._is_vulkan_backend(binary):
                             ggml_backend = "vulkan"
                     if stt_auto_uses_cpu(
