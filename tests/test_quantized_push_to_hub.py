@@ -78,8 +78,7 @@ def hub(tmp_path, monkeypatch):
 
 
 def _int8():
-    config = pytest.importorskip("torchao.quantization").Int8WeightOnlyConfig
-    return config(version = 2) if "version" in config.__dataclass_fields__ else config()
+    return pytest.importorskip("torchao.quantization").Int8WeightOnlyConfig()
 
 
 def _is_quantized(weight):
@@ -96,8 +95,9 @@ def words(tmp_path):
     return transformers.AutoTokenizer.from_pretrained(tmp_path / "words")
 
 
-def test_a_quantized_language_model_is_uploaded(hub, words, capsys):
-    config = _int8()
+@pytest.mark.parametrize("name", ["Int8WeightOnlyConfig", "Int8DynamicActivationInt8WeightConfig"])
+def test_a_quantized_language_model_is_uploaded(hub, words, capsys, name):
+    config = getattr(pytest.importorskip("torchao.quantization"), name)()
     torch.manual_seed(0)
     model = transformers.LlamaForCausalLM(
         transformers.LlamaConfig(
