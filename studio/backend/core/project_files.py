@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextvars
 import difflib
+import hashlib
 import heapq
 import os
 import re
@@ -15,7 +16,7 @@ import threading
 import time
 import unicodedata
 from array import array
-from collections import deque
+from collections import OrderedDict, deque
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any, Callable, Iterator, Optional
 
@@ -846,6 +847,39 @@ def net_file_diff(path: str, before: Optional[bytes], after: Optional[bytes]) ->
         "diff": text,
         "truncated": truncated,
     }
+
+
+_NET_DIFFS_KEPT_BYTES = 16 * 1024 * 1024
+_net_diffs: OrderedDict[tuple, dict] = OrderedDict()
+_net_diffs_lock = threading.Lock()
+
+
+def _kept_bytes(change: dict) -> int:
+    return 512 + len(change["path"]) + len(change["diff"] or "")
+
+
+def kept_net_file_diff(
+    path: str, before: Optional[bytes], after: Optional[bytes]
+) -> Optional[dict]:
+    """``net_file_diff``, kept for the same contents: a running chat asks for all of its files after
+    each tool call, and lines that moved take over a second to compare."""
+    if before == after:
+        return net_file_diff(path, before, after)
+    key = (path, *(data and hashlib.sha256(data).digest() for data in (before, after)))
+    with _net_diffs_lock:
+        change = _net_diffs.get(key)
+        if change is not None:
+            _net_diffs.move_to_end(key)
+            return dict(change)
+    change = net_file_diff(path, before, after)
+    if change is not None:
+        with _net_diffs_lock:
+            _net_diffs[key] = change
+            size = sum(map(_kept_bytes, _net_diffs.values()))
+            while size > _NET_DIFFS_KEPT_BYTES:
+                size -= _kept_bytes(_net_diffs.popitem(last = False)[1])
+        change = dict(change)
+    return change
 
 
 def _renamed_from(
