@@ -44,6 +44,7 @@ class MediaNeed(dict):
         companion_mib: Optional[int] = None,
         text_encoder_mib: Optional[int] = None,
         planner: Optional[dict] = None,
+        streams: bool = False,
     ):
         super().__init__({int(gpu): int(mib) for gpu, mib in per_gpu.items()})
         self.weights_mib = int(weights_mib)
@@ -52,6 +53,8 @@ class MediaNeed(dict):
         self.companion_mib = companion_mib
         self.text_encoder_mib = text_encoder_mib
         self.planner = planner
+        # sd.cpp keeps the weights in RAM with or without another model on the card.
+        self.streams = streams
 
 
 class ChatNeed(dict):
@@ -892,7 +895,7 @@ def _image_need(request: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
     if engine == ENGINE_MLX:
         return _mlx_image_need(request, fam)
     if engine == ENGINE_SD_CPP and torch_absent():
-        return _native_image_need(request, fam)
+        return _native_image_need(request, fam, gpu_ordinal)
     if engine != ENGINE_DIFFUSERS:
         return None
     mib = 1024 * 1024
@@ -1064,18 +1067,26 @@ def _measured_image_activation(fam: Any, gpu_ordinal: Optional[int]) -> Any:
         return None
 
 
-def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
+def _cached_native_file(repo: str, filename: str) -> Optional[str]:
     from core.inference.diffusion_families import prefer_ungated_mirror
+    return _cached_pick(repo, filename) or _cached_pick(prefer_ungated_mirror(repo), filename)
+
+
+def _native_files_mib(files: Iterable[tuple[str, str]]) -> Optional[int]:
     from core.inference.diffusion_memory import file_size_mib
 
-    paths = [_cached_pick(r, f) or _cached_pick(prefer_ungated_mirror(r), f) for r, f in files]
+    paths = [_cached_native_file(r, f) for r, f in files]
     sizes = [file_size_mib(p) if p else None for p in paths]
     return None if not sizes or None in sizes else sum(sizes)
 
 
-def _native_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
-    from core.inference.diffusion_memory import estimate_image_runtime_mib
-    from core.inference.sd_cpp_backend import SdCppDiffusionBackend, get_sd_cpp_backend
+def _native_image_need(request: Any, fam: Any, gpu_ordinal: Optional[int]) -> Optional[tuple]:
+    from core.inference.diffusion_memory import estimate_image_runtime_mib, file_size_mib
+    from core.inference.sd_cpp_backend import (
+        SdCppDiffusionBackend,
+        get_sd_cpp_backend,
+        streamed_card_peak_mib,
+    )
 
     repo, name = request.model_path, request.gguf_filename
     inner_dim = SdCppDiffusionBackend._flux2_inner_dim(repo, name, fam, None, allow_network = False)
@@ -1083,7 +1094,15 @@ def _native_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
     specs = get_sd_cpp_backend()._asset_specs(repo, name, fam, inner_dim, local_only = offline)
     weights = _native_files_mib((r, f) for r, f, _kind in specs)
     headroom = estimate_image_runtime_mib(width = None, height = None, family = fam.name)
-    return None if weights is None else (weights, headroom)
+    if weights is None:
+        return None
+    files = SimpleNamespace(**{kind: _cached_native_file(r, f) for r, f, kind in specs})
+    peak = streamed_card_peak_mib(files, getattr(request, "memory_mode", None), gpu_ordinal)
+    if peak is not None and peak < weights + headroom:
+        # Nothing but the VAE stays between two pictures: the rest is room for the next one.
+        vae = file_size_mib(files.vae) or 1
+        return vae, peak - vae, {"streams": True}
+    return weights, headroom
 
 
 def _mlx_image_need(request: Any, fam: Any) -> Optional[tuple[int, int]]:
@@ -1351,6 +1370,8 @@ def _apu_media_memory(gpu: int):
 
 def _keeps_transformer_resident(need: MediaNeed, gpu: int, free_mib: int, total_mib: int) -> bool:
     """The diffusion planner's verdict: "fits" never means streaming weights."""
+    if getattr(need, "streams", False):
+        return True
     from core.inference.diffusion_memory import (
         DeviceMemory,
         plan_diffusion_memory,

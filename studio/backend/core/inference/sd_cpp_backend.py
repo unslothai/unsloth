@@ -3719,10 +3719,16 @@ def _engine_card_free_mib(ordinal: Optional[int]) -> "tuple[Optional[int], Optio
 _CARD_TIE_MIB = 256
 
 
-def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
-    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
+def _streamed_room_mib(files: Any) -> int:
+    """Free MiB of a card on which the text encoder, the steps and the decode all run while the weights wait in RAM."""
     from core.inference.sd_cpp_multigpu import CARD_RESERVE_MIB, DENOISE_HEADROOM_MIB, file_mib
 
+    steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
+    return CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
+
+
+def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
+    """With weights in RAM the engine takes the first card, not the emptiest; another only if the first lacks room."""
     if os.environ.get("CUDA_VISIBLE_DEVICES") is not None:
         return None
     try:
@@ -3732,8 +3738,7 @@ def _roomier_nvidia_card(files: Any, binary: Optional[str]) -> Optional[int]:
         return None
     if len(free) < 2:
         return None
-    steps = file_mib(getattr(files, "diffusion_model", None)) + DENOISE_HEADROOM_MIB
-    need = CARD_RESERVE_MIB + max(steps, sd_cpp_args_mod.GPU_TE_MIN_FREE_MIB)
+    need = _streamed_room_mib(files)
     best = max(range(len(free)), key = lambda card: (free[card], -card))
     if free[0] >= need or free[best] - free[0] <= _CARD_TIE_MIB:
         return None
@@ -3783,6 +3788,28 @@ def _offload_would_exhaust_host_ram(
         dit,
     )
     return True
+
+
+def streamed_card_peak_mib(
+    files: Any, memory_mode: Optional[str], ordinal: Optional[int]
+) -> Optional[int]:
+    """What a load without PyTorch takes of a graphics card when its weights wait in RAM and pass through the card one
+    part at a time, with the text encoder and decode still on the card. None: another plan, or a GPU that shares the RAM."""
+    from core.inference.diffusion_engine_router import off_torch_sd_cpp_device
+    from core.inference.video_sd_cpp import host_device
+
+    klass = host_device()
+    if klass not in ("cuda", "vulkan") or off_torch_sd_cpp_device() is not None:
+        return None
+    if klass == "vulkan" and (_vulkan_card_row(find_sd_cpp_binary()) or {"is_igpu": True}).get(
+        "is_igpu"
+    ):
+        return None
+    if _memory_policy(memory_mode, True) == OFFLOAD_NONE or _offload_would_exhaust_host_ram(
+        files, klass, None, ordinal
+    ):
+        return None
+    return _streamed_room_mib(files)
 
 
 _VIDEO_ONLY_FIELDS = ("high_noise_diffusion_model", "embeddings_connectors", "audio_vae")
