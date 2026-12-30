@@ -3065,7 +3065,7 @@ def dense_denoiser_exceeds_host_ram(
     room = lockable
     if torchao_stream_unpinned():
         room = max(lockable, free)
-    elif torchao_stream_staged():  # WSL2 keeps the reserve _torchao_stream_stageable asks for
+    elif torchao_stream_staged():
         room = max(lockable, _pin_budget_after_unload_mib(reclaimable_host_mib, pageable = True) or 0)
     if int8_mib > room:
         return False

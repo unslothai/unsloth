@@ -133,7 +133,7 @@ def _seed(
             None,
         ),  # the encoder stays on the card: 16 bits fits, though it cannot be page-locked
         (KREA, 64, 8_188, None),
-        (KREA, 16, 8_188, "int8"),  # INT8 fits the free RAM, though not page-locked
+        (KREA, 16, 8_188, "int8"),
         (HUNYUAN, 32, 24_564, "int8"),
         (HUNYUAN, 64, 12_282, None),
         (EDIT, 32, 24_564, None),
@@ -150,7 +150,7 @@ def test_auto_takes_int8_where_16_bits_is_larger_than_the_free_ram(pc, repo, ram
     [
         (9_216, None, "int8"),  # 16 bits is 13.2 GiB, INT8 7.3, page-locked at most 5
         (9_216, "0", None),
-        (7_000, None, None),  # INT8 would be read from the disk too
+        (7_000, None, None),
         (16_000, None, None),
     ],
 )
