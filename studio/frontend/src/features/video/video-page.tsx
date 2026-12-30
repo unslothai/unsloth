@@ -1398,6 +1398,11 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  // The clip whose size the form holds, until another size is chosen.
+  const sizeOfClip = useRef<Pick<VideoFileSettings, "model" | "conditioning"> | null>(null);
+  // The size chosen by hand on the last visit: the stored form does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
+  const handSize = useRef<string | null>(storedHandSize);
   const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1795,12 +1800,11 @@ function VideoGenerator({
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
-    // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
+    // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
-      width: resolution[0],
-      height: resolution[1],
+      width: videoSize[0],
+      height: videoSize[1],
       durationSeconds: durationIntentSeconds,
       steps,
       guidance,
@@ -1808,7 +1812,7 @@ function VideoGenerator({
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1895,6 +1899,9 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
+      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      sizeOfClip.current = null;
+      handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
       setPortrait(matched.portrait);
@@ -1943,6 +1950,9 @@ function VideoGenerator({
     normalizeParams: normalizeVideoPresetParams,
     untouchedIsFresh: true,
   });
+  useEffect(() => {
+    if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
+  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2036,10 +2046,13 @@ function VideoGenerator({
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
-    // A restored MiniMax-H3 clip's own size stays when its picture is added again.
-    setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
+    // A restored clip's own size stays when its picture is added again, where this model can draw it.
+    const drawable = videoSize[0] === resolutionIntent[0] && videoSize[1] === resolutionIntent[1];
+    const matches = matchedResolution?.[0] === videoSize[0] && matchedResolution[1] === videoSize[1];
+    const keepsRestored = restoredSizeRef.current && (keepsCanvas || (drawable && !matches));
+    setMatchSource(has && autoMatchSource && !keepsRestored);
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, resolutionIntent, shapeRefused, videoSize]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
@@ -2047,6 +2060,7 @@ function VideoGenerator({
     [],
   );
   const prevFamilyRef = useRef<string | null>(null);
+  const sizedModel = useRef("");
   const prevFpsRef = useRef(fps);
   useEffect(() => {
     const familyChanged = loadedFamily !== prevFamilyRef.current;
@@ -2058,12 +2072,27 @@ function VideoGenerator({
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
     ) && !restoredClipLanded(status);
-    if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
+    // Reapply and another precision load the same model again: its size stays as it is.
+    const model = loadedCheckpointKey(status);
+    const newModel = model !== "" && model !== sizedModel.current;
+    if (newModel) sizedModel.current = model;
+    const clip = newModel && !restoredClipLanded(status) ? sizeOfClip.current : null;
+    const held = heldVideoSize(...resolutionIntentRef.current, sizeLimits);
+    const undrawable = clip !== null && held.some((side, i) => side !== resolutionIntentRef.current[i]);
+    if (undrawable || (clip && /minimax[-_]?h3/i.test(clip.model ?? "") && otherH3Mode(clip, status?.h3_task))) {
+      sizeOfClip.current = null;
+      resolutionChosen.current = false;
+    }
+    if (newModel && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
           : familyFirstRenderResolution(status?.defaults, resolutionPresets, resolutionIntentRef.current);
       if (firstSize) showResolution(firstSize);
+      if (firstSize && undrawable)
+        toast.info(`Video size set to ${firstSize[0]}x${firstSize[1]}`, {
+          description: "This model cannot draw the size of the restored clip.",
+        });
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
     if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
@@ -2091,6 +2120,7 @@ function VideoGenerator({
     resolutionPresets,
     restoredClipLanded,
     showResolution,
+    sizeLimits,
     status,
     videoPresets.storedRecipe,
   ]);
@@ -2191,13 +2221,18 @@ function VideoGenerator({
     restoredModel,
   );
   useOfferedPrecision("Precision", "Auto", transformerQuant, setTransformerQuant, precisionDenials);
-  const encoderDenials = activeEncoderDenials(
+  const unusedSettings = restoredModel === null ? status?.native_unused_settings : null;
+  const encoderDenials = unusedSettings?.text_encoder_quant ?? activeEncoderDenials(
     status,
     plannedPrecisionOptions,
     selectedGpu !== "auto" && gpuChoices.some((d) => String(d.index) === selectedGpu) ? selectedGpu : "auto",
     restoredModel,
   );
   useOfferedPrecision("Text encoder precision", "Default", textEncoderQuant, setTextEncoderQuant, encoderDenials);
+  useOfferedPrecision("Speed", "Auto", speedMode, setSpeedMode, unusedSettings?.speed_mode);
+  useOfferedPrecision("Attention", "Auto", attentionBackend, setAttentionBackend, unusedSettings?.attention_backend);
+  useOfferedPrecision(INT8_ATTENTION_LABEL, "Auto", int8Attention, setInt8Attention, unusedSettings?.int8_attention);
+  useOfferedPrecision("Step cache", "Auto", transformerCache, setTransformerCache, unusedSettings?.transformer_cache);
   useEffect(() => {
     const record = status?.loaded ? status.resolved : null;
     const afterFailedLoad = failedLoadReseed !== handledFailedLoadReseed.current;
@@ -2315,6 +2350,7 @@ function VideoGenerator({
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
+        sizeOfClip.current = video;
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
@@ -3967,6 +4003,7 @@ function VideoGenerator({
     const size = fitVideoSize(width, height, sizeLimits);
     if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
+    sizeOfClip.current = null;
     restoredSizeRef.current = false;
     setSizePicked(true);
     setResolutionIntent(size);
@@ -4356,13 +4393,16 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="speed_mode" />}
         value={speedMode}
         onChange={(v) => setSpeedMode(v as typeof speedMode)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off (bit-exact)"],
-          ["eager", "Eager"],
-          ["default", "Default (compile)"],
-          ["max", "Max"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off (bit-exact)"],
+            ["eager", "Eager"],
+            ["default", "Default (compile)"],
+            ["max", "Max"],
+          ],
+          unusedSettings?.speed_mode,
+        )}
       />
       {!status?.loaded || status.model_kind === "pipeline" ? (
         <PanelSelect
@@ -4439,13 +4479,16 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="attention_backend" />}
         value={attentionBackend}
         onChange={(v) => setAttentionBackend(v as typeof attentionBackend)}
-        options={[
-          ["auto", "Auto"],
-          ["native", "Native SDPA"],
-          ["cudnn", "cuDNN"],
-          ["flash3", "FlashAttention 3"],
-          ["sage", "SageAttention (INT8)"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["native", "Native SDPA"],
+            ["cudnn", "cuDNN"],
+            ["flash3", "FlashAttention 3"],
+            ["sage", "SageAttention (INT8)"],
+          ],
+          unusedSettings?.attention_backend,
+        )}
       />
       <PanelSelect
         label={INT8_ATTENTION_LABEL}
@@ -4453,7 +4496,7 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="int8_attention" />}
         value={int8Attention}
         onChange={(v) => setInt8Attention(v as Int8AttentionChoice)}
-        options={INT8_ATTENTION_OPTIONS}
+        options={withPrecisionDenials(INT8_ATTENTION_OPTIONS, unusedSettings?.int8_attention)}
       />
       <PanelSelect
         label="Step cache"
@@ -4461,12 +4504,15 @@ function VideoGenerator({
         badge={<ResolvedBadge status={status} controlKey="transformer_cache" />}
         value={transformerCache}
         onChange={(v) => setTransformerCache(v as typeof transformerCache)}
-        options={[
-          ["auto", "Auto"],
-          ["off", "Off"],
-          ["fbcache", "First-Block-Cache"],
-          ["static", "Static skip"],
-        ]}
+        options={withPrecisionDenials(
+          [
+            ["auto", "Auto"],
+            ["off", "Off"],
+            ["fbcache", "First-Block-Cache"],
+            ["static", "Static skip"],
+          ],
+          unusedSettings?.transformer_cache,
+        )}
       />
       </>
       )}
