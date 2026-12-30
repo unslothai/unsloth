@@ -304,6 +304,18 @@ test("a strike on a list item, cell, paragraph, link or <strike> tag is kept", (
   assert.equal(richPasteMarkdown(data, () => el("body", el("div", el("strike", "done")), el("div", "next"))), "~~done~~\n\nnext");
 });
 
+test("touching struck runs share one pair of marks", () => {
+  const struck = (child: Child, style = "") => ({
+    ...el("span", { style }, child),
+    style: { textDecorationLine: "line-through" },
+  });
+  const pre = "white-space:pre-wrap;";
+  assert.equal(htmlNodeToMarkdown(el("p", struck("old", pre), struck("price", pre + "font-weight:700"))), "~~old**price**~~");
+  assert.equal(htmlNodeToMarkdown(el("p", el("s", "a"), el("del", "b"), struck("c"))), "~~abc~~");
+  assert.equal(htmlNodeToMarkdown(el("p", struck("old "), struck("price"), " now")), "~~old~~ ~~price~~ now");
+  assert.equal(htmlNodeToMarkdown(el("p", "~~~~", el("code", "~~~~"), struck("a"))), "~~~~`~~~~`~~a~~");
+});
+
 test("use the browser's resolved decoration when a later declaration cancels a strike", () => {
   for (const line of ["underline", "none"]) {
     const span = el("span", { style: "text-decoration:line-through;text-decoration:" + line }, "deposit");

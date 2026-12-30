@@ -32,7 +32,8 @@ const FENCE_OPEN = "\u0002";
 const FENCE_CLOSE = "\u0003";
 const CODE = "\u0004";
 const CODE_BLOCK = "\u0005";
-const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const STRIKE = "\u0006";
+const PRIVATE = new RegExp(`[${INDENT}${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}${STRIKE}]`, "g");
 const text = (node: PasteNode) => (node.textContent ?? "").replace(PRIVATE, "");
 
 function attr(node: PasteNode, name: string): string {
@@ -51,7 +52,7 @@ const holdsBlocks = (node: PasteNode): boolean =>
   elements(node).some((child) => /^(?:UL|OL|TABLE|PRE|BLOCKQUOTE|H[1-6])$/i.test(child.nodeName) || holdsBlocks(child));
 
 function children(node: PasteNode, ctx: Ctx): string {
-  if (struck(node, ctx) && !holdsBlocks(node)) return wrap("~~", children(node, { ...ctx, strike: true }));
+  if (struck(node, ctx) && !holdsBlocks(node)) return wrap(STRIKE, children(node, { ...ctx, strike: true }));
   const parts = Array.from(node.childNodes);
   const flex = ctx.labels && FLEX.test(attr(node, "style"));
   if (!flex && node.nodeName.toUpperCase() !== "BUTTON") return parts.map((part) => convert(part, ctx)).join("");
@@ -366,7 +367,7 @@ function convert(node: PasteNode, parent: Ctx): string {
     case "DEL":
     case "S":
     case "STRIKE":
-      return ctx.strike ? children(node, ctx) : wrap("~~", children(node, { ...ctx, strike: true }));
+      return ctx.strike ? children(node, ctx) : wrap(STRIKE, children(node, { ...ctx, strike: true }));
     case "CODE":
       return `${FENCE_OPEN}${CODE}${codeSpan(text(node))}${FENCE_CLOSE}`;
     case "PRE":
@@ -399,7 +400,7 @@ function convert(node: PasteNode, parent: Ctx): string {
       });
       if (!ctx.italic && /font-style:\s*italic/.test(style)) inner = wrap("*", inner);
       if (!ctx.bold && /font-weight:\s*(?:bold|[6-9]00)/.test(style)) inner = wrap("**", inner);
-      return strike ? wrap("~~", inner) : inner;
+      return strike ? wrap(STRIKE, inner) : inner;
     }
     default:
       if (!BLOCK.has(tag)) return children(node, ctx);
@@ -408,13 +409,14 @@ function convert(node: PasteNode, parent: Ctx): string {
 }
 
 // Outside fences non-breaking spaces are layout; in code they may be data.
-const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
+const FINAL = new RegExp(`${FENCE_OPEN}([\\s\\S]*?)${FENCE_CLOSE}|${STRIKE}{1,2}|[${INDENT}\u00a0]|[${FENCE_OPEN}${FENCE_CLOSE}${CODE}${CODE_BLOCK}]`, "g");
 
 export function htmlNodeToMarkdown(root: PasteNode): string {
   return clean(convert(root, { space: "collapse", bold: false, italic: false, buttons: "disclosure", labels: false, scoped: false })).replace(
     FINAL,
     (mark, fenced?: string) =>
-      fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
+      // Strikes that touch become one, since GFM does not read ~~a~~~~b~~.
+      mark[0] === STRIKE ? (mark.length === 1 ? "~~" : "") : fenced !== undefined ? fenced.replaceAll(INDENT, " ").replaceAll(CODE, "").replaceAll(CODE_BLOCK, "") : mark === INDENT || mark === "\u00a0" ? " " : "",
   );
 }
 
