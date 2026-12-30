@@ -405,6 +405,7 @@ def slow_read(cache, backend, monkeypatch):
         path,
         kind,
         cancel = None,
+        *args,
         **kwargs,
     ):
         events.append("read begins")
@@ -412,7 +413,7 @@ def slow_read(cache, backend, monkeypatch):
             if cancel():
                 events.append("read cancelled")
                 raise snapshot_reuse.HashCancelled(path)
-        found = real(path, kind, cancel, **kwargs)
+        found = real(path, kind, cancel, *args, **kwargs)
         events.append("read ends")
         return found
 
