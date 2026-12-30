@@ -1199,7 +1199,6 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
     assert (
         _verdict(plan, one._replace(experts = 0.38), 0) == "own"
     ), "a smaller expert cache than Auto's"
-    # Auto's 8 bits come along, but not where the user chose 16.
     eight = _next(auto._replace(kv_types = q8))
     assert eight.now.keep_kv_type == "q8_0"
     assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
@@ -1210,7 +1209,6 @@ def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
             eight.settle(one._replace(kv_types = q8), 0, "f16")
         eight = again.value
     assert eight.now is None and eight.own == own
-    # Nothing to gain, more than the shortest context, or a context of the user.
     for other in (
         _next(auto._replace(ctx = 32768)),
         _next(auto, own = own._replace(ctx = 40960)),
@@ -1238,7 +1236,6 @@ def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
         profiles[f"auto{i}"] = {**AUTO, **card}
         profiles[f"one{i}"] = {**AUTO, **card, "n_parallel": 1, "server_runs": 1}
         cells += [f"{cell}auto{i}", f"{cell}one{i}"]
-    # 16 bits are the server's default, and Auto's there.
     f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
     profiles["f16"] = {**AUTO, "extra_args": ["-ctk", "f16", "-ctv", "f16"]}
     on, off = H.plan_variants(
