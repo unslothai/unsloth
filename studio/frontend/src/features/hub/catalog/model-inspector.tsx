@@ -25,6 +25,7 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import type { DownloadOffer } from "@/features/media-catalog";
 import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import { familyLabel } from "@/features/model-picker/components/model-selector/family-override";
@@ -748,7 +749,13 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaRunPage = audioPage ? "audio" : mediaPage;
   const plannedRunAction =
     onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
-      ? () => onRun({}, mediaRunPage)
+      ? (offer?: DownloadOffer) =>
+          onRun(
+            offer?.kind === "gguf"
+              ? { repoId: offer.repoId, ggufVariant: offer.quant, ggufFilename: offer.filename }
+              : {},
+            mediaRunPage,
+          )
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -940,7 +947,7 @@ export const ModelInspector = memo(function ModelInspector({
               cachePath={model.path}
               knownBytes={model.cachedBytes}
               knownTotalBytes={model.cachedTotalBytes}
-              onRun={runAction ?? (model.oneFileReady ? plannedRunAction : undefined)}
+              onRun={runAction ?? (model.oneFileReady && plannedRunAction ? () => plannedRunAction() : undefined)}
               onConfigure={configureAction}
               configureIntent={configureAction ? configureIntent : undefined}
               onConfigurePrecision={precisionConfigureAction}

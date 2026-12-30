@@ -112,6 +112,8 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  slower_notice?: string | null;
+  slower_command?: string | null;
   processor_notice?: string | null;
   engine_build?: { name: string; reason: string } | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
@@ -567,6 +569,7 @@ export interface DiffusionDownloadPlan {
   total_bytes: number;
   required_bytes?: number;
   checkpoint_bytes?: number;
+  engine?: "diffusers" | "sd_cpp" | "mlx" | null;
   incompatible_reason?: string | null;
   memory_notice?: string | null;
   incompatible_code?: string | null;

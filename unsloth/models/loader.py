@@ -3396,7 +3396,10 @@ class FastLanguageModel(FastLlamaModel):
         check_int8_lora_model_gpus(model, fp8_lora)
         if fp8_lora is None and fp8_request in (None, False):
             fp8_lora = int8_lora_from_env(
-                model, qat_scheme = qat_scheme, fast_inference = fast_inference
+                model,
+                qat_scheme = qat_scheme,
+                fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
@@ -5065,6 +5068,7 @@ class FastModel(FastBaseModel):
                 full_finetuning = full_finetuning,
                 qat_scheme = qat_scheme,
                 fast_inference = fast_inference,
+                fp8_to_16bit = fp8_kept_for_int8,
             )
         if fp8_kept_for_int8:
             model = fp8_checkpoint_kept_for_int8(model, fp8_lora)
