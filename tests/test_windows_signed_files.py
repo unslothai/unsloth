@@ -293,6 +293,22 @@ def test_other_files_of_the_old_environment_are_not_taken(place, load, monkeypat
     assert place.now() == place.new
 
 
+def test_an_old_environment_that_is_being_deleted_leaves_nothing_unsigned(place, load, monkeypatch):
+    old = _environments(place, place.new)
+    signed = load()
+    digest = signed._sha256
+
+    def deleted_after(path):
+        found = digest(path)
+        if Path(path).is_relative_to(old):
+            os.unlink(path)
+        return found
+
+    monkeypatch.setattr(signed, "_sha256", deleted_after)
+    assert signed.before_load(str(place.site / "pkg/_a.pyd"))
+    assert place.now() == place.new
+
+
 def test_an_update_without_a_connection_keeps_what_the_old_environment_has(
     place, load, monkeypatch
 ):

@@ -286,10 +286,13 @@ def _kept_copy(site, member, new):
     for old in glob.glob(glob.escape(environment) + ".rollback.*"):
         path = os.path.join(old, os.path.relpath(site, environment), *member.split("/"))
         try:
-            if _sha256(path) == new:
-                return path
+            # Read once: a finished update deletes that environment while the first start runs.
+            with open(path, "rb") as f:
+                raw = f.read()
         except OSError:
             continue
+        if hashlib.sha256(raw).hexdigest() == new:
+            return raw
     return None
 
 
@@ -301,11 +304,8 @@ def _put_pack(site, name, refused):
             stamp = _stamp(path)
             if not is_unsigned(path) or _sha256(path) != old:
                 continue
-            kept = _kept_copy(site, member, new)
-            if kept:
-                with open(kept, "rb") as f:
-                    raw = f.read()
-            else:
+            raw = _kept_copy(site, member, new)
+            if raw is None:
                 zipped = zipped or _open_pack(name, refused)
                 if zipped is None:
                     continue
@@ -402,7 +402,7 @@ def main(places):
             name, member = _pack_of(path) if is_unsigned(path) else (None, None)
             if name:
                 new = signed_list()["packs"][name]["files"][member][1]
-                if not _kept_copy(path[: -len(member) - 1], member, new):
+                if _kept_copy(path[: -len(member) - 1], member, new) is None:
                     packs.add(name)
         with ThreadPoolExecutor(6) as pool:
             _ready.update(zip(packs, pool.map(_pack_bytes, packs)))
