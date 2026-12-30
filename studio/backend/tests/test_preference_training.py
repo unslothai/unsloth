@@ -447,9 +447,8 @@ def test_system_turn_or_whitespace_keeps_multi_turn_completions(prompt, opening)
     good = more + [{"role": "assistant", "content": "8"}]
     bad = more + [{"role": "assistant", "content": "10"}]
     pair = _dataset([{"prompt": prompt, "chosen": opening + good, "rejected": opening + bad}])
-    # Both responses open on the same system turn and question: that system turn belongs to the prompt.
-    asked = len(opening) == 2 and opening[0] == _SYSTEM
-    prompt_turns = [_SYSTEM] * asked + [_QUESTION] if isinstance(prompt, str) else prompt
+    held = [_SYSTEM] * (opening[0] == _SYSTEM)
+    prompt_turns = [*held, _QUESTION] if isinstance(prompt, str) else prompt
     for method in ("dpo", "orpo"):
         assert build(pair, method)[0][0] == {
             "prompt": prompt_turns,
@@ -493,10 +492,17 @@ def test_system_turn_that_only_the_responses_hold_is_trained_on(method):
     assert prompts() == [[_SYSTEM, _QUESTION]] * count
     assert prompts(prompt = [_QUESTION]) == [[_SYSTEM, _QUESTION]] * count
     assert prompts(rejected = "5") == [[_SYSTEM, _QUESTION]] * count
+    earlier = dict(_QUESTION, content = "Hello")
+    for opening in ([_GREETING, _QUESTION], [earlier, _GREETING, _QUESTION], []):
+        held = {
+            k: [_SYSTEM, *opening, turn] for k, turn in (("chosen", _FOUR), ("rejected", _FIVE))
+        }
+        assert prompts(**held) == [[_SYSTEM, _QUESTION]] * count
+    assert prompts(rejected = [_FIVE]) == [[_SYSTEM, _QUESTION]] * count
     # A pair has one prompt, so responses that disagree decide nothing.
+    assert prompts(rejected = [other[0], _FIVE]) == [[_QUESTION]] * count
     assert prompts(rejected = other) == [[_QUESTION]] * count
     assert prompts(rejected = other[1:]) == [[_QUESTION]] * count
-    # What the user or the row says goes first.
     named = [[dict(_SYSTEM, content = "Be polite."), _QUESTION]] * count
     assert prompts(configured = "Be polite.") == named
     assert prompts(system = "Be polite.") == named

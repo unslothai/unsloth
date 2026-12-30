@@ -540,12 +540,17 @@ def _completion_after_prompt(value: Any, prompts: list[list[dict]]) -> list[dict
     return messages[-1:]
 
 
-def _repeated_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]:
-    """The system text of the responses that repeat one of `prompts` in front of the reply, if they agree on it."""
+def _responses_system(values: tuple, prompts: list[list[dict]]) -> Optional[str]:
+    """The system text over the responses that repeat one of `prompts` or open on the reply, if they agree on it."""
     found = set()
-    for messages in map(_messages, values):
-        if messages and _after_whole_prompt(_after_system(messages), prompts, 0):
-            found.add(messages[0]["content"].strip() if messages[0]["role"] == "system" else "")
+    for messages in filter(None, map(_messages, values)):
+        turns = _after_system(messages)
+        system = "" if turns is messages else messages[0]["content"].strip()
+        opens_on_reply = system and turns and turns[0]["role"] == "assistant"
+        if opens_on_reply or any(
+            _after_whole_prompt(turns, prompts, start) for start in range(len(turns))
+        ):
+            found.add(system)
     return found.pop() or None if len(found) == 1 else None
 
 
@@ -570,7 +575,7 @@ def _paired_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict
         raw = _prompt_cell(example, cols)
         prompts = _prompt_prefixes(example, cols, raw)
         chosen, rejected = example[cols["chosen"]], example[cols["rejected"]]
-        system_prompt = system_prompt or _repeated_system((chosen, rejected), prompts)
+        system_prompt = system_prompt or _responses_system((chosen, rejected), prompts)
         return {
             "prompt": _prompt_messages(raw, system_prompt),
             "chosen": _completion_after_prompt(chosen, prompts),
@@ -599,7 +604,7 @@ def _kto_row(example: dict, cols: dict, system_prompt: Optional[str]) -> dict:
     if cols.get("prompt") is not None:
         raw = _prompt_cell(example, cols)
         prompts, value = _prompt_prefixes(example, cols, raw), example[cols["completion"]]
-        prompt = _prompt_messages(raw, system_prompt or _repeated_system((value,), prompts))
+        prompt = _prompt_messages(raw, system_prompt or _responses_system((value,), prompts))
         completion = _completion_after_prompt(value, prompts)
     else:
         turns, completion = _split_conversation(example[cols["completion"]])
@@ -652,8 +657,8 @@ def build_preference_dataset(
     system_prompt = (settings.get("system_prompt") or "").strip() or None
     desc = f"Building {method_label(method)} pairs"
 
-    # `datasets` caches the mapped rows by the code of this function only, not of the ones it calls:
-    # change it too whenever they build other rows, or an updated Studio trains on the old ones.
+    # `datasets` keys its cache on this function's code, not on what it calls: change it too whenever
+    # the rows change, or an updated Studio trains on the old ones.
     def _rows(example):
         system = _row_system_prompt(example, system_prompt, cols.values())
         if method == "kto" and "completion" in cols:
