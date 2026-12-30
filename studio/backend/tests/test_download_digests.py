@@ -141,7 +141,9 @@ def _wait_for_digests():
 
 
 def _check(snapshot, names = NAMES):
-    lc._check_cached_files([str(snapshot / n) for n in names], None, VARIANT, lambda: False)
+    check = lc._FileCheck(lambda: False)
+    check.add([str(snapshot / n) for n in names], None, VARIANT)
+    check.wait()
 
 
 @pytest.fixture
