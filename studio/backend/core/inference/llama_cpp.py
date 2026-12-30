@@ -8121,6 +8121,11 @@ def _pagefile_drive_reserve_mib(disk_total_mib: int) -> int:
     return max(10 * 1024, min(20 * 1024, disk_total_mib // 10))
 
 
+# Windows makes a managed page file larger while about 1 GB of commit is still free (measured on Windows Server 2025).
+_WINDOWS_PAGEFILE_GROWS_AHEAD_MIB = 1024
+# Saved chats may make the page file larger by one chat of the whole context, at most by this.
+_SAVED_CHATS_PAGEFILE_MIB = 2048
+
 _MEMORY_MANAGEMENT_KEY = r"SYSTEM\CurrentControlSet\Control\Session Manager\Memory Management"
 
 
@@ -38527,17 +38532,21 @@ class LlamaCppBackend:
         integrated_gpu_ids: Iterable[int] = (),
     ) -> tuple[list[str], list[str]]:
         """(argv, notices): gives up saved chats, a lookup table in RAM and locked weights, in this order, before the
-        page file leaves its drive nearly full. The rest of the plan stays as it is."""
-        pagefile = _windows_pagefile_state() if sys.platform == "win32" else None
-        room = self._windows_commit_room_mib()
-        if (
-            pagefile is None
-            or not pagefile.held_back_mib
-            or room is None
-            or not _windows_commit_plan_on(env, any_gpu = True)
-        ):
+        page file leaves its drive nearly full. Saved chats beyond one never make it larger, whatever the drive has.
+        The rest of the plan stays as it is."""
+        if sys.platform != "win32" or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off":
             return cmd, []
-        allowed = room - pagefile.held_back_mib
+        pagefile, room = _windows_pagefile_state(), self._windows_commit_room_mib()
+        if room is None:
+            return cmd, []
+        if pagefile is None or pagefile.partly_unread:
+            # Unknown how far it can grow, so only what is free now counts.
+            room -= pagefile.growth_mib if pagefile is not None else 0
+            pagefile = _WindowsPagefile("custom", 0)
+        held = pagefile.held_back_mib
+        if not held and not own_cache_ram:
+            return cmd, []
+        allowed = room - held
         sidecars = (
             _extra_args_mtp_draft_path(cmd, env = env),
             _last_flag_value(cmd, frozenset({"--mmproj", "-mm"})),
@@ -38606,11 +38615,11 @@ class LlamaCppBackend:
             fixed = need if fixed is None else min(need, fixed)
             lock = need - fixed
         notices: list[str] = []
-        if fixed + lock + (chats if own_cache_ram else 0) > allowed:
+        if held and fixed + lock > allowed:
             table = (
                 _without_subsequence(cmd, self._lazy_mode_flags) if self._lazy_mode_flags else cmd
             )
-            if fixed + lock > allowed and table != cmd:
+            if table != cmd:
                 # Read from its file, the table takes no commit.
                 unloaded = need - (need_mib(table) or need)
                 if unloaded > 0:
@@ -38645,14 +38654,28 @@ class LlamaCppBackend:
                 )
                 lock = keep
                 drive = pagefile.short_drive or "C:"
-                short = min(short, pagefile.held_back_mib) + pagefile.below_reserve_mib
+                short += pagefile.below_reserve_mib
                 notices.append(
-                    f"This model runs slower because drive {drive} with the Windows page file has too "
-                    f"little free space. Free about {math.ceil(short / 1024)} GB on {drive}, or move the "
+                    f"This model runs slower, down to half the speed, because drive {drive} with the "
+                    f"Windows page file has too little free space. Free about {math.ceil(short / 1024)} GB on {drive}, or move the "
                     f"page file to another drive, under {self._GPU_COMMIT_SETTINGS_PATH}."
                 )
-            left = max(0, allowed - fixed - lock)
-            if own_cache_ram and left < chats:
+        if own_cache_ram:
+            left = allowed - fixed - lock
+            one_chat = min(self._one_saved_chat_mib(cmd, env), _SAVED_CHATS_PAGEFILE_MIB)
+            # Without the reserve of the drive that chat would fit.
+            short = one_chat - left if held and left + held >= one_chat <= chats else 0
+            if pagefile.growth_mib:
+                spare = room - pagefile.growth_mib - _WINDOWS_PAGEFILE_GROWS_AHEAD_MIB
+                left = max(spare - fixed - lock, min(left, one_chat))
+            if short > 0 and not notices and fixed + lock <= allowed:
+                drive = pagefile.short_drive or "C:"
+                notices.append(
+                    f"Drive {drive} with the Windows page file has too little free space to keep other chats in "
+                    "memory, so going back to one reads it again. Free about "
+                    f"{math.ceil((short + pagefile.below_reserve_mib) / 1024)} GB on {drive} to avoid that."
+                )
+            if left < chats:
                 left = left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                 cmd = list(cmd)
                 if raw is None:
@@ -38663,20 +38686,52 @@ class LlamaCppBackend:
                     cmd[at + 1] = str(left)
                     self._sized_cache_ram_flags = cmd[at : at + 2]
                 logger.info(
-                    "Prompt cache: --cache-ram %d -> %d MiB, so that the page file leaves its drive free "
-                    "space (%s=0 keeps %d).",
+                    "Prompt cache: --cache-ram %d -> %d MiB, so that saved chats do not make the Windows "
+                    "page file much larger (%s=0 keeps %d).",
                     chats,
                     left,
                     _WINDOWS_COMMIT_PLAN_ENV,
                     chats,
                 )
-        if fixed + lock > allowed:
+        if held and fixed + lock > allowed:
             grows = fixed + lock - (room - pagefile.growth_mib)
             notices.append(
                 f"Windows will make its page file about {math.ceil(grows / 1024)} GB larger for this "
                 "model, and its drive has little free space left."
+                + (
+                    " Other chats are not kept in memory, so going back to one reads it again."
+                    if own_cache_ram and chats >= _CACHE_RAM_MIN_USEFUL_MIB
+                    else ""
+                )
             )
         return cmd, notices
+
+    def _one_saved_chat_mib(self, cmd: Sequence[str], env: Mapping[str, str]) -> int:
+        """What llama-server saves of one chat that fills the context, with its checkpoints and a title request."""
+        raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+        n_ctx = (int(raw) if str(raw or "").isdigit() else 0) or int(self._context_length or 0)
+        n_parallel = _extra_args_n_parallel(cmd, env) or 1
+        if n_parallel > 1 and not _kv_unified_from_args(cmd, env = env):
+            n_ctx //= n_parallel
+        raw = _last_flag_value(cmd, frozenset({"--ctx-checkpoints"}))
+        checkpoints = int(raw) if str(raw or "").isdigit() else 0
+
+        def saved(n: int, checkpoints: int) -> int:
+            return max(
+                self._estimate_kv_cache_bytes(
+                    n,
+                    kind,
+                    n_parallel = 1,
+                    n_ubatch = _extra_args_n_ubatch(cmd, env, n_ctx),
+                    ctx_checkpoints = checkpoints,
+                    flash_attn = _flash_attn_enabled_from_args(cmd, env = env),
+                )
+                for kind in set(_effective_main_cache_types(cmd, env))
+            )
+
+        # A drafter's K/V is saved too: 0.15 of the chat's own with Qwen4's MTP drafter.
+        size = saved(n_ctx, checkpoints) + saved(n_ctx, 0) // 5 + saved(1024, 1)
+        return size // 1024**2
 
     def _unlock_for_drive(
         self,
@@ -67549,6 +67604,16 @@ class LlamaCppBackend:
                         integrated_gpu_ids = _vulkan_igpu_ids,
                     )
                     if cmd != _was:
+                        # One slot: a title request must not push the long chat out of the smaller cache.
+                        self._apply_hybrid_keep(
+                            cmd,
+                            env,
+                            binary = binary,
+                            n_parallel = n_parallel,
+                            one_chat_bytes = _one_chat_bytes,
+                            checkpoints = None,
+                            checkpoint_flags = (),
+                        )
                         # The expert cache keeps its place in the plan beside mapped experts.
                         _moe_cache_on_mmap = _moe_cache_on_mmap or not _argv_loads_pinned(cmd, env)
                         self._record_memory_state(cmd, env)

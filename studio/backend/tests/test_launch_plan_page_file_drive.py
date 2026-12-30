@@ -20,7 +20,9 @@ import _launch_plan_harness as H  # noqa: E402
 
 QWEN4 = "qwen4_35b_a3b_q4kxl"
 LINE = "Windows will make its page file about"
-SLOWER = re.compile(r"runs slower because drive C: .* Free about (\d+) GB on C:")
+SLOWER = re.compile(
+    r"runs slower, down to half the speed, because drive C: .* Free about (\d+) GB on C:"
+)
 # 25 GB free on a 500 GB drive: the page file can grow by 24 GB, 19 GB of that would leave under 20 GB.
 SHORT = {"pagefile_growth": 24 * 1024, "pagefile_held": 19 * 1024}
 ROOM = {"pagefile_growth": 24 * 1024, "pagefile_held": 0}
@@ -110,10 +112,11 @@ def test_a_short_drive_costs_only_what_the_load_can_do_without(tmp_path):
     for drive in ("room", "short"):
         assert _value(plan["experts", drive]["argv"], "--load-mode") == "none"
     chats = [int(_value(plan["experts", d]["argv"], "--cache-ram")) for d in ("room", "short")]
-    assert chats[1] < chats[0]
+    assert chats[1] <= chats[0]
 
-    assert _value(plan["chats", "room"]["argv"], "--cache-ram") == "8192"
-    assert 0 < int(_value(plan["chats", "short"]["argv"], "--cache-ram")) < 8192
+    # Saved chats may not make the page file much larger, whatever the drive has: about one chat is left.
+    for drive in ("room", "short"):
+        assert 256 <= int(_value(plan["chats", drive]["argv"], "--cache-ram")) <= 2048
 
     # The model alone needs the space: it still loads, and Studio says so.
     assert LINE in plan["needed", "short"]["warning"]
@@ -177,7 +180,8 @@ def test_the_rest_of_the_plan_stays_as_it_is(tmp_path):
             for flag in (*CARD_ARGS, "--moe-cache-mib", "--ubatch-size", "--fit"):
                 assert _value(old["argv"], flag) == _value(new["argv"], flag), (name, free, flag)
             chats = [int(_value(r["argv"], "--cache-ram") or 8192) for r in (old, new)]
-            assert chats[1] <= chats[0], (name, free)
+            # Experts that are no longer locked leave room for the chats that the plan had.
+            assert chats[1] <= chats[0] or SLOWER.search(new["warning"] or ""), (name, free)
     off = [plan["off", 8, rule] for rule in ("old", "new")]
     assert off[0]["env_added"].keys() == off[1]["env_added"].keys()
     assert _value(off[0]["argv"], "--cache-ram") == _value(off[1]["argv"], "--cache-ram")
@@ -213,9 +217,159 @@ def test_the_pc_of_issue_28524_keeps_20_gb_free(tmp_path):
     rows = H.run_plans([batch], models, str(tmp_path), H.usable_cpus(), profiles)[0]
     for name in names:
         room, short = (rows[cells[name, drive]["id"]]["argv"] for drive in held)
-        assert int(_value(short, "--cache-ram")) < int(_value(room, "--cache-ram") or 8192), name
+        assert int(_value(short, "--cache-ram")) <= int(_value(room, "--cache-ram")) <= 2048, name
         for argv in (room, short):
             at = argv.index("--cache-ram") if "--cache-ram" in argv else len(argv)
             del argv[at : at + 2]
         for flag in (*CARD_ARGS, "--fit", "--ubatch-size", "--load-mode"):
             assert _value(room, flag) == _value(short, flag), (name, flag)
+
+
+RAM, PAGE_FILE, OTHERS = 31846, 3072, 18534  # MiB; 36.6 of 42.1 GB committed with the model loaded
+CHAT_NOTICE = re.compile(r"Drive (\w:) .* going back to one reads it again\. Free about (\d+) GB")
+
+
+def _page_file(
+    free_gb,
+    disk_gb = 400,
+    mode = "system",
+    drive = "C:",
+):
+    """What _windows_pagefile_state reads for one page file of 3 GB on a drive with this much free space."""
+    from core.inference import llama_cpp as L
+
+    limit = min(3 * RAM, disk_gb * 1024 // 8) if mode == "system" else 0
+    growth = max(0, min(limit - PAGE_FILE, (free_gb - 1) * 1024))
+    spare = free_gb * 1024 - L._pagefile_drive_reserve_mib(disk_gb * 1024)
+    held = max(0, growth - max(0, spare))
+    return L._WindowsPagefile(mode, growth, False, held, drive, max(0, -spare))
+
+
+def _step(
+    monkeypatch,
+    pagefile,
+    *,
+    card_mib = 14300,
+    chat_mib = 4390,
+    typed = False,
+    **more,
+):
+    """(--cache-ram, notices) of the launch from issue 28524: RTX 5080 with 32 GB of RAM."""
+    from core.inference import llama_cpp as L
+
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    monkeypatch.setattr(L, "_windows_pagefile_state", lambda: pagefile)
+    limit = RAM + (0 if pagefile and pagefile.mode == "none" else PAGE_FILE)
+    monkeypatch.setattr(L, "_windows_host_commit_headroom_mib", lambda: limit - OTHERS)
+    backend = L.LlamaCppBackend()
+    backend._sched_commit_fits = True
+    monkeypatch.setattr(backend, "_other_sized_cache_mib", lambda: 0)
+    monkeypatch.setattr(
+        backend, "_windows_launch_commit_bytes", lambda *a, **k: (0, card_mib * 1024**2)
+    )
+    monkeypatch.setattr(backend, "_one_saved_chat_mib", lambda cmd, env: chat_mib)
+    cmd = ["llama-server", "-m", "m.gguf", "-c", "237568", "--parallel", "4", "--cache-ram", "8192"]
+    argv, notices = backend._spare_page_file_drive(
+        list(cmd), [(0, 15100)], more.get("env", {}), backend = "cuda", own_cache_ram = not typed
+    )
+    assert argv[:-1] == cmd[:-1]
+    assert not any("slower" in note for note in notices)
+    return int(argv[-1]), notices
+
+
+@pytest.mark.parametrize(
+    ("load", "limit"),
+    [
+        # Inkling 2 Mini, 237,568 tokens: one saved chat of the whole context is larger than the constant.
+        ({}, 2048),
+        # Qwen4 UD-IQ2_XXS, 101,888 tokens.
+        ({"card_mib": 13970, "chat_mib": 3370}, 2048),
+        ({"chat_mib": 700}, 700),
+        ({"chat_mib": 200}, 0),
+        # What the user typed stays, and so does main's launch with the switch.
+        ({"typed": True}, 8192),
+        ({"env": {"UNSLOTH_WINDOWS_COMMIT_PLAN": "0"}}, 8192),
+        # Enough RAM: nothing changes.
+        ({"card_mib": 2000}, 8192),
+    ],
+)
+def test_the_saved_chats_of_issue_28524(monkeypatch, load, limit):
+    """C: with 26 GB free: v0.1.942 let saved chats make the page file 8 GB larger."""
+    assert _step(monkeypatch, _page_file(26), **load) == (limit, [])
+    assert _step(monkeypatch, _page_file(300), **load) == (limit, [])
+
+
+@pytest.mark.parametrize("disk_gb", [256, 400, 2048])
+def test_the_limit_shrinks_with_the_free_space_of_the_drive(monkeypatch, disk_gb):
+    limits = []
+    for free_gb in (30, 26, 23, 22, 21, 20, 15, 5):
+        size, notices = _step(monkeypatch, _page_file(free_gb, disk_gb))
+        limits.append(size)
+        # One short notice, and only where less than one chat is left.
+        assert len(notices) == (size < 2048), (free_gb, notices)
+        assert all(CHAT_NOTICE.match(note) for note in notices)
+    # 164 MiB are free beside the model without a larger page file, the drive adds what it has over 20 GB.
+    assert limits == [2048, 2048, 2048, 2048, 1188, 0, 0, 0]
+
+
+def test_a_model_that_needs_the_last_space_says_it_once(monkeypatch):
+    size, notices = _step(monkeypatch, _page_file(15), card_mib = 14900)
+    assert size == 0 and len(notices) == 1
+    assert LINE in notices[0] and "reads it again" in notices[0]
+
+
+def test_no_step_is_larger_than_the_space_that_is_gone(monkeypatch):
+    from core.inference import llama_cpp as L
+
+    sizes = []
+    for spare in range(0, 5 * 1024, 128):
+        pagefile = L._WindowsPagefile("system", 24 * 1024, False, 24 * 1024 - spare, "C:", 0)
+        sizes.append(_step(monkeypatch, pagefile)[0])
+    steps = [b - a for a, b in zip(sizes, sizes[1:])]
+    # Under 256 MiB the server keeps nothing, so that is the only larger step.
+    assert sizes[0] == 0 and sizes[-1] == 2048 and min(steps) >= 0
+    assert sorted(steps)[-2] <= 128 and max(steps) < 256 + 128
+
+
+def test_the_named_space_keeps_one_chat(monkeypatch):
+    size, notices = _step(monkeypatch, _page_file(21))
+    drive, more = CHAT_NOTICE.match(notices[0]).groups()
+    assert drive == "C:" and size < 2048
+    assert _step(monkeypatch, _page_file(21 + int(more))) == (2048, [])
+
+
+def test_a_page_file_on_another_drive(monkeypatch):
+    size, notices = _step(monkeypatch, _page_file(21, drive = "D:"))
+    assert size < 2048 and "Drive D:" in notices[0] and "C:" not in notices[0]
+
+
+@pytest.mark.parametrize("card_mib", [2000, 9000, 12000, 14300])
+def test_a_page_file_that_cannot_grow_counts_only_what_is_free(monkeypatch, card_mib):
+    from core.inference import llama_cpp as L
+    for pagefile in (L._WindowsPagefile("custom", 0), L._WindowsPagefile("none", 0)):
+        limit = RAM + (PAGE_FILE if pagefile.mode == "custom" else 0)
+        free = limit - OTHERS - card_mib - L._WINDOWS_SERVER_COMMIT_MIB
+        size, notices = _step(monkeypatch, pagefile, card_mib = card_mib)
+        assert (size, notices) == (min(8192, free) if free >= 256 else 0, [])
+
+
+@pytest.mark.parametrize("state", ["unreadable", "partly"])
+def test_an_unreadable_page_file_counts_no_growth(monkeypatch, state):
+    from core.inference import llama_cpp as L
+
+    pagefile = (
+        None if state == "unreadable" else L._WindowsPagefile("system", 20 * 1024, True, 5000, "D:")
+    )
+    assert _step(monkeypatch, pagefile, card_mib = 9000) == (5464, [])
+    assert _step(monkeypatch, pagefile) == (0, [])
+
+
+def test_an_unreadable_commit_limit_leaves_the_launch(monkeypatch):
+    from core.inference import llama_cpp as L
+
+    backend = L.LlamaCppBackend()
+    monkeypatch.setattr(L.sys, "platform", "win32")
+    monkeypatch.setattr(L, "_windows_pagefile_state", lambda: None)
+    monkeypatch.setattr(L, "_windows_host_commit_headroom_mib", lambda: None)
+    cmd = ["llama-server", "--cache-ram", "8192"]
+    assert backend._spare_page_file_drive(cmd, [], {}, own_cache_ram = True) == (cmd, [])
