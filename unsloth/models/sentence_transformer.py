@@ -553,7 +553,7 @@ def _upload_sentence_model(
                 ["README.md"] if _keep_hub_model_card(api, repo_id, revision) else None
             ),
         )
-    _say_what_stays_on_the_hub(repo_id, token, _encoder_dir(self, ""), revision)
+    _say_what_stays_on_the_hub(repo_id, token, _encoder_dir(self, ""), revision, create_pr)
     print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
 
 

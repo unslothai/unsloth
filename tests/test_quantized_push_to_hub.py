@@ -41,6 +41,9 @@ class _Hub:
         self.private.setdefault(self._repo(repo_id).name, bool(private))
         return types.SimpleNamespace(repo_id = self._repo(repo_id).relative_to(self.root).as_posix())
 
+    def create_branch(self, **kwargs):
+        pass
+
     def repo_info(self, repo_id, **kwargs):
         if self._repo(repo_id).name not in self.private:
             response = types.SimpleNamespace(headers = {}, request = None, status_code = 404)
@@ -103,7 +106,7 @@ def hub(tmp_path, monkeypatch):
     monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
     (tmp_path / "tmp").mkdir()
     names = ("create_repo", "repo_info", "create_commit", "upload_folder", "file_exists", "whoami")
-    names += ("get_paths_info",)
+    names += ("get_paths_info", "create_branch")
     for name in names:
         call = getattr(hub, name)
         monkeypatch.setattr(
@@ -338,3 +341,49 @@ def test_old_weights_of_an_embedding_model_are_named(hub, sentence_model, capsys
         "me/model still holds model.safetensors from an earlier upload" in capsys.readouterr().out
     )
     assert said == v4 == (hub._repo("me/model") / "pytorch_model.bin").is_file()
+
+
+@pytest.mark.parametrize("where", [{}, {"revision": "dev"}, {"create_pr": True}])
+def test_old_weights_are_looked_up_where_the_upload_went(hub, words, capsys, monkeypatch, where):
+    _old_llama().save_pretrained(hub._repo("model"))
+    asked = []
+
+    def ask(self, *args, **kwargs):
+        asked.append((len(hub.commits), kwargs["revision"]))
+        return hub.get_paths_info(*args, **kwargs)
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", ask)
+    push = {"token": TOKEN, "max_shard_size": "20KB", **where}
+    save.unsloth_generic_push_to_hub_merged(_llama(), "me/model", words, **push)
+    # The new weights of a pull request are not in the repo yet, so nothing can be said about them.
+    pull_request = "create_pr" in where
+    assert asked == ([] if pull_request else [(len(hub.commits), where.get("revision"))])
+    assert ("still holds model.safetensors" in capsys.readouterr().out) == (not pull_request)
+
+
+@pytest.mark.parametrize(
+    "dates, named",
+    [
+        ({"model.safetensors": 1, "model.safetensors.index.json": 2}, "model.safetensors"),
+        ({"model.safetensors": 2, "model.safetensors.index.json": 1}, None),
+        (
+            {"model.safetensors.index.json": 1, "pytorch_model.bin": 2},
+            "model.safetensors.index.json",
+        ),
+        ({"model.safetensors.index.json": 2, "pytorch_model.bin.index.json": 1}, None),
+        ({"model.safetensors": 1, "pytorch_model.bin": 1}, None),
+        ({}, None),
+        (ConnectionError("the Hub is away"), None),
+    ],
+)
+def test_only_a_file_that_hides_newer_weights_is_named(hub, capsys, monkeypatch, dates, named):
+    def ask(self, repo_id, paths, **kwargs):
+        if isinstance(dates, Exception):
+            raise dates
+        commit = {name: types.SimpleNamespace(date = date) for name, date in dates.items()}
+        return [types.SimpleNamespace(path = name, last_commit = commit[name]) for name in dates]
+
+    monkeypatch.setattr(huggingface_hub.HfApi, "get_paths_info", ask)
+    save._say_what_stays_on_the_hub("me/model", TOKEN)
+    out = capsys.readouterr().out
+    assert (f"still holds {named} from an earlier upload" in out) if named else out == ""

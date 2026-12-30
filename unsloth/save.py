@@ -4198,6 +4198,7 @@ def _say_what_stays_on_the_hub(
     token = None,
     folder = "",
     revision = None,
+    create_pr = False,
 ):
     """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
     try:
@@ -4210,6 +4211,8 @@ def _say_what_stays_on_the_hub(
                 "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
                 "model instead of them. Delete that file on the Hub, or push to a new repo."
             )
+        if create_pr:
+            return  # The new weights are in the pull request, not on `revision`.
         paths = [folder + weights for weights in _HUB_WEIGHT_FILES]
         info = api.get_paths_info(repo_id, paths, expand = True, revision = revision)
         dates = {file.path: file.last_commit.date for file in info}
@@ -4241,7 +4244,12 @@ def _checks_the_hub_for_old_files(fn):
             and given.get("is_main_process", True)
             and not _is_adapter_save_method(given.get("save_method"))
         ):
-            _say_what_stays_on_the_hub(repo_id, given.get("token"), revision = given.get("revision"))
+            _say_what_stays_on_the_hub(
+                repo_id,
+                given.get("token"),
+                revision = given.get("revision"),
+                create_pr = given.get("create_pr", False),
+            )
         return result
 
     return wrapper
