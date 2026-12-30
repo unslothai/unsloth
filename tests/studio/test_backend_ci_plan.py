@@ -230,6 +230,32 @@ def test_a_changed_constant_is_followed_into_other_files(repo):
     assert _change(repo, "KIND = 2", "KIND = 3", names) == set()
 
 
+def test_a_name_imported_under_another_name_is_followed(repo):
+    names = "studio/backend/core/names.py"
+    text = BASE[MODULE].replace("import KIND", "import KIND as _KIND, tell as _tell")
+    text = text.replace("LIMIT = 4", "LIMIT = _KIND + 3")
+    _commit(repo, {MODULE: text, names: "KIND = 1\ndef tell():\n    return 1\n"})
+    loads = {name: {"modules": [MODULE, names]} for name in ALL}
+    assert _change(repo, "KIND = 1", "KIND = 2", names, loads) == {ONE}
+    record = _record(repo, loads)
+    _commit(repo, {MODULE: text.replace("return self.size", "return _tell()")})
+    source = (repo / names).read_text(encoding = "utf-8")
+    _commit(repo, {names: source.replace("return 1", "return 2")})
+    assert _selected(repo, record) == {TWO}
+
+
+def test_a_constant_of_a_module_that_is_newer_than_the_record(repo):
+    record, new = _record(repo), "studio/backend/core/new.py"
+    text = BASE[MODULE].replace("LIMIT = 4", "from core.new import MOST\nLIMIT = MOST")
+    _commit(repo, {MODULE: text, new: "MOST = 4\n"})
+    _commit(repo, {new: "MOST = 5\n"})
+    assert _selected(repo, record) == {ONE}
+    newest = "studio/backend/core/newest.py"
+    _commit(repo, {new: "from core.newest import MANY\nMOST = MANY\n", newest: "MANY = 5\n"})
+    _commit(repo, {newest: "MANY = 6\n"})
+    assert _selected(repo, record) == {ONE}
+
+
 def test_an_import_from_a_package_already_used_is_followed(repo):
     _commit(
         repo, {MODULE: BASE[MODULE].replace("import KIND", "import KIND\nfrom core import names")}

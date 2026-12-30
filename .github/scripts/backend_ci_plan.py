@@ -481,8 +481,25 @@ class Selection:
             record.of_module.get(path, set()),
             record.reads.get(path, set()),
             self.listing(path),
+            self.newly_loaded_by(path),
             *(tests for name, tests in record.source.items() if name.startswith(path + ":")),
         )
+
+    def newly_loaded_by(self, path: str) -> set:
+        """The tests that load a file which takes this module since the record."""
+        found, todo = set(), [path]
+        for path in todo:
+            for user, blob in self.tree.items():
+                known = self.record.units.get(user, {})
+                if self.record.blobs.get(user) != blob and any(
+                    known.get(key) != unit[0] and path in self.targets(user, unit, origin)
+                    for key, unit in self.git.units(blob).items()
+                    for origin in self.origins(unit)
+                ):
+                    found |= self.record.of_module.get(user, set())
+                    if not known and user not in todo:
+                        todo.append(user)
+        return found
 
     def listing(self, path: str) -> set:
         folder = os.path.dirname(path)
@@ -1055,7 +1072,7 @@ class Selection:
                 self.body(user, used_by, unit[2])
         elif kind == "i":
             if other and how == NAME:
-                self.names.append((user, name, NAME))
+                self.names.append((user, used_by, NAME))
         elif kind == "s":
             self.statement(user, used_by, unit, unit)
 
@@ -1087,9 +1104,16 @@ class Selection:
             return
         by_name = collections.defaultdict(list)
         for path, units in newer.items():
+            renamed = {
+                key[2:]: name.rpartition(":")[2]
+                for key, unit in git.units(git.tree(self.base)[path]).items()
+                for name in unit[1]
+                if key[0] == "i" and name[0] == "?"
+            }
             for key, unit in units.items():
                 for name in unit[1]:
-                    by_name[name].append((path, key))
+                    for real in {name, renamed.get(name, name)}:
+                        by_name[real].append((path, key, name))
         definers = collections.defaultdict(list)
         for blob in self.tree.values():
             for name in DEFINITION.findall(git.text(blob)):
@@ -1116,8 +1140,8 @@ class Selection:
             if not part or (path, part) in done:
                 continue
             done.add((path, part))
-            for user, key in by_name[part]:
-                if self.same_use(user, key, part):
+            for user, key, name in by_name[part]:
+                if self.same_use(user, key, name):
                     continue
                 if not self.is_source(user):
                     if not own_name(part) and shared._module(path) not in git.words(tree[user]):
