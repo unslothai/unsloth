@@ -8779,11 +8779,7 @@ export const en = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "{effort} effort may delay the next reply",
-      thinkingOn: "Turning Thinking on may delay the next reply",
-      thinkingOff: "Turning Thinking off may delay the next reply",
-      preserve: "Changing Preserve thinking may delay the next reply",
-      body: "The model may need to reprocess about {tokens} tokens of this chat.",
+      message: "Next reply may be slow: about {tokens} tokens to reprocess",
       restore: "Restore {effort}",
       restoreOn: "Turn Thinking back on",
       restoreOff: "Turn Thinking back off",

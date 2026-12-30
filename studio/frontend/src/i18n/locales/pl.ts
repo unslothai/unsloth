@@ -9175,11 +9175,7 @@ export const pl = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "Poziom wysiłku „{effort}” może opóźnić kolejną odpowiedź",
-      thinkingOn: "Włączenie myślenia może opóźnić kolejną odpowiedź",
-      thinkingOff: "Wyłączenie myślenia może opóźnić kolejną odpowiedź",
-      preserve: "Zmiana ustawienia „Zachowaj myślenie” może opóźnić kolejną odpowiedź",
-      body: "Model może potrzebować ponownie przetworzyć około {tokens} tokenów tego czatu.",
+      message: "Kolejna odpowiedź może się opóźnić: około {tokens} tokenów do ponownego przetworzenia",
       restore: "Przywróć „{effort}”",
       restoreOn: "Włącz ponownie myślenie",
       restoreOff: "Wyłącz ponownie myślenie",

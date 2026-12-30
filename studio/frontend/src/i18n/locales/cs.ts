@@ -9138,11 +9138,7 @@ export const cs = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "Úroveň úsilí „{effort}“ může zpozdit další odpověď",
-      thinkingOn: "Zapnutí přemýšlení může zpozdit další odpověď",
-      thinkingOff: "Vypnutí přemýšlení může zpozdit další odpověď",
-      preserve: "Změna nastavení „Zachovat přemýšlení“ může zpozdit další odpověď",
-      body: "Model možná bude muset znovu zpracovat přibližně {tokens} tokenů tohoto chatu.",
+      message: "Další odpověď se může zpozdit: asi {tokens} tokenů ke zpracování znovu",
       restore: "Obnovit „{effort}“",
       restoreOn: "Znovu zapnout přemýšlení",
       restoreOff: "Znovu vypnout přemýšlení",

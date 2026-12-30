@@ -8725,11 +8725,7 @@ export const zhTW = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "將推理強度設為「{effort}」可能會延遲下一則回覆",
-      thinkingOn: "開啟思考可能會延遲下一則回覆",
-      thinkingOff: "關閉思考可能會延遲下一則回覆",
-      preserve: "變更「保留思考過程」可能會延遲下一則回覆",
-      body: "模型可能需要重新處理此對話中的約 {tokens} 個 token。",
+      message: "下一則回覆可能較慢：需重新處理約 {tokens} 個 token",
       restore: "還原為「{effort}」",
       restoreOn: "重新開啟思考",
       restoreOff: "重新關閉思考",

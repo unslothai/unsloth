@@ -9114,11 +9114,7 @@ export const tr = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "“{effort}” çaba düzeyi sonraki yanıtı geciktirebilir",
-      thinkingOn: "Düşünmeyi açmak sonraki yanıtı geciktirebilir",
-      thinkingOff: "Düşünmeyi kapatmak sonraki yanıtı geciktirebilir",
-      preserve: "“Düşünmeyi koru” ayarını değiştirmek sonraki yanıtı geciktirebilir",
-      body: "Modelin bu sohbetin yaklaşık {tokens} tokenini yeniden işlemesi gerekebilir.",
+      message: "Sonraki yanıt gecikebilir: yaklaşık {tokens} token yeniden işlenecek",
       restore: "“{effort}” düzeyine dön",
       restoreOn: "Düşünmeyi tekrar aç",
       restoreOff: "Düşünmeyi tekrar kapat",

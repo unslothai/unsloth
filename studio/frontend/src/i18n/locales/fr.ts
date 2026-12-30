@@ -8830,11 +8830,7 @@ export const fr = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "Le niveau d’effort « {effort} » peut retarder la prochaine réponse",
-      thinkingOn: "Activer la réflexion peut retarder la prochaine réponse",
-      thinkingOff: "Désactiver la réflexion peut retarder la prochaine réponse",
-      preserve: "Modifier « Conserver la réflexion » peut retarder la prochaine réponse",
-      body: "Le modèle devra peut-être retraiter environ {tokens} tokens de cette conversation.",
+      message: "La prochaine réponse peut tarder : environ {tokens} tokens à retraiter",
       restore: "Rétablir « {effort} »",
       restoreOn: "Réactiver la réflexion",
       restoreOff: "Désactiver à nouveau la réflexion",

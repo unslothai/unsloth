@@ -9116,11 +9116,7 @@ export const vi = {
   },
   chatPage: {
     reasoningPrefix: {
-      effort: "Mức nỗ lực “{effort}” có thể làm chậm câu trả lời tiếp theo",
-      thinkingOn: "Bật chế độ suy nghĩ có thể làm chậm câu trả lời tiếp theo",
-      thinkingOff: "Tắt chế độ suy nghĩ có thể làm chậm câu trả lời tiếp theo",
-      preserve: "Thay đổi “Giữ lại phần suy nghĩ” có thể làm chậm câu trả lời tiếp theo",
-      body: "Mô hình có thể cần xử lý lại khoảng {tokens} token của cuộc trò chuyện này.",
+      message: "Câu trả lời tiếp theo có thể chậm: xử lý lại khoảng {tokens} token",
       restore: "Khôi phục mức “{effort}”",
       restoreOn: "Bật lại chế độ suy nghĩ",
       restoreOff: "Tắt lại chế độ suy nghĩ",
