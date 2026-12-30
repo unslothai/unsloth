@@ -19636,6 +19636,28 @@ def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
+# Experts outside the cache upload once per 6144 tokens, not 3072.
+_QWEN4_12GB_GROUP_SETS = (
+    (_LM_BATCH_ENV, "6144"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "480"),
+)
+
+
+def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """One chat only: a second one would pause while a whole group is read."""
+    return (
+        _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
+        and _qwen4_long_ctx_as_auto(cmd)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) == str(_QWEN4_PROMPT_GROUP_BATCH)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
+    )
+
+
 _MOE_CACHE_PLACED_MARKER = (
     b"the addresses of the MoE cache and of the compute buffer are too far apart"
 )
@@ -22044,6 +22066,26 @@ _PIN_OPT_INS = (
             min_link_gbps = _PCIE_4_X8_GBPS,
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
+    ),
+    # RTX 3060 at PCIe 4.0 x16, 2026-12-30: 8K / 32K / 60K prompts 1.04x / 1.07x / 1.07x, writing 1.00x.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_JOIN",
+        "UNSLOTH_MOE_PROMPT_JOIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "2",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_12gb_wide_prompt_groups,
+        host = _x86_64_linux,
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _QWEN4_12GB_GROUP_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+        cuda_sms = frozenset({86}),
+        min_link_gbps = _QWEN4_12GB_MISS_MAX_GBPS,  # up to it the CPU computes misses: untimed
     ),
     *(
         _PinOptIn(
