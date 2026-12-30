@@ -303,6 +303,43 @@ test("an ended event stream keeps the file indexing until the job completes", as
   }
 });
 
+test("many files being read ask the server for the first few only, and unchanged answers draw nothing", async () => {
+  let sent = 0;
+  let status = "running";
+  const asked: string[] = [];
+  const app = harness({
+    events: async function* () {
+      throw new Error("RAG stream capacity reached");
+    },
+    api: {
+      uploadThreadDocument: async () => {
+        sent += 1;
+        return { documentId: `doc${sent}`, jobId: `job${sent}`, filename: `${sent}.pdf` };
+      },
+      getJob: async (jobId: string) => {
+        asked.push(jobId);
+        return { id: jobId, documentId: jobId.replace("job", "doc"), status, progress: 0.2 };
+      },
+    },
+  });
+  try {
+    const hook = app.render();
+    await flush();
+    await hook.upload(Array.from({ length: 30 }, (_, i) => report(`${i + 1}.pdf`)));
+    await flush();
+    const before = app.render().documents;
+    assert.equal(before.length, 30);
+    assert.deepEqual(new Set(asked), new Set(Array.from({ length: 8 }, (_, i) => `job${i + 1}`)));
+    await new Promise((resolve) => setTimeout(resolve, 1600));
+    assert.equal(asked.length, 16);
+    assert.equal(app.render().documents, before);
+  } finally {
+    // Leaving the page goes on asking until each file is done.
+    status = "completed";
+    app.dispose();
+  }
+});
+
 test("an original job failure is preserved after its event stream ends", async () => {
   let reads = 0;
   const app = harness({

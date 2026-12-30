@@ -4776,15 +4776,15 @@ function ThreadBackendAutosave({
         return;
       }
       await ensureStoredChatThread(remoteId);
-      const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
-      if (!partial) {
-        fullSaveDueRef.current.add(threadId);
+      // A message on its way up is left out below, once it has arrived.
+      if (!replyOnly)
         await Promise.allSettled(
           exported.messages.map(({ message }) =>
             pendingHistoryAppendByMessageId.get(message.id),
           ),
         );
-      }
+      const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
+      if (!partial) fullSaveDueRef.current.add(threadId);
       await syncExportedRepositoryToBackend(remoteId, exported, {
         replyOnly: partial,
       });

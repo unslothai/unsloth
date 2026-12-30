@@ -136,8 +136,12 @@ test("stream updates are paint-coalesced with a cost-aware cadence and no length
   assert.match(hook, /if \(frameTime > frameAtRef\.current\) \{\s*frameIntervalRef\.current = Math\.min\(\s*frameIntervalRef\.current,\s*frameTime - frameAtRef\.current,\s*\);\s*frameAtRef\.current = frameTime;\s*\}/, "the shortest gap between frames is the display's frame interval");
   assert.match(
     hook,
-    /frameTime - renderedAtRef\.current <\s*Math\.max\(\s*16 - Math\.min\(frameIntervalRef\.current, 16\) \/ 2,\s*STREAMING_RENDER_DUTY \* costRef\.current,\s*\)/,
+    /frameTime - renderedAtRef\.current <\s*Math\.max\(\s*16 - Math\.min\(frameIntervalRef\.current, 16\) \/ 2,\s*STREAMING_RENDER_DUTY \* costRef\.current,\s*shownRef\.current \? 0 : HIDDEN_RENDER_MS,\s*\)/,
     "frame times come in whole frames, so the 16 ms floor allows half a frame or a 75, 90 or 144 Hz display renders every second or third frame",
+  );
+  assert.ok(
+    hook.includes("const shown = useChatActive();"),
+    "behind another page the reply is drawn once a second, and at once on the way back",
   );
   assert.match(
     hook,

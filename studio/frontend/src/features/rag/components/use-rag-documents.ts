@@ -110,6 +110,8 @@ type Lister = () => Promise<RagDocument[]>;
 export type DocumentFailureHandler = (filename: string, scope: RagDocumentScope | null, id: string) => void;
 
 const REFRESH_RETRIES = 3;
+// Files are read in the order they came: behind these there is no news, only a request each.
+const POLLED_JOBS = 8;
 
 // One job at a time: a stream per file would take the next page's connections.
 let leftJobs = Promise.resolve();
@@ -204,9 +206,14 @@ export function useRagDocuments(
   const refreshRef = useRef<(opts: { quiet: boolean; silentErrors: boolean }) => unknown>(() => {});
   const patchDoc = useCallback(
     (documentId: string, patch: Partial<TrackedDocument>) => {
-      setDocuments((rows) =>
-        rows.map((row) => (row.id === documentId ? { ...row, ...patch } : row)),
-      );
+      setDocuments((rows) => {
+        const was = rows.find((row) => row.id === documentId);
+        if (!was) return rows;
+        const next = { ...was, ...patch };
+        return sameDocument(was, next)
+          ? rows
+          : rows.map((row) => (row === was ? next : row));
+      });
     },
     [],
   );
@@ -308,6 +315,10 @@ export function useRagDocuments(
         }
         try {
           while (!stale()) {
+            if ([...trackedJobs.current.keys()].indexOf(jobId) >= POLLED_JOBS) {
+              await new Promise((r) => setTimeout(r, 1500));
+              continue;
+            }
             const job = await getJob(jobId, controller.signal);
             if (stale()) return forget();
             const terminal = terminalJobStatus(job.status);
