@@ -135,6 +135,7 @@ function openDownloads(over: Scope = {}) {
     SWITCHING_MODELS: "Switching models", gpuSelectionKey: () => "auto", videoLoraRefusal: () => null, pinnedPipelinePath() {},
     diffusionStagingEntries: (entries: unknown[]) => entries, stagedDownloadRepoId: () => "repo", stage() {},
     getVideoDownloadPlan: async () => PLAN, requestConsent: async () => ({}), readAllowOversizedLoad: () => false,
+    needsOnlyAssets: () => true, agreedOffer: { current: null },
     ...over,
   });
   page.state.handleLoadRef = { current: async (repoId: string) => {
@@ -206,6 +207,22 @@ test("Load anyway holds Generate again for the download it starts", async () => 
   await new Promise(setImmediate);
   assert.ok(page.state.pendingStagedLoad.current);
   assert.equal(page.held(), true);
+});
+
+test("another build taken in the download window keeps Generate held through its own download", async () => {
+  const page = openDownloads({
+    needsOnlyAssets: () => false, offersOf: async () => ({ picked: "fast" }),
+    requestConsent: async () => ({ entries: PLAN.entries, offer: { kind: "gguf" } }),
+  });
+  let taken: Promise<boolean> | undefined;
+  page.state.takeOfferRef = { current: () => {
+    page.call("beginPick");
+    taken = page.call("loadOrStage", "org/ltx-GGUF", { kind: "gguf" }, "hub", page.pickGuard.claim());
+  } };
+  assert.equal(await page.call("loadOrStage", "org/ltx", { kind: "pipeline" }, "hub", page.pickGuard.claim()), true);
+  assert.equal(page.held(), true);
+  assert.equal(await taken, true);
+  assert.deepEqual([page.held(), page.state.pendingStagedLoad.current.repoId], [true, "org/ltx-GGUF"]);
 });
 
 function planReapply() {
