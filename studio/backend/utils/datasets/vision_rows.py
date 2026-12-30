@@ -90,14 +90,11 @@ def _free_bytes():
 class PictureKeeper:
     def __init__(self):
         self.rows, self.left = [], int(_free_bytes() * _DECODED_SHARE)
-        self.largest = self.waiting = 0  # biggest row in bytes, and rows decoded ahead of add()
+        self.waiting = 0  # decoded bytes of the rows read ahead of add()
+        self.has_large = False
 
     def __len__(self):
         return len(self.rows)
-
-    def room_for(self, rows):
-        """How many of ``rows`` may be decoded ahead; none until a row is large enough to gain."""
-        return min(rows, self.left // self.largest) if self.largest >= THREADS_FROM else 0
 
     def add(self, row):
         from PIL import Image
@@ -112,8 +109,8 @@ class PictureKeeper:
             return image
 
         _with_pictures(row, measure)
-        self.largest = max(self.largest, size)
-        if size + self.waiting * self.largest > self.left:
+        self.has_large = self.has_large or size >= THREADS_FROM
+        if size + self.waiting > self.left:
             row = _with_pictures(row, lambda image: getattr(image, "unsloth_stored", image))
         else:
             self.left -= size

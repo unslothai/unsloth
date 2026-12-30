@@ -616,17 +616,14 @@ def _settle_in_order(
     record,
     num_workers,
     keeper = None,
+    size = None,
 ):
     """record(row, future) runs in row order; future is None if serial or task(row) gives None."""
     if num_workers <= 1:
         for row in rows:
             record(row, None)
         return
-
-    def _task(row):
-        return task(row) if keeper is None or keeper.room_for(1) else None
-
-    with contextlib.closing(_in_order(rows, _task, num_workers, keeper)) as settled:
+    with contextlib.closing(_in_order(rows, task, num_workers, keeper, size)) as settled:
         for row, future in settled:
             record(row, future)
 
@@ -636,7 +633,9 @@ def _in_order(
     task,
     num_workers,
     keeper = None,
+    size = None,
 ):
+    """With a keeper, only rows large enough to gain and small enough for its RAM go to a thread."""
     from collections import deque
     from concurrent.futures import ThreadPoolExecutor
 
@@ -644,20 +643,28 @@ def _in_order(
     pending = deque()
 
     def settled():
-        done = pending.popleft()
+        row, future, ahead = pending.popleft()
         if keeper is not None:
-            keeper.waiting = len(pending)
-        return done
+            keeper.waiting -= ahead
+        return row, future
 
     with ThreadPoolExecutor(max_workers = num_workers) as executor:
         try:
             for row in rows:
-                fn = task(row)
+                ahead = 0
+                if keeper is not None:
+                    ahead = size(row) if keeper.has_large else 0
+                    if not THREADS_FROM <= ahead <= keeper.left:
+                        ahead = 0
+                    # Counted first, or the rows settled here would take the room for good.
+                    keeper.waiting += ahead
+                    while pending and keeper.waiting > keeper.left:
+                        yield settled()
+                fn = task(row) if keeper is None or ahead else None
                 # A fresh context copy per task: it sees the caller's account / HF cache settings.
                 future = None if fn is None else executor.submit(contextvars.copy_context().run, fn)
-                pending.append((row, future))
-                ahead = 2 * num_workers
-                while len(pending) > (ahead if keeper is None else keeper.room_for(ahead)):
+                pending.append((row, future, ahead))
+                while len(pending) > (2 * num_workers if keeper is None or keeper.has_large else 0):
                     yield settled()
             while pending:
                 yield settled()
@@ -671,15 +678,28 @@ def _decode_threads():
     return min(8, _usable_cpus(), _cpu_quota_cpus() or 8)
 
 
-def _is_plain_dataset(dataset):
-    from datasets import Dataset
+def _decoded_bytes(cell, account):
+    """From the headers alone; 0 if one cannot be read, so that the usual path reports it."""
+    from io import BytesIO
+    from PIL import Image
 
-    # A transform may be unsafe to run on several threads.
-    return isinstance(dataset, Dataset) and dataset.format["type"] is None
+    total = 0
+    for value in cell if isinstance(cell, list) else [cell]:
+        if isinstance(value, dict):
+            value = value.get("bytes") or value.get("path")
+        try:
+            source = _own_image_path(value, account) if isinstance(value, str) else BytesIO(value)
+            with Image.open(source) as image:
+                total += image.width * image.height * 4
+        except Exception:  # noqa: BLE001
+            return 0
+    return total
 
 
-def _read_ahead(dataset, first_image, keeper):
+def _read_ahead(dataset, first_image, keeper, account):
     """The same rows and errors as iterating, but embedded pictures are decoded on several threads."""
+    from datasets import Dataset
+    from datasets import Image as ImageFeature
     from PIL import Image
 
     num_workers = _decode_threads()
@@ -687,16 +707,28 @@ def _read_ahead(dataset, first_image, keeper):
         num_workers <= 1
         or not isinstance(first_image, Image.Image)
         or first_image.width * first_image.height * 4 < THREADS_FROM
-        or not _is_plain_dataset(dataset)
+        or not isinstance(dataset, Dataset)
+        or dataset.format["type"] is not None  # a transform may be unsafe on several threads
     ):
         return dataset
 
+    def _is_picture(feature):
+        feature = feature[0] if isinstance(feature, list) else getattr(feature, "feature", feature)
+        return isinstance(feature, ImageFeature)
+
+    pictures = [name for name, feature in dataset.features.items() if _is_picture(feature)]
+    stored = dataset.select_columns(pictures).with_format("arrow")
+
+    def _size(index):
+        cells = [column[0].as_py() for column in stored[index].columns]
+        return sum(_decoded_bytes(cell, account) for cell in cells)
+
     def _rows():
         task = lambda index: functools.partial(dataset.__getitem__, index)
-        ahead = _in_order(range(len(dataset)), task, num_workers, keeper)
+        ahead = _in_order(range(len(dataset)), task, num_workers, keeper, _size)
         with contextlib.closing(ahead) as settled:
-            for _, future in settled:
-                yield future.result()
+            for index, future in settled:
+                yield dataset[index] if future is None else future.result()
 
     return _rows()
 
@@ -1109,7 +1141,7 @@ def convert_to_vlm_format(
             _notify(progress_msg)
     else:
         pbar = tqdm(
-            _read_ahead(dataset, first_image, converted_list),
+            _read_ahead(dataset, first_image, converted_list, account),
             total = total,
             desc = "Converting VLM samples",
             unit = "sample",
@@ -1145,7 +1177,14 @@ def convert_to_vlm_format(
             return None
 
         try:
-            _settle_in_order(enumerate(pbar), _load, _record, num_workers, keeper)
+            _settle_in_order(
+                enumerate(pbar),
+                _load,
+                _record,
+                num_workers,
+                keeper,
+                lambda row: _decoded_bytes(row[1][image_column], account),
+            )
         finally:
             pbar.close()
 
@@ -1822,7 +1861,7 @@ def convert_sharegpt_with_images_to_vlm_format(
         num_workers, keeper = _decode_threads(), converted_list
 
     pbar = tqdm(
-        _read_ahead(dataset, first_image, converted_list),
+        _read_ahead(dataset, first_image, converted_list, account),
         total = total,
         desc = "Converting ShareGPT+image",
         unit = "sample",
@@ -1835,6 +1874,7 @@ def convert_sharegpt_with_images_to_vlm_format(
             _record,
             num_workers,
             keeper,
+            lambda row: _decoded_bytes(row[1][image_column], account),
         )
     finally:
         pbar.close()
@@ -1962,15 +2002,18 @@ def convert_llava_to_vlm_format(dataset, system_column = None):
     keeper = PictureKeeper()
     reader = cell_reader(dataset, "images", _own_picture)
 
-    def _read(index):
-        return _convert_single_sample(dataset[index], index)
-
+    first_image = next(
+        (image for row in dataset for image in row.get("images") or () if image is not None), None
+    )
     _settle_in_order(
-        range(len(dataset)),
-        lambda index: functools.partial(_read, index),
-        lambda index, future: keeper.add(_read(index) if future is None else future.result()),
-        _decode_threads() if _is_plain_dataset(dataset) else 1,
+        enumerate(_read_ahead(dataset, first_image, keeper, account)),
+        lambda row: functools.partial(_convert_single_sample, row[1], row[0]),
+        lambda row, future: keeper.add(
+            _convert_single_sample(row[1], row[0]) if future is None else future.result()
+        ),
+        _decode_threads() if isinstance(first_image, str) else 1,
         keeper,
+        lambda row: _decoded_bytes(row[1].get("images"), account),
     )
     logger.info(f"✅ Converted {len(keeper)} samples")
     return keeper.finish()

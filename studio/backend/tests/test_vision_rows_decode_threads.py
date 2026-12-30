@@ -145,7 +145,7 @@ class _Decodes:
         wait = 0.0,
     ):
         self.live, self.active, self.peak, self.peak_live = {}, 0, 0, 0
-        self.callers, self.threads = set(), set()
+        self.callers, self.threads, self.large_live = set(), set(), [0]
         lock, load = threading.Lock(), ImageFile.ImageFile.load
 
         def counted(image):
@@ -158,6 +158,9 @@ class _Decodes:
                     image, lambda _, key = id(image): self.live.pop(key, None)
                 )
                 self.peak_live = max(self.peak_live, len(self.live))
+                alive = [ref() for ref in list(self.live.values())]
+                self.large_live.append(sum(x is not None and max(x.size) >= 2048 for x in alive))
+                del alive
                 self.callers.add(CALLER.get())
                 self.threads.add(threading.get_ident())
             try:
@@ -279,6 +282,68 @@ def test_small_pictures_and_little_ram_stay_on_the_callers_thread(
         decodes = _Decodes(monkeypatch)
         assert len(convert(**kwargs)) >= 11
         assert decodes.peak == 1
-        if room or make not in (_flat, _chat):  # those two still wait for one thread at a time
-            assert decodes.threads == {threading.get_ident()}
+        assert decodes.threads == {threading.get_ident()}
         monkeypatch.undo()
+
+
+@pytest.mark.parametrize("make", ALL)
+def test_large_rows_after_smaller_ones_stay_within_the_ram_share(
+    make, tmp_path, threads, monkeypatch
+):
+    encode = _jpeg
+
+    def _growing(i, damaged = False):
+        monkeypatch.setitem(globals(), "SIZE", (512, 384) if i < 6 else (2048, 1536))
+        return encode(i, damaged)
+
+    monkeypatch.setitem(globals(), "_jpeg", _growing)
+    convert, kwargs = make(tmp_path, 24)
+    monkeypatch.setitem(globals(), "SIZE", (512, 384))
+    most = []
+    for count in (1, 4):
+        threads(count, 40)  # two of the large pictures
+        with monkeypatch.context() as patch:
+            decodes = _Decodes(patch, wait = 0.002)
+            assert len(convert(**kwargs)) >= 23
+        most.append(max(decodes.large_live))
+    assert most[1] <= max(2, most[0])
+
+
+@pytest.mark.parametrize("make", ALL)
+def test_a_cancelled_conversion_leaves_no_thread(make, tmp_path, threads, monkeypatch):
+    convert, kwargs = make(tmp_path, 40)
+    threads(4)
+    decodes = _Decodes(monkeypatch, wait = 0.005)
+    add = vision_rows.PictureKeeper.add
+
+    def _cancel(self, row):
+        if len(self) == 6:
+            raise KeyboardInterrupt
+        add(self, row)
+
+    monkeypatch.setattr(vision_rows.PictureKeeper, "add", _cancel)
+    with pytest.raises(KeyboardInterrupt):
+        convert(**kwargs)
+    gc.collect()
+    assert len(decodes.threads) > 1
+    assert not [t for t in threading.enumerate() if t.name.startswith("ThreadPoolExecutor")]
+
+
+def test_a_transform_runs_on_the_callers_thread(tmp_path, threads):
+    convert, kwargs = _flat(tmp_path, 12)
+    seen = set()
+
+    def _transform(batch):
+        seen.add(threading.get_ident())
+        return batch
+
+    kwargs["dataset"].set_transform(_transform)
+    threads(4)
+    convert(**kwargs)
+    assert seen == {threading.get_ident()}
+
+
+def test_llava_rows_without_an_images_column(threads):
+    threads(4)
+    rows = Dataset.from_dict({"messages": [[{"role": "user", "content": "Hi"}]] * 3})
+    assert len(fc.convert_llava_to_vlm_format(rows)) == 3
