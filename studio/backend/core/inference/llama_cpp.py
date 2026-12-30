@@ -17707,6 +17707,25 @@ def _inkling_mapped_fits(
     return expert_bytes <= room_mib * 1024 * 1024
 
 
+# Locked experts no longer count as available RAM, so llama.cpp reads them from disk again (#28207).
+_MOE_CACHE_LOCKED_RAM_ENV = "UNSLOTH_MOE_CACHE_LOCKED_RAM"
+# llama.cpp locks nothing when the weights are larger than the free RAM it reads a moment later.
+_MLOCK_FITS_MARGIN_MIB = 512
+
+
+def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str]) -> bool:
+    """The cache runs over a memory-mapped model that --mlock holds in RAM, and the user left direct I/O alone."""
+    if (
+        _moe_switch(_MOE_CACHE_LOCKED_RAM_ENV, env) == "off"
+        or _moe_switch(_MOE_CACHE_DIRECT_IO_GUARD_ENV, env) == "off"
+        or env.get(_MOE_CACHE_DIRECT_IO_ENV)
+        or not _moe_cache_on(argv, env)
+    ):
+        return False
+    mlock, reserves_ram, direct_io = resolve_effective_load_state(list(argv), env)
+    return mlock and not reserves_ram and not direct_io
+
+
 def _prebuilt_moe_cache_direct_io_broken(binary: Optional[str]) -> bool:
     if not binary:
         return False
@@ -38674,6 +38693,15 @@ class LlamaCppBackend:
         if avail is not None:
             avail -= self._other_sized_cache_mib()
         return avail
+
+    def _mlock_fits_ram(self, model_path: Optional[str], lazy_bytes: int) -> bool:
+        """Whether --mlock can hold every weight but the lazily read tables."""
+        avail = self._host_ram_budget_mib()
+        if avail is None or not model_path:
+            return False
+        weights = self._get_gguf_size_bytes(model_path)
+        need = weights - max(0, lazy_bytes) + _MLOCK_FITS_MARGIN_MIB * 1024**2
+        return weights > 0 and need <= avail * 1024**2
 
     def _windows_commit_room_mib(self) -> Optional[int]:
         """Commit a launch can take, page file growth included; None off Windows or unread."""
@@ -70147,6 +70175,25 @@ class LlamaCppBackend:
                                 "(llama.cpp prices each loop pass; set %s=0 to keep its choice).",
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
+                            )
+                        if _moe_cache_reads_locked_experts(
+                            run_cmd, _attempt_env
+                        ) and self._mlock_fits_ram(
+                            model_path,
+                            self._lazy_read_host_bytes(
+                                model_path,
+                                caps = server_caps,
+                                extra_args = run_cmd,
+                                env = _attempt_env,
+                                auto_resolves_off = _launch_auto_unmapped,
+                            ),
+                        ):
+                            _attempt_env = {**_attempt_env, _MOE_CACHE_DIRECT_IO_ENV: "0"}
+                            logger.info(
+                                "MoE cache: the experts are locked in RAM, launching "
+                                "with %s=0 so they are not read from disk again (%s=0 skips it).",
+                                _MOE_CACHE_DIRECT_IO_ENV,
+                                _MOE_CACHE_LOCKED_RAM_ENV,
                             )
                         # The argv as launched: a managed "--lazy-mode off" leaves no table on disk.
                         _lazy_read_env = _lazy_table_read_env(
