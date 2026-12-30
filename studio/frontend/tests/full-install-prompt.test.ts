@@ -64,6 +64,9 @@ test("a picked model that needs PyTorch asks before anything loads, and offers i
   assert.match(picker, /leadingGguf\(repoId, here\.length > 0[\s\S]*?ggufFilename: file\.filename[\s\S]*?useGguf: gguf && \(\(\) => void useGguf\(gguf\.repoId\)\)/);
   // By the catalog's own id: a copy from the original publisher is picked under another one.
   assert.match(picker, /if \(hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch\(hit\.artifact\.repoId, hostClass, hit\.group\)\)/);
+  // Rows and question share one gate, or a listed row would do nothing when clicked.
+  assert.match(readSrc("hooks/use-full-install-upgrade.ts"), /return bringsVideo \|\| \(offered && capabilitiesUnknown\);/);
+  assert.match(readSrc("components/app-sidebar.tsx"), /const videoInstall = useFullInstallBringsVideo\(\);/);
   const dialog = readSrc("features/settings/components/full-install-dialog.tsx");
   assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.installPyTorch/);
 });

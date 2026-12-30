@@ -42,11 +42,12 @@ export function useFullInstallUpgrade(): TauriRepairController | null {
     : null;
 }
 
-/** Models that need PyTorch are listed only where adding it makes them run: with a card. */
+/** Models that need PyTorch are listed only where the question can open; before the verdict, the click measures first. */
 export function usePyTorchCanBeAdded(): boolean {
   const offered = useFullInstallOffered();
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
-  return offered && !cpuTraining;
+  const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
+  const bringsVideo = useFullInstallBringsVideo() !== null;
+  return bringsVideo || (offered && capabilitiesUnknown);
 }
 
 /** A training-only blocker must not hide Video's full install. */
