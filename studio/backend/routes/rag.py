@@ -951,7 +951,6 @@ _DELETE_CHUNKS_PER_COMMIT = 10_000
 def delete_documents(
     payload: DeleteDocumentsRequest, subject: str = Depends(get_current_subject)
 ) -> dict:
-    """Scans the index once per part, not once per file. A refused id does not stop the others."""
     _require_rag()
     conn = _rag_connection()
     try:

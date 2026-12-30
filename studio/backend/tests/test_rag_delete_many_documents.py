@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""Removing an uploaded folder: one request does what one DELETE per file did."""
-
 import random
 import sqlite3
 import threading
@@ -138,7 +136,6 @@ def test_a_large_folder_takes_one_scan_per_part(client, rag_conn, monkeypatch):
     monkeypatch.setattr(store, "delete_documents", counted)
     # More ids than the oldest SQLite takes in one statement.
     assert client.post(DELETE_MANY, json = {"ids": ids}).json() == {"failed": []}
-    # The write lock is given back after every 10,000 chunks.
     assert parts == [1000, 100]
     assert [r[0] for r in rag_conn.execute("SELECT id FROM documents")] == ["kept"]
 

@@ -991,7 +991,6 @@ test("a file removed in a chat leaves the side chat's list too", async () => {
 
 const LINKED_NOTE = "Linked-folder documents are managed by folder synchronization";
 
-/** A chat with one uploaded folder; each list and each delete counts as a request. */
 function folderChat(
   refuse: (ids: string[]) => Array<{ id: string; status: number; detail: string }> = () => [],
 ) {
@@ -1062,7 +1061,6 @@ test("a file the server keeps comes back alone, with one message", async () => {
     assert.equal(app.render().documents.length, 100);
     await removal;
     assert.deepEqual(app.errors, ["Delete failed"]);
-    // The next list is the server's word on both.
     assert.deepEqual(
       app.render().documents.map(({ id }) => id),
       ["doc3", "doc7", ...ids.slice(100)],

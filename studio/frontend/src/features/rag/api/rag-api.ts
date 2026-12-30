@@ -853,7 +853,6 @@ export interface RefusedDelete {
   detail: string;
 }
 
-/** One request for many files; resolves to the ones that were not deleted. */
 export async function deleteDocuments(
   documentIds: string[],
   projectId?: string | null,
