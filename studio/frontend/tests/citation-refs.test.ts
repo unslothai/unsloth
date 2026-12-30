@@ -271,6 +271,9 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   const basic = "Basic costs $45 per month.";
   const family = "Family costs $45 per month.";
   const old = basic.replace("$45", "$25");
+  assert.equal(addMissingCitations(basic, [{
+    number: 1, text: old + " Basic currently costs $45 each month.",
+  }]), basic + " [1]");
   for (const text of [old + " " + family, family + " " + old]) {
     const wrong = { number: 1, text };
     assert.equal(addMissingCitations(basic, [wrong]), basic);

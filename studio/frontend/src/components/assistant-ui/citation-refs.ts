@@ -251,7 +251,9 @@ function numericSupport(
   if (!match || NEGATION.test(match.sentence)) return -1;
   const highlighted = phrasing(match.sentence);
   if (highlighted === phrase || phrasing(passage.text) === phrase) return 1;
-  if (wanted.every((term) => match.found.has(term))) return 0;
+  // The subject and price can match even if the billing period is paraphrased.
+  const amount = wanted.indexOf(single);
+  if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
 
   const pattern = fact(phrase);
   if (!match.found.has(single) && HAS_NUMBER.test(highlighted) &&
