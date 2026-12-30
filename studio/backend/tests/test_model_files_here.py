@@ -368,6 +368,20 @@ def test_an_ltx23_file_counts_only_the_parts_it_lacks(tmp_path, monkeypatch, hel
     assert len(reads) == (2 if held is None else 1)
 
 
+def test_an_ltx23_file_is_read_from_the_snapshot_that_is_sized(tmp_path, monkeypatch):
+    from hub.utils import model_files_here as here
+
+    repo, name = "Lightricks/LTX-2.3", "ltx-2.3-22b-distilled.safetensors"
+    part = "vae/ltx-2.3-22b-distilled_video_vae.safetensors"
+    full, bare = (repository(repo, {name: 46_000}, tmp_path / n) for n in ("full", "bare"))
+    monkeypatch.setattr(
+        here, "_ltx23_parts_lacking", lambda path, *_a: () if "full" in path else (part,)
+    )
+    repos = [full, bare, repository("unsloth/LTX-2.3-GGUF", {part: 10}, tmp_path)]
+    files = ModelFilesHere([SimpleNamespace(repos = repos)])
+    assert [sum(files.sizes(repo, r, gguf = False)) for r in (full, bare)] == [0, 46_010]
+
+
 def test_the_ltx23_fp8_repository_needs_no_separate_parts():
     repo, name = "unsloth/LTX-2.3-FP8", "vae/ltx-2.3-22b-distilled_video_vae.safetensors"
     files = {"ltx-2.3-22b-distilled.safetensors": 46_000, "LTX-2.3-FP8.safetensors": 19_000}

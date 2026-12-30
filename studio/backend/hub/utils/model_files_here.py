@@ -257,7 +257,7 @@ class ModelFilesHere:
                 found.update(self._beside_denoiser(kind, fam, repo_id, name, parts))
             if whole and not names:
                 found.update(self._of_pipeline(fam, repo_id, parts))
-            found.update(self._separate_parts(fam, repo_id, names or singles, found))
+            found.update(self._separate_parts(fam, repo_id, names or singles, found, own))
         blobs = {blob for blob, _size in own.values()}
         return {blob: size for blob, size in found.items() if blob not in blobs}
 
@@ -371,7 +371,9 @@ class ModelFilesHere:
                 found.update(self._first(files))
         return found
 
-    def _separate_parts(self, fam: Any, repo_id: str, names: list[str], found: _Blobs) -> _Blobs:
+    def _separate_parts(
+        self, fam: Any, repo_id: str, names: list[str], found: _Blobs, own: _Files
+    ) -> _Blobs:
         from core.inference.diffusion_hidream import HIDREAM_FAMILY_NAME, HIDREAM_LLAMA_REPO
         from core.inference.video_ltx2 import LTX23_EXTRAS_REPO
 
@@ -392,14 +394,14 @@ class ModelFilesHere:
         hosted = {assets._normalise(str(row[2])) for row in fam.prequant_variant_repos}
         if assets._normalise(repo_id) in hosted:
             return {}  # Its 16-bit files are full, and its FP8 file is read beside one of them.
-        needed = {part for name in names for part in self._ltx23_parts(repo_id, name)}
+        needed = {part for name in names for part in self._ltx23_parts(repo_id, name, own)}
         return dict(blob for name, blob in extras.items() if name in needed)
 
-    def _ltx23_parts(self, repo_id: str, name: str) -> tuple[str, ...]:
+    def _ltx23_parts(self, repo_id: str, name: str, own: _Files) -> tuple[str, ...]:
         from core.inference.video_ltx2 import ltx23_extras_files
         from hub.services.models.cache_inventory import _blob_key, _cached_repo_file_name
 
-        blob, size = self.files(repo_id).get(name, ("", 0))
+        blob, size = own.get(name, ("", 0))
         for repo in self._repos.get(assets._normalise(repo_id), ()):
             for file in (file for revision in repo.revisions for file in revision.files):
                 if (
