@@ -860,6 +860,7 @@ export const zhTW = {
     ask: "{tool} 想要連線到 {host}。",
     upload: "{tool} 已向 {host} 傳送 {size}，並想繼續傳送。",
     page: "模型想要開啟 {host}。",
+    pickSites: "允許此訊息存取：",
     allow: "在此對話中允許",
     always: "一律允許",
     deny: "拒絕",

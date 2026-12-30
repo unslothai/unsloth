@@ -826,6 +826,7 @@ export const ko = {
     ask: "{tool}이(가) {host}에 연결하려고 합니다.",
     upload: "{tool}이(가) {host}에 {size}를 보냈으며 더 보내려고 합니다.",
     page: "모델이 {host}을(를) 열려고 합니다.",
+    pickSites: "이 메시지에서 허용:",
     allow: "이 채팅에서 허용",
     always: "항상 허용",
     deny: "거부",
