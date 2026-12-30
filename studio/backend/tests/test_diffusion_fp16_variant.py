@@ -315,11 +315,16 @@ def _picked(
     monkeypatch,
     repo = SDXL,
     dtype = "torch.bfloat16",
+    device = "cuda",
 ):
-    """The weight files of the page's download plan for a card that computes in ``dtype``."""
+    """The weight files of the page's download plan for a device that computes in ``dtype``."""
     backend = DiffusionBackend()
     target = types.SimpleNamespace(
-        device = "cuda", backend = "cuda", dtype = dtype, ordinal = None, is_cuda_torch_device = True
+        device = device,
+        backend = device,
+        dtype = dtype,
+        ordinal = None,
+        is_cuda_torch_device = device == "cuda",
     )
     monkeypatch.setattr(backend, "_target_for_ordinal", lambda *a, **k: target)
     monkeypatch.setattr(diffusion_mod, "_assert_base_repo_accessible", lambda *a, **k: None)
@@ -328,13 +333,14 @@ def _picked(
     return files & {*SDXL_DEFAULTS, *SDXL_TWINS}
 
 
+@pytest.mark.parametrize("device", ["cuda", "mps"])
 @pytest.mark.parametrize("dtype", ["torch.bfloat16", "torch.float16"])
 @pytest.mark.parametrize("repo", [SDXL, "stabilityai/sdxl-turbo"])
-def test_sdxl_downloads_the_half_size_files_on_every_16_bit_card(
-    monkeypatch, tmp_path, repo, dtype
+def test_sdxl_downloads_the_half_size_files_on_every_16_bit_device(
+    monkeypatch, tmp_path, repo, dtype, device
 ):
     _stub_hub(monkeypatch, tmp_path)
-    assert _picked(monkeypatch, repo, dtype) == set(SDXL_TWINS)
+    assert _picked(monkeypatch, repo, dtype, device) == set(SDXL_TWINS)
 
 
 def test_sdxl_in_32_bit_and_the_kill_switch_read_the_32_bit_files(monkeypatch, tmp_path):
