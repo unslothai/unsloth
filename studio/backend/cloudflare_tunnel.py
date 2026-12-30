@@ -432,9 +432,36 @@ def _verify_through_edge(host: str, deadline: float) -> bool:
         time.sleep(min(_EDGE_PROBE_RETRY_DELAY, remaining))
 
 
-def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
-    import json
+def _probe_hostname(url: str) -> Tuple[Optional[bool], str]:
+    """False if Cloudflare or a proxy answered without Studio's reply, None if nothing did."""
+    import urllib.error
     import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}", headers = {"User-Agent": "unsloth-studio"}
+        )
+        with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
+            body = response.read(_PUBLIC_PROBE_READ_LIMIT)
+        if _is_studio_health(body):
+            return True, ""
+        return False, f"HTTP {response.status} without Studio's health reply"
+    except Exception as exc:
+        # A proxy reports a name it cannot resolve yet as a 5xx, and a blocked one as a 403.
+        waiting = isinstance(exc, urllib.error.HTTPError) or "connection failed: 5" in str(exc)
+        return (False if waiting else None), _describe_error(exc)
+
+
+def _probe_through_proxy(url: str, host: str) -> Optional[bool]:
+    """Only with a proxy: without one the lookup would cache the missing name locally."""
+    import urllib.request
+
+    if not urllib.request.getproxies().get("https") or urllib.request.proxy_bypass(host):
+        return None
+    return _probe_hostname(url)[0]
+
+
+def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
     from urllib.parse import urlsplit
 
     deadline = time.monotonic() + timeout
@@ -448,17 +475,10 @@ def verify_public_url(url: str, timeout: float = _PUBLIC_PROBE_TIMEOUT) -> bool:
         # Edge never served the tunnel, so use the hostname and wait for DoH so the OS cannot cache a miss
         _wait_for_dns(host, deadline)
 
-    probe_url = f"{url.rstrip('/')}{_PUBLIC_PROBE_PATH}"
     while True:
-        try:
-            req = urllib.request.Request(probe_url, headers = {"User-Agent": "unsloth-studio"})
-            with urllib.request.urlopen(req, timeout = _PUBLIC_PROBE_ATTEMPT_TIMEOUT) as response:
-                body = response.read(_PUBLIC_PROBE_READ_LIMIT)
-            if _is_studio_health(body):
-                return True
-            hostname_detail = f"HTTP {response.status} without Studio's health reply"
-        except Exception as exc:
-            hostname_detail = _describe_error(exc)
+        served, hostname_detail = _probe_hostname(url)
+        if served:
+            return True
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             logging.getLogger(__name__).warning(
@@ -867,6 +887,8 @@ def _wait_for_address(
         if not tunnel.is_running():
             return False
         answers = [_probe_edge(address, host) for address in _edge_addresses()]
+        if True not in answers and False not in answers:
+            answers = [_probe_through_proxy(url, host)]
         if True in answers:
             return True
         unreachable = 0 if False in answers else unreachable + 1

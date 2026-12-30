@@ -2307,6 +2307,47 @@ def test_a_stop_while_the_url_is_checked_is_the_only_one_that_closes_the_tunnel(
     assert closers == [_real_threading.current_thread()]
 
 
+@pytest.mark.parametrize("refusal", ["502 Bad Gateway", "403 Forbidden"])
+def test_the_wait_goes_through_the_proxy_when_the_edge_is_not_reachable(
+    monkeypatch, slow_name, refusal
+):
+    import http.server
+    import urllib.request
+
+    asked = []
+
+    class _Proxy(http.server.BaseHTTPRequestHandler):
+        def do_CONNECT(self):
+            asked.append(self.path)
+            code, reason = refusal.split(" ", 1)
+            self.send_response(int(code), reason)
+            self.end_headers()
+
+        def log_message(self, *_a):
+            pass
+
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Proxy)
+    _real_threading.Thread(target = server.serve_forever, daemon = True).start()
+    proxy = f"http://127.0.0.1:{server.server_port}"
+    monkeypatch.setattr(urllib.request, "getproxies", lambda: {"https": proxy})
+    # urlopen keeps the proxies of its first call.
+    monkeypatch.setattr(urllib.request, "_opener", None)
+    monkeypatch.setattr(urllib.request, "proxy_bypass", lambda _host: False)
+    monkeypatch.setattr(ct, "_probe_edge", lambda *_a: None)
+    real_probe = ct._probe_hostname
+    monkeypatch.setattr(
+        ct, "_probe_hostname", lambda url: (True, "") if len(asked) >= 9 else real_probe(url)
+    )
+    try:
+        url = ct.start_studio_tunnel(8080, address_wait = 60)
+    finally:
+        server.shutdown()
+        server.server_close()
+    blocked = refusal.startswith("403")
+    assert url == (None if blocked else "https://words.trycloudflare.com")
+    assert len(asked) == (ct._ADDRESS_MAX_UNREACHABLE if blocked else 9)
+
+
 def test_without_a_wait_a_slow_name_still_fails_at_once(monkeypatch, slow_name):
     monkeypatch.setattr(ct, "_probe_edge", lambda *_a: pytest.fail("waited"))
     assert ct.start_studio_tunnel(8080) is None
