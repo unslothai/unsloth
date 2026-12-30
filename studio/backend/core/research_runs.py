@@ -1855,7 +1855,10 @@ def _passages_text(sources: list[dict]) -> str:
 
 def _unlisted_citations(sources: list[dict], catalog: str) -> str:
     citations = dict.fromkeys(map(_document_source_citation, sources))
-    return " ".join(citation for citation in citations if citation not in catalog)
+    # Priced as _document_catalog_block writes them, with room for a four-digit number.
+    return "\n".join(
+        f"【source:0000】 {citation}" for citation in citations if citation not in catalog
+    )
 
 
 def _fit_document(

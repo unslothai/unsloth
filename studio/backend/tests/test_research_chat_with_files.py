@@ -566,3 +566,14 @@ def test_a_resumed_run_reads_the_file_whole(research_home, monkeypatch):
     for messages in prompts["synthesis"]:
         assert all(messages[-1]["content"].count(clause) == 1 for clause in CLAUSES)
     assert run["report"] == REPORT
+
+
+def test_the_source_numbers_of_a_file_read_whole_are_counted():
+    from core import research_runs as worker
+
+    pages = [{"documentId": "d", "filename": "lease.pdf", "page": n} for n in range(1, 40)]
+    sent = "\n".join(
+        f"【source:{n}】 {worker._document_source_citation(page)}"
+        for n, page in enumerate(pages, 1)
+    )
+    assert worker._prompt_cost(worker._unlisted_citations(pages, "")) >= worker._prompt_cost(sent)
