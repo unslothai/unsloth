@@ -170,7 +170,10 @@ export function withRowAfterMove<T extends RanIn & { text: string; files: Sandbo
       }
     }
   }
-  return last === here ? result : { ...result, files: [{ name, size: null }] };
+  if (last === here) return result;
+  const file = { name, size: null, ...result.files.find((item) => item.name === name) };
+  delete file.edited;
+  return { ...result, files: [file] };
 }
 
 /** ASGI decodes %2F before it matches a route. */

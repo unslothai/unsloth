@@ -73,6 +73,16 @@ test("boxes and arrows find their places, with nothing on top of the words", () 
   for (const name of ["box", "arrow"]) assert.equal(all(name).length, 0);
 });
 
+test("arrows prefer an exact id over a label or an id with different casing", () => {
+  const tip = (first: string, last: string) => draw(`<svg class="sequence">
+    <box id="client" text="Client"/><box id="${first}" text="Cache"/><box id="${last}" text="Redis"/>
+    <arrow from="client" to="${last}" text="Request"/></svg>`).all("polygon")[0].getAttribute("points");
+  const redis = tip("local", "redis");
+  assert.ok(redis);
+  assert.equal(tip("local", "cache"), redis);
+  assert.equal(tip("CACHE", "cache"), redis);
+});
+
 test("a pie keeps zero results in the labels, not the slices", () => {
   for (const passed of [100, 0]) {
     const pie = draw(`<svg class="chart pie" unit="%"><bar text="Passed" value="${passed}"/><bar text="Failed" value="0"/></svg>`);

@@ -282,18 +282,27 @@ function toCells(boxes: Box[], columns: number): void {
 }
 
 function readArrows(elements: Element[], boxes: Box[]): Arrow[] {
-  const byName = new Map<string, { box: Box; element: Element }>();
+  type Target = { box: Box; element: Element };
+  const ids = new Map<string, Target>();
+  const folded = new Map<string, Target>();
+  const labels = new Map<string, Target>();
   const name = (box: Box, element: Element) => {
-    for (const key of [element.getAttribute("id"), wordsOf(element)]) {
-      if (key && !byName.has(key.toLowerCase())) byName.set(key.toLowerCase(), { box, element });
+    const target = { box, element };
+    const id = element.getAttribute("id");
+    if (id) {
+      if (!ids.has(id)) ids.set(id, target);
+      if (!folded.has(id.toLowerCase())) folded.set(id.toLowerCase(), target);
     }
+    const label = wordsOf(element).toLowerCase();
+    if (label && !labels.has(label)) labels.set(label, target);
     for (const child of childBoxes(element)) name(box, child);
   };
   for (const box of boxes) name(box, box.element);
   return elements.flatMap((element) => {
-    const [from, to] = ["from", "to"].map((end) =>
-      byName.get((element.getAttribute(end) ?? "").replace(/^#/, "").trim().toLowerCase()),
-    );
+    const [from, to] = ["from", "to"].map((end) => {
+      const id = (element.getAttribute(end) ?? "").replace(/^#/, "").trim();
+      return ids.get(id) ?? folded.get(id.toLowerCase()) ?? labels.get(id.toLowerCase());
+    });
     if (!from || !to) return [];
     const text = wordsOf(element);
     const listed = from.box === to.box && (from.element !== from.box.element || to.element !== to.box.element);
