@@ -1365,14 +1365,19 @@ _FILTER_BANKS = ("qkv_conv", "static_weight")
 
 def _not_a_matrix_ids(model):
     """Convolutions (torch.optim.Muon refuses them) and one-row gates; Muon would give each filter or gate a fixed step size."""
+    convolutions = {
+        id(p)
+        for module in model.modules()
+        if isinstance(module, torch.nn.modules.conv._ConvNd)
+        for p in module.parameters(recurse = False)
+    }
     ids = set()
-    for module in model.modules():
-        if isinstance(module, torch.nn.modules.conv._ConvNd):
-            ids.update(id(p) for p in module.parameters(recurse = False))
     for name, p in model.named_parameters():
-        # A rank 1 LoRA has one row too: LoRA stays on Muon at every rank.
-        one_row = p.ndim == 2 and min(p.shape) == 1 and "lora_" not in name
-        if one_row or name.rpartition(".")[2] in _FILTER_BANKS:
+        # LoRA stays on Muon: at rank 1 it has one row too, and on a convolution it is one itself.
+        if "lora_" in name:
+            continue
+        one_row = p.ndim == 2 and min(p.shape) == 1
+        if one_row or id(p) in convolutions or name.rpartition(".")[2] in _FILTER_BANKS:
             ids.add(id(p))
     return ids
 

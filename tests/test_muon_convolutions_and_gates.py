@@ -104,12 +104,16 @@ def test_hybrid_models_route_their_filters_and_gates(family, name, kw):
     assert all(m for n, m in routes.items() if n.endswith("_proj.weight"))
 
 
-def test_rank_1_lora_stays_on_muon():
+def test_lora_stays_on_muon():
     model = torch.nn.Module()
     model.lora_A = torch.nn.Parameter(torch.randn(1, 16))
     model.lora_B = torch.nn.Parameter(torch.randn(16, 1))
     model.lora_A_experts = torch.nn.Parameter(torch.randn(4, 1, 16))
     model.lora_B_experts = torch.nn.Parameter(torch.randn(4, 16, 1))
+    # PEFT builds the LoRA of a convolution from convolutions.
+    model.conv1d = torch.nn.Module()
+    model.conv1d.lora_A = torch.nn.ModuleDict({"default": torch.nn.Conv1d(16, 4, 4, bias = False)})
+    model.conv1d.lora_B = torch.nn.ModuleDict({"default": torch.nn.Conv1d(4, 16, 1, bias = False)})
     assert all(_routes(model, _muon(model)).values())
 
 
