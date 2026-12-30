@@ -177,35 +177,35 @@ function LlamaBenchSetup({
 
   return (
     <SetupCard
-      footer={
+      summary={
         <>
-          <div className="flex flex-col gap-2">
-            <MetaRow label="Tests" value={count} />
-            <MetaRow label="Measured runs" value={count * config.repetitions} />
-            <MetaRow
-              label="Chat's model"
-              value={restores ? "Reloads when done" : "Unloads for the run"}
-              title={
-                restores
-                  ? "Chat's model is unloaded during the run and loaded back after."
-                  : "Chat's model is unloaded for the run. Load it in chat again afterwards."
-              }
-            />
-          </div>
-          <Button
-            size="lg"
-            className={RUN_BUTTON}
-            disabled={available === false || !(model ?? loaded) || count === 0}
-            onClick={() => void start(model ? { model, variant } : null)}
-          >
-            <HugeiconsIcon
-              icon={Rocket01Icon}
-              strokeWidth={1.75}
-              className="size-4"
-            />
-            {(model ?? loaded) ? "Run llama-bench" : "Pick a GGUF first"}
-          </Button>
+          <MetaRow label="Tests" value={count} />
+          <MetaRow label="Measured runs" value={count * config.repetitions} />
+          <MetaRow
+            label="Chat's model"
+            value={restores ? "Reloads when done" : "Unloads for the run"}
+            title={
+              restores
+                ? "Chat's model is unloaded during the run and loaded back after."
+                : "Chat's model is unloaded for the run. Load it in chat again afterwards."
+            }
+          />
         </>
+      }
+      footer={
+        <Button
+          size="lg"
+          className={RUN_BUTTON}
+          disabled={available === false || !(model ?? loaded) || count === 0}
+          onClick={() => void start(model ? { model, variant } : null)}
+        >
+          <HugeiconsIcon
+            icon={Rocket01Icon}
+            strokeWidth={1.75}
+            className="size-4"
+          />
+          {(model ?? loaded) ? "Run llama-bench" : "Pick a GGUF first"}
+        </Button>
       }
     >
       <Field
