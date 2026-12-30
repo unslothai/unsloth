@@ -1813,6 +1813,7 @@ def LlamaModel_fast_forward(
         and not inputs_embeds.is_cpu
         and not softcap_dropout
     )
+    packed_dropout = softcap_dropout and kwargs.get("packed_seq_lengths") is not None
 
     # For DPO: zero the embeddings of padded positions.
     if (
@@ -1844,8 +1845,12 @@ def LlamaModel_fast_forward(
 
         # Gemma2 builds its own masks below; a 4D sliding mask here would also window the global layers.
         if IS_GEMMA2:
-            # No padding: keep the flash path, which windows each layer itself.
-            if flash_softcaps and attention_mask.dim() == 2 and bool(attention_mask.all()):
+            # No padding: keep the flash path, which windows each layer itself, or the packed masks.
+            if (
+                (flash_softcaps or packed_dropout)
+                and attention_mask.dim() == 2
+                and bool(attention_mask.all())
+            ):
                 attention_mask = None
         else:
             sliding_window = getattr(self.config, "sliding_window", None)
@@ -1907,11 +1912,6 @@ def LlamaModel_fast_forward(
     dynamic_SWA_mask = None
     dynamic_GA_mask = None
     if IS_GEMMA2:
-        packed_dropout = (
-            softcap_dropout
-            and attention_mask is None
-            and kwargs.get("packed_seq_lengths") is not None
-        )
         static_mask_length = getattr(self, "max_seq_length", None)
         fits_static_mask = (
             static_mask_length is None or inputs_embeds.shape[1] <= static_mask_length
@@ -1937,7 +1937,7 @@ def LlamaModel_fast_forward(
         if flash_softcaps and attention_mask is None:
             self.SWA_mask = True
             self.GA_mask = False
-        elif packed_dropout:
+        elif packed_dropout and attention_mask is None:
             dynamic_SWA_mask, dynamic_GA_mask = (
                 build_sdpa_packed_attention_mask(
                     get_packed_info_from_kwargs(kwargs, inputs_embeds.device),

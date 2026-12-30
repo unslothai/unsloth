@@ -215,8 +215,10 @@ def test_dropout_stays_off_flash_attention_also_after_an_evaluation_on_it(monkey
     assert len(calls) == 4
 
 
-def test_packed_documents_stay_apart_with_dropout(monkeypatch):
+@pytest.mark.parametrize("masked", [False, True])
+def test_packed_documents_stay_apart_with_dropout(monkeypatch, masked):
     model, _ = _model(monkeypatch, 1e-9)
+    model._unsloth_keep_padding_mask = masked
     _flash(monkeypatch)
     ids = torch.randint(1, 64, (1, TOKENS + 5))
     documents = ids.split([5, TOKENS], dim = 1)
@@ -225,6 +227,7 @@ def test_packed_documents_stay_apart_with_dropout(monkeypatch):
         input_ids = ids,
         position_ids = torch.cat([torch.arange(5), torch.arange(TOKENS)])[None],
         packed_seq_lengths = torch.tensor([5, TOKENS], dtype = torch.int32),
+        attention_mask = torch.ones_like(ids) if masked else None,
         use_cache = False,
     ).last_hidden_state
     torch.testing.assert_close(packed, torch.cat(alone, dim = 1))
