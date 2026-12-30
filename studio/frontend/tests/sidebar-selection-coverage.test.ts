@@ -23,10 +23,10 @@ test("folder rows select too, and open their own bulk menu", async () => {
   const source = APP_SIDEBAR;
   assert.match(
     source,
-    /handleProjectSelectionClick\(\n\s*event,\n\s*project\.id,\n\s*order\.selectionIds \?\? order\.orderedIds,\n\s*\)/,
+    /handleProjectSelectionClick\(\n\s*event,\n\s*project\.id,\n\s*rowList\.current\.selectionIds \?\? rowList\.current\.orderedIds,\n\s*\)/,
   );
   assert.match(source, /selectProjectForContextMenu\(project\.id\)/);
-  assert.match(source, /<RowContextMenu menu=\{\(\) => renderProjectContextMenu\(project\)\}>/);
+  assert.match(source, /<RowContextMenu menu=\{\(\) => <RowMenu>\{\(menus\) => menus\.renderProjectContextMenu\(project\)\}<\/RowMenu>\}>/);
   assert.match(source, /selectedProjectIds\.has\(project\.id\)/);
 });
 
@@ -255,9 +255,9 @@ test("both menu families portal their submenus out of the parent", () => {
 
 test("a row's menus are built when they open, not with every row drawn", () => {
   // Eager building was costly when scrolling.
-  assert.match(APP_SIDEBAR, /<RowContextMenu key=\{item\.id\} menu=\{\(\) => renderChatContextMenu\(item\)\}>/);
+  assert.match(APP_SIDEBAR, /<RowContextMenu menu=\{\(\) => <RowMenu>\{\(menus\) => menus\.renderChatContextMenu\(item\)\}<\/RowMenu>\}>/);
   for (const items of ["renderChatRowMenuItems(item", "renderProjectRowMenuItems(project"]) {
-    assert.ok(APP_SIDEBAR.includes(`{() => ${items}, DROPDOWN_ROW_MENU)}`), items);
+    assert.ok(APP_SIDEBAR.includes(`{() => <RowMenu>{(menus) => menus.${items}, DROPDOWN_ROW_MENU)}</RowMenu>}`), items);
   }
 });
 
