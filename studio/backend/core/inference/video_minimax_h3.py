@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import functools
 import math
@@ -10,10 +11,12 @@ import os
 import platform
 import re
 import tempfile
+import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Optional
+from typing import Any, Callable, Iterator, Optional
 
 from utils.audio_resampler import AudioResampler, freed_encoders
 
@@ -530,12 +533,69 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+class _TorchlessCards:
+    """nvidia-smi asked once per step of a clip; a driver that does not answer in time is left alone for a while."""
+
+    WAIT_S, KEEP_S, PAUSE_S = 3.0, 2.0, 600.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: Optional[tuple[float, int, list[dict[str, Any]]]] = None
+        self._paused_until = 0.0
+
+    def forget(self) -> None:
+        self._kept = None
+
+    def read(self) -> list[dict[str, Any]]:
+        from utils import gpu_memory_events
+
+        from .diffusion_device import torchless_cuda_cards
+        with self._lock:
+            now = time.monotonic()
+            if now < self._paused_until:
+                return []
+            kept, generation = self._kept, gpu_memory_events.generation()
+            if kept is not None and now < kept[0] and kept[1] == generation:
+                return kept[2]
+            found: list[list[dict[str, Any]]] = []
+
+            def ask() -> None:
+                try:
+                    found.append(torchless_cuda_cards() or [])
+                except Exception:  # noqa: BLE001 -- unreadable cards leave the plan as it is
+                    found.append([])
+
+            reader = threading.Thread(
+                target = contextvars.copy_context().run, args = (ask,), daemon = True
+            )
+            reader.start()
+            reader.join(self.WAIT_S)
+            if not found:
+                self._paused_until = time.monotonic() + self.PAUSE_S
+                return []
+            self._kept = (time.monotonic() + self.KEEP_S, generation, found[0])
+            return found[0]
+
+
+_torchless_cards = _TorchlessCards()
+
+
+def h3_visible_cards(*, no_context: bool = True) -> list[dict[str, Any]]:
+    """Without PyTorch the hardware reading lists no card, so the NVIDIA cards come from nvidia-smi."""
+    from .torch_free import torch_absent
+
+    if not torch_absent():
+        from utils.hardware import get_visible_gpu_utilization
+        return get_visible_gpu_utilization(no_context = no_context).get("devices", [])
+    return [
+        {**card, "vram_total_gb": card.get("memory_total_gb")} for card in _torchless_cards.read()
+    ]
+
+
 def _h3_gguf_fits_a_gpu() -> bool:
     """Auto renders from a GPU that holds the whole default GGUF pair, and needs no RAM for it."""
     try:
-        from utils.hardware import get_visible_gpu_utilization
-
-        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        devices = h3_visible_cards()
         need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
         return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
     except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
@@ -598,12 +658,12 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     if q2_need <= room_bytes:
         return (
             f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
-            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
-            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            f" not fit here either; only the UD-Q2_K_XL denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose UD-Q2_K_XL in the GGUF"
             " artifact's quant list."
         )
     return (
-        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" The GGUF artifact does not fit either: even its smallest usable pair, the UD-Q2_K_XL denoiser with its Q2_K_M encoder,"
         f" needs about {_gib(q2_need)} of system RAM."
     )
 
@@ -1328,27 +1388,63 @@ def resample_h3_audio(waveform: Any, orig_freq: int, new_freq: int) -> Any:
     return out[..., :target_length].reshape(*shape[:-1], -1)
 
 
+def _resample_h3_audio_numpy(samples: Any, orig_freq: int, new_freq: int) -> Any:
+    """_resample_h3_audio_taps for (frames, channels) without PyTorch, off by float32 rounding alone."""
+    import numpy as np
+
+    divisor = math.gcd(orig_freq, new_freq)
+    orig, new = orig_freq // divisor, new_freq // divisor
+    lowpass_filter_width = 6
+    base_freq = min(orig, new) * 0.99
+    width = math.ceil(lowpass_filter_width * orig / base_freq)
+    taps = np.arange(-width, width + 1)
+
+    def kernel(phase: Any) -> Any:
+        offset = (phase * orig // new)[:, None] + taps
+        t = -phase[:, None].astype(np.float32) / new + offset.astype(np.float32) / orig
+        t = np.clip(t * base_freq, -lowpass_filter_width, lowpass_filter_width)
+        window = np.cos(t * math.pi / lowpass_filter_width / 2) ** 2
+        return np.sinc(t) * window * (base_freq / orig)
+
+    windows = np.lib.stride_tricks.sliding_window_view(
+        np.pad(samples, ((width, width + orig), (0, 0))), len(taps), axis = 0
+    )
+    out = np.empty((math.ceil(np.float32(new * len(samples) / orig)), samples.shape[1]), np.float32)
+    block = max(1, _H3_RESAMPLE_TAPS_CHUNK * 4 // len(taps))
+    table = kernel(np.arange(new)) if new <= block else None
+    for begin in range(0, len(out), block):
+        n = np.arange(begin, min(begin + block, len(out)))
+        weights = kernel(n % new) if table is None else table[n % new]
+        out[begin : begin + len(n)] = np.einsum("nct,nt->nc", windows[n * orig // new], weights)
+    return out
+
+
 def conform_h3_reference_audio(waveform: Any, sample_rate: int) -> tuple[Any, int]:
     """Shared so both engines get the same samples."""
     import numpy as np
-    import torch
+
+    from .torch_free import torch_absent
 
     samples = np.asarray(waveform, dtype = np.float32)
     if samples.ndim == 1:
         samples = samples[:, None]
-    channels = torch.from_numpy(np.ascontiguousarray(samples.T))
-    channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
-    length = channels.shape[-1]
+    if int(sample_rate) != H3_AUDIO_SAMPLE_RATE:
+        if torch_absent():
+            samples = _resample_h3_audio_numpy(samples, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+        else:
+            import torch
+
+            channels = torch.from_numpy(np.ascontiguousarray(samples.T))
+            channels = resample_h3_audio(channels, int(sample_rate), H3_AUDIO_SAMPLE_RATE)
+            samples = channels.numpy().T
+    length = len(samples)
     kept = (length // H3_AUDIO_HOP) * H3_AUDIO_HOP
     if kept and kept != length:
         offset = (length % H3_AUDIO_HOP) // 2
-        channels = channels[:, offset : offset + kept]
-    if channels.shape[0] > H3_AUDIO_CHANNELS:
-        channels = channels[:H3_AUDIO_CHANNELS]
-    elif channels.shape[0] < H3_AUDIO_CHANNELS:
-        pad = channels[-1:].expand(H3_AUDIO_CHANNELS - channels.shape[0], -1)
-        channels = torch.cat([channels, pad])
-    stereo = np.ascontiguousarray(channels.numpy().T, dtype = np.float32)
+        samples = samples[offset : offset + kept]
+    if samples.shape[1] < H3_AUDIO_CHANNELS:
+        samples = np.repeat(samples, H3_AUDIO_CHANNELS, axis = 1)
+    stereo = np.ascontiguousarray(samples[:, :H3_AUDIO_CHANNELS], dtype = np.float32)
     if (
         os.environ.get("UNSLOTH_H3_CHECK_REFERENCE_AUDIO", "1") != "0"
         and not np.isfinite(stereo).all()
@@ -1373,6 +1469,19 @@ def h3_output_audio(audio: Any, sample_rate: int, fps: int, frames: int) -> Any:
     return audio[..., : h3_output_audio_samples(sample_rate, fps, frames)]
 
 
+@contextlib.contextmanager
+def _named_when_unreadable(what: str) -> Iterator[None]:
+    from av.error import FFmpegError
+    try:
+        yield
+    except MemoryError:  # PyAV's is an FFmpegError too
+        raise
+    except FFmpegError as exc:
+        raise ValueError(
+            f"That reference {what} could not be read. The file is damaged or not a supported format."
+        ) from exc
+
+
 def _open_reference_media(av: Any, blob: bytes) -> Any:
     import io
 
@@ -1395,6 +1504,7 @@ def _check_reference_start() -> None:
 
 
 @frame_threads_first
+@_named_when_unreadable("video")
 def decode_h3_reference_video(
     blob: bytes,
     *,
@@ -1442,7 +1552,7 @@ def decode_h3_reference_video(
 
     waveform, sample_rate = (None, None)
     if decode_audio:
-        with _open_reference_media(av, blob) as container:
+        with _named_when_unreadable("video's sound"), _open_reference_media(av, blob) as container:
             if container.streams.audio:
                 waveform, sample_rate = _decode_audio_stream(
                     container,
@@ -1497,10 +1607,10 @@ def _fit_h3_video_frame(
     from PIL import Image
 
     from .video_color import sdr_image
-    from .video_frames import pixel_aspect
+    from .video_frames import frame_rotation, pixel_aspect
 
     image = h3_video_frame_rgb(frame, alignment = alignment)
-    rotation = getattr(frame, "rotation", 0)
+    rotation = frame_rotation(frame, stream)
     if fitted_size is None:
         shown = (image.width * pixel_aspect(stream), image.height)
         if h3_rotation_quarter_turns(rotation) % 2:
@@ -1760,6 +1870,7 @@ def _decode_h3_video_trim_by_ordinal(
         return frames, _stream_start_seconds(stream)
 
 
+@_named_when_unreadable("sound")
 def decode_h3_reference_audio(
     blob: bytes,
     *,
@@ -2414,8 +2525,8 @@ H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
 H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
-H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
+# Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
+H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
 
 def _sysfs_int(path: Path) -> Optional[int]:
@@ -2602,9 +2713,10 @@ def h3_native_memory_fit(
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
+    references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no UD-Q2_K_XL to suggest."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2807,9 +2919,9 @@ def h3_native_memory_fit(
         )
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
-            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
-            if q2_total < total + gpu_copy + overhead
+            f" The UD-Q2_K_XL denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose UD-Q2_K_XL in the model's quant list."
+            if not references and q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
@@ -2822,8 +2934,8 @@ def h3_native_memory_fit(
         )
     if problem == "pinned":
         smaller = (
-            f" The Q2_K denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
-            if q2_pinned < pinned(True)
+            f" The UD-Q2_K_XL denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
+            if not references and q2_pinned < pinned(True)
             else ""
         )
         return H3NativeFit(
@@ -2835,8 +2947,8 @@ def h3_native_memory_fit(
             ),
         )
     smaller = (
-        f" The Q2_K denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
-        if budget is not None and q2_pinned <= budget
+        f" The UD-Q2_K_XL denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
+        if not references and budget is not None and q2_pinned <= budget
         else ""
     )
     return H3NativeFit(
@@ -2865,6 +2977,7 @@ class H3NativeFitInputs:
     pageable_offload: bool = False
     mappable: bool = False
     plain_attn_bytes: int = 0
+    references: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2934,6 +3047,7 @@ def h3_native_live_fit(
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
+        references = inputs.references,
     )
 
 
@@ -3089,8 +3203,6 @@ class H3NativeServerSlot:
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
         extra_args: "tuple[str, ...]" = (),
     ) -> None:
-        import threading
-
         self.server_binary = server_binary
         self.files = files
         self.offload_flags = tuple(offload_flags)
@@ -3142,8 +3254,6 @@ class H3NativeServerSlot:
         launch_transform: "Optional[Callable[[tuple[str, ...]], Any]]" = None,
     ) -> Any:
         """pre_spawn runs only before a start; it returns the flags or raises to refuse."""
-        import threading
-
         from .sd_cpp_backend import register_tree_holder, unregister_tree_holder
         from .sd_cpp_engine import SdCppCancelled, is_managed_binary
         from .sd_cpp_server import SdCppServer
@@ -3231,6 +3341,7 @@ class H3NativeServerSlot:
                 return None
             reason = self._release_pending
         if reason is None and self.pressure_probe is not None:
+            _torchless_cards.forget()
             try:
                 reason = self.pressure_probe()
             except Exception:  # noqa: BLE001 -- an unreadable probe keeps the idle timeout as the bound
@@ -3306,6 +3417,7 @@ class H3NativeServerSlot:
             server.stop()
         finally:
             self._stopping = None
+            _torchless_cards.forget()
             unregister_tree_holder(self)
 
     def _cancel_timer_locked(self) -> None:
@@ -3315,8 +3427,6 @@ class H3NativeServerSlot:
             timer.cancel()
 
     def _arm_timer_locked(self, idle_s: float) -> None:
-        import threading
-
         self._cancel_timer_locked()
         token = self._timer_token
         ref = weakref.ref(self)

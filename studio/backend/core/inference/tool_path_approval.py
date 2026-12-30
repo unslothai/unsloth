@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import ast
+import contextvars
 import fnmatch
 import functools
 import os
@@ -41,13 +42,14 @@ _BORROWED = (
 
 def _bind(namespace) -> None:
     globals().update({name: namespace[name] for name in _BORROWED if name in namespace})
-    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS
+    global _PY_PATH_WRITE_CALLS, _PY_PATH_ARCHIVE_CTORS, _PY_ALIASABLE_PATH_CALLS, _PY_MODE_CALLS
     _PY_PATH_WRITE_CALLS = _PY_PATH_WRITE_CALLS | frozenset(
         namespace.get("_AUTO_UNSAFE_PY_WRITE_METHODS", ())
     )
     _PY_PATH_ARCHIVE_CTORS = _PY_PATH_ARCHIVE_CTORS | frozenset(
         namespace.get("_ARCHIVE_CTOR_NAMES", ())
     )
+    _PY_MODE_CALLS |= _PY_PATH_ARCHIVE_CTORS
     _PY_ALIASABLE_PATH_CALLS = (
         frozenset({"open", "fdopen"})
         | _PY_PATH_READ_CALLS
@@ -264,6 +266,14 @@ def _project_silent_roots() -> "tuple[str, ...]":
         if any(path.startswith(home.rstrip(os.sep) + os.sep) and path != home for home in homes):
             roots.append(path)
     return tuple(roots)
+
+
+def _chosen_folder_roots() -> "tuple[str, ...]":
+    from core.inference.tools import classified_user_folder
+    try:
+        return _excluding_ancestors_of_studio_home(_silent_root_list((classified_user_folder,)))
+    except Exception:  # noqa: BLE001 - fails closed: the call asks
+        return ()
 
 
 def _hf_cache_dirs() -> "tuple[str, ...]":
@@ -514,10 +524,11 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
     # /run/user and /dev/shm hold user data; checked first so the enclosing root cannot cover them.
     read_roots, write_roots = _silent_roots()
     roots = write_roots if writing else read_roots
-    if _uncovered_runtime_subtree(candidate, roots):
-        return True
-    if not _contained_in(candidate, roots):
-        return True
+    if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+        # Relative paths in the project's chosen folder run silently, so its full paths do too.
+        roots = roots + _chosen_folder_roots()
+        if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+            return True
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
         return True
@@ -1846,11 +1857,25 @@ def _python_directory_change_targets(tree, operands) -> "list[tuple[str, bool]]"
     return targets
 
 
+_INLINE_SEEN: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar(
+    "_INLINE_SEEN", default = None
+)
+
+
 def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
-    try:
-        return _python_path_operands(ast.parse(source))
-    except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
-        return []
+    seen = _INLINE_SEEN.get()
+    if seen is None:
+        token = _INLINE_SEEN.set({})
+        try:
+            return _inline_code_operands(source)
+        finally:
+            _INLINE_SEEN.reset(token)
+    if source not in seen:
+        try:
+            seen[source] = _python_followed_operands(ast.parse(source))
+        except Exception:  # noqa: BLE001
+            seen[source] = []
+    return list(seen[source])
 
 
 def _shell_words(text: str) -> "list[str]":
@@ -2433,6 +2458,14 @@ _PY_ARCHIVE_SOURCE_CALLS = frozenset({"write", "writeall", "add"})
 _PY_ARCHIVE_MEMBER_CTORS = frozenset({"ZipFile", "TarFile", "SevenZipFile"})
 
 
+_PY_MODE_CALLS = (
+    frozenset({"open", "fdopen"})
+    | _PY_MODULE_OPEN_CTORS
+    | _PY_PATH_OPENING_CTORS
+    | _PY_ARCHIVE_MEMBER_CTORS
+)
+
+
 def _python_archive_ctor_names(tree) -> "set[str]":
     names: "set[str]" = set()
     for node in _tree_nodes(tree):
@@ -2682,15 +2715,25 @@ def _capped_alternates(values) -> "list[str]":
     if len(values) <= _MAX_REBOUND_ALTERNATES:
         return values
 
-    def rank(value: str) -> int:
-        if _path_needs_approval(value):
-            return 0
-        return 1 if _path_needs_approval(value, writing = True) else 2
-
     ranked: "list[list[str]]" = [[], [], []]
     for value in values:
-        ranked[rank(value)].append(value)
+        ranked[_approval_rank(value)].append(value)
     return (ranked[0] + ranked[1] + ranked[2])[:_MAX_REBOUND_ALTERNATES]
+
+
+def _approval_rank(value: str) -> int:
+    if _path_needs_approval(value):
+        return 0
+    return 1 if _looks_absolute(value) and _path_needs_approval(value, writing = True) else 2
+
+
+_WINDOWS_OWN_ROOTS = tuple(
+    root.lower() + "\\" for root in _SYSTEM_READ_SILENT_ROOTS if root.startswith("C:")
+)
+
+
+def _windows_folder_elsewhere(text: str) -> bool:
+    return os.sep == "/" and text.replace("/", "\\").lower().startswith(_WINDOWS_OWN_ROOTS)
 
 
 def _sequence_elements(node, containers) -> "list":
@@ -2890,14 +2933,18 @@ def _python_opens_printed(tree, prints, opened, module_aliases) -> bool:
     return any(not reached.isdisjoint(parts(node)) for node in opened)
 
 
-def _python_path_operands(tree) -> "list[tuple[str, bool]]":
+def _python_path_aliases(tree):
     ctors, joins = _python_path_fold_aliases(tree)
+    modules = _python_module_aliases(tree)
+    return ctors, joins, modules, _python_function_aliases(tree, modules)
+
+
+def _python_path_operands(tree, aliases = None) -> "list[tuple[str, bool]]":
+    ctors, joins, module_aliases, function_aliases = aliases or _python_path_aliases(tree)
     qualified_names = _python_qualified_names(tree)
     instance_readers = _python_instance_reader_names(tree)
     bindings = _python_path_bindings(tree, ctors, joins)
     rebound = bindings.get(_REBOUND_PATHS_KEY) or {}
-    module_aliases = _python_module_aliases(tree)
-    function_aliases = _python_function_aliases(tree, module_aliases)
     # Function aliases (`from zipfile import ZipFile as Z`) count like module ones.
     archive_aliases = {**module_aliases, **function_aliases}
     archive_ctors = _python_archive_ctor_names(tree)
@@ -3185,11 +3232,30 @@ def _python_path_operands(tree) -> "list[tuple[str, bool]]":
     return operands
 
 
+def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
+    try:
+        aliases = _python_path_aliases(tree)
+        ctors, joins, _, functions = aliases
+        handed, unsure = _path_values.calls_with_values(tree, ctors, joins, functions)
+        expanded = ast.Module(body = [tree, *handed]) if handed else tree
+        found = _python_path_operands(expanded, aliases)
+        if unsure:
+            # Which file gets what isn't certain: it asks, but Allow opens none of these for writing.
+            every = _python_path_operands(ast.Module(body = [tree, *handed, *unsure]), aliases)
+            more = set(every).difference(found)
+            found += [(path, False) for path, _writing in sorted(more)]
+            if any(writing and _path_needs_approval(path, writing = True) for path, writing in more):
+                found.append(("/**", False))
+        return found
+    except Exception:  # noqa: BLE001
+        return _python_path_operands(tree)
+
+
 def _python_reaches_outside_sandbox(tree, code = None) -> bool:
     if isinstance(code, str) and not _ABSOLUTE_HINT_RE.search(code):
         return False
     try:
-        operands = _python_path_operands(tree)
+        operands = _python_followed_operands(tree)
     except Exception:  # noqa: BLE001 - an unexpected AST shape must not crash the classifier
         return False
     return any(_path_needs_approval(path, writing = writing) for path, writing in operands)
@@ -3211,4 +3277,5 @@ def _open_call_writes(node, *, mode_index: int) -> bool:
 
 
 # Placed last so `_bind` finds this module complete whichever module is imported first.
+from . import tool_path_values as _path_values  # noqa: E402
 from . import tools as _tools  # noqa: E402,F401

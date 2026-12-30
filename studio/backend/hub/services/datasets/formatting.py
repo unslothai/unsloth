@@ -56,7 +56,7 @@ from hub.utils.paths import (
 )
 from hub.utils.hf_tokens import cached_read_refused, recording_a_request_token_fetch
 from utils.datasets.audio_decode import ensure_audio_decoding
-from utils.paths.path_utils import drop_shadowed_appledouble_names
+from utils.paths.path_utils import drop_shadowed_appledouble_names, names_own_place
 from utils.upright import turn_upright
 
 logger = get_logger(__name__)
@@ -70,7 +70,7 @@ _MISSING_DATASET_DETAIL = "This dataset is no longer on disk. Add it again or pi
 
 def _is_local_dataset_ref(dataset_name: str) -> bool:
     normalized = normalize_path(str(dataset_name or "").strip())
-    return Path(normalized).expanduser().is_absolute()
+    return names_own_place(Path(normalized).expanduser())
 
 
 def _datasets_reads_locally(dataset_name: str) -> bool:
@@ -809,7 +809,8 @@ def check_format_response(
             total_rows = hub_rows()
         preview_slice = _decode_preview_rows_once(preview_slice)
 
-        result = check_dataset_format(preview_slice, is_vlm = request.is_vlm)
+        more_rows = total_rows is None or total_rows > PREVIEW_SIZE
+        result = check_dataset_format(preview_slice, is_vlm = request.is_vlm, more_rows = more_rows)
 
         logger.info(
             f"Format check result: requires_mapping={result['requires_manual_mapping']}, format={result['detected_format']}, is_image={result.get('is_image', False)}"

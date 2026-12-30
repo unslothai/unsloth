@@ -20,6 +20,7 @@ def start(
     tokens,
     *,
     done = True,
+    generates_text = True,
 ):
     entry = run_as(
         user,
@@ -30,6 +31,7 @@ def start(
         prompt = "private",
         subject = user.username,
         via_api_key = user.via_api_key,
+        generates_text = generates_text,
     )
     monitor.set_usage(entry, completion_tokens = tokens)
     if done:
@@ -259,3 +261,131 @@ def test_backend_credits_surviving_completions_once_after_restart(tmp_path, monk
     assert restored["tokens"] == (37 if clear else 48)
     assert restored["pricedTokens"] == (24 if clear else 48)
     assert bool(restored.get("partialTokens")) == clear
+
+
+@pytest.fixture
+def shared_meter(tmp_path, monkeypatch):
+    import time
+    from test_energy_service import PLAN, Rig
+    from utils.energy_service import EnergyService
+    from utils.energy_store import EnergyStore
+
+    hardware = Rig()
+    monkeypatch.setattr(time, "time", lambda: hardware.t / 1000)
+    monkeypatch.setattr(time, "monotonic", lambda: hardware.mono / 1000)
+    monitor = ApiMonitor()
+    owner = AccountContext("owner", "admin", credential_gen = "session")
+    scope = owner.account_id, owner.username
+
+    def reopen():
+        return EnergyService(
+            EnergyStore(tmp_path / "shared.db"),
+            monitor,
+            hardware.sample,
+            now = lambda: hardware.t,
+            directory = lambda: {"owner": ("admin", True), "id-a": ("alice", True)},
+        )
+
+    service = reopen()
+    service.configure(scope, PLAN, "UTC", 0)
+    return hardware, monitor, owner, service, lambda: reopen().view(scope)
+
+
+def test_parallel_requests_keep_account_time_and_generation_price_separate(shared_meter):
+    hw, monitor, owner, service, restore = shared_meter
+    guest = AccountContext("id-a", "alice", via_api_key = True, credential_gen = "key")
+    receipts = []
+    lease = monitor.acquire_terminal_callback(receipts.append)
+    try:
+        hw.step(250)
+        first = start(monitor, owner, 11, done = False)
+        hw.step(250)
+        media = start(monitor, owner, None, done = False, generates_text = False)
+        hw.step(250)
+        second = start(monitor, owner, 13, done = False)
+        hw.step(250)
+        other = start(monitor, guest, 17, done = False)
+        hw.step(250)
+        service.tick()
+        hw.step(250)
+        monitor.finish(first)
+        hw.step(500)
+        monitor.finish(second)
+        hw.step(250)
+        monitor.finish(media)
+        hw.step(250)
+        monitor.finish(other)
+        # A wrapper and its generator can both see the terminal event.
+        monitor.fail_open(other, "late failure")
+        monitor.finish(other, "cancelled")
+        hw.step(500)
+        service.tick()
+    finally:
+        monitor.release_terminal_callback(lease)
+    hw.step()
+    service.tick()
+    assert [(r.id, r.completion_tokens) for r in receipts] == [(other, 17)]
+    saved = restore()
+    # Media contributes active time, never text or a partial generation bill.
+    assert saved["host"] == dict(
+        rows = [
+            dict(kind = "user", label = "admin", tokens = 24, seconds = 2),
+            dict(kind = "user", label = "alice", tokens = 17, seconds = 1.5),
+        ]
+    )
+    totals = saved["totals"]["All time"]
+    assert totals["tokens"] == totals["pricedTokens"] == 24
+    assert totals["genSeconds"] == pytest.approx(1.75)
+    assert totals["genCost"] == pytest.approx(1.75 * 200 * 8 / 3600000)
+    assert not totals.get("partialTokens")
+
+
+@pytest.mark.parametrize(
+    "source,status,expected",
+    [
+        ("counter", "cancelled", 7),
+        ("counter", "completed", 7),
+        ("counter", "error", 7),
+        ("chunks", "completed", 0),
+        ("terminal_only", "cancelled", 0),
+        ("many", "completed", 4),
+    ],
+)
+def test_unconfirmed_tokens_are_never_priced_or_replaced_with_chunks(
+    shared_meter, source, status, expected
+):
+    hw, monitor, owner, service, restore = shared_meter
+    cursor = page(monitor, owner)["cursor"]
+    hw.step(500)
+    key = start(monitor, owner, None, done = False)
+    if source == "terminal_only":
+        monitor.expect_terminal_usage(key)
+    if source == "many":
+        monitor.expect_many_outputs(key)
+        monitor.set_usage(key, completion_tokens = 4)  # Last choice only.
+    for _ in range(13):
+        monitor.append_reply(key, "some text")
+    if source != "chunks":
+        monitor.set_perf(key, predicted_n = 7)
+    hw.step(1000)
+    if status == "error":
+        monitor.fail_open(key, "aborted")
+    else:
+        monitor.finish(key, status)
+    monitor.finish(key)
+    monitor.set_usage(key, completion_tokens = 999)
+    # Legacy clients cannot distinguish a lower bound from a final count.
+    assert tokens(page(monitor, owner, cursor)) == [None]
+    hw.step(1500)
+    service.tick()
+    hw.step()
+    service.tick()
+    saved = restore()
+    assert saved["host"] == dict(
+        rows = [dict(kind = "user", label = "admin", tokens = expected, seconds = 1)],
+        incomplete = True,
+    )
+    totals = saved["totals"]["All time"]
+    assert totals["tokens"] == expected
+    assert totals["partialTokens"]
+    assert totals["pricedTokens"] == totals["genCost"] == 0

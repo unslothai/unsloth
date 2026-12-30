@@ -823,16 +823,25 @@ export function LyricsChip({ lyrics }: { lyrics: Lyrics }) {
 
 export function StartChips({
   hint,
-  tight,
   onStory,
   onPodcast,
 }: {
   hint: { label: string; title: string; voice: string | null; run: () => void } | null;
-  tight: boolean;
   onStory: () => void;
   onPodcast: () => void;
 }) {
   const picked = useRef<(() => void) | null>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  useEffect(() => {
+    const button = trigger.current;
+    if (!menuOpen || !button) return;
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry.contentRect.width === 0) setMenuOpen(false);
+    });
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [menuOpen]);
   if (hint)
     return (
       <button
@@ -877,15 +886,16 @@ export function StartChips({
           aria-label={label}
           title={title}
           onClick={run}
-          className={cn(SOFT, tight ? BARE.wide : BARE.middle, "@max-[27rem]/composer:hidden")}
+          className={cn(SOFT, BARE.wide, "@max-[27rem]/composer:hidden")}
         >
           <HugeiconsIcon icon={icon} strokeWidth={1.75} />
           <span>{label}</span>
         </button>
       ))}
-      <DropdownMenu>
+      <DropdownMenu open={menuOpen} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild={true}>
           <button
+            ref={trigger}
             type="button"
             aria-label="Story or podcast"
             title="Story or podcast"
@@ -896,6 +906,7 @@ export function StartChips({
         </DropdownMenuTrigger>
         <DropdownMenuContent
           align="start"
+          hideWhenDetached={true}
           className="create-menu w-44"
           // A page opened before the menu is gone loses the focus, and Escape with it.
           onCloseAutoFocus={() => {
@@ -924,10 +935,10 @@ export function MannerChip({ says, onClear }: { says: string; onClear: () => voi
   return (
     <Chip
       label={`Style, ${says}`}
-      className={BARE.narrow}
+      className={BARE.wide}
       content={
         <div className="grid max-w-72 justify-items-start gap-3 p-1">
-          <p className="text-pretty text-ui-14 leading-snug [overflow-wrap:anywhere]">“{says}”</p>
+          <p className="min-w-0 max-w-full text-pretty text-ui-14 leading-snug [overflow-wrap:anywhere]">“{says}”</p>
           <button type="button" onClick={onClear} className={cn(SOFT, "h-8 text-ui-13")}>
             Remove
           </button>
@@ -948,7 +959,7 @@ export function MoodsChip({ onPress }: { onPress: () => void }) {
       title="Laugh, whisper, sigh. Or type [ anywhere in the text"
       onPointerDown={(event) => event.preventDefault()}
       onClick={onPress}
-      className={cn(SOFT, BARE.narrow)}
+      className={cn(SOFT, BARE.wide)}
     >
       <HugeiconsIcon icon={SmileIcon} strokeWidth={1.75} />
       <span>Moods</span>
@@ -998,7 +1009,7 @@ export function VoiceChip({
     <Chip
       label={`Voice, ${voice.name ?? "its own"}`}
       content={voice.list}
-      className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink-0", tight || !voice.name ? BARE.phone : BARE.small)}
+      className={cn("shrink-[999] pl-1.5 @min-[41rem]/composer:shrink", tight ? BARE.wide : BARE.middle)}
     >
       <Voice name={voice.name} size={26} />
       <span dir="auto" className="min-w-0 max-w-40 truncate @max-[25rem]/composer:max-w-18">

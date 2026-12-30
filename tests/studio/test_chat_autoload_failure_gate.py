@@ -1170,6 +1170,7 @@ def _run(
     prelude: str = "",
     *,
     queued: bool = False,
+    reloading: str = "null",
 ) -> dict:
     _require_node()
     # Own directory per invocation so runners do not read each other's rewrite.
@@ -1179,7 +1180,7 @@ def _run(
     entry = (
         "resolveQueuedEmptyLocalModel(signal)"
         if queued
-        else "autoLoadSmallestModel({ abortSignal: signal })"
+        else f"autoLoadSmallestModel({{ abortSignal: signal, reloading: {reloading} }})"
     )
     script = (
         textwrap.dedent(
@@ -1707,6 +1708,22 @@ def test_a_snapshot_remembered_by_its_path_keeps_its_path_keyed_settings():
         _toasts(out, "toast.success")[0]["msg"]
         == "Loaded unsloth/gemma-4-26B-A4B-it-GGUF (UD-Q4_K_XL)"
     )
+
+
+@pytest.mark.parametrize("listed", [True, False])
+def test_a_reload_loads_the_shown_model_or_nothing(listed):
+    out = _run(
+        "scenario({ localModels: ["
+        + ("LOCAL_GGUF, " if listed else "")
+        + "{ ...LOCAL_GGUF, id: 'tiny', load_id: 'tiny', path: 'tiny', size_bytes: 1 }],"
+        " lastLoaded: { id: 'tiny', kind: 'gguf', ggufVariant: null } })",
+        reloading = "{ id: LOCAL_GGUF.load_id, kind: 'gguf', ggufVariant: null, reasoningEnabled: true }",
+    )
+
+    assert _loaded_paths(out) == ([LOCAL_GGUF_PATH] if listed else [])
+    assert out["result"]["loaded"] is listed
+    recorded = [e["id"] for e in out["events"] if e["kind"] == "recordLastLocal"]
+    assert recorded == ([LOCAL_GGUF_PATH] if listed else [])
 
 
 def test_without_a_last_used_model_a_fallback_is_recorded_as_before():

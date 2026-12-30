@@ -65,6 +65,26 @@ from core.inference.diffusion_families import (
 
 
 @pytest.fixture(autouse = True)
+def _placeholder_ggufs_are_released(monkeypatch):
+    """ "m.gguf" and the like stand for the released model here; every other name is judged for real."""
+    from core.inference import diffusion as dmod
+
+    real = dmod.gguf_is_released_model
+
+    def judged(fam, base, gguf_filename, *identifiers):
+        hub_names = [
+            i for i in identifiers if i and not str(i).startswith(("/", "\\")) and ":" not in i
+        ]
+        if not hub_names and re.fullmatch(
+            r"(?:m|x|model|weights)(?:-q\w+)?\.gguf", (gguf_filename or "m.gguf").lower()
+        ):
+            return True
+        return real(fam, base, gguf_filename, *identifiers)
+
+    monkeypatch.setattr(dmod, "gguf_is_released_model", judged)
+
+
+@pytest.fixture(autouse = True)
 def _unmeasured_torchao(monkeypatch):
     """Pin "no measured torchao" so the installed release does not decide the offload tiers."""
     from core.inference import diffusion_memory
@@ -1136,46 +1156,102 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
     assert renders(3, speed_mode = "off") == [False, False, False]
 
 
-def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
-    fake_runtime, tmp_path, monkeypatch
+@pytest.mark.parametrize("speed_mode", [None, "default", "max"])
+def test_a_model_speed_compiled_takes_a_lora_without_a_reload(
+    speed_mode, fake_runtime, tmp_path, monkeypatch
 ):
-    # Issue #14114: compile turns LoRA off, so status must say a reload restores it.
+    # Issue #14114: from the third image on every LoRA was refused until a reload.
     from core.inference import diffusion as dmod
-    from models.inference import DiffusionStatusResponse
+    from core.inference.diffusion_bg_compile import eager_forced
 
     monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
     monkeypatch.setattr(
         dmod,
         "apply_speed_optims",
-        lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
+        lambda pipe, target, **k: {
+            "compiled": k.get("speed_mode") in ("default", "max"),
+            "tf32": True,
+        },
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
-    load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_resolve_lora_set",
+        lambda self, specs, **kw: tuple((n, f"/loras/{n}.safetensors", w) for n, w in specs),
+    )
+    calls: list = []
+    render = _FakePipe.__call__
 
+    def call(self, **kw):
+        calls.append("eager" if eager_forced() else "free")
+        return render(self, **kw)
+
+    monkeypatch.setattr(_FakePipe, "__call__", call)
+    for name in ("load_lora_weights", "set_adapters", "unload_lora_weights"):
+        monkeypatch.setattr(
+            _FakePipe,
+            name,
+            lambda self, *a, _name = name, **k: calls.append(_name),
+            raising = False,
+        )
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
     backend = DiffusionBackend()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
-    assert status["lora_unavailable_reason"] is None
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = speed_mode,
+    )
     for p in ("one", "two", "three"):
         backend.generate(prompt = p)
+    before = backend.status()
+    assert "compiled" in before["speed_optims"]
+    assert before["supports_lora"] is True and before["lora_unavailable_reason"] is None
+
+    calls.clear()
+    backend.generate(prompt = "four", loras = [("style", 0.7)])
+    assert calls == ["load_lora_weights", "set_adapters", "eager"]
     status = backend.status()
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, True)
-    assert DiffusionStatusResponse(**status).lora_after_reload is True
+    assert "compiled" not in status["speed_optims"] and "tf32" in status["speed_optims"]
+    assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
+    assert not eager_forced()
 
-    backend.unload()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
+    calls.clear()
+    backend.generate(prompt = "five", loras = [("other", 1.0)])
+    assert calls == ["unload_lora_weights", "load_lora_weights", "set_adapters", "eager"]
 
-    # Explicit compiled tiers compile at load, so a reload hint would not help.
+    calls.clear()
+    backend.generate(prompt = "six")
+    assert calls == ["unload_lora_weights", "free"]
+    after = backend.status()
+    assert set(after["speed_optims"]) == set(before["speed_optims"])
+    assert after["resolved"]["speed_mode"] == before["resolved"]["speed_mode"]
     backend.unload()
-    status = _load_into(backend, tmp_path, speed_mode = "default", **load)
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, False)
-    assert "Speed" in DiffusionStatusResponse(**status).lora_unavailable_reason
+
+
+def test_a_refused_lora_leaves_the_compiled_model_as_it_is(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") == "default"},
+    )
+    monkeypatch.setattr(dmod, "_lora_load_block_reason", lambda pipe: "too little RAM")
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    backend = DiffusionBackend()
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = "default",
+    )
+    with pytest.raises(ValueError, match = "too little RAM"):
+        backend.generate(prompt = "a", loras = [("style", 0.7)])
+    assert "compiled" in backend.status()["speed_optims"]
     backend.unload()
-    assert backend.status()["lora_after_reload"] is False
 
 
 @pytest.mark.parametrize("precision", [None, "off"])
@@ -1196,7 +1272,7 @@ def test_speed_max_leaves_a_gguf_open_for_the_lora_it_was_loaded_with(
     assert status["resolved"]["speed_mode"]["value"] == "default"
     assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
     status = _load_m(backend, tmp_path, **load)
-    assert status["supports_lora"] is False and "compiled" in status["speed_optims"]
+    assert status["supports_lora"] is True and "compiled" in status["speed_optims"]
 
 
 def test_a_gguf_on_diffusers_applies_loras_unfused(fake_runtime, tmp_path, monkeypatch):
@@ -6435,6 +6511,130 @@ def test_auto_quant_takes_a_hosted_prequant_that_is_already_cached(
     _load_m(backend, tmp_path)
 
     assert len(_dense_calls(calls, backend)) == 1
+
+
+@pytest.mark.parametrize(
+    "repo, filename, base, replaced",
+    [
+        ("leejet/Z-Image-Turbo-GGUF", "z_image_turbo-Q4_K.gguf", "Tongyi-MAI/Z-Image-Turbo", True),
+        (
+            "RunDiffusion/Juggernaut-Z-Image",
+            "Juggernaut_Z_V1-q4_k_m.gguf",
+            "Tongyi-MAI/Z-Image",
+            False,
+        ),
+        (
+            "wikeeyang/Z-Image-Turbo-Art",
+            "Z-Image-Turbo-Art-Q4_K.gguf",
+            "Tongyi-MAI/Z-Image-Turbo",
+            False,
+        ),
+        (None, "my-finetune.gguf", "Tongyi-MAI/Z-Image-Turbo", False),
+    ],
+)
+@pytest.mark.parametrize("dense_on_disk", [False, True])
+def test_auto_never_swaps_a_fine_tuned_gguf_for_the_released_weights(
+    dense_on_disk, repo, filename, base, replaced, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    (tmp_path / filename).write_bytes(b"gguf")
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = filename,
+        family_override = "z-image",
+        base_repo = base,
+        display_repo_id = repo,
+        _transformer_prefetched = dense_on_disk,
+    )
+
+    assert len(_dense_calls(calls, backend)) == int(replaced)
+    if not replaced:
+        assert status["transformer_quant"] is None
+        assert _FakeTransformer.last["path"].endswith(filename)
+        assert "may be a fine-tune" in status["resolved"]["transformer_quant"]["reason"]
+
+
+def test_an_explicit_precision_is_refused_for_a_fine_tuned_gguf(
+    fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    calls = _spy_dense_quant(monkeypatch)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        _load_m(backend, tmp_path, transformer_quant = "fp8", display_repo_id = "someone/Z-Image-Style")
+    assert _dense_calls(calls, backend) == []
+
+
+_TURBO = "Tongyi-MAI/Z-Image-Turbo"
+
+
+@pytest.mark.parametrize("quant", [None, "fp8"])
+@pytest.mark.parametrize(
+    "pick, hosted",
+    [
+        (dict(repo_id = "leejet/Z-Image-Turbo-GGUF", gguf_filename = "z_image_turbo-Q4_K.gguf"), True),
+        (dict(repo_id = "a/Z-Image-Turbo-Art", gguf_filename = "z_image_turbo-Q4_K.gguf"), False),
+        (
+            dict(
+                repo_id = "/files",
+                display_repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+            ),
+            False,
+        ),
+        (
+            dict(
+                repo_id = "a/Z-Image-Turbo-Art",
+                gguf_filename = "z_image_turbo-Q4_K.gguf",
+                transformer_prequant_path = "/files/own",
+            ),
+            True,
+        ),
+    ],
+)
+def test_the_plan_counts_the_prebuilt_file_only_when_the_load_reads_it(
+    pick, hosted, quant, fake_runtime, tmp_path, monkeypatch
+):
+    _stub_hosted_prequant(monkeypatch, cached = True)
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    entry = ("unsloth/Z-Image-Turbo-FP8", "z.safetensors", 7)
+    monkeypatch.setattr(backend, "_prequant_source_hub_entry", lambda *a, **k: entry)
+    fam = detect_family("z-image")
+    kwargs = {**pick, "base_repo": _TURBO, "transformer_quant": quant}
+    got = backend._dit_prequant_plan_source(fam, "gguf", None, kwargs)
+    assert got == (entry if hosted else None)
+
+
+def test_a_fixed_precision_for_a_fine_tune_is_refused_before_the_load(
+    fake_runtime, tmp_path, monkeypatch
+):
+    backend = _cuda_backend(tmp_path, monkeypatch)
+    monkeypatch.setattr(backend, "_assert_precision_for_target", lambda *a, **k: None)
+
+    def check(
+        repo,
+        quant = "fp8",
+        **kwargs,
+    ):
+        backend.assert_precision_available(
+            detect_family("z-image"),
+            model_kind = "gguf",
+            transformer_quant = quant,
+            repo_id = repo,
+            base_repo = _TURBO,
+            gguf_filename = "z_image_turbo-Q4_K.gguf",
+            **kwargs,
+        )
+
+    check("leejet/Z-Image-Turbo-GGUF")
+    check("a/Z-Image-Turbo-Art", quant = None)
+    check("a/Z-Image-Turbo-Art", transformer_prequant_path = "/files/own")
+    with pytest.raises(RuntimeError, match = "may be a fine-tune"):
+        check("a/Z-Image-Turbo-Art")
 
 
 @pytest.mark.parametrize("loras", [[("adapter", 0.0)], [("a", 0.0), ("b", 0.0)]])
@@ -13552,7 +13752,12 @@ def test_a_prequant_repo_missing_its_artifact_marks_the_plan_incomplete(monkeypa
         SimpleNamespace(name = "flux.2-klein"),
         "gguf",
         None,
-        {"transformer_quant": "fp8"},
+        {
+            "transformer_quant": "fp8",
+            "repo_id": "unsloth/FLUX.2-klein-4B-GGUF",
+            "gguf_filename": "flux-2-klein-4b-Q4_K_M.gguf",
+            "base_repo": "black-forest-labs/FLUX.2-klein-4B",
+        },
         failures,
     )
 

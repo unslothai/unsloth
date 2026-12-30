@@ -633,7 +633,11 @@ class EnergyService:
                     done = done,
                     tokens = (row["completion_tokens"] or 0) if done else 0,
                     partial = done
-                    and (row["status"] != "completed" or row["completion_tokens"] is None),
+                    and (
+                        row["status"] != "completed"
+                        or row["completion_tokens"] is None
+                        or bool(row.get("partial_tokens"))
+                    ),
                 )
             )
         disk = meter.disk

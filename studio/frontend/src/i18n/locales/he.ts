@@ -282,7 +282,7 @@ export const he = {
     sizeUnknown: "לא ניתן לבדוק את ההורדה. בדקו את החיבור ופתחו שוב.",
     downloaded: "כבר הורד",
     fits: "מתאים למחשב הזה",
-    fitsWithMemory: "פועל כאן, תוך שימוש גם בזיכרון המערכת",
+    fitsWithMemory: "מתאים, אבל קצת איטי יותר",
     download: "הורדה",
     load: "טעינה",
     downloading: "מוריד את {model}",
@@ -958,6 +958,7 @@ export const he = {
     ask: "{tool} רוצה להתחבר אל {host}.",
     upload: "{tool} שלח {size} אל {host} ורוצה לשלוח עוד.",
     page: "המודל רוצה לפתוח את {host}.",
+    pickSites: "אישור להודעה הזאת:",
     allow: "אישור בצ'אט הזה",
     always: "אישור תמידי",
     deny: "דחייה",
@@ -2951,8 +2952,16 @@ export const he = {
           "מגבלות קטנות יותר צורכות פחות זיכרון. להקלטות שחורגות מהמגבלה יש לבחור מגבלה גבוהה יותר או מצב אוטומטי. חל על Qwen3-ASR ב״קול״ וב״תמלול״.",
         sttContextTokens: "{count} טוקנים",
         sttDeviceAuto: "GPU כאשר זמין",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "זיכרון RAM של ה-CPU",
-        sttDeviceAutoDescription: "השתמש ב-GPU כאשר קיים, וב-CPU במקרים אחרים.",
+        sttDeviceAutoDescription:
+          "השתמש ב-GPU כשיש בו מקום לצד מודל הצ'אט, וב-CPU במקרים אחרים.",
+        sttDeviceGpuDescription:
+          "השתמש תמיד ב-GPU. אם מודל הצ'אט כבר ממלא אותו, הצ'אט יהיה איטי בהרבה.",
+        sttDeviceBesideChat:
+          "פועל כרגע על ה-CPU, כי מודל הצ'אט משתמש בזיכרון ה-GPU. בחר GPU כדי לשנות זאת.",
+        sttDeviceSlowOnCpu:
+          "המודל הזה איטי על CPU ועשוי לקחת פי כמה מאורך ההקלטה. מודל קטן יותר מהיר בהרבה.",
         sttDeviceCpuDescription:
           "שמור את המודל ב-RAM של המערכת. התמלול איטי יותר, אך אינו תופס זיכרון GPU.",
         sttModelSearchPlaceholder: "חפש כל מודל ב-HF",
@@ -3170,6 +3179,7 @@ export const he = {
         datasetsDescription: "הכן את Datasets ואת התלויות שלה לתצוגות מקדימות ולעיבוד.",
         mediaLabel: "מודלי תמונה ווידאו",
         mediaDescription: "הכן את Diffusers ואת התלויות המשותפות של המודלים.",
+        mediaAutomatic: "פועל אוטומטית כי נטען מודל תמונה או וידאו ב-14 הימים האחרונים.",
         advanced: "מתקדם",
         quantizationLabel: "בדיקות מקדימות לקוונטיזציה של תמונות",
         quantizationDescription: "בדוק את התמיכה לפני הטעינה הראשונה של מודל תמונה שעבר קוונטיזציה. הדבר עשוי להגדיל לזמן קצר את השימוש ב-RAM.",
@@ -3236,7 +3246,7 @@ export const he = {
         idleUnsaved: "עדיין לא נשמר.",
         keepKv: "שמור הקשר צ'אט על פני פריקות",
         keepKvDescription:
-          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 10 GB בדיסק.",
+          "שמור את מטמון ה-KV לפני פריקה בחוסר פעילות, או לפני שמודל תמונה או וידאו תופס את ה-GPU, כדי שצ'אטים שיחודשו ידלגו על קריאה מחדש של ההיסטוריה. עד 32 GB בדיסק.",
         keepKvKeywords:
           "kv cache context swap resume image video מטמון הקשר החלפה המשך תמונה וידאו",
         apiOnly: "פרוק רק מודלים שנטענו על ידי ה-API",
@@ -8049,6 +8059,11 @@ export const he = {
     notOnModelScopeBody: "{model} אינו זמין ב-ModelScope, ולכן לא ניתן היה להריץ את בדיקות האבטחה ולא ניתן לטעון אותו משם. כדי להשתמש בו, החליפו את מקור המודלים ל-Hugging Face בהגדרות.",
     checksFailedTitle: "לא ניתן היה להריץ את בדיקות האבטחה",
     checksFailedBody: "לא ניתן היה לקרוא את {model} מ-{source}, ולכן לא ניתן היה להשלים את בדיקות האבטחה ולא ניתן לטעון אותו. בדקו את החיבור ואת האסימון ונסו שוב. {note}",
+    ggufTitle: "קובץ המודל הזה סומן כחשוד",
+    ggufBlockedTitle: "קובץ המודל נחסם",
+    ggufBody: "{model} מכיל משהו שאין בקובץ מודל רגיל. {note}",
+    ggufBlockedNote: "הוא עלול לגרום למודל לתת לך פקודות שמורידות או מפעילות תוכנות מזיקות, ולכן אי אפשר לטעון אותו. כדי להשתמש במודל הזה, הגדירו לו תבנית צ'אט משלכם.",
+    loadAnyway: "לטעון בכל זאת",
     enableAndContinue: "הפעל והמשך",
   },
   tour: {
@@ -8538,6 +8553,8 @@ export const he = {
       queueStoppedDescription: "שלב השוואה נכשל; ההנחיות הנותרות לא נשלחו.",
       queueProgress: "הנחיה {current} / {total}",
       queuePausedDescription: "לא ניתן היה לשלוח את ההנחיה הבאה. המשיכו את התור כדי לנסות שוב.",
+      messageNotSent: "ההודעה לא נשלחה",
+      documentFailedDescription: "לא ניתן היה לעבד את {name}. עדיין אפשר לשלוח בלעדיו.",
       messageNotQueued: "ההודעה לא נוספה לתור",
       messageNotQueuedDescription: "הצ'אט או ההגדרות השתנו. שלחו אותה שוב.",
       queueStartFailed: "לא ניתן להפעיל את תור ההנחיות",
@@ -9787,6 +9804,9 @@ export const he = {
       updating: "מעדכן…",
     },
     deleteImpact: {
+      localCounting: "בודק אילו קבצים שייכים למודל הזה…",
+      localFiles: "קבצים שיימחקו: {count} ({size})",
+      localKept: "לא חלק מהמודל הזה, נשאר בתיקייה: {names}",
       namesPair: "{first} ו-{second}",
       namesMore: "{first}, {second} ועוד {count}",
       blocked: "אלה נכסים משותפים ש-{models} עדיין צריך, ולכן אי אפשר להסיר אותם עדיין. מחק קודם את המודלים האלה.",
@@ -10419,6 +10439,8 @@ export const he = {
       memoryOffHint: "ההפעלה חלה על כל הצ׳אטים שלכם.",
       apps: "אפליקציות ושרתי MCP",
       appsHint: "בחרו במה הצ׳אטים בפרויקט הזה יכולים להשתמש.",
+      appsOwn: "שימוש באפליקציות משלו לפרויקט הזה",
+      appsOwnHint: "צ׳אטים חדשים כאן מתחילים עם האפליקציות שנבחרו למטה. צ׳אטים אחרים לא מושפעים.",
       appsNone: "אין עדיין אפליקציות או שרתי MCP פעילים.",
       useMemory: "שימוש בזיכרון",
       useMemoryHint: "הצ׳אטים כאן זוכרים פרטים שימושיים לפעם הבאה.",

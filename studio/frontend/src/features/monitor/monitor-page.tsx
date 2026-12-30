@@ -10,12 +10,17 @@ import {
   temperatureLevel,
   usageLevel,
 } from "@/components/monitor-details";
-import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { SegmentedPill } from "@/components/segmented-control";
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectSeparator,
+  SelectTrigger,
+} from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { ToolbarTooltip } from "@/features/api-monitor/components/toolbar-tooltip";
 import type {
-  ApiMonitorEntry,
   ApiMonitorModel,
   ApiMonitorResponse,
 } from "@/features/chat/types/api";
@@ -31,13 +36,18 @@ import {
   shortCardName,
   unusableGpuNames,
 } from "@/components/monitor-cards";
-import { DismissDropout, GpuDropoutNote, useGpuDropouts } from "@/components/gpu-dropouts";
+import {
+  DismissDropout,
+  GpuDropoutNote,
+  useGpuDropouts,
+} from "@/components/gpu-dropouts";
 import { useNpuStatus } from "@/features/npu";
 import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
 import { Settings01Icon } from "@/lib/hugeicons-derived";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { PauseIcon } from "@/lib/media-control-icons";
 import { PlayIcon } from "@/lib/play-icon";
+import { useTemperatureUnit } from "@/lib/temperature-unit";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { useTimeFormat } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
@@ -46,6 +56,7 @@ import {
   Edit03Icon,
   GpuIcon,
   HardDriveIcon,
+  Layers01Icon,
   RamMemoryIcon,
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
@@ -65,22 +76,29 @@ import {
   type MonitorSample,
   sampleGpu,
   type RequestStatus,
+  chartModelNames,
   contextFill,
   formatRate,
   formatTokens,
+  completedInWindow,
+  lastReply,
+  modelLabel,
+  modelDisplay,
   modelPhase,
+  modelRate,
   modelRows,
   monitorModels,
   niceCeiling,
-  partialRateCoverage,
   recentRequests,
   requestStatus,
   requestTotals,
   samplesInWindow,
-  windowEnergy,
-  thinSamples,
   packageChart,
+  scopeMonitor,
+  thinSamples,
+  throughputAt,
   totalQueue,
+  windowEnergy,
 } from "./live-history";
 import {
   ModelsTable,
@@ -102,12 +120,15 @@ import {
   MONITOR_ROOT,
   Meter,
   MetricCard,
+  ModelSwatch,
+  PrecisionBadge,
   SURFACE,
   clampPercent,
   formatClock,
   formatMs,
   formatTokPerSec,
   latest,
+  modelColors,
 } from "./monitor-parts";
 import { monitorSummary } from "./monitor-summary";
 import { TimeSeriesChart } from "./time-series";
@@ -208,100 +229,136 @@ export function Segmented<T extends string | number>({
   );
 }
 
-function PhaseReadout({
-  phase,
-  finished,
+function ModelPicker({
+  names,
+  selected,
+  colors,
+  onSelect,
 }: {
-  phase: ModelPhase;
-  finished: ApiMonitorEntry | undefined;
+  names: string[];
+  selected: string | null;
+  colors: ReadonlyMap<string, string>;
+  onSelect: (name: string | null) => void;
 }): ReactElement {
-  if (phase.kind === "prefill") {
-    const percent = phase.percent;
-    return (
-      <div className="flex w-full max-w-72 flex-col gap-1.5">
-        <div className="flex items-baseline justify-between gap-3 text-ui-12">
-          <span className="text-foreground">Reading the prompt</span>
-          <span className="tabular-nums text-muted-foreground">
-            {phase.processed != null && phase.total != null
-              ? `${formatTokens(phase.processed)} / ${formatTokens(phase.total)}`
-              : percent != null
-                ? `${Math.round(percent)}%`
-                : ""}
-          </span>
-        </div>
-        <div className="h-1.5 overflow-hidden rounded-full bg-muted">
-          <div
-            className={cn(
-              "h-full rounded-full transition-[width] duration-500",
-              percent == null && "w-1/3 animate-pulse",
-            )}
-            style={{
-              backgroundColor: COLORS.secondary,
-              ...(percent != null
-                ? { width: `${clampPercent(percent)}%` }
-                : {}),
-            }}
-          />
-        </div>
-      </div>
-    );
-  }
-  if (phase.kind === "generating") {
-    const detail = [
-      phase.tokens != null ? `${formatTokens(phase.tokens)} tokens` : null,
-      phase.rate != null ? `${formatTokPerSec(phase.rate)} tok/s` : null,
-    ].filter(Boolean);
-    const coverage = partialRateCoverage(phase);
-    return (
-      <div className="flex w-full max-w-72 flex-col gap-1.5" aria-live="polite">
-        <div className="flex items-baseline justify-between gap-3 text-ui-12">
-          <span className="flex items-center gap-2 text-foreground">
-            <LiveDot tone="busy" />
-            {coverage
-              ? `${coverage} reporting a rate`
-              : phase.streams > 1
-                ? `${phase.streams} replies streaming`
-                : "Streaming a reply"}
-          </span>
-          <span className="tabular-nums text-muted-foreground">
-            {detail.join(" · ")}
-          </span>
-        </div>
-        <div className="relative h-1.5 overflow-hidden rounded-full bg-muted">
-          <div
-            className="loading-bar-slide absolute inset-y-0 left-0 w-1/3 rounded-full"
-            style={{ backgroundColor: COLORS.primary }}
-          />
-        </div>
-      </div>
-    );
-  }
-  const last =
-    phase.kind === "ready" && finished?.completion_tokens != null
-      ? `Last reply: ${formatTokens(finished.completion_tokens)} tokens${
-          finished.tok_per_sec != null
-            ? ` at ${formatTokPerSec(finished.tok_per_sec)} tok/s`
-            : ""
-        }`
-      : null;
-  const text =
-    phase.kind === "loading"
-      ? phase.progress != null
-        ? `Loading ${Math.round(phase.progress)}%`
-        : "Loading the model"
-      : phase.kind === "busy"
-        ? "In flight · no live rate"
-        : phase.kind === "ready"
-          ? (last ?? "Waiting for a request")
-          : "Load a model to see it work";
+  const displayName = (id: string) => modelDisplay(modelLabel(id, names)).name;
+  const layers = (
+    <HugeiconsIcon
+      icon={Layers01Icon}
+      className="size-4 shrink-0 text-muted-foreground"
+      strokeWidth={1.8}
+    />
+  );
   return (
-    <span
-      className="flex items-center gap-2 text-ui-12 text-muted-foreground"
-      aria-live="polite"
+    <Select
+      value={selected === null ? "all" : `id:${selected}`}
+      onValueChange={(value) =>
+        onSelect(value === "all" ? null : value.slice(3))
+      }
     >
-      {phase.kind === "loading" && <LiveDot tone="warn" />}
-      {text}
-    </span>
+      <SelectTrigger
+        aria-label="Filter monitor by model"
+        size="sm"
+        title={selected ?? "All models"}
+        className="min-w-0 max-w-full gap-2 px-3 text-ui-12 font-medium focus-visible:ring-1 focus-visible:ring-ring"
+      >
+        {selected === null ? (
+          layers
+        ) : (
+          <ModelSwatch color={colors.get(selected)} />
+        )}
+        <span className="truncate">
+          {selected === null ? "All models" : displayName(selected)}
+        </span>
+        {selected && modelDisplay(selected).precision && (
+          <PrecisionBadge value={modelDisplay(selected).precision} />
+        )}
+      </SelectTrigger>
+      <SelectContent
+        align="start"
+        sideOffset={6}
+        className="w-80 rounded-2xl p-1.5"
+      >
+        <SelectItem value="all" className="rounded-xl text-ui-13">
+          {layers} All models
+        </SelectItem>
+        <SelectSeparator />
+        {names.map((name) => {
+          const label = displayName(name) || "Unknown model";
+          const { name: base, precision } = modelDisplay(name);
+          const detail =
+            base !== label ? base.split("/").slice(0, -1).join("/") : null;
+          return (
+            <SelectItem
+              key={name}
+              title={name}
+              value={`id:${name}`}
+              textValue={[label, precision].filter(Boolean).join(" ")}
+              className="rounded-xl [&>span:last-child]:min-w-0 [&>span:last-child]:flex-1"
+            >
+              <ModelSwatch color={colors.get(name)} />
+              <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                <span className="text-ui-13 font-medium [overflow-wrap:anywhere]">
+                  {label}
+                </span>
+                {detail && (
+                  <span className="text-ui-11 text-muted-foreground [overflow-wrap:anywhere]">
+                    {detail}
+                  </span>
+                )}
+              </span>
+              {precision && <PrecisionBadge value={precision} />}
+            </SelectItem>
+          );
+        })}
+      </SelectContent>
+    </Select>
+  );
+}
+
+function ModelActivity({
+  api,
+  all,
+}: { api: ApiMonitorResponse; all: boolean }): ReactElement {
+  const slots =
+    all && !api.additional_models ? null : totalQueue(monitorModels(api));
+  const scope = all ? "all loaded models" : "this model";
+  return (
+    <ul
+      aria-label={all ? "All models activity" : "Model activity"}
+      className="flex flex-wrap items-center gap-x-3 gap-y-1 text-ui-12 tabular-nums text-muted-foreground"
+    >
+      <li
+        className="whitespace-nowrap"
+        title="API requests still open, including those waiting for a slot"
+      >
+        <strong className="font-medium text-foreground">
+          {api.active_requests}
+        </strong>{" "}
+        in flight
+      </li>
+      {slots && (
+        <>
+          <li
+            className="whitespace-nowrap border-l border-border pl-3"
+            title={`Occupied slots across ${scope}. Each model has its own capacity.`}
+          >
+            <strong className="font-medium text-foreground">
+              {slots.active}/{slots.capacity}
+            </strong>{" "}
+            slots busy
+          </li>
+          <li
+            className="whitespace-nowrap border-l border-border pl-3"
+            title={`Requests waiting for a slot across ${scope}`}
+          >
+            <strong className="font-medium text-foreground">
+              {slots.queued}
+            </strong>{" "}
+            queued
+          </li>
+        </>
+      )}
+    </ul>
   );
 }
 
@@ -349,16 +406,6 @@ function StatTile({
   );
 }
 
-function lastFinished(
-  api: ApiMonitorResponse | null,
-): ApiMonitorEntry | undefined {
-  return recentRequests(api, Number.POSITIVE_INFINITY).find(
-    (entry) =>
-      entry.status === "completed" &&
-      (entry.tok_per_sec != null || entry.ttft_ms != null),
-  );
-}
-
 function modelFacts({
   context_length: context,
   queue,
@@ -372,137 +419,165 @@ function modelFacts({
     .join(" · ");
 }
 
-function LoadedModelList({
-  models,
-}: { models: readonly ApiMonitorModel[] }): ReactElement {
-  return (
-    <ul
-      aria-label="Loaded models"
-      className="flex flex-col gap-1.5 px-5 pb-3 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2"
-    >
-      {models.map((entry, index) => (
-        <li
-          key={`${entry.model}#${index}`}
-          className="flex min-w-0 items-center justify-between gap-4"
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            {entry.queue?.active ? (
-              <LiveDot tone="busy" />
-            ) : (
-              <span
-                aria-hidden={true}
-                className="size-2 shrink-0 rounded-full bg-emerald-500"
-              />
-            )}
-            <span
-              className="truncate font-mono text-ui-12 text-foreground"
-              title={entry.model}
-            >
-              {entry.model}
-            </span>
-          </span>
-          <span className="shrink-0 text-ui-11 text-muted-foreground tabular-nums">
-            {modelFacts(entry)}
-          </span>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
 function ModelCard({
   api,
   phase,
   samples,
   windowMs,
+  names,
+  colors,
+  selected,
+  onSelect,
 }: {
   api: ApiMonitorResponse | null;
   phase: ModelPhase;
   samples: readonly MonitorSample[];
   windowMs: number;
+  names: string[];
+  colors: ReadonlyMap<string, string>;
+  selected: string | null;
+  onSelect: (name: string | null) => void;
 }): ReactElement {
-  const decode = samples.map((sample) => sample.decode);
-  const prefill = samples.map((sample) => sample.prefill);
-  // Prompt reading is tens of times faster; on this axis it would flatten generation.
-  const peak = Math.max(0, ...decode.map((v) => v ?? 0));
-  const max = niceCeiling(peak * 1.1, 10);
-  const finished = lastFinished(api);
-  // Server clock: the browser's can be minutes off over a tunnel.
-  const serverNow = api?.server_time ?? Date.now() / 1000;
-  const inWindow = recentRequests(api, Number.POSITIVE_INFINITY).filter(
-    (entry) => entry.started_at >= serverNow - windowMs / 1000,
+  const all = names.length > 1 && selected === null;
+  const models = monitorModels(api);
+  const single = modelDisplay(
+    models[0]?.model ?? names[0] ?? "No model loaded",
   );
-  const outputInWindow = inWindow.reduce(
-    (sum, entry) => sum + (entry.completion_tokens ?? 0),
+  const series = (all ? names : [selected]).map((model) => ({
+    label: model ?? "Generation",
+    color: colors.get(model ?? "") ?? COLORS.primary,
+    values: samples.map((sample) => modelRate(sample, model, "decode")),
+    fill: !all,
+  }));
+  // Prompt reading is tens of times faster; on this axis it would flatten generation.
+  const peak = series.reduce(
+    (max, line) =>
+      line.values.reduce<number>((best, v) => Math.max(best, v ?? 0), max),
     0,
   );
-  const liveDecode = phase.kind === "generating" ? phase.rate : null;
-  const lastDecode = phase.kind === "ready" ? finished?.tok_per_sec : null;
-  const coverage = partialRateCoverage(phase);
+  const max = niceCeiling(peak * 1.1, 10);
+  const requests = recentRequests(api, Number.POSITIVE_INFINITY);
+  const current = latest(samples);
+  const generation = current ? modelRate(current, selected, "decode") : null;
+  const finished = lastReply(requests, () => true);
+  const incomplete = api?.activity?.models.some((row) => row.unmeasured);
+  const window = completedInWindow(api, windowMs);
   const livePrefill =
-    phase.kind === "prefill" ? (latest(prefill) ?? null) : null;
-  const models = monitorModels(api);
-  const several = models.length > 1;
-  const facts = modelFacts(
-    several ? { queue: totalQueue(models) } : (models[0] ?? {}),
-  );
+    phase.kind === "prefill" ? throughputAt(api, null).prefill : null;
+  const detail =
+    phase.kind === "loading" && phase.progress != null
+      ? `Loading ${Math.round(phase.progress)}%`
+      : phase.kind === "prefill"
+        ? phase.percent == null
+          ? "Reading prompt"
+          : `Reading prompt ${Math.round(phase.percent)}%`
+        : null;
 
   return (
     <section
       aria-label="Model"
       className={cn(SURFACE, "flex flex-col overflow-hidden")}
     >
-      <div className="flex flex-wrap items-center justify-between gap-x-8 gap-y-3 px-5 pt-4 pb-3 @max-5xl/monitor:gap-x-4 @max-5xl/monitor:gap-y-1.5 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3 @max-5xl/monitor:pb-2">
-        <div className="flex min-w-0 items-center gap-3">
-          <div className="flex min-w-0 flex-col">
-            <span className="text-ui-11 text-muted-foreground @max-5xl/monitor:hidden">
-              {several ? "Models" : "Model"}
-            </span>
-            <span
-              className={cn(
-                "truncate text-ui-14 font-medium @max-5xl/monitor:text-ui-12",
-                !several && "font-mono",
-                models.length > 0 ? "text-foreground" : "text-muted-foreground",
-              )}
-              title={several ? undefined : models[0]?.model}
-            >
-              {several
-                ? `${models.length} models loaded`
-                : (models[0]?.model ?? "No model loaded")}
-            </span>
-            {facts && (
-              <span className="truncate text-ui-11 text-muted-foreground tabular-nums">
-                {facts}
+      <div className="flex flex-col gap-2 px-5 pt-4 pb-3 @max-5xl/monitor:px-3 @max-5xl/monitor:pt-3">
+        <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2.5">
+          <div className="flex min-w-0 max-w-full flex-wrap items-center gap-2">
+            {names.length > 1 ? (
+              <ModelPicker
+                names={names}
+                selected={selected}
+                colors={colors}
+                onSelect={onSelect}
+              />
+            ) : (
+              <span
+                className="truncate text-ui-14 font-medium"
+                title={models[0]?.model ?? names[0]}
+              >
+                {single.name}
               </span>
             )}
+            {names.length <= 1 && single.precision && (
+              <PrecisionBadge value={single.precision} />
+            )}
+            {all && api?.additional_models && models.length > 0 && (
+              <span className="text-ui-12 text-muted-foreground">
+                {models.length} {models.length === 1 ? "model" : "models"}{" "}
+                loaded
+              </span>
+            )}
+            {!all && models[0]?.context_length ? (
+              <span className="text-ui-12 text-muted-foreground">
+                {formatTokens(models[0].context_length)} context
+              </span>
+            ) : null}
           </div>
+          {api &&
+          (api.active_model ||
+            api.additional_models?.length ||
+            api.active_requests) ? (
+            <ModelActivity api={api} all={all} />
+          ) : null}
         </div>
-        <PhaseReadout phase={phase} finished={finished} />
+        {detail && (
+          <span className="text-ui-11 tabular-nums text-muted-foreground">
+            {detail}
+          </span>
+        )}
       </div>
-      {several && <LoadedModelList models={models} />}
 
       <div className="flex flex-col gap-2 px-5 pb-4 @max-5xl/monitor:gap-1 @max-5xl/monitor:px-3 @max-5xl/monitor:pb-2.5">
-        <div className="flex items-center gap-4 text-ui-11 text-muted-foreground">
-          <span className="flex items-center gap-1.5">
-            <span
-              className="h-0.5 w-3 rounded-full"
-              style={{ backgroundColor: COLORS.primary }}
-            />
-            Generation speed
-          </span>
-          <span className="ml-auto tabular-nums">
+        {all && (
+          <ul
+            aria-label="Generation by model"
+            className="grid max-h-44 grid-cols-[auto_minmax(0,1fr)_auto_auto_6rem] items-center gap-x-3 gap-y-1.5 overflow-y-auto @max-2xl/page:grid-cols-[auto_minmax(0,1fr)_auto_auto] @max-2xl/page:gap-x-2"
+          >
+            {series.map((line) => {
+              const server = models.find(({ model }) => model === line.label);
+              const { name, precision } = modelDisplay(line.label);
+              const rate = current
+                ? modelRate(current, line.label, "decode")
+                : null;
+              return (
+                <li
+                  key={line.label}
+                  className="col-span-full grid grid-cols-subgrid items-center gap-y-0.5 text-ui-12 tabular-nums"
+                >
+                  <ModelSwatch color={line.color} />
+                  <span className="truncate font-mono" title={line.label}>
+                    {name || "Unknown model"}
+                  </span>
+                  <span className="justify-self-start">
+                    <PrecisionBadge value={precision} />
+                  </span>
+                  <span className="text-right text-ui-11 text-muted-foreground @max-2xl/page:col-span-3 @max-2xl/page:col-start-2 @max-2xl/page:row-start-2 @max-2xl/page:text-left">
+                    {server
+                      ? modelFacts(server)
+                      : api?.additional_models && !server
+                        ? "History"
+                        : null}
+                  </span>
+                  <span className="text-right font-medium whitespace-nowrap @max-2xl/page:col-start-4 @max-2xl/page:row-start-1">
+                    {rate == null ? "–" : `${formatTokPerSec(rate)} tok/s`}
+                  </span>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+        <div className="flex items-center gap-2 text-ui-11 text-muted-foreground">
+          {!all && <ModelSwatch color={series[0].color} />}
+          Generation speed
+          <span className="ml-auto whitespace-nowrap tabular-nums">
             {formatTokens(max)} tok/s
           </span>
         </div>
         <div className="relative">
           <TimeSeriesChart
-            ariaLabel="Generation tokens per second over time"
+            ariaLabel="Generation speed"
             className="h-36 w-full rounded-lg @max-5xl/monitor:h-16"
             times={samples.map((sample) => sample.t)}
             breaks={samples.map((sample) => !!sample.breakBefore || !!sample.gap)}
-            series={[
-              { label: "Generation", color: COLORS.primary, values: decode },
-            ]}
+            series={series}
             windowMs={windowMs}
             max={max}
             gridLines={3}
@@ -513,9 +588,7 @@ function ModelCard({
           />
           {peak === 0 && (
             <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-ui-12 text-muted-foreground">
-              {models.length > 0
-                ? "Send a chat or an API request to see tokens per second"
-                : "No tokens yet"}
+              No generation measured in this window
             </div>
           )}
         </div>
@@ -528,23 +601,25 @@ function ModelCard({
         )}
       >
         <StatTile
-          label="Generation"
-          accent={COLORS.primary}
-          value={formatTokPerSec(liveDecode ?? lastDecode)}
+          label={all ? "Generation (all)" : "Generation"}
+          accent={all ? undefined : series[0].color}
+          value={formatTokPerSec(generation)}
           unit="tok/s"
           hint={
-            liveDecode != null
-              ? coverage
-                ? `live · ${coverage} reporting`
-                : "live"
-              : lastDecode != null
-                ? "last reply"
-                : undefined
+            api?.logging_enabled === false
+              ? "logging off"
+              : !api?.activity
+                ? "running estimates"
+                : generation == null
+                  ? incomplete
+                    ? "incomplete token data"
+                    : "waiting for a sample"
+                  : "reported last interval"
           }
         />
         <StatTile
           label="Prompt reading"
-          accent={COLORS.secondary}
+          accent={all ? undefined : COLORS.secondary}
           value={formatTokPerSec(
             livePrefill ?? finished?.prompt_tok_per_sec,
             0,
@@ -561,12 +636,24 @@ function ModelCard({
         <StatTile
           label="First token"
           value={formatMs(finished?.ttft_ms)}
-          hint={finished ? "last reply" : undefined}
+          hint={
+            finished?.ttft_ms != null
+              ? "last reply"
+              : finished
+                ? "timing unavailable"
+                : undefined
+          }
         />
         <StatTile
-          label="Requests"
-          value={String(inWindow.length)}
-          hint={`${formatTokens(outputInWindow)} tokens out in ${windowLabel(windowMs)}`}
+          label={`Completed · ${windowLabel(windowMs)}`}
+          value={
+            window ? `${window.truncated ? "≥" : ""}${window.completed}` : "–"
+          }
+          hint={
+            window
+              ? `${window.truncated || window.missing ? "≥" : ""}${window.output.toLocaleString()} tokens out`
+              : "no window data"
+          }
         />
       </dl>
     </section>
@@ -824,7 +911,9 @@ function GpuCard({
     device.pcie_link_gen && device.pcie_link_width
       ? `PCIe ${device.pcie_link_gen}.0 x${device.pcie_link_width}`
       : null;
-  const value = showsLoad ? Math.round(load).toString() : (vramUsed?.toFixed(1) ?? "–");
+  const value = showsLoad
+    ? Math.round(load).toString()
+    : (vramUsed?.toFixed(1) ?? "–");
   const unit = showsLoad
     ? "% load"
     : vramTotalGb !== null
@@ -916,7 +1005,9 @@ function NoGpuCard({
     <MetricCard
       testId="monitor-gpu"
       icon={GpuIcon}
-      title={unusable.length > 0 ? unusable.map(shortCardName).join(", ") : "GPU"}
+      title={
+        unusable.length > 0 ? unusable.map(shortCardName).join(", ") : "GPU"
+      }
       titleHint={unusable.join(", ") || undefined}
       value="–"
       caption={
@@ -955,11 +1046,11 @@ function NpuMetricCard({
       title={npu.name}
       titleHint={npu.name}
       badge="NPU"
-      value={npu.loadPercent === null ? "–" : String(Math.round(npu.loadPercent))}
-      unit="% load"
-      caption={
-        npu.driver ? `Driver ${npu.driver}` : undefined
+      value={
+        npu.loadPercent === null ? "–" : String(Math.round(npu.loadPercent))
       }
+      unit="% load"
+      caption={npu.driver ? `Driver ${npu.driver}` : undefined}
     />
   );
 }
@@ -1136,7 +1227,10 @@ function ContextRing({
   return (
     <section
       aria-label="Context window"
-      className={cn(SURFACE, "flex flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3")}
+      className={cn(
+        SURFACE,
+        "flex min-w-0 flex-col gap-4 p-5 @max-5xl/monitor:gap-2.5 @max-5xl/monitor:p-3",
+      )}
     >
       <div className="flex items-baseline justify-between gap-3">
         <h2 className="text-ui-13 font-medium text-foreground">
@@ -1256,7 +1350,12 @@ function ContextRing({
               </span>
             </li>
           ))}
-          <li className={cn("flex items-center gap-2 border-t pt-2 @max-5xl/monitor:border-0 @max-5xl/monitor:pt-0", DIVIDER)}>
+          <li
+            className={cn(
+              "flex items-center gap-2 border-t pt-2 @max-5xl/monitor:border-0 @max-5xl/monitor:pt-0",
+              DIVIDER,
+            )}
+          >
             <span className="size-2 shrink-0 rounded-full bg-muted" />
             <span className="text-muted-foreground">Free</span>
             <span className="ml-auto tabular-nums text-foreground">
@@ -1406,7 +1505,9 @@ function RequestsCard({
                     key={entry.id}
                     className={cn(
                       "border-t tabular-nums transition-colors hover:bg-muted/40",
-                      !detailed && index >= NARROW_ROWS && "@max-5xl/monitor:hidden",
+                      !detailed &&
+                        index >= NARROW_ROWS &&
+                        "@max-5xl/monitor:hidden",
                       DIVIDER,
                     )}
                   >
@@ -1444,7 +1545,12 @@ function RequestsCard({
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
                       {formatTokens(entry.prompt_tokens)}
                     </td>
-                    <td className={cn("px-3 py-2 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "px-3 py-2 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatTokens(entry.cached_prompt_tokens)}
                     </td>
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
@@ -1453,10 +1559,20 @@ function RequestsCard({
                     <td className="px-3 py-2 text-right text-foreground @max-5xl/monitor:px-2 @max-5xl/monitor:py-1.5">
                       {formatTokPerSec(rate)}
                     </td>
-                    <td className={cn("px-3 py-2 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "px-3 py-2 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatMs(entry.ttft_ms)}
                     </td>
-                    <td className={cn("py-2 pr-5 pl-3 text-right text-muted-foreground", WIDE_ONLY)}>
+                    <td
+                      className={cn(
+                        "py-2 pr-5 pl-3 text-right text-muted-foreground",
+                        WIDE_ONLY,
+                      )}
+                    >
                       {formatMs(entry.duration_ms)}
                     </td>
                   </tr>
@@ -1598,23 +1714,47 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     samples: allSamples,
     system,
     counters,
-    api,
+    api: snapshot,
     failures,
     systemFailures,
   } = useLiveReadings(paused);
   const now = latest(allSamples)?.t ?? Date.now();
-  const { samples, packageRows, cpuWh, energyTotals, estimatedGpus } = useMemo(() => {
-    const raw = samplesInWindow(allSamples, now, windowMs);
-    return {
-      samples: thinSamples(raw, MAX_CHART_POINTS),
-      packageRows: detailed ? thinSamples(packageChart(raw), MAX_CHART_POINTS) : [],
-      ...windowEnergy(allSamples, now - windowMs),
-    };
-  }, [allSamples, now, windowMs, detailed]);
+  const raw = useMemo(
+    () => samplesInWindow(allSamples, now, windowMs),
+    [allSamples, now, windowMs],
+  );
+  // Hardware totals cover the whole machine, even with one model selected.
+  const { cpuWh, energyTotals, estimatedGpus } = useMemo(
+    () => windowEnergy(allSamples, now - windowMs),
+    [allSamples, now, windowMs],
+  );
+  const packageRows = useMemo(
+    () => detailed ? thinSamples(packageChart(raw), MAX_CHART_POINTS) : [],
+    [raw, detailed],
+  );
+  const samples = useMemo(
+    () => thinSamples(raw, MAX_CHART_POINTS, snapshot),
+    [raw, snapshot],
+  );
+  // Changing account in another tab resets the store without remounting this page.
+  const session = currentMonitorSession();
+  const [filter, setFilter] = useState<{ session: number; name: string } | null>(null);
+  const names = useMemo(
+    () => chartModelNames(snapshot, samples),
+    [snapshot, samples],
+  );
+  const colors = modelColors(names);
+  const selected =
+    names.length > 1 && filter?.session === session && names.includes(filter.name)
+      ? filter.name
+      : null;
+  const api = scopeMonitor(snapshot, selected);
+  const showModels = names.length > 1 && selected === null;
   const phase = modelPhase(api);
   const status = headerStatus(phase, Math.max(failures, systemFailures), paused);
   const gpus = monitorGpus(system);
-  const unified = gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
+  const unified =
+    gpus.length > 0 && gpus.every((gpu) => gpu.vramTotalGb === null);
   const [npuStatus] = useNpuStatus();
   const dropouts = useGpuDropouts(system);
   const npu = system ? npuCard(npuStatus, [], system.npu_load_percent) : null;
@@ -1636,6 +1776,10 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       element: (
         <ModelCard
           api={api}
+          names={names}
+          colors={colors}
+          selected={selected}
+          onSelect={(name) => setFilter(name === null ? null : { session, name })}
           phase={phase}
           samples={samples}
           windowMs={windowMs}
@@ -1643,12 +1787,12 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       ),
     },
   ];
-  if (detailed && models.length > 1) {
+  if (models.length > 0) {
     widgets.push({
       id: "models",
       title: "Models",
       span: 4,
-      element: <ModelsTable rows={models} />,
+      element: <ModelsTable rows={models} colors={colors} />,
     });
   }
   for (const gpu of gpus) {
@@ -1676,7 +1820,10 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       element: <GpuDropoutCard drop={drop} />,
     });
   }
-  if (gpus.length === 0 && (dropouts.length === 0 || unusableGpuNames(system).length > 0)) {
+  if (
+    gpus.length === 0 &&
+    (dropouts.length === 0 || unusableGpuNames(system).length > 0)
+  ) {
     widgets.push({
       id: "gpu",
       title: "GPU",
@@ -1770,18 +1917,7 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
       title: "Context window",
       span: 1,
       wideWhenNarrow: true,
-      element: (
-        <ContextRing
-          fill={fill}
-          showModel={
-            new Set(
-              recentRequests(api, Number.POSITIVE_INFINITY).map(
-                (entry) => entry.model,
-              ),
-            ).size > 1
-          }
-        />
-      ),
+      element: <ContextRing fill={fill} showModel={showModels} />,
     },
     {
       id: "requests",
@@ -1806,14 +1942,30 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     windowMs,
     windowOptions,
     setWindowMs,
-    summary: () => monitorSummary({ api, system, counters, gpus: gpus.map((gpu) => gpu.device), at: new Date() }),
+    summary: () =>
+      monitorSummary({
+        api,
+        system,
+        counters,
+        gpus: gpus.map((gpu) => gpu.device),
+        at: new Date(),
+        showModels,
+      }),
   };
 }
 
 export function MonitorPage(): ReactElement {
   const [paused, setPaused] = useState(false);
   const [view, setView] = useMonitorView();
-  const { widgets, status, stale, windowMs, windowOptions, setWindowMs, summary } = useMonitorCards(view, paused);
+  const {
+    widgets,
+    status,
+    stale,
+    windowMs,
+    windowOptions,
+    setWindowMs,
+    summary,
+  } = useMonitorCards(view, paused);
   const [editing, setEditing] = useState(false);
 
   useEffect(() => {
@@ -1834,9 +1986,7 @@ export function MonitorPage(): ReactElement {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div className="flex min-w-0 flex-col gap-1">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="page-title font-heading">
-              Monitor
-            </h1>
+            <h1 className="page-title font-heading">Monitor</h1>
             <span
               className="glass-inset inline-flex items-center gap-1.5 rounded-full border border-border/50 bg-muted/40 px-2.5 py-0.5 text-ui-12 font-medium text-foreground dark:border-transparent dark:bg-[rgb(255_255_255_/_calc(0.05*var(--contrast-wash-gain,1)))]"
               aria-live="polite"

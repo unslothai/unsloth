@@ -101,6 +101,8 @@ function readsTheSame(before: TurnTextProps, now: TurnTextProps): boolean {
   for (const name of Object.keys(now) as (keyof TurnTextProps)[])
     if (name !== "words" && !Object.is(before[name], now[name])) return false;
   if (before.words === now.words) return true;
+  if (now.editing !== null && before.words.length !== now.words.length)
+    return false;
   for (let index = now.from; index < now.to; index += 1) {
     const [was, is] = [before.words[index], now.words[index]];
     if (
@@ -136,6 +138,8 @@ const TurnText = memo(function TurnText({
         {i > 0 && word.space ? " " : ""}
         {editing === index ? (
           <WordField
+            // Deleting a word and pressing Tab opens the next one at the same index.
+            key={words.length}
             text={word.text}
             onDone={(typed, step) => onDone(index, typed, step)}
           />

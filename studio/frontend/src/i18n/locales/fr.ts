@@ -281,7 +281,7 @@ export const fr = {
     sizeUnknown: "Impossible de vérifier le téléchargement. Vérifiez votre connexion, puis rouvrez ceci.",
     downloaded: "Déjà téléchargé",
     fits: "Convient à cet ordinateur",
-    fitsWithMemory: "Fonctionne ici, en utilisant aussi la mémoire système",
+    fitsWithMemory: "Convient, mais un peu plus lent",
     download: "Télécharger",
     load: "Charger",
     downloading: "Téléchargement de {model}",
@@ -938,6 +938,7 @@ export const fr = {
     ask: "{tool} veut se connecter à {host}.",
     upload: "{tool} a envoyé {size} à {host} et veut en envoyer davantage.",
     page: "Le modèle veut ouvrir {host}.",
+    pickSites: "Autoriser pour ce message :",
     allow: "Autoriser dans cette discussion",
     always: "Toujours autoriser",
     deny: "Refuser",
@@ -2909,9 +2910,16 @@ export const fr = {
           "Les limites plus petites utilisent moins de mémoire. Les enregistrements qui dépassent la limite nécessitent une limite plus élevée ou le mode Auto. S’applique à Qwen3-ASR dans Voix et Transcrire.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU si disponible",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM du CPU",
         sttDeviceAutoDescription:
-          "Utiliser le GPU quand il y en a un, sinon le CPU.",
+          "Utiliser le GPU s'il reste de la place à côté du modèle de chat, sinon le CPU.",
+        sttDeviceGpuDescription:
+          "Toujours utiliser le GPU. Si le modèle de chat le remplit déjà, le chat devient beaucoup plus lent.",
+        sttDeviceBesideChat:
+          "Fonctionne sur le CPU pour l'instant, car le modèle de chat occupe la mémoire du GPU. Choisissez GPU pour changer cela.",
+        sttDeviceSlowOnCpu:
+          "Ce modèle est lent avec un CPU et peut prendre plusieurs fois la durée de l'enregistrement. Un modèle plus petit est bien plus rapide.",
         sttDeviceCpuDescription:
           "Garder le modèle dans la RAM système. La transcription est plus lente, mais n'utilise pas de mémoire GPU.",
         sttModelSearchPlaceholder: "Rechercher un modèle",
@@ -3143,6 +3151,7 @@ export const fr = {
         datasetsDescription: "Préparer Datasets et ses dépendances pour les aperçus et le traitement.",
         mediaLabel: "Modèles d'image et de vidéo",
         mediaDescription: "Préparer Diffusers et les dépendances partagées des modèles.",
+        mediaAutomatic: "Activé automatiquement, car un modèle d'image ou de vidéo a été chargé au cours des 14 derniers jours.",
         advanced: "Avancé",
         quantizationLabel: "Vérifications préalables à la quantification d'image",
         quantizationDescription: "Vérifier la compatibilité avant le premier chargement d'un modèle d'image quantifié. Peut brièvement augmenter l'utilisation de RAM.",
@@ -3217,7 +3226,7 @@ export const fr = {
         keepKv:
           "Conserver le contexte de la discussion entre les déchargements",
         keepKvDescription:
-          "Enregistrer le cache KV avant un déchargement en cas d'inactivité, ou avant qu'un modèle d'image ou de vidéo prenne le GPU, afin qu'une discussion reprise n'ait pas à relire l'historique. Jusqu'à 10 Go sur le disque.",
+          "Enregistrer le cache KV avant un déchargement en cas d'inactivité, ou avant qu'un modèle d'image ou de vidéo prenne le GPU, afin qu'une discussion reprise n'ait pas à relire l'historique. Jusqu'à 32 Go sur le disque.",
         keepKvKeywords: "kv cache contexte changement reprendre image video",
         apiOnly: "Décharger uniquement les modèles chargés par l'API",
         apiOnlyDescription:
@@ -8062,6 +8071,11 @@ export const fr = {
     notOnModelScopeBody: "{model} n'est pas disponible sur ModelScope : ses contrôles de sécurité n'ont donc pas pu s'exécuter et il ne peut pas être chargé depuis cette source. Choisissez Hugging Face comme source de modèles dans les paramètres pour l'utiliser.",
     checksFailedTitle: "Impossible d'exécuter les contrôles de sécurité",
     checksFailedBody: "Impossible de lire {model} depuis {source} : ses contrôles de sécurité n'ont pas pu aboutir et il ne peut pas être chargé. Vérifiez votre connexion et votre jeton, puis réessayez. {note}",
+    ggufTitle: "Ce fichier de modèle a été signalé",
+    ggufBlockedTitle: "Fichier de modèle bloqué",
+    ggufBody: "{model} contient un élément absent d'un fichier de modèle normal. {note}",
+    ggufBlockedNote: "Il peut amener le modèle à vous donner des commandes qui téléchargent ou lancent des programmes nuisibles, il ne peut donc pas être chargé. Pour utiliser ce modèle, définissez votre propre modèle de conversation.",
+    loadAnyway: "Charger quand même",
     enableAndContinue: "Activer et continuer",
   },
   tour: {
@@ -8557,6 +8571,8 @@ export const fr = {
         "Une étape de comparaison a échoué ; les messages restants n'ont pas été envoyés.",
       queueProgress: "Message {current} / {total}",
       queuePausedDescription: "Le message suivant n'a pas pu être envoyé. Reprenez la file d'attente pour réessayer.",
+      messageNotSent: "Message non envoyé",
+      documentFailedDescription: "{name} n'a pas pu être traité. Vous pouvez quand même envoyer le message sans ce fichier.",
       messageNotQueued: "Le message n'a pas été mis en file d'attente",
       messageNotQueuedDescription: "Le chat ou les paramètres ont changé. Envoyez-le à nouveau.",
       queueStartFailed: "Impossible de démarrer la file d'attente des messages",
@@ -9832,6 +9848,9 @@ export const fr = {
       updating: "Mise à jour…",
     },
     deleteImpact: {
+      localCounting: "Recherche des fichiers qui appartiennent à ce modèle…",
+      localFiles: "Fichiers qui seront supprimés : {count} ({size})",
+      localKept: "Ne fait pas partie de ce modèle, reste dans le dossier : {names}",
       namesPair: "{first} et {second}",
       namesMore: "{first}, {second} et {count} autres",
       blocked: "Ce sont des ressources partagées dont {models} a encore besoin : elles ne peuvent donc pas encore être supprimées. Supprimez d'abord ces modèles.",
@@ -10464,6 +10483,8 @@ export const fr = {
       memoryOffHint: "L’activer s’applique à toutes vos discussions.",
       apps: "Applications et serveurs MCP",
       appsHint: "Choisissez ce que les discussions de ce projet peuvent utiliser.",
+      appsOwn: "Utiliser des applications propres à ce projet",
+      appsOwnHint: "Ici, les nouvelles discussions démarrent avec les applications choisies ci-dessous. Les autres discussions ne changent pas.",
       appsNone: "Aucune application ni aucun serveur MCP activé pour l’instant.",
       useMemory: "Utiliser la mémoire",
       useMemoryHint: "Les discussions retiennent ici des détails utiles pour la prochaine fois.",

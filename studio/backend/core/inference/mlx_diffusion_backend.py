@@ -55,6 +55,7 @@ from core.inference import (
     hub_replay,
     mlx_diffusion_convert as convert,
 )
+from core.inference.mlx_diffusion_copies import link_from_another_copy
 from core.inference.mlx_diffusion_routing import mlx_capabilities
 from core.inference.diffusion_batched import SEED_MASK
 from loggers import get_logger
@@ -920,7 +921,7 @@ class MfluxRuntime:
         if not snapshot or getattr(model, "text_encoder", None) is None:
             return False
         path = Path(snapshot)
-        if not path.exists():
+        if not path.exists() and not link_from_another_copy(path):
             tmp = path.with_name(path.name + ".partial.safetensors")
             try:
                 mx.save_safetensors(str(tmp), dict(tree_flatten(model.text_encoder.parameters())))
@@ -2093,6 +2094,9 @@ class MlxDiffusionBackend:
                 self._active_generate_account = current_account_id()
                 self._gen = _MlxGen(total_steps = steps * batch)
             try:
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                make_room_for_render(w * h, cancel)
                 runtime = self._rt()
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None

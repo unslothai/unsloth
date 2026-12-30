@@ -25,6 +25,7 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import { Tick02Icon } from "@/lib/tick-icon";
 import { cn, formatCompact } from "@/lib/utils";
@@ -76,6 +77,7 @@ import {
 } from "../lib/format-filters";
 import { audioCppHubPath, isAudioCppFolderId } from "../../audio/audio-cpp-catalog";
 import { useHubPageUrl } from "../lib/hub-page-url";
+import { routableToMediaPage } from "../lib/local-path";
 import { studioPageForTask } from "../lib/unsloth-support";
 import {
   formatLibrary,
@@ -699,7 +701,11 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaPage =
     runsAudio || audioUnsupported
       ? undefined
-      : studioPageForTask(mediaTask ?? undefined);
+      : mediaTask
+        ? studioPageForTask(mediaTask)
+        : model.isGguf
+          ? undefined
+          : catalogPageFor(model.hubRepoId);
   const audioPage =
     mediaPage === undefined && hubModelRunsOnAudioPage(model, mediaTask);
   const runsOnMediaRuntime = mediaPage !== undefined || audioPage;
@@ -733,6 +739,12 @@ export const ModelInspector = memo(function ModelInspector({
             selection,
             audioPage && !hubSelectionRunsInChat(model, selection) ? "audio" : mediaPage,
           )
+      : undefined;
+  // The inventory may not list a model whose weights lie in another repository; the card's plan knows.
+  const mediaRunPage = audioPage ? "audio" : mediaPage;
+  const plannedRunAction =
+    onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
+      ? () => onRun({}, mediaRunPage)
       : undefined;
   const precisionRunAction =
     isMlx &&
@@ -853,6 +865,7 @@ export const ModelInspector = memo(function ModelInspector({
             <LocalOnDeviceCard
               showMemoryBar={!runsOnMediaRuntime}
               modelId={model.id}
+              inventoryId={model.inventoryId}
               displayName={model.title}
               repoId={model.hubRepoId}
               sourceLabel={model.owner === model.sourceLabel ? "" : model.sourceLabel}
@@ -925,6 +938,7 @@ export const ModelInspector = memo(function ModelInspector({
               foldersOnly={isMlx && !model.isGguf && model.requiresVariant === true}
               onRunPrecision={precisionRunAction}
               loadId={model.loadId}
+              onRunPlanned={plannedRunAction}
               onRunCheckpoint={mediaPage === "images" && onRun && model.hubRepoId
                 ? (checkpointFilename) => onRun({ checkpointFilename }, "images")
                 : undefined}
@@ -954,16 +968,19 @@ export const ModelInspector = memo(function ModelInspector({
               icon={CalendarAdd01Icon}
             />
           )}
-          <StatRow
-            label="Downloads"
-            tooltip={downloadsTooltip}
-            value={
-              model.downloads !== undefined
-                ? formatCompact(model.downloads)
-                : "N/A"
-            }
-            icon={Download01Icon}
-          />
+          {/* The Hub counts no download of a repository without a library name: "0" would be wrong. */}
+          {model.downloads !== 0 && (
+            <StatRow
+              label="Downloads"
+              tooltip={downloadsTooltip}
+              value={
+                model.downloads !== undefined
+                  ? formatCompact(model.downloads)
+                  : "N/A"
+              }
+              icon={Download01Icon}
+            />
+          )}
           <StatRow
             label="Likes"
             value={
@@ -1022,7 +1039,7 @@ export const ModelInspector = memo(function ModelInspector({
           isGguf={model.isGguf}
           chatOnly={chatOnly && !mlxRunsHere}
           unslothSupport={unslothSupport}
-          vramInfo={vramInfo}
+          vramInfo={runsOnMediaRuntime ? null : vramInfo}
           fp8DequantOnly={
             !isDataset &&
             fp8MayRunDequantized(

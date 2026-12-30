@@ -5,12 +5,15 @@ import assert from "node:assert/strict";
 import { register } from "node:module";
 import test from "node:test";
 import { windowCpuWh, windowEnergy } from "../src/features/monitor/live-history.ts";
+import { retainWindowMs, selectedWindowMs } from "../src/features/monitor/window-store.ts";
 
 test("polling drops late results and never bridges failures or hidden time", async (t) => {
   let cleanup: () => void;
   let tick: () => void;
   let now = 1000, rollback = false, delay = 0;
   let fail = false, setupDelay = 0, age = 0;
+  let customMinutes: number | null = null;
+  const intervals: Array<[number, number | undefined]> = [];
   let countersFail = false;
   const doc = Object.assign(new EventTarget(), { hidden: false });
   let requested = false;
@@ -32,7 +35,18 @@ test("polling drops late results and never bridges failures or hidden time", asy
       if (fail || countersFail) throw Error("offline");
       return { ok: true, json: () => ({ cpu: { temperature_c: 39 } }) };
     },
-    async getApiMonitor() { return fail ? null : {entries:[],server_time:(now+60000)/1000}; },
+    retainWindowMs,
+    selectedWindowMs,
+    getWindow() { return { windowMs: (customMinutes ?? 5) * 60_000, customMinutes }; },
+    async getApiMonitor(windowSeconds: number, since?: number) {
+      intervals.push([windowSeconds, since]);
+      const stamp = (now + 60000) / 1000;
+      return fail ? null : {
+        entries: [], server_time: stamp,
+        activity: { sampled_at: stamp, since: since ?? null, window_seconds: windowSeconds,
+          truncated: false, models: [] },
+      };
+    },
   };
   Object.assign(globalThis, {
     document: doc, fixtures,
@@ -48,8 +62,9 @@ test("polling drops late results and never bridges failures or hidden time", asy
   const source = `
     export const { useState, useEffect, fetchSystemInfo, authFetch, getApiMonitor } = globalThis.fixtures;
     export const AUTH_SESSION_CLEARED_EVENT="cleared", AUTH_SESSION_STORED_EVENT="stored", AUTH_SESSION_MARK_KEY="account";
-    export const useCallback = null, retainWindowMs = () => 60000;
-    export const useMonitorWindowStore = { getState: () => ({}) };
+    export const useCallback = null;
+    export const { retainWindowMs, selectedWindowMs } = globalThis.fixtures;
+    export const useMonitorWindowStore = { getState: globalThis.fixtures.getWindow };
   `;
   const resolver = `
     export function resolve(id, context, next) {
@@ -189,6 +204,38 @@ test("polling drops late results and never bridges failures or hidden time", asy
     assert.ok(state().samples.at(-1)?.breakBefore);
     cleanup!();
     reuse = undefined;
+  });
+  await t.test("model polling carries its cursor across window changes, never across failures or pauses", async () => {
+    now += 1000;
+    intervals.length = 0;
+    useLiveMonitorPolling(1000, false);
+    await flush();
+    const first = state().api!.activity!.sampled_at;
+    customMinutes = 90;
+    now += 1000;
+    tick!();
+    await flush();
+    assert.equal(state().samples.at(-1)?.decode, 0);
+    const second = state().api!.activity!.sampled_at;
+    fail = true;
+    now += 1000;
+    tick!();
+    await flush();
+    fail = false;
+    now += 1000;
+    tick!();
+    await flush();
+    assert.equal(state().samples.at(-1)?.decode, null);
+    cleanup!();
+    now += 1000;
+    useLiveMonitorPolling(1000, false);
+    await flush();
+    assert.deepEqual(intervals, [
+      [300, undefined], [5400, first], [5400, second], [5400, undefined], [5400, undefined],
+    ]);
+    assert.equal(state().samples.at(-1)?.decode, null);
+    cleanup!();
+    customMinutes = null;
   });
   await t.test("wall rollback during fetch does not stall the timer",async()=>{
     useLiveMonitorPolling(1000,false);

@@ -278,7 +278,7 @@ export const en = {
     sizeUnknown: "Could not check the download. Check your connection, then open this again.",
     downloaded: "Already downloaded",
     fits: "Fits this computer",
-    fitsWithMemory: "Runs here, using system memory too",
+    fitsWithMemory: "Fits but a little slower",
     download: "Download",
     load: "Load",
     downloading: "Downloading {model}",
@@ -935,6 +935,7 @@ export const en = {
     ask: "{tool} wants to connect to {host}.",
     upload: "{tool} has sent {size} to {host} and wants to send more.",
     page: "The model wants to open {host}.",
+    pickSites: "Allow for this message:",
     allow: "Allow in this chat",
     always: "Always allow",
     deny: "Deny",
@@ -2904,9 +2905,16 @@ export const en = {
           "Smaller limits use less memory. Recordings that do not fit need a higher limit or Auto. Applies to Qwen3-ASR in Voice and Transcribe.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU when available",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "Use the GPU when there is one, and the CPU otherwise.",
+          "Use the GPU when it has room beside the chat model, and the CPU otherwise.",
+        sttDeviceGpuDescription:
+          "Always use the GPU. If the chat model already fills it, chat becomes much slower.",
+        sttDeviceBesideChat:
+          "Runs on the CPU for now, because the chat model uses the GPU memory. Choose GPU to change that.",
+        sttDeviceSlowOnCpu:
+          "This model is slow on a CPU and can take several times the length of the recording. A smaller one is much faster.",
         sttDeviceCpuDescription:
           "Keep the model in system RAM. Transcription is slower, but no GPU memory is used.",
         sttModelSearchPlaceholder: "Search any model on HF",
@@ -3131,6 +3139,7 @@ export const en = {
         datasetsDescription: "Prepare Datasets and its dependencies for previews and processing.",
         mediaLabel: "Image and video models",
         mediaDescription: "Prepare Diffusers and shared model dependencies.",
+        mediaAutomatic: "On automatically because an image or video model was loaded in the last 14 days.",
         advanced: "Advanced",
         quantizationLabel: "Image quantization prechecks",
         quantizationDescription:
@@ -3208,7 +3217,7 @@ export const en = {
         idleUnsaved: "Not saved yet.",
         keepKv: "Keep chat context across unloads",
         keepKvDescription:
-          "Save the KV cache before a model is unloaded or switched, or before an image or video model takes the GPU, so resumed chats skip re-reading history. Up to 10 GB on disk.",
+          "Save the KV cache before a model is unloaded or switched, or before an image or video model takes the GPU, so resumed chats skip re-reading history. Up to 32 GB on disk.",
         keepKvKeywords: "kv cache context swap resume image video",
         apiOnly: "Only unload models loaded by the API",
         apiOnlyDescription:
@@ -8029,6 +8038,11 @@ export const en = {
     notOnModelScopeBody: "{model} is not available on ModelScope, so its security checks could not run and it cannot be loaded from there. Switch the model source to Hugging Face in Settings to use it.",
     checksFailedTitle: "Security checks could not run",
     checksFailedBody: "{model} could not be read from {source}, so its security checks could not finish and it cannot be loaded. Check your connection and token, then try again. {note}",
+    ggufTitle: "This model file was flagged",
+    ggufBlockedTitle: "Model file blocked",
+    ggufBody: "{model} contains something a normal model file does not. {note}",
+    ggufBlockedNote: "It can make the model give you commands that download or start harmful programs, so it cannot be loaded. To use this model, set your own chat template for it.",
+    loadAnyway: "Load anyway",
     enableAndContinue: "Enable and continue",
   },
   tour: {
@@ -8525,6 +8539,8 @@ export const en = {
       queueStoppedDescription: "A compare step failed; remaining prompts were not sent.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "The next prompt could not be sent. Resume the queue to try again.",
+      messageNotSent: "Message not sent",
+      documentFailedDescription: "{name} could not be processed. You can still send without it.",
       messageNotQueued: "Message was not queued",
       messageNotQueuedDescription: "The chat or settings changed. Send it again.",
       queueStartFailed: "Could not start prompt queue",
@@ -10206,6 +10222,9 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      localCounting: "Checking which files belong to this model…",
+      localFiles: "Files that will be deleted: {count} ({size})",
+      localKept: "Not part of this model, stays in the folder: {names}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",
@@ -10412,6 +10431,8 @@ export const en = {
       memoryOffHint: "Turning it on applies to all your chats.",
       apps: "Apps & MCP servers",
       appsHint: "Choose what this project's chats can use.",
+      appsOwn: "Use this project's own apps",
+      appsOwnHint: "New chats here start with the apps chosen below. Other chats are not affected.",
       appsNone: "No apps or MCP servers are on yet.",
       useMemory: "Use memory",
       useMemoryHint: "Chats here remember useful details for next time.",

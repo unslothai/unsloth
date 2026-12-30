@@ -88,12 +88,23 @@ export function ggufVariantDownloadStatusRank(
 
 export function sortDownloadableGgufVariants(
   variants: readonly GgufVariantDetail[],
-  resources: GgufFitInput,
+  resources: GgufFitInput & { defaultVariant?: string | null },
 ): GgufVariantDetail[] {
+  // Until /api/system has answered, every quant looks too large and the smallest would lead.
+  const memoryKnown = [resources.gpuGb, resources.systemRamGb, resources.audioCppCardGb].some(
+    (gb) => (gb ?? 0) > 0,
+  );
+  const isDefault = (variant: GgufVariantDetail) =>
+    Boolean(resources.defaultVariant) &&
+    ggufVariantsMatch(variant.quant, resources.defaultVariant);
   return [...variants].sort((a, b) => {
     const statusDelta =
       ggufVariantDownloadStatusRank(a) - ggufVariantDownloadStatusRank(b);
     if (statusDelta !== 0) return statusDelta;
+    if (!memoryKnown) {
+      const defaultDelta = Number(isDefault(b)) - Number(isDefault(a));
+      return defaultDelta || b.size_bytes - a.size_bytes;
+    }
     return compareGgufVariantFitAndSize(a, b, resources);
   });
 }

@@ -23,7 +23,11 @@ import {
   isPollingGap,
   throughputAt,
 } from "./live-history";
-import { retainWindowMs, useMonitorWindowStore } from "./window-store";
+import {
+  retainWindowMs,
+  selectedWindowMs,
+  useMonitorWindowStore,
+} from "./window-store";
 
 const REQUEST_TIMEOUT_MS = 10_000;
 
@@ -121,19 +125,28 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
   let measured = Date.now();
   const started = performance.now();
   let mono = started, apiReceived = measured, latency = 0;
+  const { samples, api: previousApi } = useLiveMonitorStore.getState();
+  const before = samples.at(-1);
+  const gap = before !== undefined &&
+    (!continuous || isPollingGap(measured - before.t, intervalMs, lastIntervalMs));
+  lastIntervalMs = intervalMs;
+  const { windowMs, customMinutes } = useMonitorWindowStore.getState();
+  const windowSeconds = selectedWindowMs(windowMs, customMinutes) / 1000;
+  // The store may retain the prior response after a failed poll. Only a
+  // continuous activity sample can start a new token-counting interval.
+  const since =
+    gap || (before?.decode == null && !before?.byModel)
+      ? undefined
+      : previousApi?.activity?.sampled_at;
   // Only time the request carrying the server clock. System setup and
   // counter collection may perform synchronous work before the API call.
   const readApi = async () => {
     const sent = performance.now();
-    const info = await withTimeout(getApiMonitor(), REQUEST_TIMEOUT_MS);
+    const info = await withTimeout(getApiMonitor(windowSeconds, since), REQUEST_TIMEOUT_MS);
     apiReceived = Date.now();
     latency = performance.now() - sent;
     return info;
   };
-  const before = useLiveMonitorStore.getState().samples.at(-1);
-  const gap = before !== undefined &&
-    (!continuous || isPollingGap(Date.now() - before.t, intervalMs, lastIntervalMs));
-  lastIntervalMs = intervalMs;
   const [systemResult, countersResult, apiResult] = await Promise.allSettled([
     fetchSystemInfo({ force: true, gpuMaxAgeMs: intervalMs, powerHistory: true }).then(info => {
       measured = Date.now();
@@ -193,8 +206,7 @@ async function poll(intervalMs: number, active: () => boolean, continuous: boole
           ? Math.max(0, memory.total_gb - memory.available_gb)
           : null,
       gpus: gpuSamples(system),
-      decode: rates.decode,
-      prefill: rates.prefill,
+      ...rates,
       diskRead: counters?.disk?.read_bytes_per_s ?? null,
       diskWrite: counters?.disk?.write_bytes_per_s ?? null,
       netRecv: counters?.network?.recv_bytes_per_s ?? null,

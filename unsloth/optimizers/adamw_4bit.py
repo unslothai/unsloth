@@ -8,6 +8,14 @@ import os
 
 import torch
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = [
     "AdamW4bit",
     "ADAMW_4BIT_NAME",
@@ -686,9 +694,7 @@ def _launch_failed(error):
     # OOM, torch._dynamo errors and an already applied step must re-raise, not rerun on the torch path.
     if type(error).__name__ == "StepAppliedError":
         return False
-    if isinstance(
-        error, torch.OutOfMemoryError if hasattr(torch, "OutOfMemoryError") else MemoryError
-    ):
+    if is_out_of_memory(error):
         return False
     return not type(error).__module__.startswith("torch._dynamo")
 

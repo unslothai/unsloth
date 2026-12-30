@@ -345,3 +345,36 @@ def test_only_the_measured_int8_skips_the_resident_bf16_rule(fam):
         assert other.name != fam.name
         assert vid._auto_seed_yields_to_resident_bf16("int8", "auto", other)
     assert vid._auto_seed_yields_to_resident_bf16("int8", "auto")
+
+
+@pytest.mark.parametrize("pinned", [True, False])
+def test_the_plan_asks_for_hosted_files_as_the_load_from_the_snapshot_does(monkeypatch, pinned):
+    import core.inference.video as vid
+
+    repo = "Lightricks/LTX-2.5-Diffusers"
+    path = (
+        f"/old/hub/models--Lightricks--LTX-2.5-Diffusers/snapshots/{'a' * 40}" if pinned else None
+    )
+    asked = []
+
+    def _encoder(
+        _self,
+        _fam,
+        _quant,
+        _ordinal,
+        base = None,
+    ):
+        asked.append(base)
+        return {}
+
+    def _denoiser(_fam, _quant, base, *_a, **_k):
+        asked.append(base)
+        raise OSError("the listing is not part of this test")
+
+    monkeypatch.setattr(vid.VideoBackend, "_te_prequant_sources", _encoder)
+    monkeypatch.setattr(vid.VideoBackend, "_denoiser_prequant_hub_files", staticmethod(_denoiser))
+    monkeypatch.setattr(vid, "_assert_pick_is_not_speech", lambda *_a, **_k: None)
+    vid.VideoBackend().download_plan(
+        repo, model_kind = "pipeline", pinned_path = path, memory_verdict = False
+    )
+    assert asked == [path or repo] * 2

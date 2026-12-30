@@ -21,6 +21,7 @@ from .os_sandbox import (
     _OS_ISOLATION_SAFEGUARDS,
     _SOFTWARE_SAFEGUARDS,
     _record,
+    lost_promised_sandbox,
     with_session_packages,
 )
 
@@ -263,6 +264,15 @@ def prepare(plan, capability):
             cancelled = isinstance(exc, mxc_adapter.MxcLaunchCancelled)
             refused = getattr(exc, "stage", None) in {"policy", "engine"}
             if plan.requested_mode == "auto" and not (may_have_started or cancelled or refused):
+                if not plan.host_fallback:
+                    prepared.execution_record = replace(
+                        prepared.execution_record,
+                        execution_status = "not_started",
+                        completion_status = "not_started",
+                        cleanup_status = "complete",
+                    )
+                    mxc_probe.invalidate_cache()
+                    raise lost_promised_sandbox(plan.execution_kind, str(exc)) from exc
                 # The same environment as any other unisolated launch, session packages included.
                 kwargs = {
                     **kwargs,

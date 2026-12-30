@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
+import { videoReapplyTarget } from "../src/features/video/video-reapply.ts";
 import { readSrc } from "./helpers/kit.ts";
 
 const source = readSrc("features/video/video-page.tsx");
@@ -110,4 +111,41 @@ test("reapply preserves the loaded H3 task", () => {
     source.indexOf("const handleReapply = useCallback") + 600,
   );
   assert.ok(reapply.includes("h3Task: l.h3Task"));
+});
+
+const H3_GGUF = {
+  loaded: true,
+  repo_id: "/models/MiniMax-H3-GGUF",
+  display_repo_id: null,
+  base_repo: "MiniMaxAI/MiniMax-H3",
+  model_kind: "gguf",
+  gguf_filename: "minimax_h3_ref2va_pruned-Q4_K.gguf",
+  h3_task: "ref2va",
+  engine: "sd_cpp",
+} as const;
+
+test("Reapply takes the file the page shows, whoever loaded it", () => {
+  assert.deepEqual(videoReapplyTarget(H3_GGUF), {
+    repoId: H3_GGUF.repo_id, kind: "gguf", filename: H3_GGUF.gguf_filename, displayRepoId: undefined, baseRepo: undefined,
+  });
+  assert.equal(videoReapplyTarget({ ...H3_GGUF, loaded: false }), null);
+  assert.equal(videoReapplyTarget({ ...H3_GGUF, gguf_filename: null }), null);
+  assert.equal(videoReapplyTarget(null), null);
+});
+
+test("Reapply keeps the task of an H3 pipeline and a base set through the API", () => {
+  const pipeline = { ...H3_GGUF, repo_id: "MiniMaxAI/MiniMax-H3", model_kind: "pipeline", gguf_filename: null, engine: "diffusers" } as const;
+  assert.deepEqual(videoReapplyTarget(pipeline), {
+    repoId: "MiniMaxAI/MiniMax-H3", kind: "pipeline", displayRepoId: undefined, h3Task: "ref2va",
+  });
+  const own = { ...H3_GGUF, engine: "diffusers", base_repo: "/models/my-wan" } as const;
+  assert.equal(videoReapplyTarget(own)?.baseRepo, "/models/my-wan");
+  assert.equal(videoReapplyTarget({ ...own, base_repo: own.repo_id })?.baseRepo, undefined);
+  assert.equal(videoReapplyTarget({ ...own, model_kind: "single_file", gguf_filename: "a.safetensors" })?.kind, "single_file");
+});
+
+test("the Video page keeps no memory of its own of what Reapply loads", () => {
+  assert.match(source, /const handleReapply = useCallback\(\(\) => \{\s*const l = videoReapplyTarget\(status\);/);
+  assert.match(source, /const canReapply = videoReapplyTarget\(status\) !== null;/);
+  assert.equal(source.match(/base_repo: opts\.baseRepo,/g)?.length, 2);
 });

@@ -31,6 +31,7 @@ function restoreSettings(extra: Record<string, unknown> = {}) {
     sizeLimits: {},
     ASPECT_RATIOS: {},
     resolutionChosen: { current: false },
+    durationChosen: { current: false },
     fitVideoSize: (width: number, height: number) => [width, height],
     videoSizeAspect: () => ({ key: "16:9", portrait: false }),
     toast: { success: (message: string) => toasts.push(message) },
@@ -147,4 +148,20 @@ test("the video load sends the text encoder precision the select holds", () => {
     /text_encoder_quant: textEncoderQuant === "auto" \? undefined : textEncoderQuant/,
   );
   assert.equal(source.match(/text_encoder_quant: advanced\.text_encoder_quant/g)?.length, 3);
+});
+
+test("a clip made with another model names that model until it is loaded, so the loaded one does not judge its precision", () => {
+  const form: Record<string, unknown> = {
+    transformerQuant: "auto",
+    textEncoderQuant: "auto",
+    status: { loaded: true, repo_id: "MiniMaxAI/MiniMax-H3", model_kind: "pipeline" },
+  };
+  const hook = restoredPrecisionOver(form);
+  const wan = "Wan-AI/Wan2.2-TI2V-5B-Diffusers";
+  hook.showPrecisionOf({ model: wan, model_kind: "pipeline" }, { transformerQuant: "int8", textEncoderQuant: "fp8" });
+  assert.equal(hook.restoredModel(), wan);
+  assert.equal(form.textEncoderQuant, "fp8");
+  form.status = { loaded: true, repo_id: wan, model_kind: "pipeline" };
+  assert.equal(hook.restoredModel(), null);
+  assert.equal(form.textEncoderQuant, "fp8");
 });

@@ -103,11 +103,15 @@ export async function searchAudioModels(query: string): Promise<AudioSearchRespo
 // The speech model kept beside the chat model; null when it is the active one.
 let audioSlotModel: string | null = null;
 let audioSlotLabel: string | null = null;
+// The model the page shows. The server refuses a run when another window has loaded a different one.
+let audioModelShown: string | null = null;
 
 export function setAudioSlotModel(
   model: string | null,
   label: string | null = model,
+  shown: string | null = null,
 ): void {
+  audioModelShown = shown;
   audioSlotModel = model;
   audioSlotLabel = model ? label : null;
 }
@@ -124,12 +128,29 @@ function withAudioSlotModel<T extends object>(body: T): T {
   return audioSlotModel ? { ...body, model: audioSlotModel } : body;
 }
 
+function forShownModel(path: string): string {
+  return audioModelShown ? `${path}?expect_model=${encodeURIComponent(audioModelShown)}` : path;
+}
+
+let modelRefused: (() => void) | null = null;
+export function onAudioModelRefused(listener: () => void): () => void {
+  modelRefused = listener;
+  return () => {
+    if (modelRefused === listener) modelRefused = null;
+  };
+}
+
+function noteRefusal(reply: Response): Response {
+  if (reply.status === 409) modelRefused?.();
+  return reply;
+}
+
 export async function generateAudio(
   text: string,
   options: GenerateAudioOptions = {},
 ): Promise<GenerateAudioResponse> {
   const { signal, ...sampling } = options;
-  const response = await authFetch("/api/inference/audio/generate", {
+  const response = await authFetch(forShownModel("/api/inference/audio/generate"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(
@@ -141,7 +162,7 @@ export async function generateAudio(
     ),
     signal,
   });
-  return parseJson<GenerateAudioResponse>(await readPaddedReply(response));
+  return parseJson<GenerateAudioResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export interface AudioGalleryClip {
@@ -235,9 +256,10 @@ export async function setAudioClipFlags(
   return parseJson<AudioGalleryClip>(response);
 }
 
-export async function deleteAudioClip(id: string): Promise<void> {
+export async function deleteAudioClip(id: string, scope?: "archive"): Promise<void> {
+  const query = scope === "archive" ? "?archived_only=true" : "";
   const response = await authFetch(
-    `/api/inference/audio/gallery/${encodeURIComponent(id)}`,
+    `/api/inference/audio/gallery/${encodeURIComponent(id)}${query}`,
     { method: "DELETE" },
   );
   if (!response.ok) throw new Error(await readFastApiError(response));
@@ -313,17 +335,27 @@ export async function archiveTranscript(
 }
 
 export async function deleteTranscript(
-  id?: string,
+  id: string,
   { keepalive = false }: { keepalive?: boolean } = {},
 ): Promise<void> {
   await parseJson(
     await authFetch(
-      `/api/inference/audio/transcripts${id ? `/${encodeURIComponent(id)}` : ""}`,
+      `/api/inference/audio/transcripts/${encodeURIComponent(id)}?archived_only=true`,
       {
         method: "DELETE",
         keepalive,
       },
     ),
+  );
+}
+
+export async function deleteTranscripts(ids: readonly string[]): Promise<void> {
+  await parseJson(
+    await authFetch("/api/inference/audio/transcripts", {
+      method: "DELETE",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ ids }),
+    }),
   );
 }
 
@@ -541,13 +573,13 @@ export async function runAudio(
   request: AudioRunRequest,
   signal?: AbortSignal,
 ): Promise<AudioRunResponse> {
-  const response = await authFetch("/api/inference/audio/run", {
+  const response = await authFetch(forShownModel("/api/inference/audio/run"), {
     method: "POST",
     headers: { "Content-Type": "application/json", ...PADDED_REPLY_HEADER },
     body: JSON.stringify(withAudioSlotModel(buildAudioRunBody(request))),
     signal,
   });
-  return parseAudioJson<AudioRunResponse>(await readPaddedReply(response));
+  return parseAudioJson<AudioRunResponse>(noteRefusal(await readPaddedReply(response)));
 }
 
 export async function runSpeechOnConnection(

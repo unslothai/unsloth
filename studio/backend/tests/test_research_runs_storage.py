@@ -3446,6 +3446,92 @@ def test_update_assistant_still_waits_for_an_active_generation(research_home):
         _update_assistant(run, "final report", "completed")
 
 
+def _finish_report(run, usage):
+    from core.research_runs import _report_usage
+    return research_db.finish(
+        "run-1", "worker-1", "completed", report_usage = _report_usage(run, usage)
+    )
+
+
+@pytest.mark.parametrize("stopped", [False, True])
+def test_report_usage_counts_once_the_run_completes(research_home, stopped):
+    from core.research_runs import _update_assistant
+    from storage.profile_stats_db import export_usage_csv
+
+    run = _hand_off_from_generation("completed")
+    research_db.claim_next("worker-1")
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    handoff = {
+        # A recovered chat reply can name the cache folder of the same model.
+        "modelId": "/hub/models--qa--Alpha-GGUF/snapshots/abc123",
+        "promptTokens": 10,
+        "completionTokens": 2,
+        "cachedTokens": 4,
+    }
+    message["metadata"]["contextUsage"] = handoff
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+    handoff_only = export_usage_csv()
+    usage = {
+        "model": "qa/Alpha-GGUF",
+        "prompt_tokens": 998,
+        "completion_tokens": 5,
+        "total_tokens": 1003,
+        "cached_tokens": 600,
+    }
+
+    _update_assistant(run, "final report", "completed")
+    assert export_usage_csv() == handoff_only
+    if stopped:
+        research_db.request_cancel("run-1")
+    assert _finish_report(run, usage) == ("cancelled" if stopped else "completed")
+
+    saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    assert saved["contextUsage"] == handoff
+    if stopped:
+        assert export_usage_csv() == handoff_only
+    else:
+        _, row = export_usage_csv().splitlines()
+        assert row.endswith(",chat,qa/Alpha-GGUF,1008,7,1015,604")
+
+
+def test_handoff_and_report_tokens_stay_with_their_own_models(research_home):
+    from storage.profile_stats_db import _better_usage, _usage_json
+    from storage.profile_stats_db import compute_profile_stats, export_usage_csv
+
+    run = _hand_off_from_generation("completed")
+    research_db.claim_next("worker-1")
+    message = studio_db.get_chat_message("thread-1", "assistant-1")
+    message["metadata"].update(
+        contextUsage = {"modelId": "alias", "promptTokens": 10, "completionTokens": 2},
+        responseDetails = {"responseModelId": "qa/Alpha"},
+        timing = {"tokensPerSecond": 50},
+    )
+    studio_db.upsert_chat_message(message, allow_research_update = True)
+    usage = {"prompt_tokens": 90, "completion_tokens": 8, "cached_tokens": 60, "model": "qa/Beta"}
+    _finish_report(run, usage)
+
+    def check():
+        stats = compute_profile_stats(days = 1)
+        assert stats["speed"]["bestTokensPerSecondModel"] == "Alpha"
+        assert {m["id"]: m["tokens"] for m in stats["models"]} == {"qa/Alpha": 12, "qa/Beta": 98}
+        assert stats["totals"]["chatTokens"] == 110
+        assert stats["totals"]["assistantMessages"] == 1
+        rows = [line.split(",")[2:] for line in export_usage_csv().splitlines()[1:]]
+        assert rows == [
+            ["chat", "qa/Alpha", "10", "2", "12", "0"],
+            ["chat", "qa/Beta", "90", "8", "98", "60"],
+        ]
+
+    check()
+    # A backup taken before the report must not replace the finished counts.
+    older = _usage_json(json.dumps(message["metadata"]), message["createdAt"])
+    saved = studio_db.get_chat_message("thread-1", "assistant-1")["metadata"]
+    finished = _usage_json(json.dumps(saved), message["createdAt"])
+    assert _better_usage(older, finished) == _better_usage(finished, older) == finished
+    studio_db.delete_chat_threads(["thread-1"])
+    check()
+
+
 def test_update_assistant_replaces_report_parts_without_duplication(research_home):
     from core.research_runs import _update_assistant
 

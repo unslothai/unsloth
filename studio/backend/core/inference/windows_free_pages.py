@@ -307,7 +307,7 @@ def make_room_for_load(
 
     done = None
     try:
-        from utils.hardware import rocm_windows_apu_own_memory
+        from utils.hardware import rocm_windows_apu_own_free_bytes, rocm_windows_apu_own_memory
 
         from .host_pinning import rocm_is_integrated
 
@@ -315,6 +315,10 @@ def make_room_for_load(
         if rocm_is_integrated(device) and rocm_windows_apu_own_memory(device) is None:
             if not isinstance(need_mib, (int, float)):
                 need_mib = (getattr(need_mib, "estimates", None) or {}).get("resident_required_mib")
+            own_mib = (rocm_windows_apu_own_free_bytes(device) or 0) >> 20
+            if need_mib and own_mib:
+                # The GPU's own memory fills first and is no RAM; what make_room adds for the files stays.
+                need_mib = need_mib - own_mib / _LOAD_FACTOR if need_mib > own_mib else 0
             done = make_room(need_mib, tuple(keep_repos), logger, stopped)
     except Exception:  # noqa: BLE001 - a slower card at worst
         pass

@@ -148,8 +148,10 @@ def _row(book, day):
 
 
 def _tokens(day, row):
+    if not row.get("generates_text", True):
+        return
     tokens = row["completion_tokens"]
-    if tokens is None or row["status"] != "completed":
+    if tokens is None or row["status"] != "completed" or row.get("partial_tokens"):
         day["usageIncomplete"] = True
     if tokens:
         _add(day.setdefault("usage", {}), row["account_id"], tokens, 0)

@@ -630,6 +630,7 @@ from utils.torch_warmup import (
     prewarm_quant_probe_if_image_models_exist,
     reset_background_warm,
     start_background_warm,
+    warm_media_imports_while_idle,
     warm_status,
 )
 from utils.cache_cleanup import (
@@ -963,6 +964,7 @@ def _post_warm_background_work(generation: Optional[int] = None) -> None:
         return
     if _ml_warmup_enabled("quantization"):
         prewarm_quant_probe_if_image_models_exist()
+    warm_media_imports_while_idle(lambda: _post_warm_retired(generation))
 
 
 def clear_compiled_cache_unless_shared(app: FastAPI) -> None:
@@ -993,6 +995,38 @@ def bootstrap_banner_lines(
     lines.append("    Open the Unsloth UI to sign in and change it.")
     lines.append("=" * 60)
     return lines
+
+
+@asynccontextmanager
+async def _usage_lifespan(app: FastAPI, read_gpus):
+    """Keep usage receipts and the meter scoped to this server lifespan."""
+    from core.inference.api_monitor import api_monitor as _api_monitor
+    from storage.api_usage_db import (
+        acquire_api_usage_writer as _acquire_api_usage_writer,
+        enqueue_api_usage as _enqueue_api_usage,
+        release_api_usage_writer as _release_api_usage_writer,
+    )
+
+    _api_usage_writer_lease = _acquire_api_usage_writer()
+    try:
+        _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
+        energy = None
+        try:
+            energy = start_energy_service(_api_monitor, read_gpus)
+            if energy is not None or not hasattr(app.state, "energy"):
+                app.state.energy = energy
+            yield
+        finally:
+            _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+            if energy is not None:
+                from starlette.concurrency import run_in_threadpool
+
+                # Another lifespan may have replaced the shared app state.
+                if getattr(app.state, "energy", None) is energy:
+                    app.state.energy = None
+                await run_in_threadpool(energy.stop)
+    finally:
+        await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
 
 @asynccontextmanager
@@ -1271,54 +1305,35 @@ async def lifespan(app: FastAPI):
         "lifespan startup completed in %.1fms",
         (_time.perf_counter() - _lifespan_started) * 1000,
     )
-    from core.inference.api_monitor import api_monitor as _api_monitor
-    from storage.api_usage_db import (
-        acquire_api_usage_writer as _acquire_api_usage_writer,
-        enqueue_api_usage as _enqueue_api_usage,
-        release_api_usage_writer as _release_api_usage_writer,
-    )
-
-    _api_usage_writer_lease = _acquire_api_usage_writer()
-    _api_usage_callback_lease = _api_monitor.acquire_terminal_callback(_enqueue_api_usage)
     from utils.hardware.gpu_dropout import start_watch as _start_gpu_dropout_watch
-
-    _gpu_dropout_watch = _start_gpu_dropout_watch()
     from core.inference import hosted_video_jobs as _cloud_clips
     from routes.video import resume_cloud_videos
 
-    # Held here: the loop itself keeps only a weak reference to a task.
-    _cloud_resume = asyncio.create_task(resume_cloud_videos())
-    app.state.energy = start_energy_service(
-        _api_monitor,
-        lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0),
-    )
-    try:
-        yield
-    finally:
-        _cloud_resume.cancel()
-        _gpu_dropout_watch.set()
-        _api_monitor.release_terminal_callback(_api_usage_callback_lease)
+    async with _usage_lifespan(
+        app, lambda: _get_cached_system_gpu_info(_lifespan_log, max_age_s = 1.0)
+    ):
+        _gpu_dropout_watch = _start_gpu_dropout_watch()
+        # Held here: the loop itself keeps only a weak reference to a task.
+        _cloud_resume = asyncio.create_task(resume_cloud_videos())
+        try:
+            yield
+        finally:
+            _cloud_resume.cancel()
+            _gpu_dropout_watch.set()
 
-        # Retire the warm epoch and stall watchdog before the first shutdown await.
-        _stop_post_warm_thread()
-        from utils.stall_watchdog import stop_stall_watchdog
+            # Retire the warm epoch and stall watchdog before the first shutdown await.
+            _stop_post_warm_thread()
+            from utils.stall_watchdog import stop_stall_watchdog
 
-        stop_stall_watchdog()
+            stop_stall_watchdog()
 
-        _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
-        if _invalidate_detection is not None:
-            _invalidate_detection()
-        _first_response_sent.set()
-
-        if app.state.energy is not None:
-            from starlette.concurrency import run_in_threadpool
-            await run_in_threadpool(app.state.energy.stop)
-            app.state.energy = None
+            _invalidate_detection = getattr(_hw_module, "invalidate_detection", None)
+            if _invalidate_detection is not None:
+                _invalidate_detection()
+            _first_response_sent.set()
 
     await _cloud_clips.before_exit(10.0)
     await asyncio.to_thread(_claude_desktop, "shutdown")
-
-    await asyncio.to_thread(_release_api_usage_writer, _api_usage_writer_lease)
 
     from core.inference.openai_codex_auth import shutdown_flows
 
@@ -2684,11 +2699,15 @@ async def _health_subject(request: Request) -> Optional[str]:
 
 
 @app.get("/api/health")
-async def health_check(request: Request, detect_hardware: bool = False):
+async def health_check(
+    request: Request,
+    detect_hardware: bool = False,
+    confirm_torch: bool = False,
+):
     """Liveness plus launcher capability bits; host fingerprint gated on authentication.
 
     Unauthenticated callers get non-sensitive fields (service, studio_root_id,
-    chat_only, desktop_*, native_path_leases_supported) to re-adopt a sibling
+    chat_only, desktop_*, *_supported) to re-adopt a sibling
     backend and gate UI before a token exists. version / studio_version /
     device_type require authentication, including a valid desktop secret.
     """
@@ -2699,6 +2718,8 @@ async def health_check(request: Request, detect_hardware: bool = False):
         if not subject:
             raise HTTPException(status_code = 401, detail = "Authentication required")
         _hardware_detection_requested = True
+        if confirm_torch:
+            _hw_module.confirm_torch_in_background()
     await _await_hardware_detection(_HEALTH_DETECT_BUDGET_S)
     snapshot = _hardware_snapshot()
     mlx_repairing = _superseded_by_mlx_repair(snapshot)
@@ -2716,6 +2737,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "supports_desktop_backend_ownership": True,
         "studio_root_id": _studio_root_id(),
         "native_path_leases_supported": native_path_leases_supported(),
+        "project_folder_paths_supported": True,
         # Unauthenticated: an endpoint URL is no host fingerprint.
         **_reportable_hf_endpoints(request),
         "hub_source": _active_hub_source(),
@@ -2747,6 +2769,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
         return base
 
     # Re-read: a re-detect can land during bearer await.
+    confirming_torch = _hw_module.confirming_torch()
     snapshot = _hardware_snapshot()
     if _superseded_by_mlx_repair(snapshot):
         mlx_repairing = True
@@ -2756,6 +2779,7 @@ async def health_check(request: Request, detect_hardware: bool = False):
     device_type = platform_map.get(sys.platform, sys.platform)
     # device_type hides that Intel Macs spill to RAM; Apple Silicon has one pool.
     from state.tool_policy import tool_calls_paused
+    from utils.code_integrity import smart_app_control_is_on
     from utils.hardware import is_apple_silicon
     from utils.paths.file_manager import file_manager_kind
 
@@ -2768,7 +2792,11 @@ async def health_check(request: Request, detect_hardware: bool = False):
         "server_url": getattr(request.app.state, "server_url", None),
         "secure": bool(getattr(request.app.state, "secure", False)),
         "tool_calls_paused": await asyncio.to_thread(tool_calls_paused),
+        # A 16 kHz mono WAV recording is read without PyAV, whose native files Windows may refuse.
+        "wav_dictation": smart_app_control_is_on(),
     }
+    if confirming_torch:
+        authed["torch_unconfirmed"] = True
     if snapshot is not None:
         # Keep authed: reason fingerprints the host.
         authed["chat_only"] = snapshot[0]
@@ -3219,11 +3247,15 @@ def _probe_slow_media_rows() -> dict[str, bool]:
 
 
 def _probe_media_gguf_limits() -> dict[str, float]:
+    limits: dict[str, float] = {}
     try:
-        from core.inference.mac_native_route import largest_gguf_gib
-        return largest_gguf_gib()
+        from core.inference.mac_native_route import largest_gguf_gib, largest_video_gguf_gib
+        limits.update(largest_gguf_gib())
+        if _media_stack_ready("core.inference.video"):
+            limits.update(largest_video_gguf_gib())
     except Exception:  # noqa: BLE001 -- must never fail a status request
-        return {}
+        pass
+    return limits
 
 
 def _probe_media_cards() -> dict[str, dict]:
@@ -3283,6 +3315,43 @@ def _refresh_image_gguf_vulkan() -> None:
     thread.start()
     if _image_gguf_vulkan is None:
         thread.join(1.0)
+
+
+_native_media_gpu: Optional[bool] = None
+_native_media_gpu_probed_at: Optional[float] = None
+
+
+def _probe_native_media_gpu() -> bool:
+    try:
+        from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+        return native_engine_on_gpu_beside_cpu_torch()
+    except Exception:  # noqa: BLE001
+        return False
+
+
+def _refresh_native_media_gpu() -> bool:
+    global _native_media_gpu, _native_media_gpu_probed_at
+    from core.inference.torch_free import torch_absent
+
+    if not torch_absent():
+        _native_media_gpu, _native_media_gpu_probed_at = None, None
+        return False
+    now = time.monotonic()
+    if (
+        _native_media_gpu_probed_at is None
+        or now - _native_media_gpu_probed_at >= _IMAGE_GGUF_VULKAN_REPROBE_S
+    ):
+        _native_media_gpu_probed_at = now
+
+        def probe() -> None:
+            global _native_media_gpu
+            _native_media_gpu = _probe_native_media_gpu()
+
+        thread = threading.Thread(target = probe, name = "native-media-gpu-probe", daemon = True)
+        thread.start()
+        if _native_media_gpu is None:
+            thread.join(1.0)
+    return _native_media_gpu is True
 
 
 _dense_quant_capability: Optional[bool] = None
@@ -3660,7 +3729,14 @@ def get_system_info(
     history = {}
     if gpu_power_history:
         from utils import gpu_power
+
         history["gpu_power_history"] = gpu_power.history(gpu_info)
+
+    from core.inference.torch_free import torch_absent
+
+    if torch_absent():
+        # The probes below it wait for torch and torchao, which never load here.
+        _refresh_image_gguf_vulkan()
 
     return {
         **history,
@@ -3694,6 +3770,7 @@ def get_system_info(
         "models_disk": models_disk,
         "gpu": gpu_info,
         "inference_gpu": inference_gpu_info,
+        "native_media_gpu": _refresh_native_media_gpu(),
         "npu_load_percent": npu_load_percent(),
         "ml_packages": ml_packages,
         **export_capability(),

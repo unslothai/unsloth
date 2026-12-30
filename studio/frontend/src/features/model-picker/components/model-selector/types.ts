@@ -28,6 +28,8 @@ export interface MoreModels {
   })[];
   onSearch?: (query: string) => void;
   searching?: boolean;
+  error?: string | null;
+  onRetry?: () => void;
 }
 
 export interface LoraModelOption extends ModelOption {
@@ -49,6 +51,9 @@ export interface ExternalModelOption extends ModelOption {
   providerName: string;
   providerType: string;
   order?: number;
+  mark?: string;
+  offer?: boolean;
+  text?: string;
 }
 
 export interface ModelSelectorChangeMeta {
@@ -82,6 +87,8 @@ export interface ModelSelectorChangeMeta {
 export interface ModelDownloadFootprint {
   requiredBytes: number;
   checkpointBytes: number;
+  /** What is still missing on this computer. */
+  downloadBytes: number;
 }
 
 export type ModelDownloadFootprintResolver = (

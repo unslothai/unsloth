@@ -11,8 +11,26 @@ import type { RecipePayload } from "../utils/payload/types";
 
 export const DATASET_PAGE_SIZE = 20;
 
+const seedRowTexts = new WeakMap<object, string>();
+const SEED_ROWS = "\u0000seed-rows";
+const SEED_ROWS_FIELD = `"seed_preview_rows":${JSON.stringify(SEED_ROWS)}`;
+
+/** Seed rows can hold full-size pictures, so their text is made once. */
 export function buildSignature(name: string, payload: RecipePayload): string {
-  return JSON.stringify({ name, payload });
+  const rows = payload.ui?.seed_preview_rows;
+  if (!rows?.length) {
+    return JSON.stringify({ name, payload });
+  }
+  let text = seedRowTexts.get(rows);
+  if (text === undefined) {
+    text = JSON.stringify(rows);
+    seedRowTexts.set(rows, text);
+  }
+  const [before, after] = JSON.stringify({
+    name,
+    payload: { ...payload, ui: { ...payload.ui, seed_preview_rows: SEED_ROWS } },
+  }).split(SEED_ROWS_FIELD);
+  return `${before}"seed_preview_rows":${text}${after}`;
 }
 
 export function formatSavedLabel(savedAt: number | null): string {

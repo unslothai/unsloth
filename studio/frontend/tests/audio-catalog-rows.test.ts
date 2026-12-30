@@ -12,6 +12,7 @@ const {
   catalogModelOption,
   catalogMoreRows,
   createAudioCatalogStore,
+  createAudioSearchStore,
   umbrellaFolderFindings,
 } = await import("../src/features/audio/audio-catalog-rows.ts");
 type Row = Parameters<typeof audioRowDescription>[0];
@@ -259,4 +260,54 @@ test("a saved or cached catalog is re-asked after the retry interval, not the TT
   clock = 30_001;
   await store.refresh();
   assert.equal(calls, 2);
+});
+
+test("a search that fails says so, and the same words can be asked again", async () => {
+  let up = false;
+  const store = createAudioSearchStore(async () => {
+    if (!up) throw new Error("Could not reach Hugging Face.");
+    return { models: [row({})], pending: 0 };
+  });
+  await store.search("voice");
+  assert.equal(store.getSnapshot().error, "Could not reach Hugging Face.");
+  assert.equal(store.getSnapshot().searching, false);
+  up = true;
+  await store.search("voice");
+  assert.equal(store.getSnapshot().error, null);
+  assert.equal(store.getSnapshot().rows.length, 1);
+});
+
+test("a search that ends with rows still pending is not kept as the whole answer", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  let asked = 0;
+  let pending = 1;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    return { models: [], pending };
+  });
+  const first = store.search("voice");
+  for (let round = 0; round < 20; round += 1) {
+    await new Promise((done) => setImmediate(done));
+    t.mock.timers.tick(1500);
+  }
+  await first;
+  assert.equal(asked, 20);
+  pending = 0;
+  await store.search("voice");
+  assert.equal(asked, 21);
+  await store.search("voice");
+  assert.equal(asked, 21);
+});
+
+test("a search that Hugging Face only partly answered is asked again", async () => {
+  let asked = 0;
+  const store = createAudioSearchStore(async () => {
+    asked += 1;
+    return { models: [row({})], pending: 0, complete: asked > 1 };
+  });
+  await store.search("");
+  assert.equal(store.getSnapshot().rows.length, 1);
+  await store.search("");
+  await store.search("");
+  assert.equal(asked, 2);
 });

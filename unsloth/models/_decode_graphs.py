@@ -6,11 +6,23 @@
 import contextlib
 import math
 import os
+import platform
 import sys
 import threading
 import weakref
 
 import torch
+
+try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
 
 try:
     from .._module_walk import modules_with, walk_modules, walk_parameters
@@ -365,15 +377,53 @@ def install_rollout_stop_check():
     return True
 
 
-# Native Windows CUDA capture is unverified.
-_STUDIO_DEFAULT_OK = sys.platform != "win32"
+def _studio_default_ok():
+    """True or False, or None on Windows x64 without ROCm: the card decides, once a model is on it."""
+    if sys.platform != "win32":
+        return True
+    if torch.version.hip is not None or platform.machine().upper() != "AMD64":
+        return False
+    return None
+
+
+_STUDIO_DEFAULT_OK = _studio_default_ok()
+# Compute capabilities timed on Windows: RTX 50.
+_WINDOWS_TIMED = {(12, 0)}
+
+
+def _model_cards(model):
+    places = getattr(model, "hf_device_map", None)
+    places = list(places.values()) if places else [getattr(model, "device", None)]
+    cards = set()
+    for place in places:
+        kind, _, index = str(place).partition(":")
+        if kind.isdigit():
+            cards.add(int(kind))
+        elif kind == "cuda":
+            cards.add(int(index) if index else torch.cuda.current_device())
+    return cards
+
+
+def default_on(model = None):
+    if _STUDIO_DEFAULT_OK is not None:
+        return _STUDIO_DEFAULT_OK
+    if not torch.cuda.is_initialized():
+        # A model on a card has started CUDA; asking must not.
+        return False
+    cards = range(torch.cuda.device_count()) if model is None else _model_cards(model)
+    return bool(cards) and all(
+        tuple(torch.cuda.get_device_capability(card)) in _WINDOWS_TIMED for card in cards
+    )
 
 
 class studio_generation(rl_generation):
-    __slots__ = ("_entered",)
+    __slots__ = ("model", "_entered")
+
+    def __init__(self, model = None):
+        self.model = model
 
     def __enter__(self):
-        self._entered = _STUDIO_DEFAULT_OK
+        self._entered = default_on(self.model)
         return super().__enter__() if self._entered else self
 
     def __exit__(self, *exc):
@@ -624,10 +674,14 @@ def _allocator(device):
         )
 
 
+# Windows moves memory of a full card to the PC's memory instead of failing.
+_WINDOWS_RESERVE_BYTES = 256 * 1024 * 1024 if sys.platform == "win32" else 0
+
+
 def _free_bytes(device):
     free, _ = torch.cuda.mem_get_info(device)
     allocated, reserved, _ = _allocator(device)
-    return free + reserved - allocated
+    return max(0, free - _WINDOWS_RESERVE_BYTES) + reserved - allocated
 
 
 def _empty_cache():
@@ -801,7 +855,7 @@ def generate_with_fallback(
 
     try:
         return attempt(False)
-    except torch.cuda.OutOfMemoryError:
+    except out_of_memory_errors():
         graphed = graphs and graphable(model)
         if (
             # Eager: redone only to free kept int8 GGUF LoRA codes.
@@ -1629,8 +1683,12 @@ def _int8_decode_masters(modules, K):
 
 
 def _adapter_state(modules):
+    from ._mamba_lora import _mixed_batch_adapter_names
+
     items = []
     for module in modules_with(modules, ("disable_adapters", "active_adapter")):
+        if _mixed_batch_adapter_names(module) is not None:
+            return None
         try:
             active = (
                 module.active_adapters
@@ -1980,10 +2038,8 @@ def decode_step(
             # The warmup may have built LoRA casts or RoPE rows the graph reads.
             state.fingerprint = _fingerprint(model, layers, rope_len)
         except Exception as error:
-            from ..utils.attention_dispatch import _is_out_of_memory
-
             reason = f"capture failed: {type(error).__name__}: {error}"
-            if _is_out_of_memory(error):
+            if is_out_of_memory(error):
                 _wait_for_memory(state, bool(padded))
                 state.eager_steps += 1
             elif padded:

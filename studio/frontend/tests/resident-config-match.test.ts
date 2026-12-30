@@ -9,7 +9,11 @@ import { readSrc, registerBundlerResolver } from "./helpers/kit.ts";
 const USE_CHAT_MODEL_RUNTIME = readSrc("features/chat/hooks/use-chat-model-runtime.ts");
 
 registerBundlerResolver();
-const { residentRuntimeMatchesConfig, residentSpeculativeNeedsRepair } =
+const {
+  residentRuntimeMatchesConfig,
+  residentSpeculativeNeedsRepair,
+  takesOnlyNewReasoningBudget,
+} =
   await import("../src/features/chat/lib/resident-config-match.ts");
 
 const DEFAULT_ISH = {
@@ -358,7 +362,7 @@ test("selectModel weighs the config and the lease before confirming a reload", (
   assert.ok(configCheck < confirmPrompt);
   // Native-lease picks must load: labels can be shared and only a load writes the lease.
   const guard = USE_CHAT_MODEL_RUNTIME.lastIndexOf(
-    "if (!forceReload && !nativePathToken) {",
+    "if (!nativePathToken || (forceReload && reopensNativeFile)) {",
     confirmPrompt,
   );
   assert.ok(
@@ -1811,4 +1815,44 @@ test("a remembered split matches the resident without relying on another model's
     config,
     { ...STANDING, reconcileGpuIds: () => null },
   ), true);
+});
+
+const LIVE = { reasoning_budget_without_reload: true, requested_reasoning_budget: 64 };
+
+const takesBudget = (
+  status: Parameters<typeof residentRuntimeMatchesConfig>[0],
+  config: typeof BLANK,
+) => takesOnlyNewReasoningBudget(status, config, (s) => matches(s, config));
+
+test("a changed reasoning budget or message alone keeps the loaded model", () => {
+  for (const reasoningBudget of [32, 0, -1]) {
+    assert.equal(takesBudget(LIVE, { ...BLANK, reasoningBudget }), true, `${reasoningBudget}`);
+  }
+  const message = { ...BLANK, reasoningBudget: 64, reasoningBudgetMessage: "Answer now." };
+  assert.equal(takesBudget(LIVE, message), true);
+  assert.equal(takesBudget({ ...LIVE, is_gguf: false, is_mlx: true }, message), true);
+});
+
+test("a budget changed with anything else, or nothing changed, still reloads", () => {
+  const changed = { ...BLANK, reasoningBudget: 32 };
+  assert.equal(takesBudget(LIVE, { ...changed, nBatch: 512 } as never), false);
+  assert.equal(takesBudget(LIVE, { ...changed, customContextLength: 4096 } as never), false);
+  assert.equal(takesBudget(LIVE, { ...BLANK, reasoningBudget: 64 }), false);
+});
+
+test("an engine that cannot change its budget still reloads", () => {
+  const changed = { ...BLANK, reasoningBudget: 32 };
+  assert.equal(takesBudget({ requested_reasoning_budget: 64 }, changed), false);
+  assert.equal(takesBudget({ ...LIVE, reasoning_budget_without_reload: false }, changed), false);
+});
+
+test("a load that only changes the budget sends no unload and no forced reload", () => {
+  const src = USE_CHAT_MODEL_RUNTIME.replace(/\s+/g, " ");
+  assert.match(
+    src,
+    /const keepsModel = budgetOnly !== null && !stopDecision\.forceCancelActive; if \(keepsModel\) \{ keepsOthers = true; forceReload = false; \}/,
+  );
+  assert.match(src, /if \(currentCheckpoint && !keepsOthers\) \{[^}]*?if \([^)]*\) \{ await unloadModel/);
+  assert.match(src, /force_reload: forceReload,/);
+  assert.match(src, /stopDecision = keepsOthers \|\| budgetOnly === "running" \? \{ proceed: true/);
 });

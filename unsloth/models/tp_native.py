@@ -2465,14 +2465,13 @@ def _refuse_adapter(path, proj):
         raise ValueError(
             f"Unsloth: tensor parallelism v1 supports one LoRA adapter per layer ({path} has {names})."
         )
-    magnitude = getattr(proj, "lora_magnitude_vector", None)
-    if magnitude is not None and len(magnitude):
-        raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support DoRA ({path}). Use plain LoRA (use_dora = False), or "
-            "train DoRA with DDP or FSDP2."
-        )
-    variants = proj.__dict__.get("lora_variant")
-    if variants:
+    from . import tp_dora
+
+    problem = tp_dora.refusal(path, proj, _weight(proj)[1])
+    if problem is not None:
+        raise ValueError(problem)
+    variants = proj.__dict__.get("lora_variant") or {}
+    if any(not tp_dora.is_dora(proj, name) for name in variants):
         raise ValueError(f"Unsloth: tensor parallelism v1 does not support LoRA variants ({path}).")
     for name in names:
         dropout = proj.lora_dropout[name] if "lora_dropout" in proj._modules else None
@@ -2695,12 +2694,14 @@ def _moe_post_hook(module, args, output):
 # Uneven E is padded with zero experts the router never selects; inexact blocks keep the replicated path.
 _MOE_SHARD_ENV = "UNSLOTH_TP_MOE_SHARD"
 _EXPERT_CALL = ("hidden_states", "top_k_index", "top_k_weights")
-# gpt-oss uses router_indices / routing_weights, Mxfp4StackedExperts topk_idx / topk_weight.
+# gpt-oss: router_indices / routing_weights, Mxfp4StackedExperts: topk_idx / topk_weight, NemoChonk: x / weights.
 _EXPERT_CALL_ALIASES = {
     "router_indices": "top_k_index",
     "routing_weights": "top_k_weights",
     "topk_idx": "top_k_index",
     "topk_weight": "top_k_weights",
+    "x": "hidden_states",
+    "weights": "top_k_weights",
 }
 _EXPERT_DTYPES = (torch.float16, torch.bfloat16, torch.float32, torch.float64)
 # Frozen block-FP8 expert codes and e8m0 scale grids: sliced by expert, never computed on here.
@@ -3905,9 +3906,11 @@ def _tp_projection_compute(self, x):
     mode = self.__dict__.get("_unsloth_tp_lora_mode", _MISSING)
     if mode is _MISSING:  # a projection not sharded by apply_tensor_parallel (tests)
         mode = _one_gpu_lora_mode(self)
-    if torch.is_autocast_enabled():  # the generated forward's own (CUDA) query
+    autocast = torch.is_autocast_enabled()  # the generated forward's own (CUDA) query
+    if autocast:
         mode = None
     out_dtype = out.dtype
+    magnitudes = self._modules.get("lora_magnitude_vector")
     active = _active_adapter(self) or ()
     for adapter in active:
         if adapter not in lora_A:
@@ -3917,6 +3920,15 @@ def _tp_projection_compute(self, x):
         if rows is not None:
             B = _kv_rows(B, rows)
         scaling = self.scaling[adapter]
+        if magnitudes is not None and adapter in magnitudes:
+            from . import tp_dora
+
+            x_lora = x if autocast else x.to(A.dtype)
+            out = tp_dora.add(self, adapter, out, x_lora, A, B, scaling, bias)
+            if autocast and _is_params4bit(W):
+                # PEFT's 4-bit layers keep DoRA's promoted dtype under autocast.
+                out_dtype = out.dtype
+            continue
         if mode is not None:
             step = mode
             if (
@@ -4740,6 +4752,8 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
             _refuse_adapter("lm_head", head)
         except ValueError as e:
             return str(e)
+        if len(getattr(head, "lora_magnitude_vector", None) or ()):
+            return "DoRA (use_dora = True) on lm_head"
         if getattr(head, "merged", False):
             return "merged LoRA weights on lm_head"
     elif "base_layer" in head._modules:
@@ -6348,6 +6362,9 @@ def _shard_projection(region, proj, mesh, rank, tp):
             else:
                 _set_dtensor(A, "weight", A.weight, mesh, "shard", in_parts, 1, rank, tp)
                 _set_dtensor(B, "weight", B.weight, mesh, "replicate")
+    from . import tp_dora
+
+    tp_dora.shard(module, proj.style, parts, mesh, rank, tp)
     module.__dict__["_unsloth_tp_prior_forward"] = module.__dict__.get("forward", _MISSING)
     module._unsloth_tp_style = proj.style
     module._unsloth_tp_local = (
@@ -7211,16 +7228,18 @@ def _checkpoint_index(name, kwargs):
         with safe_open(path, framework = "pt", device = "cpu") as f:
             return {key: path for key in f.keys()}
 
+    from ._weight_file import checkpoint_file_taken
+
     if os.path.isdir(name):
         root = os.path.join(name, sub)
-        index = os.path.join(root, "model.safetensors.index.json")
-        if os.path.isfile(index):
-            with open(index, encoding = "utf-8") as f:
+        file = checkpoint_file_taken(root, kwargs.get("config"))
+        path = os.path.join(root, file or "")
+        if os.path.isfile(path):
+            if not file.endswith(".index.json"):
+                return keys_of(path)
+            with open(path, encoding = "utf-8") as f:
                 weight_map = json.load(f)["weight_map"]
             return {k: os.path.join(root, v) for k, v in weight_map.items()}
-        single = os.path.join(root, "model.safetensors")
-        if os.path.isfile(single):
-            return keys_of(single)
         raise ValueError(
             f"Unsloth: tensor parallel sharded loading needs a safetensors checkpoint; none in {root}."
         )
@@ -7237,9 +7256,13 @@ def _checkpoint_index(name, kwargs):
         index = hf_hub_download(name, "model.safetensors.index.json", **hub)
     except Exception:
         index = None
-    if index is None:
-        return keys_of(hf_hub_download(name, "model.safetensors", **hub))
-    with open(index, encoding = "utf-8") as f:
+    path = index or hf_hub_download(name, "model.safetensors", **hub)
+    file = checkpoint_file_taken(os.path.dirname(path), kwargs.get("config"))
+    if file != os.path.basename(path):
+        path = hf_hub_download(name, file, **hub)
+    if not file.endswith(".index.json"):
+        return keys_of(path)
+    with open(path, encoding = "utf-8") as f:
         weight_map = json.load(f)["weight_map"]
     paths = {v: hf_hub_download(name, v, **hub) for v in sorted(set(weight_map.values()))}
     return {k: paths[v] for k, v in weight_map.items()}
@@ -7789,14 +7812,14 @@ def _cut_expert_stacks(
     size = None,
 ):
     """Cuts every stack of a block or none: one cut stack would leave it unshardable."""
+    if any(p is not None and p.is_meta for p in module._parameters.values()):
+        return 0, 0
     finalize = getattr(module, "finalize_packed", None)
     if experts_only and callable(finalize):
-        # no-op until the last raw tensor is set; the cut needs the packed stacks.
+        # Only once every raw tensor is set: PEFT nests the expert LoRAs in the order of the packed stacks.
         finalize()
     params = {n: p for n, p in module._parameters.items() if p is not None}
-    if not params or any(
-        p.is_meta or getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()
-    ):
+    if not params or any(getattr(p, _EXPERT_PRELOAD, None) is not None for p in params.values()):
         return 0, 0
     # Tensor parallel cannot regather packed stacks: only expert parallel accepts them.
     if expert_shard_problem(block, tp, packed = experts_only) is not None:
@@ -8781,6 +8804,9 @@ def sharded_loading(tp_mesh = None, plan = None):
 def _sharded_from_pretrained(state):
     from transformers import PreTrainedModel
 
+    from . import tp_dora
+
+    tp_dora.guard_init()
     descriptor = PreTrainedModel.__dict__["from_pretrained"]
     original = descriptor.__func__
     state = dict(state, models = [], active = False)
@@ -9175,7 +9201,6 @@ def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
     rollout = getattr(trainer, "rollout_func", None)
     if (
         not callable(rollout)
-        or getattr(trainer, "use_vllm", False)
         or copies <= 1
         or copies != tp_mesh.size()
         or not any(c.__name__.endswith("GRPOTrainer") for c in type(trainer).__mro__)
@@ -9200,49 +9225,114 @@ def _tp_share_grpo_rollout(trainer, tp_mesh, copies):
     trainer.rollout_func = shared
 
 
-def _tp_grpo_independent_rollout(trainer):
-    rollout = getattr(trainer, "rollout_func", None)
-    return getattr(trainer, "use_vllm", False) or (
-        rollout is not None and not getattr(rollout, "_unsloth_tp_shared", False)
+def _tp_share_vllm(trainer, tp_mesh, copies):
+    """As above for vLLM. TRL seeds every rank differently and no generate() of the sharded model runs here, so
+    without this the peers would shuffle the rows of one batch differently."""
+    if (
+        not getattr(trainer, "use_vllm", False)
+        or getattr(trainer, "rollout_func", None) is not None  # vLLM makes no rollouts
+        or copies <= 1
+        or copies != tp_mesh.size()  # context parallel sends its batch to every peer
+    ):
+        return
+    owner, name = getattr(trainer, "vllm_generation", None), "generate"
+    if owner is None:  # TRL before 1.0, online DPO
+        owner = trainer
+        names = ("_generate_single_turn", "_generate_vllm", "_generate_and_score_completions")
+        name = next((n for n in names if callable(getattr(trainer, n, None))), None)
+        if name is None:
+            return
+    generate = getattr(owner, name)
+    if getattr(generate, "_unsloth_tp_shared", False):
+        return
+    from ..context_parallel import _broadcast_from_group_root
+    from .tp_replica import sync_generation_rng
+
+    manager = types.SimpleNamespace(group = tp_mesh.get_group())
+
+    @functools.wraps(generate)
+    def shared(*args, **kwargs):
+        result = generate(*args, **kwargs)  # the engine's shards generate together
+        result = _broadcast_from_group_root(result, manager, trainer.accelerator.device)
+        sync_generation_rng(trainer.model)
+        return result
+
+    shared._unsloth_tp_shared = True
+    setattr(owner, name, shared)
+    trainer.__dict__["_unsloth_tp_shared_vllm"] = True
+
+
+def _tp_repeated_rows(data_loader, dp_size, split_batches):
+    """A TRL sampler that repeats its rows (one rollout serves several steps) sized them by every rank, but tp and
+    cp peers and pipeline stages read the same ones: one repeated block is one batch of each data replica again."""
+    sampler = data_loader.sampler
+    if not getattr(sampler, "_unsloth_tp_train", False):
+        return  # SFT, DPO, the user's own sampler, evaluation
+    block, repeats = getattr(sampler, "batch_size", None), getattr(sampler, "repeat_count", None)
+    if not isinstance(block, int) or not isinstance(repeats, int):
+        raise NotImplementedError(
+            f"Unsloth: TRL's {type(sampler).__name__} is not tested with tensor, pipeline or context parallel "
+            "ranks, which read the same rows: rows could repeat or go missing." + _env_hint()
+        )
+    if data_loader.batch_size is None:
+        return
+    each = getattr(sampler, "mini_repeat_count", 1)
+    replicas = 1 if split_batches else dp_size
+    rows, read = block * each, data_loader.batch_size * replicas
+    if rows == read:
+        return
+    if rows > read and read % each == 0:  # auto_find_batch_size: read can be any part of rows
+        sampler.batch_size = read // each
+        return
+    # A rollout is made from every repeats-th batch: right if those hold all rows of the block equally often.
+    batches = max(rows // read, 1)
+    made = [0] * block
+    for batch in range(0, batches * repeats, repeats):
+        for row in range(batch % batches * read, (batch % batches + 1) * read):
+            made[row // each % block] += 1
+    if repeats == 1 or len(set(made)) == 1:
+        return
+    raise ValueError(
+        f"Unsloth: with tensor, pipeline or context parallel ranks, which read the same rows, this trainer would skip "
+        f"some prompts and train others twice: TRL repeats blocks of {rows} rows and the data replicas read {read} per "
+        "batch. Set gradient_accumulation_steps = 1 (and steps_per_generation and num_iterations, if set), or "
+        f"per_device_train_batch_size to a multiple of num_generations ({each})."
     )
 
 
-def _tp_grpo_repeat_sampler(trainer, sampler, dp_size):
-    """Resize TRL's GRPO / RLOO RepeatSampler, which counts each tp rank as a data rank."""
+def _tp_own_rollouts(trainer):
+    rollout = getattr(trainer, "rollout_func", None)
+    if rollout is not None:
+        return not getattr(rollout, "_unsloth_tp_shared", False)
+    return getattr(trainer, "use_vllm", False) and not getattr(
+        trainer, "_unsloth_tp_shared_vllm", False
+    )
+
+
+def _tp_refuse_split_groups(trainer, dp_size):
+    """The group mean would pair a completion with its own tp copy or another prompt's rows."""
     args = trainer.args
-    num_generations = getattr(args, "num_generations", None)
+    num_generations = getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     steps = getattr(args, "steps_per_generation", None)
-    # Group-advantage trainers only: SDFT shares the sampler, not the group mean.
     if (
-        not any(
-            c.__name__ == "RepeatSampler" and c.__module__.startswith("trl.")
-            for c in type(sampler).__mro__
-        )
-        or not any(
-            c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
-        )
+        not any(c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__)
         or not num_generations
         or not steps
-        or _tp_grpo_independent_rollout(trainer)
-        or getattr(sampler, "mini_repeat_count", None) != num_generations
-        or sampler.batch_size * num_generations != getattr(args, "generation_batch_size", None)
+        or _tp_own_rollouts(trainer)
         or _env_data_layout() is not None
     ):
-        return sampler
+        return
     rows = (getattr(trainer, "_train_batch_size", None) or args.per_device_train_batch_size) * steps
     # split_batches deals each batch over the dp replicas.
     split = dp_size > 1 and bool(getattr(trainer.accelerator, "split_batches", False))
     local = rows // dp_size if split else rows
     if local % num_generations or (split and rows % dp_size):
-        # The group mean would pair a completion with its own tp copy or another prompt's rows.
         raise ValueError(
             f"Unsloth: tensor parallel ranks share their completions, so each rank's local generation batch "
             f"(per_device_train_batch_size * steps_per_generation{' / dp' if split else ''} = {rows}"
             f"{f' / {dp_size}' if split else ''}) must be a multiple of num_generations ({num_generations}). Raise "
             "gradient_accumulation_steps / steps_per_generation or per_device_train_batch_size."
         )
-    sampler.batch_size = local * dp_size // num_generations
-    return sampler
 
 
 def _tp_grpo_eval_batch(trainer, dp_size):
@@ -9253,12 +9343,15 @@ def _tp_grpo_eval_batch(trainer, dp_size):
         or not any(
             c.__name__.endswith(("GRPOTrainer", "RLOOTrainer")) for c in type(trainer).__mro__
         )
-        or _tp_grpo_independent_rollout(trainer)
+        or getattr(trainer, "use_vllm", False)
+        or _tp_own_rollouts(trainer)
         or _env_data_layout() is not None
     ):
         return
-    generations = getattr(args, "num_generations_eval", None) or getattr(
-        args, "num_generations", None
+    generations = (
+        getattr(trainer, "num_generations_eval", None)
+        or getattr(args, "num_generations_eval", None)
+        or getattr(trainer, "num_generations", getattr(args, "num_generations", None))
     )
     if not generations:
         return
@@ -9313,7 +9406,12 @@ def _tp_grpo_eval_batch(trainer, dp_size):
     trainer.__dict__["_get_eval_sampler"] = _get_eval_sampler
 
 
-def _tp_train_sampler(trainer, dp_size, dp_rank):
+def _tp_train_sampler(
+    trainer,
+    dp_size,
+    dp_rank,
+    before = None,
+):
     # Trainer can't see native TP/PP; the loader shards over data ranks only, so the step size must too.
     total = getattr(trainer, "get_total_train_batch_size", None)
     if getattr(total, "__module__", None) == "transformers.trainer":
@@ -9335,7 +9433,12 @@ def _tp_train_sampler(trainer, dp_size, dp_rank):
 
     @functools.wraps(get_sampler)
     def _get_train_sampler(*args, **kwargs):
-        sampler = _tp_grpo_repeat_sampler(trainer, get_sampler(*args, **kwargs), dp_size)
+        if before is not None:
+            before()
+        _tp_refuse_split_groups(trainer, dp_size)
+        sampler = get_sampler(*args, **kwargs)
+        if any(c.__module__.startswith("trl.") for c in type(sampler).__mro__):
+            sampler._unsloth_tp_train = True  # read by _tp_repeated_rows
         return _tp_fix_train_sampler(sampler, trainer.args, dp_size, dp_rank)
 
     trainer.__dict__["_get_train_sampler"] = _get_train_sampler
@@ -9382,13 +9485,16 @@ def tp_trainer_setup(
     cp_data = _env_data_layout()
     data_size, data_rank = cp_data or (dp_size, dp_rank)
     trainer.accelerator.__dict__[_TP_DATA] = (data_size, data_rank)
+    share_vllm = None  # TRL makes its engine after Trainer.__init__: shared when training starts
     if not pipeline and cp_data is None:
         copies = _tp_rollout_copies(data_size, data_rank)
+        share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, copies)
         trainer.accelerator.__dict__[_TP_ROLLOUT_COPIES] = copies
         _tp_share_grpo_rollout(trainer, tp_mesh, copies)
     if pipeline:
         trainer.accelerator.__dict__["_unsloth_tp_reward_group"] = tp_mesh.get_group()
         _tp_share_grpo_rollout(trainer, tp_mesh, tp_mesh.size())
+        share_vllm = functools.partial(_tp_share_vllm, trainer, tp_mesh, tp_mesh.size())
     if not pipeline:  # pp_env gathers over its own dp group (pp_env._dp_gather)
         trainer.accelerator.__dict__[_TP_GATHER] = dp_mesh
         # Trainer's counter gathers over world (tp-fold): fix only the new increment, not restored counts.
@@ -9407,7 +9513,7 @@ def tp_trainer_setup(
                 return result
 
             trainer.__dict__["_track_num_input_tokens"] = track_tokens
-    _tp_train_sampler(trainer, data_size, data_rank)
+    _tp_train_sampler(trainer, data_size, data_rank, share_vllm)
     _tp_grpo_eval_batch(trainer, data_size)
     trainer.__dict__["_unsloth_tensor_parallel"] = (
         True  # the generated TRL trainers skip for_inference()
@@ -10551,6 +10657,7 @@ def _install_tp_accelerate_hooks():
                 "dispatches iterable datasets over every rank)." + _env_hint()
             )
         dp_size, dp_rank = layout
+        _tp_repeated_rows(data_loader, dp_size, self.split_batches)
         # Trainer seeds by process_index; tp peers need equal transforms.
         init_fn = getattr(data_loader, "worker_init_fn", None)
         if isinstance(init_fn, functools.partial) and "rank" in (init_fn.keywords or {}):

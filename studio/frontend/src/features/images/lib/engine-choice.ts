@@ -74,7 +74,6 @@ interface EngineStatus {
   /** False on CPU-only torch: GGUF runs on sd.cpp only. */
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   lora_unavailable_reason?: string | null;
   resolved?: Record<string, { source: string; requested?: string | boolean | null }> | null;
@@ -109,13 +108,9 @@ export function offersNativeLoraReload(status: EngineStatus | null | undefined):
   );
 }
 
-export function offersCompiledLoraReload(status: EngineStatus | null | undefined): boolean {
-  return Boolean(status?.loaded && status.lora_after_reload && !status.supports_lora);
-}
-
 export function loraUnavailableNote(status: EngineStatus | null | undefined): string | null {
   if (!status?.loaded || status.supports_lora) return null;
-  if (offersNativeLoraReload(status) || offersCompiledLoraReload(status)) return null;
+  if (offersNativeLoraReload(status)) return null;
   return status.lora_unavailable_reason || "LoRAs cannot be applied to this model on its current engine.";
 }
 
