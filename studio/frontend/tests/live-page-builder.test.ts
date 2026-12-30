@@ -100,6 +100,18 @@ test("long, unfinished or odd code doesn't hold up the app", async () => {
   }
 });
 
+test("an online or downloaded page keeps external scripts that Studio does not supply", async () => {
+  for (const name of ["prop-types", "react-is", "@babel/standalone"]) {
+    const src = "https://unpkg.com/" + name;
+    const block = { source: '<script src="' + src + '"></script>', lang: "html", title: "" };
+    for (const make of [livePage, standalonePage]) {
+      const page = await make(block, { ...OPTIONS, network: true });
+      assert.ok("html" in page && page.html.includes(src), name);
+    }
+    assert.ok(!(await build(block.source)).html.includes(src));
+  }
+});
+
 test("the copy for a file has nothing of Studio in it but the colours and the libraries", async () => {
   const { html } = await build('<p style="color: var(--ink)">Hi</p><script type="module">import "three";</script>', standalonePage);
   assert.doesNotMatch(html, /unsloth:live|localStorage/);

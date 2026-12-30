@@ -3,7 +3,7 @@
 
 import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
 import { useLocale } from "@/i18n";
-import { ticksAround } from "@/lib/written-numbers";
+import { tickLabels, ticksAround } from "@/lib/written-numbers";
 import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
 import {
   Bar,
@@ -70,13 +70,10 @@ function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
   const locale = useLocale();
   const ticks = ticksAround(panel.series.flatMap((one) => one.values));
   const [bottom, top] = [ticks[0], ticks[ticks.length - 1]];
-  const number = new Intl.NumberFormat(locale, {
-    maximumSignificantDigits: 6,
-    notation: Math.max(-bottom, top) < 10_000 ? "standard" : "compact",
-  });
+  const format = tickLabels(ticks, locale, panel.unit);
   const rows = rowsOf(chart, panel).sort((a, b) => a.at - b.at);
   const labels = new Map(rows.map((row) => [row.at, row.label]));
-  const left = widest([rows[0].label]) / 2 + 2 - widest(ticks.map((tick) => number.format(tick)));
+  const left = widest([rows[0].label]) / 2 + 2 - widest(ticks.map(format));
   const right = widest([rows[rows.length - 1].label]) / 2 + 2;
   return (
     <ChartContainer config={configOf(panel)} className="aui-md-chart-plot aspect-auto">
@@ -102,7 +99,7 @@ function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
           width="auto"
           domain={[bottom, top]}
           ticks={ticks}
-          tickFormatter={(value) => number.format(value)}
+          tickFormatter={format}
           tickMargin={6}
           tickLine={false}
           axisLine={false}

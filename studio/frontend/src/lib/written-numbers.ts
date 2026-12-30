@@ -196,6 +196,17 @@ export function decimalMarkOf(locale: string): DecimalMark {
   }
 }
 
+export function tickLabels(ticks: number[], locale: string, unit: string) {
+  let { format } = new Intl.NumberFormat(locale, {
+    maximumSignificantDigits: 6,
+    notation: Math.max(-ticks[0], ticks[ticks.length - 1]) < 10_000 ? "standard" : "compact",
+  });
+  if (new Set(ticks.map(format)).size < ticks.length) {
+    format = new Intl.NumberFormat(locale, { maximumSignificantDigits: 17 }).format;
+  }
+  return unit ? (value: number) => `${format(value)}\u00a0${unit}` : format;
+}
+
 export function ticksAround(values: number[]): number[] {
   const [low, high] = [Math.min(...values), Math.max(...values)];
   const rough = (high - low || Math.abs(high) || 1) / 4;

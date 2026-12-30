@@ -72,11 +72,11 @@ type ImportMap = { imports: Record<string, string>; scopes?: unknown };
 type Library =
   | { kind: "shipped"; id: string }
   | { kind: "tailwind" }
-  | { kind: "needless" }
+  | { kind: "onlineOnly" }
   | { kind: "other"; name: string };
 
 const TAILWIND = "@tailwindcss/browser";
-const NEEDLESS = ["@babel/standalone", "prop-types", "react-is"];
+const ONLINE_ONLY = ["@babel/standalone", "prop-types", "react-is"];
 const ALIASES: Record<string, string> = {
   "three.js": "three",
   threejs: "three",
@@ -130,7 +130,7 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
   const parts = (url ? url.pathname : specifier).split("/").filter(Boolean);
   const ofThree = url !== null && /(?:^|\.)threejs\.org$/.test(url.hostname);
   if (ofThree) parts.unshift("three");
-  const shipped = new Set([...available.map(packageName), TAILWIND, ...NEEDLESS]);
+  const shipped = new Set([...available.map(packageName), TAILWIND, ...ONLINE_ONLY]);
   const known = (plain: string) => ALIASES[plain.toLowerCase()] ?? plain;
   const at = url && !ofThree ? packageAt(url, parts, (part) => shipped.has(known(withoutVersion(part)))) : 0;
   const part = parts[at] ?? "";
@@ -145,7 +145,7 @@ export function libraryOf(specifier: string, available: readonly string[]): Libr
     return { kind: "other", name: (inFolder && file) || plain || file || url?.hostname || specifier };
   }
   if (name === TAILWIND) return { kind: "tailwind" };
-  if (NEEDLESS.includes(name)) return { kind: "needless" };
+  if (ONLINE_ONLY.includes(name)) return { kind: "onlineOnly" };
   const rest = parts.slice(at + (scoped ? 2 : 1));
   if (/^[vr]?\d[\w.-]*$/.test(rest[0] ?? "")) rest.shift();
   const path = rest.join("/");
@@ -513,7 +513,7 @@ export function createPageBuilder({ runtime, compile, compileReact, addressScrip
           }
           if (library.kind === "other" && ADDRESS_RE.test(address)) missing.push({ name: library.name, address });
         }
-        if (libraries.every(({ kind }) => kind !== "other")) cut(element);
+        if (libraries.every(({ kind }) => kind !== "other" && !(network && kind === "onlineOnly"))) cut(element);
       } else if (type === "text/babel" || type === "text/jsx") {
         translate.push(element);
         cut(element);

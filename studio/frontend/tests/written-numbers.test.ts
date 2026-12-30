@@ -9,10 +9,20 @@ import {
   decimalMarkOf,
   readWrittenColumns,
   readWrittenNumber,
+  tickLabels,
+  ticksAround,
 } from "../src/lib/written-numbers.ts";
 
 const locales = Object.keys(LOCALES);
 const sample = new Date(Date.UTC(2026, 2, 15, 14, 30, 45));
+
+test("line chart labels show the unit and distinguish closely spaced values", () => {
+  const ticks = ticksAround([1_000_000, 1_000_001, 1_000_002]);
+  for (const locale of locales) {
+    assert.equal(new Set(ticks.map(tickLabels(ticks, locale, ""))).size, ticks.length);
+  }
+  assert.equal(tickLabels([2, 3, 4], "en", "M")(2), "2\u00a0M");
+});
 
 test("every app language reads back its own Intl numbers", () => {
   const cases: [Intl.NumberFormatOptions, number, number][] = [
