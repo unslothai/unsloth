@@ -65528,7 +65528,7 @@ class LlamaCppBackend:
                         )
                         _short_of_cache = _cache_short_mib > 0
                         if _pin_mib >= _MOE_PIN_SIZED_CACHE_MIN_MIB and (
-                            # With more commit the prompt cache grows first, and the lock must still fit in RAM.
+                            # With more commit the prompt cache grows back first.
                             _ram_keeps_lock is None or _ram_keeps_lock(_commit_cut_cram_mib)
                         ):
                             # A prompt cache that Studio sized shrinks before the lock goes.
