@@ -566,7 +566,13 @@ def _local_family_needles(model) -> tuple[str, ...]:
         path = Path(model.path)
         if path.suffix.lower() == ".safetensors" and path.is_file():
             from core.inference.diffusion_content import inspect_checkpoint
+
             needles.append(inspect_checkpoint(str(path)).family)
+            from core.inference.diffusion_own_files import own_prequant_file
+
+            own = own_prequant_file(str(path.parent), path.name)
+            if own is not None:
+                needles.append(own.base)
     except Exception:
         pass
     return tuple(needle for needle in needles if needle)

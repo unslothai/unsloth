@@ -18,28 +18,6 @@ _MAX_FILES_CHECKED = 256
 _SUFFIXES = (".safetensors", ".sft", ".gguf")
 _AGAIN = "Download or copy the file again, then load it."
 
-# GGML type -> (values per block, bytes per block); another type counts as empty, so it is never called cut off.
-_GGML_BLOCKS = {
-    0: (1, 4),
-    1: (1, 2),
-    2: (32, 18),
-    3: (32, 20),
-    6: (32, 22),
-    7: (32, 24),
-    8: (32, 34),
-    10: (256, 84),
-    11: (256, 110),
-    12: (256, 144),
-    13: (256, 176),
-    14: (256, 210),
-    24: (1, 1),
-    25: (1, 2),
-    26: (1, 4),
-    27: (1, 8),
-    28: (1, 8),
-    30: (1, 2),
-}
-
 _CACHE: dict[tuple, Optional[str]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
@@ -90,7 +68,13 @@ def _gguf_bytes(path: str) -> int:
         read_gguf_counts,
         read_gguf_int,
     )
+    from utils.native_parts import gguf_constants
 
+    # A type without a known size counts as empty, so its file is never called cut off.
+    try:
+        sizes = gguf_constants().GGML_QUANT_SIZES
+    except ImportError:
+        sizes = {}
     alignment, end = 32, 0
     with open(path, "rb") as f:
         try:
@@ -99,7 +83,7 @@ def _gguf_bytes(path: str) -> int:
                 if key == "general.alignment" and vtype == 4:
                     alignment = read_gguf_int(f, vtype) or 32
             for _name, shape, kind, offset in iter_gguf_tensor_offsets(f, n_tensors):
-                per_block, block_bytes = _GGML_BLOCKS.get(kind, (1, 0))
+                per_block, block_bytes = sizes.get(kind, (1, 0))
                 values = 1
                 for dim in shape:
                     values *= dim

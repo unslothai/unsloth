@@ -90,6 +90,32 @@ def resolve_inventory_handle(value: str) -> str:
     return resolved
 
 
+def fp8_repo_as_its_model(request: Any) -> Any:
+    if request.gguf_filename or request.model_kind not in (None, "pipeline"):
+        return request
+    if not request.model_path.strip().lower().endswith("-fp8"):
+        return request
+    if isinstance(request, VideoLoadRequest):
+        from core.inference.video_families import fp8_repo_model
+        found = fp8_repo_model(request.model_path)
+        if (
+            found
+            and found[1]
+            and (request.transformer_quant or "").strip().lower() in ("none", "off")
+        ):
+            found = "Lightricks/LTX-2.3", found[1]
+    else:
+        from core.inference.diffusion_families import fp8_repo_model
+        base = fp8_repo_model(request.model_path)
+        found = (base, None) if base else None
+    if found:
+        request.display_repo_id = request.display_repo_id or request.model_path.strip()
+        request.model_path, filename = found
+        if filename:
+            request.gguf_filename, request.model_kind = filename, "single_file"
+    return request
+
+
 MlxOffload = Optional[Union[Literal["auto", "off"], float]]
 
 
@@ -840,6 +866,7 @@ class ValidateModelRequest(BaseModel):
     load_in_4bit: bool = Field(True)
     mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
+    chat_template_override: Optional[str] = None
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
     disable_vision: bool = Field(False)
@@ -1166,6 +1193,10 @@ class ValidateModelResponse(BaseModel):
         False,
         description = "Whether Hugging Face's security scan flagged unsafe files (e.g. a "
         "malicious pickle), so the load is hard-blocked pending review.",
+    )
+    gguf_review: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "What the GGUF file check flagged in a downloaded file, so the UI can ask before the load.",
     )
     context_length: Optional[int] = Field(
         None,
@@ -5383,6 +5414,7 @@ class DiffusionLoadRequest(BaseModel):
     )
     # Referenced out, so resolved back in, or a caller handed a `ref:` base cannot load it.
     _resolve_the_base_handle = field_validator("base_repo")(resolve_inventory_handle)
+    _fp8_repo_as_its_model = model_validator(mode = "after")(fp8_repo_as_its_model)
     text_encoder_file: Optional[Union[str, List[str]]] = Field(
         None,
         description = "Separate text-encoder file(s) to use instead of the base repo's, e.g. a ComfyUI "
@@ -8754,6 +8786,7 @@ class VideoLoadRequest(BaseModel):
     )
     # As on the diffusion request above: referenced out, so resolved back in.
     _resolve_the_base_handle = field_validator("base_repo")(resolve_inventory_handle)
+    _fp8_repo_as_its_model = model_validator(mode = "after")(fp8_repo_as_its_model)
     family_override: Optional[str] = Field(
         None, description = "Force a family when it can't be inferred from the repo id"
     )

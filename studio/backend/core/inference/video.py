@@ -1319,14 +1319,16 @@ def _ltx23_prequant_pick(
     pinned: Optional[str],
     checkpoint_repo: Optional[str] = None,
 ) -> bool:
-    """Explicit fp8 on the official LTX-2.3 distilled single file uses the hosted DiT; same-named others do not."""
     if (
         getattr(fam, "name", None) != "ltx-2"
         or model_kind != "single_file"
         or not checkpoint_filename
     ):
         return False
-    if pinned != TQ_FP8:
+    if pinned != TQ_FP8 and not (
+        pinned in (None, TQ_AUTO)
+        and str(checkpoint_repo or "").strip().lower() == "unsloth/ltx-2.3-fp8"
+    ):
         return False
     from .video_ltx2 import ltx23_prequant_eligible
 
@@ -1403,10 +1405,10 @@ def _ltx23_prequant_serves(
         and not _memory_request_forces_offload(memory_mode, False)
         and bool(dense_transformer_supported(target))
         and (
-            _ltx23_prequant_scheme_supported(fam, target, pinned)
+            _ltx23_prequant_scheme_supported(fam, target, TQ_FP8)
             if probe
             # Training owns the GPU: cached verdict only, never the smoke probe.
-            else explicit_scheme_cached_ok(target, pinned, family = getattr(fam, "name", None))
+            else explicit_scheme_cached_ok(target, TQ_FP8, family = getattr(fam, "name", None))
         )
     )
 
@@ -13804,18 +13806,8 @@ class VideoBackend:
                 and _video_native_hosted_reads_without_torchao(fam, transformer_quant)
                 else None
             )
-            dq_repo, dq_files = self._denoiser_prequant_hub_files(
-                fam,
-                transformer_quant,
-                base,
-                api,
-                h3_task,
-                readable = dq_readable,
-                gpu_ordinal = load_kwargs.get("gpu_ordinal"),
-            )
-            if dq_repo:
-                total += add(dq_repo, dq_files)
-            elif _ltx23_prequant_serves_on_card(
+            # Asked first: the base of an LTX-2.3 file is LTX-2.0, whose hosted FP8 file is another model's.
+            if _ltx23_prequant_serves_on_card(
                 fam,
                 kind,
                 gguf_filename,
@@ -13827,11 +13819,21 @@ class VideoBackend:
                 hash_source = False,
             ):
                 from .video_ltx2 import LTX23_PREQUANT_BASE
-                lq_repo, lq_files = self._denoiser_prequant_hub_files(
+                dq_repo, dq_files = self._denoiser_prequant_hub_files(
                     fam, TQ_FP8, LTX23_PREQUANT_BASE, api
                 )
-                if lq_repo:
-                    total += add(lq_repo, lq_files)
+            else:
+                dq_repo, dq_files = self._denoiser_prequant_hub_files(
+                    fam,
+                    transformer_quant,
+                    base,
+                    api,
+                    h3_task,
+                    readable = dq_readable,
+                    gpu_ordinal = load_kwargs.get("gpu_ordinal"),
+                )
+            if dq_repo:
+                total += add(dq_repo, dq_files)
             # Verified: a wrong match adds 27 GB and removes the dense encoder.
             h3_te_repo, h3_te_files = self._h3_te_quant_hub_files(
                 self._h3_te_quant_scheme_verified(fam, text_encoder_quant, base, hf_token), api
@@ -16349,7 +16351,7 @@ class VideoBackend:
             if fam.name == "ltx-2" and is_ltx23_checkpoint(checkpoint_path):
                 # Explicit fp8 takes the hosted DiT only when resident: offload hooks' Module.to() rejects torchao tensors.
                 ltx23_override = None
-                ltx23_scheme = normalize_transformer_quant(transformer_quant)
+                ltx23_scheme = TQ_FP8
                 seeded = None
                 if comfy_scan is not None:
                     from .video_ltx2 import load_ltx23_comfy_transformer
@@ -16403,7 +16405,10 @@ class VideoBackend:
                         else "the hosted fp8 DiT (unsloth/LTX-2.3-FP8) could not be loaded"
                         + (" from the local cache" if local_files_only else "")
                     )
-                    if not precision_fallback_allowed():
+                    if (
+                        normalize_transformer_quant(transformer_quant) == TQ_FP8
+                        and not precision_fallback_allowed()
+                    ):
                         clear_gpu_cache()
                         raise RuntimeError(
                             precision_refusal_message(
