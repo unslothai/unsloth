@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import { loadWithStubs } from "./helpers/module-stubs.ts";
-import { effect, handler } from "./helpers/page-code.ts";
+import { effect, handler, passed } from "./helpers/page-code.ts";
 
 type Pick = (
   slot: string | null,
@@ -185,6 +185,88 @@ test("Images: a second reference picked while the first still loads keeps both, 
       assert.deepEqual([page.initImage, page.refs], ["a", ["b", "c"]], `${opens} ${tool}`);
       assert.equal(view().busy, false);
     }
+});
+
+test("Images: a reference that cannot be read does not let a later one pass an earlier one", async () => {
+  const { page, answer, add } = imagesPage("reference");
+  for (const name of ["first", "a", "broken", "c"]) add(file(name));
+  await answer("first");
+  await answer("broken", null);
+  await answer("c");
+  await answer("a");
+  assert.deepEqual([page.initImage, page.refs], ["first", ["a", "c"]]);
+});
+
+const VIDEO = "features/video/video-page.tsx";
+
+test("Video: references are numbered in the order picked, also when one between them cannot be read", async () => {
+  for (const broken of [false, true]) {
+    const { view, answer } = arriving();
+    let refs: string[] = [];
+    const scope: Record<string, unknown> = {
+      get arriving() {
+        return view();
+      },
+      referenceLanding: { current: Promise.resolve() },
+      hasReferenceRoom: true,
+      stageReferenceImage: (url: string) => url,
+      setReferenceImages: (next: (prev: string[]) => string[]) => void (refs = next(refs)),
+    };
+    const add = handler<(source: unknown) => void>(VIDEO, "addReference", scope);
+    add({ name: "a" });
+    add(file("b"));
+    add(file("c"));
+    await answer("b", broken ? null : "b");
+    await answer("c");
+    assert.deepEqual([refs, view().busy], [[], true]);
+    await answer("a");
+    assert.deepEqual([refs, view().busy], [broken ? ["a", "c"] : ["a", "b", "c"], false]);
+  }
+});
+
+test("Video: a picture put into the settings panel is one the page waits for", async () => {
+  const { view } = arriving();
+  let start: string | null = null;
+  const scope: Record<string, unknown> = {
+    get arriving() {
+      return view();
+    },
+    supportsFirstFrame: true,
+    setFirstFrame: (url: string) => (start = url),
+  };
+  scope.startOn = handler(VIDEO, "startOn", scope);
+  let read: (url: string) => void = () => {};
+  passed<(read: () => Promise<string>) => void>(VIDEO, "ImageDropzone", "onRead", scope)(
+    () => new Promise((resolve) => (read = resolve)),
+  );
+  assert.deepEqual([view().busy, view().slots, start], [true, ["start"], null]);
+  read("cat");
+  await settled();
+  assert.deepEqual([view().busy, start], [false, "cat"]);
+});
+
+test("the picture field hands its read to the page, or keeps the newest one itself", async () => {
+  const ZONE = "components/image-dropzone.tsx";
+  type Take = (read: () => Promise<string>, id?: string) => Promise<void>;
+  const got: unknown[] = [];
+  const scope: Record<string, unknown> = {
+    onRead: undefined,
+    selection: { current: 0 },
+    mounted: { current: true },
+    onChange: (url: string, id?: string) => got.push([url, id]),
+  };
+  const take = handler<Take>(ZONE, "take", scope);
+  let slow: (url: string) => void = () => {};
+  const old = take(() => new Promise((resolve) => (slow = resolve)));
+  await take(async () => "new", "id");
+  slow("old");
+  await old;
+  assert.deepEqual(got, [["new", "id"]]);
+  const handed: unknown[] = [];
+  scope.onRead = (read: unknown) => handed.push(read);
+  const read = async () => "mine";
+  await handler<Take>(ZONE, "take", scope)(read);
+  assert.deepEqual([handed, got.length], [[read], 1]);
 });
 
 test("Images: a picture added while the picture to work on still loads comes after it", async () => {
@@ -379,8 +461,6 @@ test("Images: the Queue arrow remembers one press while a picture is read", () =
   queue({ pictureComing: false });
   assert.deepEqual(calls, [{ form: "form", toQueue: true }, "queued"]);
 });
-
-const VIDEO = "features/video/video-page.tsx";
 
 function videoPage() {
   const runs: unknown[] = [];
