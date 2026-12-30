@@ -15995,11 +15995,10 @@ def fix_slow_tokenizer_pickling():
 
 
 def fix_transformers_sentencepiece_protobuf():
-    """sentencepiece 0.2.3 refuses a protobuf older than 7.36.1 and Colab has 6.33.6, so Mistral 7B v0.3 did not
-    load on Transformers 4 and GGUF exports skipped the special tokens of a tokenizer.model. Transformers ships
-    the same definition for older protobuf, but reads it only when sentencepiece is absent."""
+    """sentencepiece 0.2.3 refuses protobuf < 7.36.1 (Colab has 6.33.6): fall back to the definition Transformers
+    itself reads only when sentencepiece is absent."""
     try:
-        # By name: transformers 4 exports a function under the same name as this module.
+        # By name: transformers 4 exports a same-named function that shadows the module.
         module = importlib.import_module("transformers.convert_slow_tokenizer")
         original = module.import_protobuf
     except Exception:

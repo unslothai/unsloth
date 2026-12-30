@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2023-present Daniel Han-Chen & the Unsloth team. All rights reserved.
 
-"""sentencepiece built for a newer protobuf than the installed one, as on Colab: every reader of tokenizer.model works."""
-
 import json
 import os
 import subprocess
@@ -15,7 +13,6 @@ import pytest
 pytest.importorskip("sentencepiece")
 ROOT = Path(__file__).resolve().parents[1]
 
-# What sentencepiece 0.2.3 does under protobuf 6: its own file raises, before it registers anything.
 OLDER_PROTOBUF = """
 import importlib.abc, sys, warnings
 warnings.filterwarnings("ignore")
