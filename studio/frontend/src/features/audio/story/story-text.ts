@@ -779,14 +779,23 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
 
 const LONG = 900;
 
-export function looksLikeStory(text: string): boolean {
-  if (text.trim().length > LONG) return true;
-  if (!/[“”«»„"「:‘'—–]/.test(text)) return false;
+export function storyWayFor(text: string): "podcast" | "story" | null {
+  if (text.trim().length > LONG) return "story";
+  if (!/[“”«»„"「:‘'—–]/.test(text)) return null;
   const { cast, chapters, script } = readStory(text);
   const people = cast.filter(({ id }) => id !== NARRATOR);
-  if (people.length >= 2 || (script && cast.length >= 2)) return true;
+  if (script && cast.length >= 2) return "podcast";
+  if (people.length >= 2) return "story";
   const named = people.some(({ name }) => name !== SOMEONE);
-  return (
-    named && cast.length >= 2 && chapters.some(({ paragraphs }) => paragraphs.some(({ spans }) => spans.some(({ said }) => said)))
-  );
+  return named &&
+    cast.length >= 2 &&
+    chapters.some(({ paragraphs }) =>
+      paragraphs.some(({ spans }) => spans.some(({ said }) => said)),
+    )
+    ? "story"
+    : null;
+}
+
+export function looksLikeStory(text: string): boolean {
+  return storyWayFor(text) !== null;
 }

@@ -3,10 +3,66 @@
 
 import { SegmentedPill } from "@/components/segmented-control";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type KeyboardEvent, useId, useRef } from "react";
+import {
+  type KeyboardEvent,
+  type RefObject,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { cn } from "@/lib/utils";
 import { type AudioIntentId, intentsFor } from "./tools";
+
+function useHorizontalFade(
+  box: RefObject<HTMLElement | null>,
+  content: unknown,
+  most = 24,
+): { maskImage?: string } {
+  const [{ left, right }, setEdges] = useState({ left: 0, right: 0 });
+  // biome-ignore lint/correctness/useExhaustiveDependencies: recompute when options change
+  useLayoutEffect(() => {
+    const element = box.current;
+    if (!element) return;
+    const read = () => {
+      const max = Math.max(0, element.scrollWidth - element.clientWidth);
+      if (max <= 2) {
+        setEdges((now) =>
+          now.left === 0 && now.right === 0 ? now : { left: 0, right: 0 },
+        );
+        return;
+      }
+      const rtl =
+        typeof getComputedStyle === "function" &&
+        getComputedStyle(element).direction === "rtl";
+      const offset = Math.min(max, Math.abs(element.scrollLeft));
+      const hidden = (px: number) =>
+        px > 2 ? Math.min(Math.round(px), most) : 0;
+      const nextLeft = hidden(rtl ? max - offset : offset);
+      const nextRight = hidden(rtl ? offset : max - offset);
+      setEdges((now) =>
+        now.left === nextLeft && now.right === nextRight
+          ? now
+          : { left: nextLeft, right: nextRight },
+      );
+    };
+    read();
+    const observer =
+      typeof ResizeObserver === "function" ? new ResizeObserver(read) : null;
+    observer?.observe(element);
+    for (const child of element.children) observer?.observe(child);
+    element.addEventListener("scroll", read, { passive: true });
+    return () => {
+      observer?.disconnect();
+      element.removeEventListener("scroll", read);
+    };
+  }, [box, content, most]);
+  if (!(left || right)) return {};
+  return {
+    maskImage: `linear-gradient(to right, ${left ? `transparent, black ${left}px` : "black"}, ${right ? `black calc(100% - ${right}px), transparent` : "black"})`,
+  };
+}
 
 export function IntentStrip({
   value,
@@ -20,8 +76,10 @@ export function IntentStrip({
   className?: string;
 }) {
   const pillId = useId();
+  const scrollRef = useRef<HTMLDivElement>(null);
   const groupRef = useRef<HTMLDivElement>(null);
   const options = intentsFor(value);
+  const fade = useHorizontalFade(scrollRef, options);
   if (!options || options.length < 2) return null;
 
   const activeIndex = Math.max(
@@ -59,8 +117,10 @@ export function IntentStrip({
 
   return (
     <div
+      ref={scrollRef}
+      style={fade}
       className={cn(
-        "-mx-1 flex w-[calc(100%+0.5rem)] overflow-x-auto px-1 py-0.5 [scrollbar-width:none]",
+        "audio-intent-scroll -mx-1 flex w-[calc(100%+0.5rem)] min-w-0 overflow-x-auto px-1 py-0.5 [scrollbar-width:none]!",
         className,
       )}
     >
@@ -69,7 +129,7 @@ export function IntentStrip({
         role="radiogroup"
         aria-label={label}
         onKeyDown={handleKeyDown}
-        className="audio-intent-strip isolate mx-auto inline-flex h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-0.5 rounded-full @max-[27rem]/list:w-full @max-[27rem]/list:justify-between"
+        className="audio-intent-strip isolate mx-auto inline-flex min-h-[calc(34px*var(--ui-space-scale,1))] shrink-0 items-center gap-0.5 rounded-full @max-[27rem]/list:min-w-full @max-[27rem]/list:justify-between"
       >
         {options.map((option, index) => {
           const active = index === activeIndex;
@@ -83,7 +143,7 @@ export function IntentStrip({
               title={option.description}
               onClick={() => onPick(option.id)}
               className={cn(
-                "audio-intent-option relative inline-flex h-full shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full ps-3 pe-3.5 text-ui-13 font-medium tracking-[-0.005em] outline-none transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.97] active:duration-75 [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-ring @max-[27rem]/list:flex-1 @max-[27rem]/list:gap-1 @max-[27rem]/list:px-2 @max-[27rem]/list:text-ui-12p5",
+                "audio-intent-option relative inline-flex min-h-[calc(34px*var(--ui-space-scale,1))] shrink-0 cursor-pointer select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-full py-1 ps-3 pe-3.5 text-ui-13 font-medium tracking-[-0.005em] outline-none transition-[color,background-color,transform] duration-150 ease-out active:scale-[0.97] active:duration-75 [-webkit-tap-highlight-color:transparent] focus-visible:ring-2 focus-visible:ring-ring @max-[27rem]/list:flex-1 @max-[27rem]/list:gap-1 @max-[27rem]/list:px-2 @max-[27rem]/list:text-ui-12p5",
                 active ? "text-foreground" : "text-muted-foreground",
               )}
             >

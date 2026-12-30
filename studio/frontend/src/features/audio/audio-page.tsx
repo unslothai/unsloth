@@ -199,7 +199,7 @@ import { IMAGE_EXAMPLES } from "@/features/images/examples";
 import { StoryStage, type StoryWay } from "./story/story-stage";
 import { useStoryNews } from "./story/story-news";
 import { storyModelIs } from "./story/story-run";
-import { looksLikeStory } from "./story/story-text";
+import { storyWayFor } from "./story/story-text";
 import { useRunQueue, useRunQueueStore } from "./hooks/use-run-queue";
 import { type GettingReady, modelLabel, useGettingReady } from "./records/getting-ready";
 import { Box, type BoxFrame, MAIN_FIELD } from "./simple/box";
@@ -2388,7 +2388,10 @@ export function AudioPage({
     modelFits && spokenIn && speakVoice?.source !== "saved" && !(nowVoice ? speaks(nowVoice, spokenIn) : spokenIn === "English")
       ? (readyVoices.find((voice) => speaks(voice, spokenIn)) ?? null)
       : null;
-  const dialogue = useMemo(() => ttsWorkflow === "speak" && looksLikeStory(boxText), [ttsWorkflow, boxText]);
+  const dialogueWay = useMemo(
+    () => (ttsWorkflow === "speak" ? storyWayFor(boxText) : null),
+    [ttsWorkflow, boxText],
+  );
   const greetStory = useCallback(
     (id: string) => {
       void refreshGallery();
@@ -2744,17 +2747,23 @@ export function AudioPage({
   useEffect(() => {
     if (nameless) setProviderVoice(firstVoice(providerVoices));
   }, [nameless, providerVoices, setProviderVoice]);
-  const speechHint = dialogue
+  const speechHint = dialogueWay
     ? {
-        label: "A voice for each",
-        title: "Give everyone in it their own voice",
+        label: dialogueWay === "podcast" ? "Make a podcast" : "A voice for each",
+        title:
+          dialogueWay === "podcast"
+            ? "Give each speaker their own voice"
+            : "Give everyone in it their own voice",
         voice: null,
-        run: () => setStoryOpen("story"),
+        run: () => setStoryOpen(dialogueWay),
       }
     : voiceForText
       ? {
           label: `Use ${voiceForText.name}`,
-          title: `Speak it as ${voiceForText.name}, in ${voiceForText.tags[0]}`,
+          title:
+            voiceForText.language ?? spokenIn
+              ? `Speak it as ${voiceForText.name}, in ${voiceForText.language ?? spokenIn}`
+              : `Speak it as ${voiceForText.name}`,
           voice: voiceForText.name,
           run: () => pickVoice(voiceForText),
         }

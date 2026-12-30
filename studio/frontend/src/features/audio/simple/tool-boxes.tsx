@@ -822,14 +822,15 @@ export interface SpeechHint {
 
 export function SpeechHintBanner({ hint }: { hint: SpeechHint | null }) {
   if (!hint) return null;
+  const voice = hint.voice?.trim() || null;
   return (
     <div
       role="status"
-      className="simple-in flex flex-wrap items-center justify-between gap-2.5 rounded-[14px] bg-wash-4 py-2 ps-3 pe-2.5 text-ui-13p5 text-foreground"
+      className="simple-in flex min-w-0 items-center justify-between gap-2.5 rounded-[14px] bg-wash-4 py-2 ps-3 pe-2.5 text-ui-13p5 text-foreground @max-[27rem]/composer:flex-wrap"
     >
-      <span className="flex min-w-0 items-center gap-2">
-        {hint.voice ? (
-          <Voice name={hint.voice} size={24} />
+      <span className="flex min-w-0 flex-1 items-center gap-2 @max-[27rem]/composer:basis-full">
+        {voice ? (
+          <Voice name={voice} size={24} />
         ) : (
           <HugeiconsIcon
             icon={UserMultipleIcon}
@@ -837,14 +838,19 @@ export function SpeechHintBanner({ hint }: { hint: SpeechHint | null }) {
             className="size-4 shrink-0 text-muted-foreground"
           />
         )}
-        <span className="truncate">{hint.title}</span>
+        <span dir="auto" title={hint.title} className="truncate">
+          {hint.title}
+        </span>
       </span>
       <button
         type="button"
+        title={hint.label}
         onClick={hint.run}
-        className="inline-flex h-[30px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground px-3 text-ui-12p5 font-medium text-background outline-none transition-opacity [-webkit-tap-highlight-color:transparent] hover:opacity-88 focus-visible:ring-2 focus-visible:ring-ring"
+        className="inline-flex min-h-[calc(30px*var(--ui-space-scale,1))] max-w-[45%] min-w-0 shrink-0 cursor-pointer items-center justify-center rounded-full bg-foreground px-3 py-1 text-ui-12p5 font-medium text-background outline-none transition-opacity [-webkit-tap-highlight-color:transparent] hover:opacity-88 focus-visible:ring-2 focus-visible:ring-ring @max-[27rem]/composer:max-w-full"
       >
-        {hint.label}
+        <span dir="auto" className="truncate">
+          {hint.label}
+        </span>
       </button>
     </div>
   );

@@ -54,6 +54,13 @@
   box-shadow: 0 0 0 0.12em color-mix(in srgb, currentColor 16%, transparent);
 }
 
+.audio-intent-scroll {
+  scrollbar-width: none !important;
+}
+.audio-intent-scroll::-webkit-scrollbar {
+  display: none !important;
+}
+
 /* Opaque mix against --background keeps SegmentedPill's 1px cap overlap seamless during resize. */
 html:not(.dark) .audio-intent-strip .audio-intent-pill,
 html:not(.dark) .audio-intent-strip .audio-intent-pill:hover {

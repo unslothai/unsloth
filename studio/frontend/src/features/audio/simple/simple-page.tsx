@@ -242,8 +242,7 @@ export function SimplePage({
               )}
             </p>
           </header>
-          <div className="grid gap-3.5">
-            {tool === "voices" && intent}
+          <div className="grid grid-cols-1 gap-3.5">
             {box}
             {tool !== "voices" && intent}
           </div>

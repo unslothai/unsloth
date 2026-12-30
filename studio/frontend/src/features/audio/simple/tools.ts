@@ -102,7 +102,7 @@ export const INTENTS: Partial<Record<AudioPillarId, readonly IntentOption[]>> = 
       label: "Read a story",
       mobileLabel: "Story",
       name: "Cast a story",
-      description: "Give every character a voice. Opens PDF, EPUB, Word, Markdown and text.",
+      description: "Give every character a voice. Opens PDF, EPUB, Word & text.",
       icon: BookOpen02Icon,
       keywords: "audiobook book chapter narration pdf epub docx multi-voice",
     },
