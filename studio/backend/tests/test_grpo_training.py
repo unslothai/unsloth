@@ -726,6 +726,23 @@ def test_numeric_match_ln_domain_and_scope():
     assert _score(spec, ["Try log 2.\nAnswer: 0.69314718"], [r"\ln 2"]) == [1]
 
 
+@pytest.mark.parametrize(
+    "reply",
+    ["**ln 2**", "**Answer: ln 2**", "The integral equals ln 2.", "ln 2 square units"]
+    + ["`ln(2)`", "Ln 2", "ln|2|", "the natural logarithm of 2"],
+)
+def test_numeric_match_ln_in_words_keeps_its_points(reply):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(reply)], [r"\ln 2"]) == [1]
+    assert _score(spec, [_chat(r"\ln 2")], [reply]) == [1]
+
+
+def test_numeric_match_reads_bold_answers_by_value():
+    spec = {"type": "numeric_match"}
+    replies = ["**2 pi**", r"**\ln 5**", r"**\frac{\ln 4}{2}**"]
+    assert _score(spec, replies, [r"2\pi", r"\ln 2", r"\ln 2"]) == [1, 0, 1]
+
+
 def test_eulers_number_does_not_replace_scientific_notation_or_prose():
     spec = {"type": "numeric_match"}
     assert (
