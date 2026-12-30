@@ -18375,7 +18375,13 @@ def replan_auto_offload_for_trainer(trainer):
     )
     # DDP holds the gradients from the first step to the last. The load's plan has them only in the backward pass,
     # which a small LoRA can bear (the same limit as _LARGE_LORA_GRAD_BYTES of _ddp_defaults).
-    buckets = sum(p.nbytes for p in model.parameters() if p.requires_grad) if ddp else 0
+    # Its adapters stay float32, and the experts' grouped products keep a bf16 copy of theirs until the backward pass.
+    buckets = copies = 0
+    if ddp:
+        for name, p in model.named_parameters():
+            if p.requires_grad:
+                buckets += p.nbytes
+                copies += p.nbytes // 2 if ".experts." in name and p.element_size() == 4 else 0
     if optim_only and not (
         (grows and not fits_itself and _outgrows_load_plan(model, rows, seq_len))
         or (grows and buckets >= 2**30)
@@ -18386,7 +18392,8 @@ def replan_auto_offload_for_trainer(trainer):
         return swapper
     priced = dict(optim = optim, args = args, options = options)
     reserve, seq_len = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-    reserve += buckets
+    held = buckets + copies
+    reserve += held
     old = list(getattr(swapper, "indices", None) or ())
     layers = find_decoder_layers(model)
     picks = home = step = None
@@ -18403,7 +18410,7 @@ def replan_auto_offload_for_trainer(trainer):
         if longest < seq_len:
             seq_len = longest
             shorter, _ = _training_reserve_bytes(model, seq_len, batch_size = rows, **priced)
-            reserve = min(reserve, shorter + buckets)
+            reserve = min(reserve, shorter + held)
         # A dataset shorter than the batch is one smaller batch.
         count = getattr(getattr(trainer, "train_dataset", None), "num_rows", None) or batch_size
         train_rows = min(train_rows, count * (train_rows // batch_size))
