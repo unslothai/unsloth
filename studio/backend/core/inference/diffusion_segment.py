@@ -1562,7 +1562,9 @@ class MaskSegmenter:
             raise ValueError("threshold must be between 0 and 1.")
         if not transformers_supports_sam3():
             raise SegmenterUnavailableError(
-                "This install's transformers has no SAM 3. It needs transformers 5 (Python 3.10 or newer)."
+                torch_required_for("Mask from text")
+                if torch_absent()
+                else "This install's transformers has no SAM 3. It needs transformers 5 (Python 3.10 or newer)."
             )
         self._use_cache = path is None and not (os.environ.get(ENV_PATH_OVERRIDE) or "").strip()
         path = path or model_dir()

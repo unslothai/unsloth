@@ -4591,6 +4591,125 @@ def test_renamed_local_gguf_loads_as_the_family_its_arch_names(tmp_path, arch, f
     assert getattr(detect_family_for_pick(str(model.parent), model.name), "name", None) == family
 
 
+_KLEIN, _WAN = "flux-2-klein-4b-Q4_K_M.gguf", "Wan2.2-TI2V-5B-Q4_K_M.gguf"
+_IMAGE, _VIDEO = "text-to-image", "text-to-video"
+_EXPERTS = [(f"Wan2.2-T2V-A14B-{noise}Noise-Q4_K_M.gguf", "wan") for noise in ("High", "Low")]
+_SPLIT = [(f"flux-2-klein-4b-Q8_0-0000{i}-of-00002.gguf", "flux") for i in (1, 2)]
+
+
+@pytest.mark.parametrize(
+    "place, recursive",
+    [("models/unet/GGUF", False), ("diffusion_models/GGUF", False), ("a/b/mix", True)],
+)
+@pytest.mark.parametrize(
+    "files, want",
+    [
+        ([(_KLEIN, "flux"), (_WAN, "wan")], {_KLEIN: _IMAGE, _WAN: _VIDEO}),
+        (
+            [(_KLEIN, "flux"), ("z-image-turbo-Q8_0.gguf", "lumina2")],
+            {_KLEIN: _IMAGE, "z-image-turbo-Q8_0.gguf": _IMAGE},
+        ),
+        ([*_SPLIT, (_WAN, "wan")], {_SPLIT[0][0]: _IMAGE, _WAN: _VIDEO}),
+        # One model stays one row: two sizes, a split file, its encoder or VAE, two experts.
+        ([(_KLEIN, "flux"), ("flux-2-klein-4b-Q8_0.gguf", "flux")], {"": _IMAGE}),
+        (_SPLIT, {"": _IMAGE}),
+        (
+            [(_KLEIN, "flux"), ("Qwen3-4B-Q4_K_M.gguf", "qwen3"), ("flux2-vae.gguf", "pig")],
+            {"": _IMAGE},
+        ),
+        (_EXPERTS, {"": _VIDEO}),
+    ],
+)
+def test_a_folder_with_files_of_two_models_lists_each(
+    tmp_path, monkeypatch, place, recursive, files, want
+):
+    import asyncio
+
+    from hub.services.models import local_inventory as inventory
+
+    root = tmp_path / "my-models"
+    folder = root / place
+    if not recursive:
+        (folder.parent.parent / "vae").mkdir(parents = True)
+    for name, arch in files:
+        _arch_gguf(folder / name, arch)
+    added = [{"id": 1, "path": str(root), "recursive": recursive}]
+    monkeypatch.setattr(inventory, "list_scan_folders", lambda: added)
+    hub, none = tmp_path / "hub", tmp_path / "none"
+    hub.mkdir()
+    sources = inventory._LocalInventorySources(hub, none, none, (), (), (), (), ())
+    response = asyncio.run(inventory.list_local_models_response(str(hub), sources = sources))
+    assert {
+        "" if Path(row.path) == folder else Path(row.path).name: row.task for row in response.models
+    } == want
+
+
+def test_a_folder_of_several_models_stays_one_row_where_its_files_cannot_all_be_listed(
+    tmp_path, monkeypatch
+):
+    from hub.services.models import local_inventory as inventory
+
+    folder = tmp_path / "models" / "unet" / "GGUF"
+    (tmp_path / "models" / "vae").mkdir(parents = True)
+    for name, arch in ((_KLEIN, "flux"), (_WAN, "wan")):
+        _arch_gguf(folder / name, arch)
+    monkeypatch.setattr(inventory, "_MAX_MODELS_PER_CUSTOM_FOLDER", 4)
+    rows = inventory._scan_custom_folder(tmp_path)
+    assert folder in {Path(row.path) for row in rows}
+    monkeypatch.setattr(inventory, "_MAX_MODELS_PER_CUSTOM_FOLDER", 200)
+    rows = inventory._scan_custom_folder(tmp_path)
+    assert {Path(row.path).name for row in rows} == {_KLEIN, _WAN}
+
+
+def test_a_mixed_folder_whose_subfolders_pass_the_cap_stays_one_row(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory as inventory
+
+    folder = tmp_path / "publisher" / "mix"
+    for name, arch in ((_KLEIN, "flux"), (_WAN, "wan")):
+        _arch_gguf(folder / name, arch)
+    for i in range(4):
+        _arch_gguf(folder / f"sub{i}" / f"model{i}-Q4_K_M.gguf", "flux")
+    monkeypatch.setattr(inventory, "_MAX_MODELS_PER_CUSTOM_FOLDER", 5)
+    assert [Path(row.path) for row in inventory._scan_custom_folder(tmp_path)] == [folder]
+
+
+def test_a_mixed_folder_past_the_entry_limit_stays_one_row(tmp_path, monkeypatch):
+    from hub.services.models import local_inventory as inventory
+
+    folder = tmp_path / "publisher" / "mix"
+    for name, arch in ((_KLEIN, "flux"), (_WAN, "wan"), ("z-image-turbo-Q8_0.gguf", "lumina2")):
+        _arch_gguf(folder / name, arch)
+    monkeypatch.setattr(inventory, "_MAX_CUSTOM_FOLDER_ENTRIES", 2)
+    assert [Path(row.path) for row in inventory._scan_custom_folder(tmp_path)] == [folder]
+
+
+@pytest.mark.parametrize("native", ["lm_dirs", "omlx_dirs"])
+@pytest.mark.parametrize(
+    "files",
+    [
+        [(_KLEIN, "flux"), (_WAN, "wan")],
+        [("Qwen3-4B-Q4_K_M.gguf", "qwen3"), ("gemma-3-4b-it-Q4_K_M.gguf", "gemma3")],
+    ],
+)
+def test_an_lm_studio_folder_added_by_hand_lists_a_mixed_repo_once(
+    tmp_path, monkeypatch, native, files
+):
+    import asyncio
+
+    from hub.services.models import local_inventory as inventory
+
+    root, hub, none = tmp_path / "models", tmp_path / "hub", tmp_path / "none"
+    hub.mkdir()
+    for name, arch in files:
+        _arch_gguf(root / "publisher" / "repo" / name, arch)
+    added = [{"id": 1, "path": str(root), "recursive": False}]
+    monkeypatch.setattr(inventory, "list_scan_folders", lambda: added)
+    sources = inventory._LocalInventorySources(hub, none, none, (), (), (), (), ())
+    sources = sources._replace(**{native: (root,)})
+    response = asyncio.run(inventory.list_local_models_response(str(hub), sources = sources))
+    assert [Path(row.path) for row in response.models] == [root / "publisher" / "repo"]
+
+
 def test_a_mixed_local_gguf_folder_classifies_the_same_in_either_walk_order(tmp_path, monkeypatch):
     """An encoder answering first tags the folder text-generation, hiding it from Images."""
     folder = tmp_path / "AI Models" / "flux-bundle"

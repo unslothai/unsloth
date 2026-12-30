@@ -400,6 +400,90 @@ class _SdxlPipe:
         return SimpleNamespace(images = [object()])
 
 
+@pytest.mark.parametrize("backend", ["cuda", "rocm"])
+@pytest.mark.parametrize("cancelled", [False, True])
+def test_a_lora_picture_does_not_wait_for_the_whole_compile(unet, monkeypatch, backend, cancelled):
+    unet = _tiny_unet()
+    engine, _log = _engine(monkeypatch, backend)
+    monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.05")
+    compiled: list = []
+    hold = threading.Event()
+
+    def slow(self, graph, inputs):
+        compiled.append(1)
+        assert hold.wait(20)
+        return graph
+
+    monkeypatch.setattr(torch._TorchCompileInductorWrapper, "__call__", slow)
+    monkeypatch.setattr(
+        autoopt,
+        "run_speed_layer",
+        lambda *a, **k: {"compiled": ds._compile_repeated_blocks(SimpleNamespace(unet = unet), LOG)},
+    )
+    monkeypatch.setattr(engine, "_loras_run_beside_the_model", lambda state: True)
+    pipe = _SdxlPipe(unet)
+
+    def attach(state, loras, cancel):
+        pipe._unsloth_loras = tuple(loras or ())
+
+    monkeypatch.setattr(engine, "_apply_loras_with_tp_view", attach)
+    engine._state = dmod._LoadState(
+        pipe,
+        detect_family("stabilityai/stable-diffusion-xl-base-1.0"),
+        "r",
+        "b",
+        "cpu",
+        "bfloat16",
+        False,
+        kind = "pipeline",
+        speed_deferred = True,
+        resolved = {"speed_mode": {"value": "off", "source": "auto"}},
+    )
+    lora = [("style", 1.0)]
+
+    def draw(loras = None):
+        engine.generate(prompt = "x", width = 512, height = 512, steps = 1, seed = 1, loras = loras)
+        return pipe.outputs[-1]
+
+    plain = _uncompiled(unet, A)
+    for _ in range(3):
+        draw()
+    job = engine._state.bg_compile
+    assert _wait(lambda: compiled) and job.compiling()
+    drawn: list = []
+
+    def ask():
+        try:
+            drawn.append(draw(lora))
+        except RuntimeError as exc:
+            drawn.append(str(exc))
+
+    ends = threading.Thread(target = ask, daemon = True)
+    ends.start()
+    if cancelled:
+        assert _wait(lambda: job.stopped)
+        engine.cancel_generate()
+        ends.join(30)
+        assert drawn == [dmod.DIFFUSION_CANCELLED_MSG] and job.compiling()
+        assert engine._state.bg_compile is job
+    else:
+        assert _wait(lambda: getattr(job, "stopped", False)), "the picture waits for every block"
+    hold.set()
+    ends.join(30)
+    assert _wait(lambda: not job.compiling()) and job.state == "failed"
+    assert len(compiled) == 1
+    if not cancelled:
+        assert torch.equal(drawn[0], plain) and engine._state.bg_compile is None
+        assert torch.equal(draw(lora), plain) and len(compiled) == 1
+    assert torch.equal(draw(), plain)
+    again = engine._state.bg_compile
+    assert again is not None and again is not job
+    assert _wait(lambda: again.state == "done"), again.error
+    assert len(compiled) > 1
+    assert torch.allclose(draw(), plain, atol = 1e-4)
+    engine.unload()
+
+
 def test_a_session_compiles_every_size_in_use_and_no_picture_waits(unet, monkeypatch):
     engine, _log = _engine(monkeypatch, "cuda")
     monkeypatch.setenv(bg.IDLE_GRACE_ENV, "0.05")

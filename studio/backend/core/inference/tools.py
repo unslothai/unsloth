@@ -6254,13 +6254,27 @@ _classifying_sandbox_level: "ContextVar[str | None]" = ContextVar(
 )
 
 
+_classifying_user_folder: "ContextVar" = ContextVar(
+    "unsloth_classifying_user_folder", default = lambda: None
+)
+
+
 @contextlib.contextmanager
-def classifying_under(sandbox_level: "str | None"):
+def classifying_under(sandbox_level: "str | None", session_id: "str | None" = None):
     token = _classifying_sandbox_level.set(sandbox_level)
+    # Looked up at most once per call: a script can name hundreds of paths.
+    folder_token = _classifying_user_folder.set(
+        functools.cache(functools.partial(_user_folder, session_id))
+    )
     try:
         yield
     finally:
+        _classifying_user_folder.reset(folder_token)
         _classifying_sandbox_level.reset(token)
+
+
+def classified_user_folder() -> "str | None":
+    return _classifying_user_folder.get()()
 
 
 class PythonCallAnalyses:
@@ -10354,11 +10368,11 @@ def _sandbox_temp_dir(workdir: str) -> str:
 
 # Leaves room under macOS's 104-byte AF_UNIX limit for multiprocessing sockets.
 _PROJECT_TEMP_ROOT_MAX = 40
-_project_temp_dirs: dict[tuple[str, str], str] = {}
+_project_temp_dirs: dict[tuple[str, str, str], str] = {}
 _project_temp_lock = threading.Lock()
 
 
-def _project_tool_temp_dir(workdir: str) -> str:
+def _project_tool_temp_dir(workdir: str, prefix: str = "project-tool-") -> str:
     """Scratch outside the project, kept across calls so a `nohup cmd &` job keeps its TMPDIR."""
     real_workdir = os.path.realpath(workdir)
     if os_sandbox._is_within(str(shared_tmp_root().resolve()), real_workdir):
@@ -10368,11 +10382,11 @@ def _project_tool_temp_dir(workdir: str) -> str:
         short = os.path.realpath("/tmp")
         if not os_sandbox._is_within(short, real_workdir):
             root = short
-    key = (root, real_workdir)
+    key = (root, real_workdir, prefix)
     with _project_temp_lock:
         path = _project_temp_dirs.get(key)
         if path is None or not os.path.isdir(path) or os.path.islink(path):
-            path = tempfile.mkdtemp(prefix = "project-tool-", dir = root)
+            path = tempfile.mkdtemp(prefix = prefix, dir = root)
             _project_temp_dirs[key] = path
         return path
 
@@ -10650,6 +10664,76 @@ def _build_bypass_env(workdir: str, *, private_temp_dir: "str | None" = None) ->
     env["PYTHONUNBUFFERED"] = "1"
     env.update(time_zone_env())
     return env
+
+
+def _git_identity_env(source: str, workdir: str) -> dict[str, str]:
+    if "git" not in source or not is_owner_context():
+        return {}
+    if sys.platform == "win32":
+        git_dir, git_ext = _resolve_trusted_windows_git()
+        git = os.path.join(git_dir, "git" + git_ext) if git_dir else None
+    else:
+        # Runs outside the sandbox, so never a git the project brings, as in an activated .venv.
+        project = os.path.realpath(workdir)
+        dirs = os.environ.get("PATH", os.defpath).split(os.pathsep)
+        trusted = [
+            d
+            for d in dirs
+            if os.path.isabs(d) and not os_sandbox._is_within(os.path.realpath(d), project)
+        ]
+        git = shutil.which("git", path = os.pathsep.join(trusted))
+    if not git:
+        return {}
+    # The commands do not get these either: they can point at a private file.
+    hidden = ("GIT_CONFIG_SYSTEM", "GIT_CONFIG_NOSYSTEM")
+    host_env = {name: value for name, value in os.environ.items() if name not in hidden}
+    fresh = None
+    try:
+        fields = subprocess.run(
+            [git, "config", "--list", "--show-scope", "--show-origin", "-z"],
+            cwd = workdir,
+            env = host_env,
+            stdin = subprocess.DEVNULL,
+            capture_output = True,
+            check = True,
+            timeout = 5,
+            creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ).stdout.decode("utf-8", "surrogateescape")
+        fields = fields.split("\0")
+        user, included, nested, after_include = {}, {}, set(), False
+        for scope, origin, entry in zip(fields[::3], fields[1::3], fields[2::3]):
+            key, _, value = entry.partition("\n")
+            if scope in ("system", "global") and key in ("user.name", "user.email") and value:
+                user[key[5:]] = value
+            if scope == "system" and origin.startswith("file:"):
+                # Only the top files: `path = ~/x` in one must keep meaning the repointed HOME.
+                if after_include and origin[5:] not in included:
+                    nested.add(origin[5:])
+                if origin[5:] not in nested:
+                    included[origin[5:]] = None
+            after_include = key.startswith(("include.", "includeif."))
+        if not user:
+            return {}
+
+        def quoted(value: str) -> str:
+            value = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            return f'"{value}"'
+
+        lines = [f"[include]\n\tpath = {quoted(path)}\n" for path in included]
+        lines += ["[user]\n", *(f"\t{key} = {quoted(value)}\n" for key, value in user.items())]
+        # Not the commands' own TMPDIR: the sandbox may read this folder (Windows grants all of it).
+        temp_dir = _project_tool_temp_dir(workdir, "project-git-")
+        fd, fresh = tempfile.mkstemp(prefix = "gitconfig-", dir = temp_dir)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write("".join(lines).encode("utf-8", "surrogateescape"))
+        # A replaced name, not a write through it: a command could have left a link there.
+        path = os.path.join(temp_dir, ".studio-gitconfig")
+        os.replace(fresh, path)
+    except (OSError, subprocess.SubprocessError):
+        if fresh:
+            _quiet_unlink(fresh)
+        return {}
+    return {"GIT_CONFIG_SYSTEM": path}
 
 
 def _host_gh_config_dir() -> str:
@@ -11560,6 +11644,15 @@ def _prepare_tool_launch(
             return _software_safeguards_launch(plan, "user_working_folder")
         # The owner asked for the sandbox here, so never fall back to the host.
         plan = dataclasses.replace(plan, requested_mode = "required")
+    git_config = plan.env.get("GIT_CONFIG_SYSTEM")
+    if git_config and plan.requested_mode not in ("full", "software"):
+        if os_sandbox.overlaps_studio_state(git_config):
+            # Never granted, and git stops at a system file it may not read.
+            env = {k: v for k, v in plan.env.items() if k != "GIT_CONFIG_SYSTEM"}
+            plan = dataclasses.replace(plan, env = env)
+        else:
+            reads = (*plan.approved_read_paths, git_config)
+            plan = dataclasses.replace(plan, approved_read_paths = reads)
     try:
         prepared = os_sandbox.prepare_tool_launch(plan)
         if folder_sandboxed:
@@ -12397,19 +12490,23 @@ def _project_workdir_for(session_id: "str | None") -> "str | None":
     return _get_project_workdir(session_id)
 
 
-def session_runs_in_user_folder(session_id: "str | None") -> bool:
+def _user_folder(session_id: "str | None") -> "str | None":
     if not session_id or not session_id.startswith(_PROJECT_SESSION_PREFIX):
-        return False
+        return None
     try:
         from storage.studio_db import available_project_working_folder, get_chat_project
 
         project = get_chat_project(session_id[len(_PROJECT_SESSION_PREFIX) :])
         if not available_project_working_folder(project):
-            return False
+            return None
         workdir = _project_workdir_for(session_id)
-        return bool(workdir) and _is_user_project_folder(session_id, workdir)
+        return workdir if workdir and _is_user_project_folder(session_id, workdir) else None
     except Exception:
-        return False
+        return None
+
+
+def session_runs_in_user_folder(session_id: "str | None") -> bool:
+    return _user_folder(session_id) is not None
 
 
 def _get_project_workdir(session_id: str) -> str | None:
@@ -14304,24 +14401,21 @@ WEB_SEARCH_TOOL = {
     "type": "function",
     "function": {
         "name": "web_search",
-        "description": (
-            "Search the web and fetch page content. Returns snippets for all results. "
-            "Use the url parameter to fetch full page text from a specific URL."
-        ),
+        "description": "Search the web for snippets or read a page.",
         "parameters": {
             "type": "object",
             "properties": {
                 "url": {
                     "type": "string",
-                    "description": "A URL to fetch full page content from (instead of searching): one the user gave or one found in search results.",
+                    "description": "Page from the user or search results.",
                 },
                 "query": {
                     "type": "string",
-                    "description": "The words to search for. To read a page whose address you have, give url instead.",
+                    "description": "Search terms. For addresses use url instead.",
                 },
                 "start": {
                     "type": "integer",
-                    "description": "Character offset to read the url's page from, to continue a page that was cut off.",
+                    "description": "Resume at character offset.",
                 },
             },
             "required": [],
@@ -14626,51 +14720,29 @@ EDIT_FILE_TOOL = {
     "function": {
         "name": "edit_file",
         "description": (
-            "Change a file by replacing exact strings. Prefer this over rewriting a "
-            "file with python or a shell heredoc: it sends only what changes. Copy each "
-            "old_string verbatim from the file, indentation included. Batch every change "
-            "to one file into edits rather than calling repeatedly, since each call "
-            "replays the whole conversation. Every old_string matches the file as it was "
-            "BEFORE this call, not the result of earlier edits, and no two may overlap. "
-            "Each must match exactly one place unless it sets replace_all; if any matches "
-            "none or several, nothing is written. Paths are relative to the working "
-            "directory. A successful call means the file holds what you sent, so do not "
-            "read it back."
+            "Prefer this over rewriting a file. Batch all non-overlapping edits in one call. "
+            "Replace each old_string (copied exactly from the original, including indentation) "
+            "with new_string. Each must match once unless replace_all is true, or nothing "
+            "is written. Do not reread after success."
         ),
         "parameters": {
             "type": "object",
             "properties": {
                 "path": {
                     "type": "string",
-                    "description": "File to edit, relative to the working directory.",
+                    "description": "Relative to the working directory.",
                 },
                 "edits": {
                     "type": "array",
-                    "description": (
-                        "One or more replacements to apply together. A single "
-                        "entry whose old_string is empty creates a new file."
-                    ),
+                    "description": "One edit with an empty old_string creates a new file.",
                     "items": {
                         "type": "object",
                         "properties": {
-                            "old_string": {
-                                "type": "string",
-                                "description": (
-                                    "Exact text to replace, copied from the file. "
-                                    "Empty creates a new file."
-                                ),
-                            },
-                            "new_string": {
-                                "type": "string",
-                                "description": "Text to put in its place.",
-                            },
+                            "old_string": {"type": "string"},
+                            "new_string": {"type": "string"},
                             "replace_all": {
                                 "type": "boolean",
-                                "description": (
-                                    "Replace every occurrence of this entry's "
-                                    "old_string instead of requiring a unique "
-                                    "match. Defaults to false."
-                                ),
+                                "description": "Replace every match. Default false.",
                             },
                         },
                         "required": ["old_string", "new_string"],
@@ -14917,27 +14989,18 @@ ASK_USER_TOOL = {
     "function": {
         "name": "ask_user",
         "description": (
-            "Ask one essential multiple-choice question with 2 to 4 short options. "
-            "Ends this turn until the user picks or types a reply. Use only when "
-            "a missing decision changes the work and has no sensible default. "
-            "Request files or pasted text in a plain reply."
+            "Only for blocking decisions without sensible defaults. End the turn with one "
+            "question and short, distinct choices. Request files or pasted text in plain replies."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "question": {
-                    "type": "string",
-                    "description": "One short question for the user.",
-                },
+                "question": {"type": "string"},
                 "options": {
                     "type": "array",
                     "items": {"type": "string"},
                     "minItems": 2,
                     "maxItems": ASK_USER_MAX_OPTIONS,
-                    "description": (
-                        f"2 to {ASK_USER_MAX_OPTIONS} short, distinct answers the user can "
-                        "pick from."
-                    ),
                 },
             },
             "required": ["question", "options"],
@@ -14954,22 +15017,16 @@ CONNECT_APP_TOOL = {
     "function": {
         "name": "connect_app",
         "description": (
-            "Offer to connect an app or MCP server when the user asks for one. Shows the user a "
-            "card; nothing is added until they accept it. Never ask for or include a key, token "
-            "or password: the card asks for those privately."
+            "Show a confirmation card only when asked to connect an app or MCP server. "
+            "Never ask for or include keys, tokens or passwords. Only unknown apps need "
+            "config (documented URL, command or JSON). Keep reason brief."
         ),
         "parameters": {
             "type": "object",
             "properties": {
-                "name": {"type": "string", "description": "The app, such as Linear."},
-                "config": {
-                    "type": "string",
-                    "description": (
-                        "Its MCP address, command or JSON config, copied from its own guide. "
-                        "Leave out for a well-known app."
-                    ),
-                },
-                "reason": {"type": "string", "description": "One short line on what it is for."},
+                "name": {"type": "string"},
+                "config": {"type": "string"},
+                "reason": {"type": "string"},
             },
             "required": ["name"],
         },
@@ -27767,6 +27824,8 @@ def _python_exec(
             if disable_sandbox
             else _build_safe_env(workdir, private_temp_dir = private_temp_dir)
         )
+        if disable_sandbox or chosen is not None:
+            safe_env.update(_git_identity_env(code, workdir))
         if disable_sandbox:
             safe_env = dict(safe_env)
             safe_env["PYTHONIOENCODING"] = "utf-8"
@@ -28112,6 +28171,8 @@ def _bash_exec(
                 private_temp_dir = private_temp_dir,
             )
         )
+        if disable_sandbox or chosen_folder:
+            safe_env.update(_git_identity_env(command, workdir))
         if gh_config_dir is not None:
             safe_env["GH_CONFIG_DIR"] = gh_config_dir
             if gh_shim_dir := _host_gh_shim_dir():

@@ -22,7 +22,7 @@ from typing import Annotated, Iterator, Literal
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse, StreamingResponse
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -39,6 +39,7 @@ from utils.account_context import (
     current_account,
     reset_account,
 )
+from utils.lazy_model import BaseModel
 from utils.paths import ensure_dir, rag_uploads_root
 
 logger = logging.getLogger(__name__)

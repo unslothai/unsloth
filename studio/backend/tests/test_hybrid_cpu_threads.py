@@ -255,3 +255,55 @@ def test_the_prompt_count_follows_the_count_in_the_command():
     assert args_repeat(["-tb", "8"], server) and args_repeat(["-tb", "8"], server, 8)
     assert not args_repeat(["-tb", "4"], server, 8)
     assert not args_repeat(["-tb", "8"], [*server, "-tb", "4"], 8)
+
+
+def test_a_saved_former_count_is_planned_as_auto_did_with_it(monkeypatch, tmp_path):
+    lib_dir = _host(monkeypatch, tmp_path, 8, 4, b"LLAMA_CPU_HYBRID_TOPOLOGY")
+    former = llama_cpp._former_auto_threads
+    assert former(["-t", "4"]) == former(["--no-warmup", "--threads", "4"]) == 4
+    for args in (None, ["-t", "6"], ["-t", "8"], ["-tb", "4"], ["-t", "4", "-t", "6"]):
+        assert former(args) is None
+    monkeypatch.setattr(llama_cpp._AS_AUTO_PLAN, "threads", 4)
+    assert _hybrid_cpu_default_threads(lib_dir) == 4
+    assert llama_cpp._server_thread_count() == 4
+    assert not llama_cpp._threads_set_by_user(["llama-server", "--threads", "4"])
+    monkeypatch.setattr(llama_cpp._AS_AUTO_PLAN, "threads", None)
+    monkeypatch.setattr(llama_cpp, "_cpu_restricted", lambda: True)
+    assert former(["-t", "4"]) is None
+
+
+@pytest.mark.skipif(
+    not llama_cpp._x86_64_linux(), reason = "the planner reads the real host's architecture"
+)
+@pytest.mark.xdist_group("hybrid_cpu_threads")
+def test_a_saved_former_count_keeps_autos_launch(tmp_path):
+    H.needs_fork()
+    host = {"cpus": 20, "phys": 8, "halves": 4, "width": 8, "avail_mib": 58368}
+    profiles = {
+        "auto": host,
+        "saved": {**host, "extra_args": ["-t", "4"]},
+        "warm": {**host, "extra_args": ["--threads", "4", "--no-warmup"]},
+    }
+    bases = [
+        f"cuda-linux|{model}|g4|r64|"
+        for model in (
+            "qwen4_35b_a3b_q4kxl_v35|v12",
+            "qwen4_35b_a3b_iq3xxs_v35|v8",
+            "gemma4_26b_a4b_q4kxl|v8",
+        )
+    ]
+    release = {"LAUNCH_PLAN_RELEASE": "1"}
+    now, former = H.plan_variants(
+        tmp_path,
+        [
+            ([b + name for b in bases for name in ("saved", "warm")], {}, release),
+            ([b + "auto" for b in bases], {"UNSLOTH_HYBRID_CPU_THREADS": "0"}, release),
+        ],
+        profiles,
+    )
+    for base in bases:
+        want = _plan(former[base + "auto"])
+        for name in ("saved", "warm"):
+            got = _plan(now[base + name])
+            assert ([a for a in got[0] if a != "--no-warmup"], got[1]) == want[:2]
+            assert got[2] == "4"
