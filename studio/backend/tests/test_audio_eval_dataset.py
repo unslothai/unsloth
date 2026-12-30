@@ -74,7 +74,11 @@ def test_codec_branches_return_the_uploaded_eval_split(
     monkeypatch.setattr(tmod, "ensure_audio_decoding", lambda: True)
     seen = []
 
-    def fake_preprocess(dataset, custom_format_mapping = None):
+    def fake_preprocess(
+        dataset,
+        custom_format_mapping = None,
+        train = None,
+    ):
         seen.append(len(dataset))
         return dataset
 

@@ -9,6 +9,7 @@ import contextlib
 import os
 import sys
 import types
+from functools import partial
 from itertools import islice
 
 # Off on Linux so forked map() workers cannot deadlock.
@@ -84,6 +85,7 @@ from utils.datasets.audio_rows import (
     require_audio_columns,
     resolve_audio_columns,
     resolve_audio_vlm_image_column,
+    speaker_prefix,
 )
 from utils.datasets.tokenizer_fingerprint import install_tokenizer_fingerprint
 from utils.datasets.cache_safe import load_dataset_cache_safe as load_dataset
@@ -1841,7 +1843,7 @@ class UnslothTrainer:
             row = None
             try:
                 example = dataset[idx]
-                text, audio = example.get(text_col), example.get(audio_col)
+                text, audio = cell_text(example.get(text_col)), example.get(audio_col)
                 # Read once: torchcodec 0.11 returns a resampled clip 1 ms late on every later read.
                 audio_array = audio["array"] if text and audio is not None else None
                 if audio_array is not None:
@@ -2911,7 +2913,8 @@ class UnslothTrainer:
         def encode_row(example, text, audio_array):
             conversation = [
                 {
-                    "role": str(example[speaker_key]),
+                    # A row without a speaker is speaker 0, as in a dataset without speakers.
+                    "role": cell_text(example[speaker_key]) or "0",
                     "content": [
                         {"type": "text", "text": text},
                         {"type": "audio", "path": audio_array},
@@ -3035,6 +3038,7 @@ class UnslothTrainer:
         self,
         dataset,
         custom_format_mapping = None,
+        train = None,
     ):
         """Interleaves 7 SNAC codes per frame and trains on the full sequence, with no label masking."""
         import torch
@@ -3060,6 +3064,7 @@ class UnslothTrainer:
             dataset, custom_format_mapping, "SNAC"
         )
         has_source = speaker_col is not None
+        speaker = speaker_prefix(dataset, speaker_col, train)
 
         # Cast audio so datasets 4.x AudioDecoder objects decode to dicts
         from datasets import Audio
@@ -3105,11 +3110,7 @@ class UnslothTrainer:
                     deduped.extend(all_codes[i : i + 7])
             all_codes = deduped
 
-            text_prompt = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col) not in (None, "")
-                else text
-            )
+            text_prompt = speaker(example) + text
             text_ids = tokenizer.encode(text_prompt, add_special_tokens = True)
             text_ids.append(END_OF_TEXT)
 
@@ -3149,6 +3150,7 @@ class UnslothTrainer:
         self,
         dataset,
         custom_format_mapping = None,
+        train = None,
     ):
         """Mirrors Spark_TTS_(0_5B).ipynb."""
         import torch
@@ -3175,6 +3177,7 @@ class UnslothTrainer:
             dataset, custom_format_mapping, "BiCodec"
         )
         has_source = speaker_col is not None
+        speaker = speaker_prefix(dataset, speaker_col, train)
 
         # Cast so datasets 4.x AudioDecoder yields dicts; skip resample since BiCodec target_sr may differ.
         from datasets import Audio
@@ -3250,11 +3253,7 @@ class UnslothTrainer:
                 [f"<|bicodec_semantic_{i}|>" for i in semantic_token_ids.squeeze().cpu().numpy()]
             )
 
-            text_content = (
-                f"{example[speaker_col]}: {text}"
-                if has_source and example.get(speaker_col) not in (None, "")
-                else text
-            )
+            text_content = speaker(example) + text
 
             formatted = "".join(
                 [
@@ -4210,7 +4209,9 @@ class UnslothTrainer:
                 return (
                     processed,
                     self._preprocess_audio_eval_split(
-                        eval_dataset, self._preprocess_snac_dataset, custom_format_mapping
+                        eval_dataset,
+                        partial(self._preprocess_snac_dataset, train = dataset),
+                        custom_format_mapping,
                     ),
                 )
 
@@ -4219,7 +4220,9 @@ class UnslothTrainer:
                 return (
                     {"dataset": processed, "final_format": "audio_bicodec"},
                     self._preprocess_audio_eval_split(
-                        eval_dataset, self._preprocess_bicodec_dataset, custom_format_mapping
+                        eval_dataset,
+                        partial(self._preprocess_bicodec_dataset, train = dataset),
+                        custom_format_mapping,
                     ),
                 )
 

@@ -95,6 +95,33 @@ def require_audio_columns(dataset, custom_format_mapping, label: str) -> tuple:
     return audio_col, text_col, resolved["speaker_col"]
 
 
+def speaker_prefix(
+    dataset,
+    speaker_col,
+    train = None,
+):
+    """example -> the "name: " that a codec model reads before the text, or "" for a row without a speaker.
+
+    A training column that only holds the number 0 means one speaker, so its texts stay bare, as Studio sends them when
+    it generates. Next to other speakers 0 is a name like any other. An eval split follows its training rows.
+    """
+    from utils.datasets.cells import cell_text
+
+    rows = train if train is not None and speaker_col in train.column_names else dataset
+    if speaker_col not in rows.column_names:
+        return lambda example: ""
+    one_speaker = not any(
+        cell_text(value) for value in rows[speaker_col] if isinstance(value, str) or value != 0
+    )
+
+    def prefix(example):
+        value = example.get(speaker_col)
+        name = "" if one_speaker and not isinstance(value, str) else cell_text(value)
+        return f"{name}: " if name else ""
+
+    return prefix
+
+
 def image_slot_count(row_images: Any) -> int:
     if isinstance(row_images, list):
         return sum(1 for image in row_images if image is not None)
