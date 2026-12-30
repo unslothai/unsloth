@@ -345,10 +345,10 @@ def test_whole_pictures_follow_the_rule_and_the_cache_lists_no_uncompiled_size(
     )
     object.__setattr__(backend._state, "picture_sizes", bg.PictureSizes(net, job, LOG))
     if second_card:
-        router = SimpleNamespace(
-            disabled_reason = None if second_card == "in use" else "no room",
-            end_render = lambda: None,
-        )
+        with monkeypatch.context() as real:
+            real.setattr(multigpu, "_torch", lambda: torch)
+            router = multigpu.CfgParallelRouter(net, primary = "cpu", secondary = "cpu")
+        router.disabled_reason = None if second_card == "in use" else "no room"
         monkeypatch.setattr(multigpu, "_CFG_ROUTERS", {backend._state.pipe: router})
     for width in (512, 256, 512, 256):
         backend.generate(prompt = "x", width = width, height = 512)

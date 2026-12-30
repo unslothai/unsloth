@@ -383,6 +383,7 @@ _USAGE_FIELDS = {
         "cacheWriteHourTokens",
         "contextTokens",
     ),
+    "researchUsage": ("promptTokens", "completionTokens", "totalTokens", "cachedTokens"),
     "serverTimings": ("prompt_n", "cache_n", "predicted_n"),
     "timing": (
         "tokenCount",
@@ -479,6 +480,10 @@ def _usage_json(raw: Optional[str]) -> Optional[str]:
     if provider := reply_provider(metadata):
         picked = picked_model_id(metadata)
         usage["responseDetails"] = {**provider, **({"modelId": picked} if picked else {})}
+    if "researchUsage" in usage:
+        report = metadata["researchUsage"]
+        for key in ("modelId", "providerId", "providerType"):
+            usage["researchUsage"][key] = _clean_str(report.get(key))
     return json.dumps(usage, separators = (",", ":"))
 
 
@@ -497,6 +502,24 @@ def _token_counts(usage, server, timing):
     return prompt, completion, total, cached
 
 
+def _usage_parts(
+    metadata: dict[str, Any],
+) -> list[tuple[str, tuple[int, int, int, int], dict[str, Any]]]:
+    """(model, token counts, metadata) for the reply, then for a research report written into it."""
+    model = _reply_model_id(metadata)
+    names = ("contextUsage", "serverTimings", "timing", "researchUsage")
+    *reply, report = (_metadata_dict(metadata, name) for name in names)
+    counts = _token_counts(*reply)
+    if not report:
+        return [(model, counts, metadata)]
+    report_model = _clean_str(report.get("modelId"))
+    report_counts = _token_counts(report, {}, {})
+    if _row_model_id(model) == _row_model_id(report_model):
+        return [(report_model, tuple(map(sum, zip(counts, report_counts))), metadata)]
+    details = {"contextUsage": report, "responseDetails": {**report, "modelId": ""}}
+    return [(model, counts, metadata), (report_model, report_counts, details)]
+
+
 def _better_usage(first, second):
     if not first or not second or first == second:
         return first or second
@@ -506,7 +529,9 @@ def _better_usage(first, second):
         usage = data.get("contextUsage", {})
         server = data.get("serverTimings", {})
         timing = data.get("timing", {})
-        prompt, completion, total, cached = _token_counts(usage, server, timing)
+        prompt, completion, total, cached = map(
+            sum, zip(*(counts for _, counts, _ in _usage_parts(data)))
+        )
         # timing.tokenCount can be a character-based estimate, even on an interrupted reply.
         reported = _as_int(usage.get("completionTokens")) or _as_int(server.get("predicted_n"))
         return (
@@ -747,37 +772,21 @@ def _fold_messages(
                     metadata = None
 
         if isinstance(metadata, dict):
-            usage = metadata.get("contextUsage")
             timing = metadata.get("timing")
-            usage = usage if isinstance(usage, dict) else {}
             timing = timing if isinstance(timing, dict) else {}
-
-            server = metadata.get("serverTimings")
-            server = server if isinstance(server, dict) else {}
-            prompt_tokens, completion_tokens, total_tokens, cached_tokens = _token_counts(
-                usage, server, timing
-            )
-            fold.prompt_tokens += prompt_tokens
-            fold.completion_tokens += completion_tokens
-            fold.total_tokens += total_tokens
-            fold.cached_tokens += cached_tokens
             fold.tool_calls += _as_int(timing.get("toolCallCount"))
-            message_tokens = total_tokens
-
-            model_id = _reply_model_id(metadata)
-            if model_id:
-                fold.note_model(model_id, message_tokens)
-            if on_usage is not None:
-                on_usage(
-                    created_at,
-                    "chat",
-                    model_id,
-                    prompt_tokens,
-                    completion_tokens,
-                    total_tokens,
-                    cached_tokens,
-                    metadata,
-                )
+            parts = _usage_parts(metadata)
+            for model_id, counts, details in parts:
+                prompt_tokens, completion_tokens, total_tokens, cached_tokens = counts
+                fold.prompt_tokens += prompt_tokens
+                fold.completion_tokens += completion_tokens
+                fold.total_tokens += total_tokens
+                fold.cached_tokens += cached_tokens
+                message_tokens += total_tokens
+                if model_id:
+                    fold.note_model(model_id, total_tokens)
+                if on_usage is not None:
+                    on_usage(created_at, "chat", model_id, *counts, details)
 
             speed = _as_float(timing.get("tokensPerSecond"))
             # llama.cpp reports absurd rates on no-op turns.
@@ -785,7 +794,7 @@ def _fold_messages(
                 fold.speed_samples.append(speed)
                 if speed > fold.best_speed:
                     fold.best_speed = speed
-                    fold.best_speed_model = _model_label(model_id) if model_id else None
+                    fold.best_speed_model = _model_label(parts[0][0]) if parts[0][0] else None
 
             stream_ms = _as_float(timing.get("totalStreamTime"))
             if stream_ms is not None and stream_ms > 0:

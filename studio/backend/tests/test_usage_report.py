@@ -279,6 +279,20 @@ def test_a_stopped_reply_is_filed_under_the_model_that_was_asked():
     assert _report() == before
 
 
+def test_a_research_report_is_filed_under_the_provider_that_wrote_it():
+    report = {**_spent(500, 50), "modelId": "claude-opus-5"}
+    report |= {"providerId": "p1", "providerType": "anthropic"}
+    providers_db.create_provider("p1", "anthropic", "Claude", "https://api.anthropic.com/v1")
+    chat = _reply(NOW, _spent(10, 1, modelId = "m"), researchUsage = report)
+    before = _report()
+    assert [(m["provider"], m["detail"], m["totalTokens"]) for m in before["models"]] == [
+        ("p1", "claude-opus-5", 550),
+        ("local", "m", 11),
+    ]
+    _delete_chat(chat)
+    assert _report() == before
+
+
 def test_a_reply_gains_its_tokens_after_it_was_first_saved():
     chat = _reply(NOW, None)
     assert _report()["totals"]["requests"] == 0

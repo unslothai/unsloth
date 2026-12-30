@@ -174,8 +174,9 @@ def _stream_tool_call_id(value: Any) -> Optional[str]:
 
 # Set for a signed-in request whose reply no chat will save.
 unsaved_reply: ContextVar[bool] = ContextVar("api_monitor_unsaved_reply", default = False)
-# Set for a scheduled task: its reply is saved only when the run succeeds.
+# Set for a scheduled task or research report, saved only when the run succeeds.
 saved_when_done: ContextVar[bool] = ContextVar("api_monitor_saved_when_done", default = False)
+REPLY_SAVED_HEADER = "x-unsloth-reply-saved"
 
 
 def _rough_tokens(text: str) -> int:
@@ -199,7 +200,9 @@ class ApiMonitorEntry:
     account_id: str = field(default_factory = current_account_id)
     api_key_id: Optional[int] = field(default_factory = lambda: current_account().key_id)
     in_app: bool = field(
-        default_factory = lambda: unsaved_reply.get() or current_account().via_api_key
+        default_factory = lambda: (
+            unsaved_reply.get() or (current_account().via_api_key and not saved_when_done.get())
+        )
     )
     saved_when_done: bool = field(default_factory = saved_when_done.get)
     provider_id: Optional[str] = None

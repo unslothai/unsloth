@@ -86,6 +86,7 @@ export function ConnectionRow({
   onCheck,
   onDelete,
   onEnabledChange,
+  footer,
 }: {
   provider: ExternalProviderConfig;
   enabled: boolean;
@@ -101,6 +102,7 @@ export function ConnectionRow({
   onCheck: () => void;
   onDelete: () => void;
   onEnabledChange: (enabled: boolean) => void;
+  footer?: ReactNode;
 }) {
   const readOnly = provider.sharedByOwner === true;
   // One description line, as other settings rows have: the fix when something is wrong, else the models.
@@ -220,6 +222,7 @@ export function ConnectionRow({
           </>
         )}
       </div>
+      {footer}
     </div>
   );
 }

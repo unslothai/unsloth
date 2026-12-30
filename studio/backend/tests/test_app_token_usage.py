@@ -146,8 +146,9 @@ def test_a_request_that_generated_nothing_is_not_counted(status):
 @pytest.mark.parametrize(
     ("status", "counted"), [("completed", 0), ("cancelled", 42), ("error", 42)]
 )
-def test_a_scheduled_run_counts_here_only_when_no_chat_keeps_its_reply(status, counted):
-    _request(scheduled = True, status = status)
+@pytest.mark.parametrize("account", [UI, INTERNAL], ids = ["scheduled task", "research report"])
+def test_a_run_counts_here_only_when_no_chat_keeps_its_reply(account, status, counted):
+    _request(account, scheduled = True, status = status)
     assert _profile()["totals"]["appTokens"] == counted
 
 
@@ -242,6 +243,7 @@ def test_the_estimate_reads_dense_scripts_as_more_tokens():
         ({"thread_id": "t"}, {}, False),
         ({"temporary_chat": True}, {}, False),
         ({}, {"reply_is_saved": True}, False),
+        ({}, {"headers": [(b"x-unsloth-reply-saved", b"1")]}, False),
     ],
 )
 def test_only_a_reply_no_chat_keeps_is_marked(monkeypatch, fields, state, unsaved):
@@ -257,7 +259,8 @@ def test_only_a_reply_no_chat_keeps_is_marked(monkeypatch, fields, state, unsave
     payload = inference.ChatCompletionRequest(
         messages = [{"role": "user", "content": "hi"}], **fields
     )
-    request = inference.Request({"type": "http", "headers": [], "path": "/", "state": state})
+    scope = {"type": "http", "headers": state.pop("headers", []), "path": "/", "state": state}
+    request = inference.Request(scope)
 
     async def call():
         with pytest.raises(Stop):

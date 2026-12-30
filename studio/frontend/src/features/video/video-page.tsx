@@ -120,6 +120,7 @@ import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { ViewerPill } from "@/components/media-viewer";
 import { useExampleElsewhere } from "@/features/create/library-examples";
 import { IMAGE_EXAMPLES } from "@/features/images/examples";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { ImageDropzone } from "@/components/image-dropzone";
 import {
@@ -136,6 +137,7 @@ import {
 import { translate } from "@/i18n";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
 import { useImageDownloadConsent } from "@/features/images/image-download-consent";
+import { pickReleasedWhileNewest } from "@/features/images/lib/generate-gate";
 import {
   readNativeAttachmentFile,
   registerNativeAttachmentPath,
@@ -388,12 +390,12 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 
-import { videoFailureToast } from "./generation-failure";
+import { failureTold, rememberFailureTold, videoFailureToast } from "./generation-failure";
 import {
   defaultVideoResolution,
   familyFirstRenderResolution,
@@ -432,6 +434,7 @@ import {
   trainedLoraId,
   videoLoraCapable,
   videoLoraKind,
+  videoLoraRefusal,
   videoLoraReloadNeeded,
   videoLoraMayStay,
   videoLoraStrengthOnly,
@@ -497,9 +500,14 @@ function useVideoModels(
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
 const STATUS_RETRY_MS = 1000;
 
-function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
+function showVideoFailureToast(
+  error: string | null | undefined,
+  tryAgain?: () => void,
+  videoId?: string | null,
+): boolean {
   const failure = videoFailureToast(error);
   if (!failure) return false;
+  if (videoId) rememberFailureTold(videoId);
   const { title, errorType, detail } = failure;
   const hasReason = Boolean(errorType || detail);
   const reason = [errorType, detail].filter(Boolean).join(": ");
@@ -1125,6 +1133,7 @@ type PickRevert = {
   appliedGuidance?: number;
   modelSeeded?: boolean;
   familySeeded?: boolean;
+  size?: { former: [number, number]; applied: [number, number]; showFormer: () => void };
 };
 type VideoLoadAdvanced = Pick<
   VideoLoadRequest,
@@ -1296,14 +1305,18 @@ function VideoGenerator({
   // A preset chosen mid-download outlives the pick's defaults and rollback.
   const pickRecipeSuperseded = useRef<(() => boolean) | null>(null);
   const restoredClip = useRef<RestoredRecipe<VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">> | null>(null);
+  const [pickOnTrial, setPickOnTrial] = useState(false);
   const revertPick = useCallback((r: PickRevert) => {
     setQuant(r.prev);
+    setPickOnTrial(false);
     if (restoredClip.current) restoredClip.current.step = "waiting";
     setPendingModelDefaults(null);
     // Equality cannot tell untouched from the same number chosen again.
     if (!pickRecipeSuperseded.current?.()) {
       setSteps((cur) => (cur === r.appliedSteps ? r.steps : cur));
       setGuidance((cur) => (cur === r.appliedGuidance ? r.guidance : cur));
+      const [width, height] = resolutionIntentRef.current;
+      if (r.size && width === r.size.applied[0] && height === r.size.applied[1]) r.size.showFormer();
     }
     if (r.modelSeeded != null) modelSeeded.current = r.modelSeeded;
     if (r.familySeeded != null) familySeeded.current = r.familySeeded;
@@ -1777,7 +1790,9 @@ function VideoGenerator({
     [durationOptions, durationTargets, fps, frameOffset, frameStep, maxFrames, minFrames],
   );
   const reportedSettings =
-    defaultSteps != null && defaultGuidance != null ? { steps: defaultSteps, guidance: defaultGuidance } : null;
+    defaultSteps != null && defaultGuidance != null
+      ? { steps: defaultSteps, guidance: defaultGuidance, fromLora: status?.defaults?.from_lora }
+      : null;
   const residentModel = loadedModelRef(
     status,
     explicitFamily(resolvedFamilyOverrideSelection(status?.resolved?.family_override)),
@@ -1862,7 +1877,13 @@ function VideoGenerator({
     },
     [presetDurationOptions, presetFps, sizeLimits],
   );
+  // Until the load starts, the form's recipe is only on trial: a closed page comes back with the one before it.
+  const deferRecipeSave = useCallback(
+    () => pickOnTrial && busy !== "loading" && !pickRecipeSuperseded.current?.(),
+    [busy, pickOnTrial],
+  );
   const videoPresets = useMediaGenerationPresets({
+    deferRecipeSave,
     kind: "video",
     defaultParams: videoDefaultRecipe,
     currentParams: videoPresetParams,
@@ -1903,6 +1924,7 @@ function VideoGenerator({
       const model = { repoId, family: effectiveFamilyOverride };
       setPendingModelDefaults({ ...builtIn, model });
       if (revert) {
+        setPickOnTrial(true);
         revert.modelSeeded ??= modelSeeded.current;
         revert.familySeeded ??= familySeeded.current;
       }
@@ -1917,7 +1939,13 @@ function VideoGenerator({
       setGuidance(recommended.guidance);
       const savedSize: [number, number] | null =
         saved?.width && saved.height ? [saved.width, saved.height] : null;
-      if (savedSize) showResolution(savedSize);
+      if (savedSize) {
+        if (revert) {
+          const former = revert.size?.former ?? resolutionIntentRef.current;
+          revert.size = { former, applied: savedSize, showFormer: () => showResolution(former) };
+        }
+        showResolution(savedSize);
+      }
       if (revert) {
         revert.appliedSteps = recommended.steps;
         revert.appliedGuidance = recommended.guidance;
@@ -2384,6 +2412,8 @@ function VideoGenerator({
     setQuant(null);
   }, [refreshStatus, dropResidentState]);
 
+  useOnReturn(active && pageMode === "create" && busy === null, refreshStatus);
+
   // Status only: dropResidentState would cancel a running load's poll.
   const leftCreate = useRef(false);
   useEffect(() => {
@@ -2490,6 +2520,7 @@ function VideoGenerator({
         setBusy(null);
         quantRevert.current?.commitRecipeClaim?.();
         quantRevert.current = null;
+        setPickOnTrial(false);
         return;
       }
       if (p.phase === "error") {
@@ -2638,7 +2669,7 @@ function VideoGenerator({
           if (p.phase === "completed" && p.video) {
             showNewClip(p.video);
           } else if (p.phase === "failed") {
-            showVideoFailureToast(p.error, tryClipAgain(p));
+            showVideoFailureToast(p.error, tryClipAgain(p), p.video_id);
           }
           return;
         }
@@ -2824,7 +2855,9 @@ function VideoGenerator({
           notifyGalleryChanged("videos");
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
-          showVideoFailureToast(g.error, tryClipAgain(g));
+          const tryAgain = tryClipAgain(g);
+          // The notice with "Try again" is the only way to fetch that clip, so it stays.
+          if (tryAgain || !failureTold(g.video_id)) showVideoFailureToast(g.error, tryAgain, g.video_id);
         }
       } catch {
         // Best-effort resume: a failed probe leaves the idle view.
@@ -3000,7 +3033,8 @@ function VideoGenerator({
       } catch (err) {
         pendingEvicted.current = [];
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
@@ -3125,6 +3159,13 @@ function VideoGenerator({
       let pickToastId = showPickToast();
       // Read before the await: a newer pick replaces quantRevert.
       const ownRevert = quantRevert.current;
+      const revertIfPageLeft = () => {
+        if (pick !== pickSeq.current || !pickReleasedWhileNewest(pickGuard, token)) return;
+        if (ownRevert && quantRevert.current === ownRevert) {
+          revertPick(ownRevert);
+          quantRevert.current = null;
+        }
+      };
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
       try {
@@ -3150,6 +3191,7 @@ function VideoGenerator({
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
+          revertIfPageLeft();
           return true;
         }
         setPlannedPrecisionOptions({
@@ -3180,7 +3222,10 @@ function VideoGenerator({
             noun: "videos",
             signal: consent.signal,
           });
-          if (consent.signal.aborted || pick !== pickSeq.current || !owns()) return true;
+          if (consent.signal.aborted || pick !== pickSeq.current || !owns()) {
+            revertIfPageLeft();
+            return true;
+          }
           if (!choice) {
             setPlannedPrecisionOptions(null);
             return false;
@@ -3202,11 +3247,13 @@ function VideoGenerator({
           );
           return true;
         }
-      } catch {
-        advanced = { ...advanced, local_files_only: true };
+      } catch (error) {
+        incompatible = videoLoraRefusal(error, opts.loras);
+        if (!incompatible) advanced = { ...advanced, local_files_only: true };
       }
       if (pick !== pickSeq.current || !owns()) {
         pickToast.dismiss(pickToastId);
+        revertIfPageLeft();
         return true;
       }
       if (incompatible) {
@@ -3228,7 +3275,7 @@ function VideoGenerator({
       }
       return handleLoadRef.current(repoId, opts, advanced, pickToastId);
     },
-    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent],
+    [stage, pickGuard, currentLoadAdvanced, pickToast, offerLoadAnyway, dismissLoadAnyway, requestConsent, revertPick],
   );
   const loadOrStageRef = useRef(loadOrStage);
   useEffect(() => {
@@ -3826,6 +3873,7 @@ function VideoGenerator({
   const dimOptions = useMemo(() => videoDimOptions(sizeLimits), [sizeLimits]);
   const applySize = (width: number, height: number, keepAspect = false) => {
     const size = fitVideoSize(width, height, sizeLimits);
+    if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
     restoredSizeRef.current = false;
     setSizePicked(true);
@@ -3983,7 +4031,7 @@ function VideoGenerator({
       const sent = requestToSend(named, unanswered.current);
       unanswered.current = null;
       try {
-        return await sendClip(sent, generateVideo);
+        return await sendClip(sent, (clip) => generateVideo(clip, hosted ? null : status?.model_ref));
       } catch (err) {
         if (isUnanswered(err)) unanswered.current = sent;
         throw err;
@@ -4102,6 +4150,7 @@ function VideoGenerator({
     fps,
     steps,
     status?.supports_cfg,
+    status?.model_ref,
     supportsFirstFrame,
     supportsLastFrame,
     firstFrame,

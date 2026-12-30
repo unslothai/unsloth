@@ -822,6 +822,11 @@ def _advertises_this_ollama_row(info) -> bool:
     model_id = getattr(info, "model_id", None)
     if not model_id:
         return False
+    # /v1/models asks this per request, so rebuild only for a row the index does not hold.
+    entry = _snapshot()[1].get(model_id.strip().lower()) if index_is_built() else None
+    if entry is not None and entry.load_path == raw_id:
+        warm_index_soon()
+        return True
     resolved = resolve_local_gguf(model_id)
     return bool(resolved and resolved[0] == raw_id)
 

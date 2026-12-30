@@ -31,6 +31,7 @@ import httpx
 
 from auth import storage as auth_storage
 from core.characters.cards import assistant_config
+from core.inference.api_monitor import REPLY_SAVED_HEADER
 from core.inference.external_provider import _SERVED_WINDOW_PROVIDERS, ExternalProviderClient
 from core.inference.llama_admission import llama_admission_config_from_env
 from core.inference.marco_reasoning import is_marco_deepresearch
@@ -1110,11 +1111,17 @@ def _normalize_completion_usage(raw: Any) -> dict[str, int] | None:
         value = raw.get(key)
         if isinstance(value, (int, float)):
             usage[key] = int(value)
+    details = raw.get("prompt_tokens_details")
+    cached = details.get("cached_tokens") if isinstance(details, dict) else None
+    if cached is None:
+        cached = raw.get("cache_read_input_tokens")
+    if usage and isinstance(cached, (int, float)) and cached:
+        usage["cached_tokens"] = int(cached)
     return usage or None
 
 
 def _completion_hit_context_wall(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     context_length: int | None = None,
@@ -1132,7 +1139,7 @@ def _completion_hit_context_wall(
 
 
 def _synthesis_length_limit_error(
-    usage: dict[str, int] | None,
+    usage: dict[str, Any] | None,
     *,
     requested_max_tokens: int,
     inference: dict[str, Any] | None = None,
@@ -1922,6 +1929,22 @@ class _ReportDraft(NamedTuple):
     reason: str = ""
 
 
+def _report_usage(run: dict, usage: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not usage:
+        return None
+    inference = _run_inference_request(run)
+    return {
+        # Prefer the served id, as chat replies do: a request can name a route, a path or a quant.
+        "modelId": usage.get("model") or inference.get("externalModel") or inference.get("model"),
+        "promptTokens": usage.get("prompt_tokens"),
+        "completionTokens": usage.get("completion_tokens"),
+        "totalTokens": usage.get("total_tokens"),
+        "cachedTokens": usage.get("cached_tokens"),
+        "providerId": inference.get("providerId"),
+        "providerType": inference.get("providerType"),
+    }
+
+
 def _update_assistant(
     run: dict,
     text: str,
@@ -2245,7 +2268,12 @@ class ResearchSupervisor:
         return _report_under_notice(draft.text, "Incomplete report.", reason)
 
     async def _finish_terminal(
-        self, run_id: str, status: str, error: str | None, report: str
+        self,
+        run_id: str,
+        status: str,
+        error: str | None,
+        report: str,
+        report_usage: dict[str, Any] | None = None,
     ) -> str | None:
         """Raises rather than overwrite an expired lease."""
         deadline = time.monotonic() + _TERMINAL_WRITE_DEADLINE_SECONDS
@@ -2258,6 +2286,7 @@ class ResearchSupervisor:
                     status,
                     error,
                     {"report": report} if report else None,
+                    report_usage = report_usage,
                 )
             except sqlite3.OperationalError as exc:
                 if not is_sqlite_busy_error(exc) or time.monotonic() >= deadline:
@@ -2532,7 +2561,7 @@ class ResearchSupervisor:
         enable_thinking: bool | None = None,
         preview_labels: bool = False,
         on_partial: Callable[[str, str, str | None], None] | None = None,
-    ) -> tuple[str, str, str | None, dict[str, int] | None]:
+    ) -> tuple[str, str, str | None, dict[str, Any] | None]:
         config = run["config"]
         inference = config.get("inferenceRequest") or {}
         model = inference.get("model") or config.get("model") or ""
@@ -2647,7 +2676,8 @@ class ResearchSupervisor:
         pending_reasoning_offset = 0
         last_progress_flush = asyncio.get_running_loop().time()
         finish_reason: str | None = None
-        usage: dict[str, int] | None = None
+        usage: dict[str, Any] | None = None
+        response_model = ""
         semantic_output_at: float | None = None
         first_output_deadline: float | None = None
         emitted_labels = 0
@@ -2781,6 +2811,12 @@ class ResearchSupervisor:
                             headers = {
                                 "Authorization": f"Bearer {token}",
                                 "X-Unsloth-Require-Text": "1",
+                                # The finished chat counts this call.
+                                **(
+                                    {REPLY_SAVED_HEADER: "1"}
+                                    if phase in ("synthesis", "synthesis_recovery")
+                                    else {}
+                                ),
                             },
                         )
                         try:
@@ -2923,6 +2959,12 @@ class ResearchSupervisor:
                             )
                             if normalized_usage is not None:
                                 usage = normalized_usage
+                                # Older llama-server builds report cache hits only here.
+                                timings = chunk.get("timings")
+                                if isinstance(timings, dict) and timings.get("cache_n"):
+                                    usage.setdefault("cached_tokens", int(timings["cache_n"]))
+                            if isinstance(chunk.get("model"), str) and chunk["model"]:
+                                response_model = chunk["model"]
                             choice = chunk.get("choices", [{}])[0]
                             delta = choice.get("delta", {})
                             if isinstance(choice.get("finish_reason"), str):
@@ -2988,6 +3030,8 @@ class ResearchSupervisor:
                                 exc_info = True,
                             )
             await flush_progress()
+            if usage and response_model:
+                usage = {**usage, "model": response_model}
             return report, reasoning, finish_reason, usage
         # The flush below would fail without writing for these.
         except (RunCancelled, LeaseLost):
@@ -4721,7 +4765,9 @@ class ResearchSupervisor:
             reasoning,
             self.worker_id,
         )
-        actual_status = await self._finish_terminal(run["id"], "completed", None, report)
+        actual_status = await self._finish_terminal(
+            run["id"], "completed", None, report, _report_usage(run, synthesis_usage)
+        )
         if actual_status is None:
             raise LeaseLost()
         run = await asyncio.to_thread(db.get_run, run["id"])

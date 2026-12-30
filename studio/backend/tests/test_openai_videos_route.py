@@ -864,7 +864,7 @@ def test_a_reference_only_checkpoint_is_refused_before_the_model_switch(
     resp = _create(client, {"prompt": "text only", "model": "MiniMax-H3-Ref2VA"})
     assert resp.status_code == 400, resp.json()
     assert resp.json()["error"]["param"] == "input_reference"
-    assert "Ref2VA partition" in resp.json()["error"]["message"]
+    assert "loaded for references" in resp.json()["error"]["message"]
     assert switched["completed"] is False, "the model was switched before the refusal"
 
 
