@@ -6218,10 +6218,11 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
-def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
+def _cached_file_checksum(
+    path: Path, snapshot: Path, variant: Optional[str], read_manifest: Callable
+) -> Optional[str]:
     """Prefer the recorded snapshot path. A link can point to another valid blob."""
     from core.inference.diffusion_prequant_cache import _repo_blob_name
-    from hub.utils.download_manifest import read_manifest
     from hub.utils.snapshot_reuse import digest_kind
     from utils.models.model_config import _gguf_variant_key
 
@@ -6259,26 +6260,31 @@ def _check_cached_files(
     from concurrent.futures import ThreadPoolExecutor
 
     from core.inference.offload_layout import split_shard_paths
+    from hub.utils.download_manifest import read_manifest
     from hub.utils.snapshot_reuse import (
         _load_digest_cache,
         _remember_digests,
         cached_file_digest,
         digest_kind,
     )
+    from utils.scan_memo import scan_memo
 
     files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
     known = _load_digest_cache()
+    # The shards of a model share one record.
+    read_record = functools.cache(read_manifest)
     expected, found = {}, {}
-    for path in map(Path, dict.fromkeys(files)):
-        if unused_shard and path.name == os.path.basename(unused_shard):
-            continue
-        snapshot = _snapshot_dir_of(str(path))
-        checksum = snapshot and _cached_file_checksum(path, snapshot, variant)
-        if digest_kind(checksum) == "sha256":
-            expected[path] = checksum
-            found[path], _ = cached_file_digest(
-                path, "sha256", compute = False, persisted = lambda: known
-            )
+    with scan_memo():
+        for path in map(Path, dict.fromkeys(files)):
+            if unused_shard and path.name == os.path.basename(unused_shard):
+                continue
+            snapshot = _snapshot_dir_of(str(path))
+            checksum = snapshot and _cached_file_checksum(path, snapshot, variant, read_record)
+            if digest_kind(checksum) == "sha256":
+                expected[path] = checksum
+                found[path], _ = cached_file_digest(
+                    path, "sha256", compute = False, persisted = lambda: known
+                )
     unread = [path for path, digest in found.items() if digest is None and path.is_file()]
     if unread:
         logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
@@ -6298,6 +6304,8 @@ def _check_cached_files(
         if digest is None:
             raise DamagedModelFile(
                 f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
+                if path.is_file()
+                else f"The model file {path.name} is missing. Download the model again."
             )
         if digest != expected[path]:
             raise DamagedModelFile(

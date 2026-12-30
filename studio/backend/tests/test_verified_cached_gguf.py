@@ -20,7 +20,7 @@ from core.inference.engram_tables import EngramTable
 from core.inference.llama_cpp import GgufLoadIntent
 from core.inference.tensor_fallback import DamagedModelFile, load_with_tensor_fallback
 from hub.services.models import gguf_variants
-from hub.utils import snapshot_reuse
+from hub.utils import download_manifest, snapshot_reuse
 from hub.utils.download_manifest import ExpectedFile, read_manifest, write_manifest
 
 from .test_llama_cpp_placement import _backend, _launch, _write_gguf
@@ -353,3 +353,24 @@ def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
             lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
     else:
         lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+
+
+def test_the_shards_of_a_model_share_one_read_of_the_record(cache, monkeypatch):
+    names = [f"Tiny-{VARIANT}-{i:05d}-of-00004.gguf" for i in range(1, 5)]
+    first = cache(*names) / names[0]
+    reads = []
+    monkeypatch.setattr(
+        download_manifest,
+        "read_manifest",
+        lambda *a, **kw: reads.append(a) or read_manifest(*a, **kw),
+    )
+    lc._check_cached_files([str(first)], None, VARIANT, lambda: False)
+    assert len(reads) == 1
+
+
+def test_a_missing_shard_is_named_as_missing(cache):
+    names = [f"Tiny-{VARIANT}-{i:05d}-of-00002.gguf" for i in (1, 2)]
+    snapshot = cache(*names)
+    (snapshot / names[1]).unlink()
+    with pytest.raises(DamagedModelFile, match = f"{names[1]} is missing"):
+        lc._check_cached_files([str(snapshot / names[0])], None, VARIANT, lambda: False)
