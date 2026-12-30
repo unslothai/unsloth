@@ -69,6 +69,14 @@ function hostOf(url: string): string {
   }
 }
 
+/** As the server's `workspace_path_of` reads a target without a scheme: these are never sites. */
+const FILE_NAME = /\.(html?|svg|png|jpe?g|gif|webp|pdf|txt|json|csv|jsx?|tsx?|css|xml|mjs|ya?ml|toml|log|jsonl|tsv)$/i;
+
+function namesFile(target: string): boolean {
+  const [first, ...rest] = target.trim().split(/[?#]/)[0].split(/[/\\]/);
+  return FILE_NAME.test(first) || (rest.join("") !== "" && !/[.:]/.test(first));
+}
+
 /** Parsing rounds long numbers; the text the server runs does not. */
 function roundsNumbers(argsText: string): boolean {
   const numbers = argsText.replace(/"(?:[^"\\]|\\.)*"/g, '""').match(/-?\d[\d.eE+-]*/g) ?? [];
@@ -113,7 +121,7 @@ function describeRequest(toolName: string, toolLabel: string, args: unknown): Ap
   }
   // Without a scheme, browser_navigate may open a workspace file instead of a site.
   if (toolName === "browser_navigate" && isText(args.url) && !/^\s*(https?:)?\/\//i.test(args.url)) {
-    return { ...generic, lookalike: isLookalikeHost(hostOf(args.url)) };
+    return { ...generic, lookalike: !namesFile(args.url) && isLookalikeHost(hostOf(args.url)) };
   }
   if (toolName === "web_search" || toolName === "browser_navigate") {
     if (isText(args.url) && args.url.trim()) {

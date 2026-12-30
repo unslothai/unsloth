@@ -462,26 +462,37 @@ test("the card says what Always allow covers", () => {
   assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
 });
 
-function approvalCard(tokens: Array<Array<{ content: string }>> | null = null) {
+function approvalCard(tokensOf: (source: string) => Array<Array<{ content: string }>> | null = () => null) {
   return loadWithStubs<{ onScreen: (card: unknown) => boolean; ApprovalCode: (props: unknown) => unknown }>(
     new URL("../src/components/approval-card.tsx", import.meta.url), {
       "react/jsx-runtime": stubJsxRuntime(), react: { Fragment: "Fragment" }, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": {},
       "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
+      "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
       "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
-      "@/components/assistant-ui/use-line-tokens": { useLineTokens: (_source: string, language: string | null) => language && tokens },
+      "@/components/assistant-ui/tool-code-cell": { CopyBtn: "Copy", DownloadBtn: "Download" },
+      "@/components/assistant-ui/use-line-tokens": { useLineTokens: (source: string, language: string | null) => language && tokensOf(source) },
     },
   );
 }
 
 test("code is coloured only where the tokens spell what will run", () => {
-  const { ApprovalCode } = approvalCard([[{ content: "ls" }], [{ content: "rm " }, { content: "a" }]]);
-  const coloured = (props: object) => descendants(ApprovalCode(props)).filter((node) => node.type === "Tokens").length;
+  const sources: string[] = [];
+  const { ApprovalCode } = approvalCard((source) => {
+    sources.push(source);
+    return source.split("\n").map((line) => [{ content: line.slice(0, 2) }, { content: line.slice(2).replace("b", "a") }]);
+  });
+  const rendered = (node: unknown): Node[] => descendants(node).flatMap((child) => typeof child.type === "function" ? rendered(child.type(child.props)) : [child]);
+  const coloured = (props: object) => rendered(ApprovalCode(props)).filter((node) => node.type === "Tokens").length;
   assert.equal(coloured({ text: "ls\nrm a", language: "bash" }), 2);
   assert.equal(coloured({ text: "ls\nrm b", language: "bash" }), 1);
   assert.equal(coloured({ text: "- ls\n+ rm a", language: "bash", diff: true }), 2);
-  assert.equal(ApprovalCode({ text: "x".repeat(101), language: "bash" }), "x".repeat(101));
+  sources.length = 0;
+  coloured({ text: "- /* a\n- c\n+ a // \n\n+ d", language: "ts", diff: true });
+  assert.deepEqual(sources, ["/* a\nc", "a // ", "d"], "one side's open comment never colours the other");
+  assert.equal(coloured({ text: "x".repeat(101), language: "bash" }), 0);
   const languages = [["terminal", { command: "ls" }], ["python", { code: "1" }], ["render_html", { code: "<p>" }], ["edit_file", { path: "a.ts", edits: [{ old_string: "a", new_string: "b" }] }], ["mcp__srv__get", { id: 1 }]] as const;
   assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.language), ["bash", "python", "html", "ts", "json"]);
+  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.downloadName), ["command.sh", "script.py", "page.html", undefined, undefined]);
 });
 
 test("Enter needs every line of the card and the whole Allow button uncovered", () => {

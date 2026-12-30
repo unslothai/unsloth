@@ -55,7 +55,7 @@ export function CopyBtn({ text }: { text: string }) {
   );
 }
 
-function DownloadBtn({ code, name }: { code: string; name: string }) {
+export function DownloadBtn({ code, name }: { code: string; name: string }) {
   // WebView2 silently drops a bare blob anchor download.
   const download = useCallback(() => {
     void downloadFile(code, name, "text/plain;charset=utf-8").catch((error) => {

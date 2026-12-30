@@ -88,6 +88,10 @@ const KIND_CONTEXT: Record<ApprovalRequest["kind"], TranslationKey> = {
   tool: "approvalCard.where.tool",
 };
 
+const DOWNLOAD_NAMES: Record<string, string> = { bash: "command.sh", python: "script.py", html: "page.html" };
+
+const ARIA_KEYS: Record<string, string> = { "↩": "Enter", Enter: "Enter", Esc: "Escape" };
+
 const KIND_ICONS: Record<ApprovalRequest["kind"], () => ReactNode> = {
   terminal: () => hugeicon(ComputerTerminal01Icon),
   python: () => hugeicon(ComputerTerminal01Icon),
@@ -392,6 +396,7 @@ export function ToolConfirmationControls({
           text={request.details}
           language={request.diff ? attachmentTextLanguage(request.subject, null) : request.language}
           diff={request.diff}
+          downloadName={DOWNLOAD_NAMES[request.language ?? ""]}
           onFolded={setFolded}
         />
       ) : null}
@@ -462,6 +467,7 @@ export function ToolConfirmationControls({
           <Button
             size="sm"
             variant="outline"
+            aria-keyshortcuts={keyboardReady ? ARIA_KEYS[denyKey ?? ""] : undefined}
             disabled={pending !== null || failure === "gone"}
             onClick={() => void resolve("deny")}
           >
@@ -473,13 +479,14 @@ export function ToolConfirmationControls({
               size="sm"
               variant="dark"
               data-approve=""
+              aria-keyshortcuts={enterAllowed ? ARIA_KEYS[approveKey ?? ""] : undefined}
               className={fullAccessMenu && !offerAlways ? "rounded-e-none" : undefined}
               title={enterAllowed && typing && approveKey ? t("approvalCard.keyHint", { key: approveKey }) : undefined}
               disabled={pending !== null || failure === "gone"}
               onClick={() => void resolve("allow")}
             >
               <span className="cap-centered">{allowLabel}</span>
-              {enterAllowed ? <ApprovalKey label={approveKey} live={armed && !typing} /> : null}
+              {enterAllowed ? <ApprovalKey label={approveKey} live={armed && !typing} filled={true} /> : null}
             </Button>
             {offerAlways ? null : fullAccessMenu}
           </div>

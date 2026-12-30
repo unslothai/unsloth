@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { FenceTokenChunk } from "@/components/assistant-ui/code-fence-defer";
+import { CopyBtn, DownloadBtn } from "@/components/assistant-ui/tool-code-cell";
 import { useLineTokens } from "@/components/assistant-ui/use-line-tokens";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
@@ -9,6 +10,8 @@ import { type TranslationKey, useT } from "@/i18n";
 import { MAX_HIGHLIGHT_CHARS } from "@/lib/markdown-plugins";
 import { reviewInline, reviewText } from "@/lib/review-text";
 import { cn } from "@/lib/utils";
+import { ArrowTurnBackwardIcon } from "@hugeicons/core-free-icons";
+import { HugeiconsIcon } from "@hugeicons/react";
 import {
   Fragment,
   type ReactNode,
@@ -136,35 +139,51 @@ const DIFF_TONE: Record<string, string> = {
   "-": "bg-red-500/10 text-red-800 dark:text-red-300",
 };
 
-/** Colours `text`, which must already be safe to show. A line whose tokens do not spell it exactly stays plain. */
-export function ApprovalCode({ text, language, diff = false }: { text: string; language: string | null; diff?: boolean }) {
-  const source = diff ? text.replace(/^[+-] /gm, "") : text;
-  const tokens = useLineTokens(source, source.length <= MAX_HIGHLIGHT_CHARS ? language : null);
-  if (!tokens && !diff) return text;
+/** A line whose tokens do not spell it exactly stays plain. */
+function CodeLines({ text, language, sign }: { text: string; language: string | null; sign?: string }) {
+  const tokens = useLineTokens(text, language);
+  if (!tokens && sign === undefined) return text;
   return text.split("\n").map((line, index, lines) => {
-    const sign = diff && DIFF_TONE[line[0] ?? ""] ? line.slice(0, 2) : "";
-    const code = line.slice(sign.length);
     const colours = tokens?.[index];
     const shown =
-      colours && colours.map((token) => token.content).join("") === code ? (
+      colours && colours.map((token) => token.content).join("") === line ? (
         <FenceTokenChunk tokens={colours} foreground={null} start={0} />
       ) : (
-        code
+        line
       );
-    return diff ? (
-      // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
-      <span key={index} className={cn("-mx-3 block min-h-[1lh] px-3", DIFF_TONE[sign[0] ?? ""])}>
-        {sign}
-        {shown}
-      </span>
-    ) : (
+    return sign === undefined ? (
       // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
       <Fragment key={index}>
         {shown}
         {index < lines.length - 1 ? "\n" : null}
       </Fragment>
+    ) : (
+      // biome-ignore lint/suspicious/noArrayIndexKey: lines never move
+      <span key={index} className={cn("-mx-3 block min-h-[1lh] px-3", DIFF_TONE[sign])}>
+        {sign ? `${sign} ` : null}
+        {shown}
+      </span>
     );
   });
+}
+
+/** Colours `text`, which must already be safe to show. */
+export function ApprovalCode({ text, language, diff = false }: { text: string; language: string | null; diff?: boolean }) {
+  const colour = text.length <= MAX_HIGHLIGHT_CHARS ? language : null;
+  if (!diff) return <CodeLines text={text} language={colour} />;
+  // Each side alone: a comment opened in the old text must not grey out the new.
+  const runs: { sign: string; lines: string[] }[] = [];
+  for (const line of text.split("\n")) {
+    const sign = DIFF_TONE[line[0] ?? ""] ? line[0] : "";
+    const code = sign ? line.slice(2) : line;
+    const last = runs.at(-1);
+    if (last?.sign === sign) last.lines.push(code);
+    else runs.push({ sign, lines: [code] });
+  }
+  return runs.map(({ sign, lines }, index) => (
+    // biome-ignore lint/suspicious/noArrayIndexKey: runs never move
+    <CodeLines key={index} sign={sign} text={lines.join("\n")} language={sign ? colour : null} />
+  ));
 }
 
 /** What will run, whole. Past the fold it says so; `onFolded` tells whether some is out of sight. */
@@ -173,12 +192,15 @@ export function ApprovalDetails({
   text,
   language = null,
   diff = false,
+  downloadName,
   onFolded,
 }: {
   label?: string;
   text: string;
   language?: string | null;
   diff?: boolean;
+  /** For code: adds Copy and Download, which keep the original text. */
+  downloadName?: string;
   onFolded?: (folded: boolean) => void;
 }) {
   const t = useT();
@@ -200,18 +222,24 @@ export function ApprovalDetails({
   return (
     <div data-slot="approval-details" className="flex min-w-0 flex-col gap-1">
       {label ? <span className="text-ui-12 text-muted-foreground">{label}</span> : null}
-      <div className="overflow-hidden rounded-xl bg-wash-5">
+      <div className="flex items-start overflow-hidden rounded-xl bg-wash-5">
         <pre
           ref={box}
           dir="ltr"
           className={cn(
-            "overflow-hidden whitespace-pre-wrap px-3 py-2 font-mono text-ui-12p5 leading-relaxed [overflow-wrap:anywhere]",
+            "min-w-0 flex-1 overflow-hidden whitespace-pre-wrap px-3 py-2 font-mono text-ui-12p5 leading-relaxed [overflow-wrap:anywhere]",
             !open && "max-h-44",
             folded && "mask-b-from-[calc(100%-3.5rem)]",
           )}
         >
           <ApprovalCode text={shown} language={language} diff={diff} />
         </pre>
+        {downloadName ? (
+          <div className="flex shrink-0 items-center gap-1 p-2 ps-0">
+            <CopyBtn text={text} />
+            <DownloadBtn code={text} name={downloadName} />
+          </div>
+        ) : null}
       </div>
       {overflows ? (
         <Button
@@ -230,10 +258,13 @@ export function ApprovalDetails({
 }
 
 /** Faint while the key would do nothing; never removed, so buttons stay put under the pointer. */
-export function ApprovalKey({ label, live }: { label: string | null; live: boolean }) {
+export function ApprovalKey({ label, live, filled = false }: { label: string | null; live: boolean; filled?: boolean }) {
   return label ? (
     <span aria-hidden={true} className={cn("-my-1 inline-flex transition-opacity", !live && "opacity-35")}>
-      <ShortcutKbd className="text-ui-11">{label}</ShortcutKbd>
+      <ShortcutKbd className={cn("text-ui-11", filled && "bg-background/20 text-background/90")}>
+        {/* The font draws this arrow off-centre. */}
+        {label === "↩" ? <HugeiconsIcon icon={ArrowTurnBackwardIcon} strokeWidth={2} className="size-3" /> : label}
+      </ShortcutKbd>
     </span>
   ) : null;
 }

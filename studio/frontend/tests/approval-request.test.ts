@@ -60,6 +60,8 @@ test("the title names the host that is really fetched", () => {
   assert.equal(approvalRequest("browser_navigate", "", { url: "https://good.example@evil.example/x" }).subject, "evil.example");
   assert.equal(approvalRequest("browser_navigate", "browser_navigate", { url: "out/report.html" }).kind, "tool");
   for (const url of ["//b\u00fccher.de/", "b\u00fccher.de"]) assert.equal(approvalRequest("browser_navigate", "", { url }).lookalike, true);
+  for (const url of ["r\u00e9sum\u00e9.pdf", "r\u00e9sum\u00e9s/report.html", "./b\u00fccher.de", "/b\u00fccher.de/x"]) assert.equal(approvalRequest("browser_navigate", "", { url }).lookalike, false, url);
+  assert.equal(approvalRequest("browser_navigate", "", { url: "b\u00fccher.de/report.html" }).lookalike, true);
   assert.equal(open("//evil.example:8443/x").subject, "evil.example:8443");
   assert.equal(open("docs.example.com/x").subject, "docs.example.com");
   assert.equal(open("https://docs.example.com").lookalike, false);

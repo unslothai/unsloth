@@ -67,4 +67,5 @@ test("every default-ignorable character is shown, astral ones included", () => {
 
 test("each app request gets its own buttons, so a held Enter answers one", () => {
   assert.match(frame, /<ApprovalCard\s+\/\/[^\n]*\n\s*key=\{answered\.current\}/);
+  assert.match(frame, /const answer = [^}]*answered\.current \+= 1;/);
 });
