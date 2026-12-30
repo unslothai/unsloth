@@ -6659,11 +6659,16 @@ export function createOpenAIStreamAdapter(
           !codeExecEnabledForThisTurn &&
           !imageGenerationEnabledForThisTurn
         ) {
+          // Research pauses the hosted tools. The server can still offer the handoff.
           disabledToolGuard =
-            `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
-            "Answer from your own knowledge. " +
-            "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
-            "inform the user that you do not have access to these capabilities. " +
+            (deepResearchArmed
+              ? `You do not have direct access to ${webLabel}, code execution, or image generation. ` +
+                "If deep_research is available, follow its description to decide when to use it. " +
+                "If it is unavailable, explain any limitations that prevent you from answering. "
+              : `You do not have ${webLabel}, code execution, or image generation tools in this conversation. ` +
+                "Answer from your own knowledge. " +
+                "If a request genuinely requires tool use, live data fetch, running code, or image generation, " +
+                "inform the user that you do not have access to these capabilities. ") +
             "Do not return tool-call syntax inside your response.";
         } else if (!anyWebEnabledForThisTurn && !codeExecEnabledForThisTurn) {
           disabledToolGuard =
