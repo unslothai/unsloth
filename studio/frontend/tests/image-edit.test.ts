@@ -151,6 +151,8 @@ test("only models that can edit are offered, and a pick survives its load", () =
   assert.equal(editModels(null, [onDisk], [])[0].id, editModels(status, [onDisk], [])[0].id);
   assert.deepEqual(editModels(status, [], [hosted]).map(({ label }) => label), ["klein", "GPT Image"], "as the prompt bar names a loaded one");
   assert.deepEqual(editModels({ ...status, workflows: ["txt2img"] }, [], [{ ...hosted, remote: { workflows: ["txt2img"] } }]), []);
+  const layered = { family: "qwen-image-layered", workflows: ["edit"] };
+  assert.deepEqual(editModels({ ...status, ...layered }, [], [{ ...hosted, remote: layered }]), [], "its first layer is no edited picture");
 });
 
 test("an edit goes to the picked model at the picture's size, saved under the user's words", () => {

@@ -329,6 +329,31 @@ def test_lora_freezes_a_16_bit_encoder_and_trains_the_head_in_fp32(checkpoint):
         FastDecisionModel.get_peft_model(model)
 
 
+def test_lora_trains_a_new_token_of_the_encoder(checkpoint, tmp_path):
+    from safetensors.torch import load_file
+    from unsloth import add_new_tokens
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), use_gradient_checkpointing = False
+    )
+    word = WORDS[0] + "zz"
+    add_new_tokens(model.encoder, tokenizer, [word])
+    token = tokenizer.convert_tokens_to_ids(word)
+    before = model.encoder.get_input_embeddings().weight[token].detach().clone()
+    model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    rows = [{**_row(i), "state": f"{word} {_row(i)['state']}"} for i in range(16)]
+    items, _ = FastDecisionModel.build_dataset(rows, tokenizer, model)
+    DecisionTrainer(
+        model = model, args = _args(tmp_path), train_dataset = items, tokenizer = tokenizer
+    ).train()
+    table = model.encoder.get_input_embeddings().weight
+    assert table.dtype == torch.float32 and not torch.equal(table[token].cpu(), before.cpu())
+    model.save_pretrained_merged(tmp_path / "out")
+    saved = load_file(str(tmp_path / "out" / "model.safetensors"))
+    saved = next(v for k, v in saved.items() if k.endswith("tok_embeddings.weight"))
+    torch.testing.assert_close(saved[token], table[token].detach().cpu().half())
+
+
 def test_lora_init_leaves_the_rng_unless_random_state_is_set(checkpoint):
     import random
 

@@ -118,6 +118,26 @@ def test_an_approved_rm_of_a_host_file_grants_a_removable_target(host, monkeypat
     assert _grants(planned) == [("auto", (), (expected,))]
 
 
+def test_an_approved_path_grants_exactly_that_file_through_a_function(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    sales = os.path.join(host["data"], "sales.csv")
+    code = f"def show(name):\n    print(open(name).read())\nshow({sales!r})"
+    assert tools._reaches_host_paths("python", code)
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (sales,), ())]
+
+
+def test_an_approved_write_in_a_function_grants_its_folder(host, monkeypatch):
+    planned = _jailed(monkeypatch, host["workdir"])
+    code = (
+        "import os\ndef by_year(folder):\n    for name in os.listdir(folder):\n"
+        "        os.makedirs(os.path.join(folder, '2020'), exist_ok = True)\n"
+        f"by_year({host['data']!r})"
+    )
+    tools._python_exec(code, None, 60, _SESSION, host_access_approved = True)
+    assert _grants(planned) == [("auto", (), (host["data"],))]
+
+
 @pytest.mark.parametrize("exists", [True, False])
 def test_the_reported_cache_dir_call_stays_jailed_without_the_home(host, monkeypatch, exists):
     planned = _jailed(monkeypatch, host["workdir"])

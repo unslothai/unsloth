@@ -65,6 +65,7 @@ from loggers import get_logger
 from utils.lazy_model import BaseModel
 from utils.utils import safe_curated_detail, safe_error_detail, log_and_http_error
 from utils.device_sync_settings import (
+    PromptChanged,
     MAX_BACKGROUND_IMAGE_BYTES,
     background_image_path,
     background_lock,
@@ -851,7 +852,8 @@ def get_hugging_face_token(
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> HuggingFaceTokenResponse:
     require_ui_session(via_api_key)
-    token = credential_secrets.get_hf_token()
+    # 503 while Windows holds the encryption library back: "no token" would stay in the page until a reload.
+    token = credential_secrets.get_hf_token(strict = True)
     return HuggingFaceTokenResponse(token = token, has_token = token is not None)
 
 
@@ -6133,15 +6135,31 @@ class ClientPreferencesPayload(BaseModel):
     characters: Optional[CharacterPrefsPayload] = None
 
 
+class ClientPreferencesUpdate(ClientPreferencesPayload):
+    baseGlobalSystemPrompt: Optional[GlobalSystemPromptPayload] = None
+
+
 class ClientPreferencesResponse(ClientPreferencesPayload):
+    restoreId: Optional[str] = None
     saved: bool = False
     updatedAt: Optional[int] = None
 
 
 def _client_preferences_response(stored: dict) -> ClientPreferencesResponse:
-    response = ClientPreferencesResponse.model_validate(
-        {k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt")}
-    )
+    values = {
+        k: stored.get(k) for k in (*ClientPreferencesPayload.model_fields, "updatedAt", "restoreId")
+    }
+    while True:
+        try:
+            response = ClientPreferencesResponse.model_validate(values)
+            break
+        except ValidationError as exc:
+            for section, *field in {error["loc"][:2] for error in exc.errors()}:
+                kept = values[section]
+                if field and isinstance(kept, dict) and field[0] in kept:
+                    values[section] = {k: v for k, v in kept.items() if k != field[0]}
+                else:
+                    values[section] = None
     response.saved = bool(stored)
     return response
 
@@ -6155,7 +6173,7 @@ def get_client_preferences_settings(
 
 @_account_settings_router.put("/client-preferences", response_model = ClientPreferencesResponse)
 def update_client_preferences_settings(
-    payload: ClientPreferencesPayload,
+    payload: ClientPreferencesUpdate,
     current_subject: str = Depends(get_current_subject),
     via_api_key: bool = Depends(authenticated_via_api_key),
 ) -> ClientPreferencesResponse:
@@ -6163,7 +6181,11 @@ def update_client_preferences_settings(
     if payload.globalSystemPrompt is not None:
         require_ui_session(via_api_key)
     changes = payload.model_dump(exclude_none = True)
-    return _client_preferences_response(update_client_preferences(changes))
+    base = changes.pop("baseGlobalSystemPrompt", None)
+    try:
+        return _client_preferences_response(update_client_preferences(changes, base))
+    except PromptChanged:
+        raise HTTPException(status_code = 409, detail = "The global system prompt changed.")
 
 
 _OnboardingPageId = Annotated[str, Field(pattern = r"^[a-z0-9-]{1,40}$")]

@@ -2953,8 +2953,16 @@ export const id = {
           "Batas yang lebih kecil menggunakan lebih sedikit memori. Rekaman yang tidak muat memerlukan batas lebih tinggi atau Otomatis. Berlaku untuk Qwen3-ASR di Suara dan Transkripsikan.",
         sttContextTokens: "{count} token",
         sttDeviceAuto: "GPU jika tersedia",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM CPU",
-        sttDeviceAutoDescription: "Gunakan GPU jika ada, dan CPU jika tidak.",
+        sttDeviceAutoDescription:
+          "Gunakan GPU jika masih ada ruang di samping model obrolan, dan CPU jika tidak.",
+        sttDeviceGpuDescription:
+          "Selalu gunakan GPU. Jika model obrolan sudah memenuhinya, obrolan menjadi jauh lebih lambat.",
+        sttDeviceBesideChat:
+          "Untuk saat ini berjalan di CPU karena model obrolan memakai memori GPU. Pilih GPU untuk mengubahnya.",
+        sttDeviceSlowOnCpu:
+          "Model ini lambat di CPU dan bisa memakan waktu beberapa kali durasi rekaman. Model yang lebih kecil jauh lebih cepat.",
         sttDeviceCpuDescription:
           "Simpan model di RAM sistem. Transkripsi lebih lambat, tetapi memori GPU tidak digunakan.",
         sttModelSearchPlaceholder: "Cari model apa pun di HF",
@@ -8251,6 +8259,11 @@ export const id = {
     notOnModelScopeBody: "{model} tidak tersedia di ModelScope, sehingga pemeriksaan keamanannya tidak dapat dijalankan dan tidak dapat dimuat dari sana. Ubah sumber model ke Hugging Face di Pengaturan untuk menggunakannya.",
     checksFailedTitle: "Pemeriksaan keamanan tidak dapat dijalankan",
     checksFailedBody: "{model} tidak dapat dibaca dari {source}, sehingga pemeriksaan keamanannya tidak dapat diselesaikan dan tidak dapat dimuat. Periksa koneksi dan token Anda, lalu coba lagi. {note}",
+    ggufTitle: "File model ini ditandai",
+    ggufBlockedTitle: "File model diblokir",
+    ggufBody: "{model} berisi sesuatu yang tidak ada di file model biasa. {note}",
+    ggufBlockedNote: "File ini dapat membuat model memberi Anda perintah yang mengunduh atau menjalankan program berbahaya, sehingga tidak dapat dimuat. Untuk memakai model ini, atur templat obrolan Anda sendiri.",
+    loadAnyway: "Tetap muat",
     enableAndContinue: "Aktifkan dan lanjutkan",
   },
   tour: {

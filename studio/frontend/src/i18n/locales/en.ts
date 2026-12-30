@@ -2793,9 +2793,16 @@ export const en = {
           "Smaller limits use less memory. Recordings that do not fit need a higher limit or Auto. Applies to Qwen3-ASR in Voice and Transcribe.",
         sttContextTokens: "{count} tokens",
         sttDeviceAuto: "GPU when available",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
         sttDeviceAutoDescription:
-          "Use the GPU when there is one, and the CPU otherwise.",
+          "Use the GPU when it has room beside the chat model, and the CPU otherwise.",
+        sttDeviceGpuDescription:
+          "Always use the GPU. If the chat model already fills it, chat becomes much slower.",
+        sttDeviceBesideChat:
+          "Runs on the CPU for now, because the chat model uses the GPU memory. Choose GPU to change that.",
+        sttDeviceSlowOnCpu:
+          "This model is slow on a CPU and can take several times the length of the recording. A smaller one is much faster.",
         sttDeviceCpuDescription:
           "Keep the model in system RAM. Transcription is slower, but no GPU memory is used.",
         sttModelSearchPlaceholder: "Search any model on HF",
@@ -7918,6 +7925,11 @@ export const en = {
     notOnModelScopeBody: "{model} is not available on ModelScope, so its security checks could not run and it cannot be loaded from there. Switch the model source to Hugging Face in Settings to use it.",
     checksFailedTitle: "Security checks could not run",
     checksFailedBody: "{model} could not be read from {source}, so its security checks could not finish and it cannot be loaded. Check your connection and token, then try again. {note}",
+    ggufTitle: "This model file was flagged",
+    ggufBlockedTitle: "Model file blocked",
+    ggufBody: "{model} contains something a normal model file does not. {note}",
+    ggufBlockedNote: "It can make the model give you commands that download or start harmful programs, so it cannot be loaded. To use this model, set your own chat template for it.",
+    loadAnyway: "Load anyway",
     enableAndContinue: "Enable and continue",
   },
   tour: {

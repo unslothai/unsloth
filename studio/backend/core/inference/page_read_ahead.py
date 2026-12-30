@@ -236,6 +236,21 @@ def _linux_mount(path: str) -> tuple[str, str]:
     return source, kind
 
 
+def on_network_drive(path: str) -> bool:
+    try:
+        if sys.platform == "darwin":
+            import psutil
+
+            mounts = [(m.mountpoint, m.fstype) for m in psutil.disk_partitions(all = True)]
+            inside = [m for m in mounts if path.startswith(m[0].rstrip("/") + "/")]
+            kind = max(inside, key = lambda m: len(m[0]))[1]
+            return kind in ("nfs", "smbfs", "afpfs", "webdav") or "fuse" in kind
+        kind = _linux_mount(path)[1]
+        return kind != "zfs" and (kind in _NETWORK_FILESYSTEMS or kind.startswith("fuse."))
+    except Exception:  # noqa: BLE001
+        return True
+
+
 def _linux_drive_is_fast(path: str) -> bool:
     from .diffusion_fast_load import _on_rotational_disk, _rotational
 

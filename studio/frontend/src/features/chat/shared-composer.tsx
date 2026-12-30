@@ -227,7 +227,11 @@ import { ChatAudioUploadMount } from "./components/chat-audio-upload-mount";
 import { useChatProjects } from "./hooks/use-chat-projects";
 import { useChatAudioUpload } from "./hooks/use-chat-audio-upload";
 import { currentDictationEntryMode } from "./utils/dictation-entry";
-import { confirmRemoteCodeIfNeeded } from "@/features/security";
+import {
+  confirmGgufReview,
+  confirmRemoteCodeIfNeeded,
+  ggufNotLoadedMessage,
+} from "@/features/security";
 import {
   DEFAULT_MAX_SEQ_LENGTH,
   DEFAULT_PER_MODEL_CONFIG,
@@ -2003,6 +2007,9 @@ export function SharedComposer({
               translate("chatCompare.needsCodeApproval", { model: compareModelDisplayName(sel.id) }),
             );
           }
+        }
+        if (validation.gguf_review && !(await confirmGgufReview(validation.gguf_review))) {
+          throw new Error(ggufNotLoadedMessage(validation.gguf_review.model_name));
         }
         throwIfCompareCancelled(compareSignal);
         applyCompareStopDecision();

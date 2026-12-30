@@ -331,3 +331,12 @@ def test_a_checkpoint_only_pytorch_runs_is_not_listed_without_it(library, monkey
     cpu = SimpleNamespace(backend = "cpu", device = "cpu")
     monkeypatch.setattr(diffusion_engine_router, "resolve_diffusion_device_target", lambda: cpu)
     assert _files() == [(str(gguf), "flux1-merge-Q4_K_M.gguf")]
+
+
+def test_the_edit_list_leaves_out_models_that_split_a_picture_into_layers(library):
+    library("layers", "Qwen-Image-Layered-Q4_K_M.gguf")
+    listed = lambda workflows: [
+        m.pick.gguf_filename for m in chat_models.chat_image_models(workflows)
+    ]
+    assert listed(chat_models.EDITS) == []
+    assert listed(chat_models.DRAWS | chat_models.EDITS) == ["Qwen-Image-Layered-Q4_K_M.gguf"]

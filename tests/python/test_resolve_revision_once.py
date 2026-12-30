@@ -261,4 +261,5 @@ def test_resolved_revision_only_reaches_transformers_loads(relpath):
             assert ast.unparse(parent[kw].func).split(".")[-1] in (
                 "from_pretrained",
                 "_from_pretrained_left_padded",
+                "_keep_whisper_added_ids",  # hands it to transformers' cached_file only
             ), ast.unparse(parent[kw])

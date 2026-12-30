@@ -2521,7 +2521,7 @@ _REPEATED_DEVICE_LOSS_HINT = (
 def _with_low_vram_budget_hint(state: Any, exc: Exception) -> Exception:
     """Adds the VRAM Budget hint when sd.cpp declined under that setting's cap."""
     # A block split carries its budgets in the offload flags.
-    capped = state.vram_cap or (
+    capped = (state.vram_cap and state.device != "vulkan") or (
         "--max-vram" in state.offload_flags
         and _user_budget_reserve_mib(1 << 20, state.vram_fraction) > 0
     )
@@ -3700,6 +3700,73 @@ def _resolved_server_physical_gpu_id(
     return visible[local_ordinal]
 
 
+# sd.cpp plans renders by the driver's free VRAM, which on a Windows Radeon omits what other programs hold.
+_SHARED_GPU_KEEP_FREE_MIB = 1024
+# Up to this much held by others, sd.cpp copes alone; a limit makes an edit 7 % slower.
+_SHARED_GPU_OTHERS_OK_MIB = 512
+_SHARED_GPU_READ_S = 1.0
+_shared_gpu_reader: Optional[threading.Thread] = None
+
+
+def _shared_gpu_held_mib() -> Optional[int]:
+    global _shared_gpu_reader
+    from core.inference.llama_cpp import _windows_amd_others_bytes
+
+    if _shared_gpu_reader is not None and _shared_gpu_reader.is_alive():
+        return None
+    found: list[Optional[int]] = []
+    reader = threading.Thread(
+        target = lambda: found.append(_windows_amd_others_bytes()),
+        name = "sd-cpp-gpu-memory",
+        daemon = True,
+    )
+    _shared_gpu_reader = reader
+    started = time.monotonic()
+    reader.start()
+    reader.join(_SHARED_GPU_READ_S)
+    held = found[0] if found else None
+    logger.debug("sd_cpp.vram_budget: GPU memory read in %.3f s", time.monotonic() - started)
+    return None if held is None else held >> 20
+
+
+def _shared_gpu_vram_cap(binary: Optional[str], flags: Sequence[str]) -> Optional[str]:
+    from core.inference import diffusion_memory
+
+    if (
+        "--offload-to-cpu" not in flags
+        or "--max-vram" in flags
+        or sys.platform != "win32"
+        or not sd_cpp_args_mod.explicit_vram_budget_enabled()
+        or "--max-vram" not in sd_cpp_graph_cut_options(binary)
+    ):
+        return None
+    total = diffusion_memory._system_memory_mib()[0]
+    own = diffusion_memory.vulkan_radeon_chip_dedicated_mib()
+    if total is None or own is None:
+        return None
+    others = _shared_gpu_held_mib()
+    if others is None or others <= _SHARED_GPU_OTHERS_OK_MIB:
+        logger.info("sd_cpp.vram_budget: no limit (other programs hold %s MiB)", others)
+        return None
+    room = own + total // 2 - others - _SHARED_GPU_KEEP_FREE_MIB
+    cap = f"{int(max(room, 1024) / 1024 * 100) / 100:.2f}"
+    logger.info("sd_cpp.vram_budget: --max-vram %s (other programs hold %s MiB)", cap, others)
+    return cap
+
+
+def _without_shared_gpu_cap(state: Any, error_text: str) -> Any:
+    if state.device != "vulkan" or not state.vram_cap or state.vram_budget:
+        return None
+    if not sd_cpp_args_mod.is_vram_refusal_text(error_text):
+        return None
+    logger.warning(
+        "sd_cpp.vram_budget: the picture does not fit in --max-vram %s; retrying without the limit. Details: %s",
+        state.vram_cap,
+        error_text[:300],
+    )
+    return replace(state, vram_cap = None)
+
+
 def _image_vram_cap(
     binary: Optional[str],
     device: str,
@@ -3711,6 +3778,8 @@ def _image_vram_cap(
     ordinals the server renders on; empty means sd.cpp picks, so the card with the least room
     counts.
     """
+    if device == "vulkan":
+        return _shared_gpu_vram_cap(binary, flags)
     if device != "cuda" or fraction is None or _user_budget_reserve_mib(1 << 20, fraction) <= 0:
         return None
     # A block split already carries one budget per card.
@@ -7169,6 +7238,12 @@ class SdCppDiffusionBackend:
                             server, in_ram = self._restart_server_off_card(state, str(exc), cancel)
                             if server is not None:
                                 state = replace(state, offload_flags = in_ram)
+                        if server is None:
+                            server = self._restart_server_without_shared_gpu_cap(
+                                state, str(exc), cancel
+                            )
+                            if server is not None:
+                                state = replace(state, vram_cap = None)
                         if server is None and not vram_restarted:
                             server, vram_budget = self._restart_server_with_vram_headroom(
                                 state, str(exc), cancel
@@ -7401,6 +7476,30 @@ class SdCppDiffusionBackend:
             extra_args = state.vram_budget_args(),
         )
         return started, offload
+
+    def _restart_server_without_shared_gpu_cap(
+        self, state: _SdState, error_text: str, cancel: threading.Event
+    ) -> Optional[SdCppServer]:
+        if self._cpu_backend_forced or state.server is None or cancel.is_set():
+            return None
+        uncapped = _without_shared_gpu_cap(state, error_text)
+        if uncapped is None or not self._begin_replacement(state):
+            return None
+        state.server.stop()
+        server = SdCppServer(state.server.binary)
+        with self._lock:
+            self._pending_server = server
+        return self._start_replacement(
+            uncapped,
+            server,
+            cancel,
+            vae_format = state.vae_format,
+            offload = state.offload_flags,
+            native_speed = state.native_speed,
+            threads = state.threads,
+            env = state.spawn_env(),
+            extra_args = uncapped.vram_budget_args(),
+        )
 
     def _chat_made_room(self, error_text: str, cancel: threading.Event) -> bool:
         if not _card_ran_out(error_text) or cancel.is_set():
@@ -7736,7 +7835,24 @@ class SdCppDiffusionBackend:
                         oneshot()
                     except RuntimeError as exc:
                         in_ram = _weights_off_card(state)
-                        if in_ram is not state and _card_ran_out(str(exc)) and not cancel.is_set():
+                        uncapped = (
+                            None if cancel.is_set() else _without_shared_gpu_cap(state, str(exc))
+                        )
+                        if uncapped is not None:
+                            with self._lock:
+                                if self._state is state:
+                                    self._state = uncapped
+                            state = uncapped
+                            oneshot = functools.partial(oneshot, offload = _offload_args(state))
+                            try:
+                                oneshot()
+                            except RuntimeError as again:
+                                if not self._chat_made_room(str(again), cancel):
+                                    raise
+                                oneshot()
+                        elif (
+                            in_ram is not state and _card_ran_out(str(exc)) and not cancel.is_set()
+                        ):
                             logger.warning(
                                 "sd-cli ran out of graphics memory with the model kept on the card; retrying with "
                                 "the model in RAM. Details: %s",

@@ -140,6 +140,7 @@ export {
   sttModelVariant,
   useVoiceSettingsStore,
   withSttVariant,
+  type SttDevice,
 } from "./stores/voice-settings-store";
 export type { Palette, ResolvedTheme, Theme } from "./stores/theme-store";
 
