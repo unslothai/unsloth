@@ -1169,8 +1169,9 @@ export function AudioPage({
         return;
       }
       if (!transitionWorkflow("clone")) return;
-      useAudioCloneStore.getState().setText("");
-      useAudioCloneStore.getState().adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
+      const { text, setText, adoptReference } = useAudioCloneStore.getState();
+      replaceText({ before: text, text: "", put: setText });
+      adoptReference(clipReference({ ...clip, workflow: clipWorkflow(clip) }));
       arrive("choose");
       focusText("clone");
     },
