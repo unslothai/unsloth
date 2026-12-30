@@ -363,6 +363,35 @@ def test_an_adapter_that_fits_nothing_stops(tmp_path, rename, kind):
     assert peft.PeftModel.load_adapter is original
 
 
+def test_two_loads_at_once_leave_no_adapter_check_behind(monkeypatch):
+    import threading
+    import types
+
+    peft = pytest.importorskip("peft")
+    stub = lambda self: None
+    monkeypatch.setattr(peft.PeftModel, "load_adapter", stub)
+    checked = []
+    monkeypatch.setattr(mw, "_stop_if_unused", lambda model, result, name: checked.append(name))
+    entered, first_is_done = threading.Event(), threading.Event()
+
+    def second():
+        with mw.adapter_must_fit("second"):
+            entered.set()
+            first_is_done.wait(30)
+            peft.PeftModel.load_adapter(types.SimpleNamespace())
+
+    thread = threading.Thread(target = second)
+    with mw.adapter_must_fit("first"):
+        thread.start()
+        assert entered.wait(30)
+        peft.PeftModel.load_adapter(types.SimpleNamespace())
+    peft.PeftModel.load_adapter(types.SimpleNamespace())
+    first_is_done.set()
+    thread.join(30)
+    assert checked == ["first", "second"]
+    assert peft.PeftModel.load_adapter is stub
+
+
 @pytest.mark.parametrize("load_in_4bit", [False, True])
 def test_an_mlx_checkpoint_says_what_to_load(load_in_4bit, monkeypatch):
     import types

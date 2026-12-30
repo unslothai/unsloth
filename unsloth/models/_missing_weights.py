@@ -302,36 +302,56 @@ class missing_weight_check:
             print(warning)
 
 
+def _stop_if_unused(model, result, adapter_name):
+    saved = getattr(result, "unexpected_keys", None)
+    unfilled = getattr(result, "missing_keys", None)
+    if not saved or not unfilled:
+        return
+    prefix = getattr(model.base_model, "prefix", None)  # "lora_", "ia3_"; prompt tuning has none
+    own = [name for name, _ in model.named_parameters() if prefix and prefix in name]
+    if not own or set(own) - set(unfilled):
+        return
+    kind = type(model.get_base_model()).__name__
+    base = getattr(next(iter(model.peft_config.values())), "base_model_name_or_path", None)
+    trained = f" It was trained on `{base}`." if base else ""
+    raise RuntimeError(
+        f"Unsloth: None of the {len(saved)} tensors of the adapter `{adapter_name}` fit {kind}, so the model would "
+        f"answer as if there were no adapter. The adapter has for example "
+        f"`{saved[0].removeprefix('base_model.model.')}`, the model `{own[0].removeprefix('base_model.model.')}`."
+        f"{trained}"
+    )
+
+
+_loading = threading.local()  # .name: the adapter that this thread loads
+_load_hook = {"lock": threading.Lock(), "users": 0, "original": None}
+
+
 @contextlib.contextmanager
 def adapter_must_fit(adapter_name):
     """Stop when no saved adapter tensor has a place in the model: it would answer as if there were no adapter."""
     from peft import PeftModel
 
-    original = PeftModel.load_adapter
+    hook = _load_hook
+    with hook["lock"]:
+        if hook["users"] == 0:
+            original = hook["original"] = PeftModel.load_adapter
 
-    @functools.wraps(original)
-    def load_adapter(self, *args, **kwargs):
-        result = original(self, *args, **kwargs)
-        saved = getattr(result, "unexpected_keys", None)
-        unfilled = getattr(result, "missing_keys", None)
-        if not saved or not unfilled:
-            return result
-        prefix = getattr(self.base_model, "prefix", None)  # "lora_", "ia3_"; prompt tuning has none
-        own = [name for name, _ in self.named_parameters() if prefix and prefix in name]
-        if not own or set(own) - set(unfilled):
-            return result
-        kind = type(self.get_base_model()).__name__
-        base = getattr(next(iter(self.peft_config.values())), "base_model_name_or_path", None)
-        trained = f" It was trained on `{base}`." if base else ""
-        raise RuntimeError(
-            f"Unsloth: None of the {len(saved)} tensors of the adapter `{adapter_name}` fit {kind}, so the model would "
-            f"answer as if there were no adapter. The adapter has for example "
-            f"`{saved[0].removeprefix('base_model.model.')}`, the model `{own[0].removeprefix('base_model.model.')}`."
-            f"{trained}"
-        )
+            @functools.wraps(original)
+            def load_adapter(self, *args, **kwargs):
+                result = original(self, *args, **kwargs)
+                name = getattr(_loading, "name", None)
+                if name is not None:
+                    _stop_if_unused(self, result, name)
+                return result
 
-    PeftModel.load_adapter = load_adapter
+            PeftModel.load_adapter = load_adapter
+        hook["users"] += 1
+    _loading.name = adapter_name
     try:
         yield
     finally:
-        PeftModel.load_adapter = original
+        _loading.name = None
+        with hook["lock"]:
+            hook["users"] -= 1
+            if hook["users"] == 0:
+                PeftModel.load_adapter = hook["original"]
