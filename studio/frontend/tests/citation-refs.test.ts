@@ -7,7 +7,6 @@ import type { Element, Root } from "hast";
 
 import {
   CITATION_REF_TAG,
-  addMissingCitations,
   rehypeCitationRefs,
   rememberCitedReply,
   supportingSentence,
@@ -52,10 +51,11 @@ function show(node: Root | Element): string {
 
 test("passage numbers become links; other brackets, code and links stay", () => {
   for (const [written, shown] of [
-    ["It costs 5 [1, 2].", "It costs 5{1}{2}."],
-    ["It costs 5【2】", "It costs 5{2}"],
-    ['It costs 5 [id="1"].', "It costs 5{1}."],
-    ["It costs 5 (chunk id: 2).", "It costs 5{2}."],
+    ["It costs 5 【source:1】【source:2】.", "It costs 5{1}{2}."],
+    ["It costs 5【source:2】", "It costs 5{2}"],
+    ["It costs 5 [1, 2].", "It costs 5 [1, 2]."],
+    ['It costs 5 [id="1"].', 'It costs 5 [id="1"].'],
+    ["It costs 5 (chunk id: 2).", "It costs 5 (chunk id: 2)."],
     [
       "In 2024 [7] it rose, a[0], [1, 9], [note]",
       "In 2024 [7] it rose, a[0], [1, 9], [note]",
@@ -64,7 +64,7 @@ test("passage numbers become links; other brackets, code and links stay", () => 
     assert.equal(show(run([1, 2], written)), `<p>${shown}`);
   }
   assert.equal(
-    show(run([1], el("code", "x[1]"), el("a", "[1]"), " here [1].")),
+    show(run([1], el("code", "x[1]"), el("a", "[1]"), " here 【source:1】.")),
     "<p><code>x[1]<a>[1] here{1}.",
   );
 });
@@ -90,27 +90,10 @@ const PASSAGES = [
   },
 ];
 
-test("a reply without numbers gets only the ones it plainly comes from", () => {
-  assert.equal(
-    addMissingCitations(
-      "The Falcon speaker has a mass of 495 grams. A full charge gives 14 hours.\nFaults on the Harbor are repaired free for 40 months.",
-      PASSAGES,
-    ),
-    "The Falcon speaker has a mass of 495 grams. A full charge gives 14 hours. [4]\nFaults on the Harbor are repaired free for 40 months. [5]",
-  );
-  assert.match(
-    addMissingCitations(
-      "- Speakers\n    - The Falcon speaker has a mass of 495 grams.",
-      PASSAGES,
-    ),
-    /grams\. \[4\]$/,
-  );
-  for (const [open, close] of [
-    ["`", "`"],
-    ["[", "](/a)"],
-  ]) {
-    const text = `Intro.\n${open}The Falcon speaker has a mass of 495 grams. Falcon grams${close}.`;
-    assert.equal(addMissingCitations(text, PASSAGES), `${text} [4]`);
+test("similar wording never creates a citation", () => {
+  for (const passage of PASSAGES) {
+    assert.equal(withoutSourceMarks(passage.text, PASSAGES), passage.text);
+    assert.equal(show(run([4, 5], passage.text)), "<p>" + passage.text);
   }
   for (const text of [
     "The documents do not say how long the Falcon speaker is under guarantee.",
@@ -120,12 +103,12 @@ test("a reply without numbers gets only the ones it plainly comes from", () => {
     "Run this:\n\n    Falcon speaker mass 495 grams strap attached",
     "| Falcon speaker | mass 495 grams | strap attached |",
   ]) {
-    assert.equal(addMissingCitations(text, PASSAGES), text);
+    assert.equal(withoutSourceMarks(text, PASSAGES), text);
   }
 });
 
 test("read aloud leaves out citations, and only in replies that have them", () => {
-  const reply = "It weighs 495 g [2].";
+  const reply = "It weighs 495 g 【source:2】.";
   assert.equal(withoutCitationMarkers(reply), reply);
   rememberCitedReply(reply, [1, 2]);
   assert.equal(withoutCitationMarkers(reply), "It weighs 495 g.");
@@ -162,32 +145,32 @@ const LEASE = [1, 2, 3].map((number) => ({ number, text: "The rent is due on the
 
 test("a copied reply loses its source marks", () => {
   for (const [written, copied] of [
-    ["The rent is $950 [1], the deposit $1,200 [2].", "The rent is $950, the deposit $1,200."],
-    ["Use $x$ [1]$y$ and $a$【2】$b$.", "Use $x$ $y$ and $a$ $b$."],
-    ["Pay [1]$25.", "Pay $25."],
-    ["Either £1,200 [1] or £1,500 [2].", "Either £1,200 or £1,500."],
-    ["**£950 [1]** and *due* [2]\n\n- the 5th【3】", "**£950** and *due*\n\n- the 5th"],
-    ["Write to a@b.example [1, 2]. Bye [1], [2].", "Write to a@b.example. Bye."],
-    ["Bills ([1]) are yours (see [2]).", "Bills are yours (see)."],
-    ["\\(x^2\\) is \\[y\\] [1]. It costs $5 [2].", "\\(x^2\\) is \\[y\\]. It costs $5."],
-    ["Due [1]  \nand £25 [2]\r\nlate.", "Due  \nand £25\r\nlate."],
-    ["| Rent |\n| --- |\n| £950 [1] |", "| Rent |\n| --- |\n| £950 |"],
-    ["Bins 【1】free, 家賃【2】です", "Bins free, 家賃です"],
-    ["The rent【1】is due [2]_every Friday_.", "The rent is due _every Friday_."],
-    ["The rent【1】**is** due【2】[today](/lease).", "The rent **is** due [today](/lease)."],
-    ["The **rent**【1】is £950【1】per month.", "The **rent** is £950 per month."],
-    ["The [rent](/lease)【1】is due.", "The [rent](/lease) is due."],
-    ["[rent](/Rent_(musical))【1】is due.", "[rent](/Rent_(musical)) is due."],
-    ["**Rent [1]**[details](/lease)", "**Rent** [details](/lease)"],
-    ["**Rent [1]**_is due_.", "**Rent** _is due_."],
-    ["A fee [1]<b>must</b> be paid.", "A fee <b>must</b> be paid."],
-    ["A <b>fee [1]</b>must be paid.", "A <b>fee</b> must be paid."],
-    ["The Café【1】is open. Miete【2】überweisen.", "The Café is open. Miete überweisen."],
-    ["A fee [1]**must** be paid. See [2]`fees`.", "A fee **must** be paid. See `fees`."],
-    ["Pay the rent[1].The fee is £25[2].", "Pay the rent.The fee is £25."],
-    ["£950 [1], [9]. £25 [9] [2]. Due ([1]; [9]; [2]).", "£950 [9]. £25 [9]. Due ([9])."],
-    ["<b>Rent [1]</b>, the <code> tag [2].", "<b>Rent</b>, the <code> tag."],
-    ["A <code>b</code> c [1], <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
+    ["The rent is $950 【source:1】, the deposit $1,200 【source:2】.", "The rent is $950, the deposit $1,200."],
+    ["Use $x$ 【source:1】$y$ and $a$【source:2】$b$.", "Use $x$ $y$ and $a$ $b$."],
+    ["Pay 【source:1】$25.", "Pay $25."],
+    ["Either £1,200 【source:1】 or £1,500 【source:2】.", "Either £1,200 or £1,500."],
+    ["**£950 【source:1】** and *due* 【source:2】\n\n- the 5th【source:3】", "**£950** and *due*\n\n- the 5th"],
+    ["Write to a@b.example 【source:1】【source:2】. Bye 【source:1】【source:2】.", "Write to a@b.example. Bye."],
+    ["Bills 【source:1】 are yours (see 【source:2】).", "Bills are yours (see)."],
+    ["\\(x^2\\) is \\[y\\] 【source:1】. It costs $5 【source:2】.", "\\(x^2\\) is \\[y\\]. It costs $5."],
+    ["Due 【source:1】  \nand £25 【source:2】\r\nlate.", "Due  \nand £25\r\nlate."],
+    ["| Rent |\n| --- |\n| £950 【source:1】 |", "| Rent |\n| --- |\n| £950 |"],
+    ["Bins 【source:1】free, 家賃【source:2】です", "Bins free, 家賃です"],
+    ["The rent【source:1】is due 【source:2】_every Friday_.", "The rent is due _every Friday_."],
+    ["The rent【source:1】**is** due【source:2】[today](/lease).", "The rent **is** due [today](/lease)."],
+    ["The **rent**【source:1】is £950【source:1】per month.", "The **rent** is £950 per month."],
+    ["The [rent](/lease)【source:1】is due.", "The [rent](/lease) is due."],
+    ["[rent](/Rent_(musical))【source:1】is due.", "[rent](/Rent_(musical)) is due."],
+    ["**Rent 【source:1】**[details](/lease)", "**Rent** [details](/lease)"],
+    ["**Rent 【source:1】**_is due_.", "**Rent** _is due_."],
+    ["A fee 【source:1】<b>must</b> be paid.", "A fee <b>must</b> be paid."],
+    ["A <b>fee 【source:1】</b>must be paid.", "A <b>fee</b> must be paid."],
+    ["The Café【source:1】is open. Miete【source:2】überweisen.", "The Café is open. Miete überweisen."],
+    ["A fee 【source:1】**must** be paid. See 【source:2】`fees`.", "A fee **must** be paid. See `fees`."],
+    ["Pay the rent【source:1】.The fee is £25【source:2】.", "Pay the rent.The fee is £25."],
+    ["£950 【source:1】 [9]. £25 [9] 【source:2】. Due ([9]【source:1】【source:2】).", "£950 [9]. £25 [9]. Due ([9])."],
+    ["<b>Rent 【source:1】</b>, the <code> tag 【source:2】.", "<b>Rent</b>, the <code> tag."],
+    ["A <code>b</code> c 【source:1】, <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
     assert.equal(withoutSourceMarks(written, LEASE), copied);
 });
@@ -229,19 +212,30 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "| Name |\n| --- |\n| <code>argv[1]</code> |",
     "~~[1]~~\n\nPay by Friday.",
   ])
-    assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th [2].`, LEASE), `${kept}\n\nDue on the 5th.`);
+    assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th 【source:2】.`, LEASE), `${kept}\n\nDue on the 5th.`);
   const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }, LEASE[1]];
-  assert.equal(withoutSourceMarks("Clauses [1], [2] govern the rent [1].", rules), "Clauses [1], [2] govern the rent.");
-  assert.equal(withoutSourceMarks("Clauses [1, 2] govern the rent [1].", rules), "Clauses [1, 2] govern the rent.");
-  assert.equal(withoutSourceMarks("Rule [1] covers noise [1].", rules), "Rule [1] covers noise.");
+  assert.equal(withoutSourceMarks("Clauses [1], [2] govern the rent 【source:1】.", rules), "Clauses [1], [2] govern the rent.");
+  assert.equal(withoutSourceMarks("Clauses [1, 2] govern the rent 【source:1】.", rules), "Clauses [1, 2] govern the rent.");
+  assert.equal(withoutSourceMarks("Rule [1] covers noise 【source:1】.", rules), "Rule [1] covers noise.");
   assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
-  assert.equal(withoutSourceMarks("Try [1]. Use `values[2]", LEASE), "Try. Use `values[2]");
+  assert.equal(withoutSourceMarks("Try 【source:1】. Use `values[2]", LEASE), "Try. Use `values[2]");
   const code = [{ number: 1, text: 'Read argv[1], grid[1], grid[1][2] and row["1"].' }, LEASE[1]];
-  assert.equal(withoutSourceMarks('return row["1"]; [1]', code), 'return row["1"];');
-  assert.equal(withoutSourceMarks("資料【1】です。 Run [1] now.", code), "資料です。 Run now.");
+  assert.equal(withoutSourceMarks('return row["1"]; 【source:1】', code), 'return row["1"];');
+  assert.equal(withoutSourceMarks("資料【source:1】です。 Run 【source:1】 now.", code), "資料です。 Run now.");
   assert.equal(
-    withoutSourceMarks("Read argv[1][2]. Use grid[1][2][1].", code),
+    withoutSourceMarks("Read argv[1]【source:2】. Use grid[1][2]【source:1】.", code),
     "Read argv[1]. Use grid[1][2].",
   );
   assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
+});
+
+test("explicit passage references preserve unrelated numbers and protected Markdown", () => {
+  const sources = [{ number: 1, text: "Rent" }];
+  const raw = "Rent is £950 【source:1】. See rule [1], argv[1], [1](url), $x[1]$ and `【source:1】`. 【source:9】";
+  const expected = raw.replace(" 【source:1】.", ".");
+  assert.equal(withoutSourceMarks(raw, sources), expected);
+  assert.equal(withoutCitationMarkers(raw, [1]), expected);
+  assert.equal(show(run([1], "See rule [1]. Rent 【source:1】.")), "<p>See rule [1]. Rent{1}.");
+  assert.equal(withoutSourceMarks("Rent 【source:", sources), "Rent 【source:");
+  assert.equal(withoutSourceMarks(raw, [{ number: 2, text: "" }]), raw);
 });
