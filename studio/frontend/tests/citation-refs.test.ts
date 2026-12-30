@@ -171,6 +171,8 @@ test("a copied reply loses its source marks", () => {
     ["£950 【source:1】 [9]. £25 [9] 【source:2】. Due ([9]【source:1】【source:2】).", "£950 [9]. £25 [9]. Due ([9])."],
     ["<b>Rent 【source:1】</b>, the <code> tag 【source:2】.", "<b>Rent</b>, the <code> tag."],
     ["The fee【source:1】【source:2】is due.", "The fee is due."],
+    ["Rent is £950 (【source:1】). Due (【source:1】, 【source:2】) on Friday.", "Rent is £950. Due on Friday."],
+    ["<div>The <b>rent</b>【source:1】is due 【source:2】<i>now</i>.</div>", "<div>The <b>rent</b> is due <i>now</i>.</div>"],
     ["<div>Rent is £950 【source:1】.</div>", "<div>Rent is £950.</div>"],
     ["<div>\n<code>【source:1】</code> Due 【source:2】.\n</div>", "<div>\n<code>【source:1】</code> Due.\n</div>"],
     ["It costs 5【source:1】, 【source:2】. Pay【source:1】; 【source:2】now.", "It costs 5. Pay now."],

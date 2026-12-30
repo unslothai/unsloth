@@ -277,6 +277,13 @@ export function withoutSourceMarks(
     }
     if ((node.type !== "text" && node.type !== "html") || !node.position) return;
     const text = shown.slice(start, end);
+    if (node.type === "html")
+      for (const { 0: tag, index } of text.matchAll(/<\/?[a-z][^<>]*>/gi)) {
+        const [from, to] = [start + index, start + index + tag.length];
+        if (tag.startsWith("</")) labelEnds.set(to, from);
+        else opening.set(from, to);
+      }
+    const spans: [number, number][] = [];
     let last: [number, number] | undefined;
     for (const match of text.matchAll(SOURCE_REF)) {
       if (!known.has(Number(match[1]))) continue;
@@ -286,8 +293,10 @@ export function withoutSourceMarks(
         continue;
       const to = from + match[0].length;
       if (last && /^[ \t,;،、，]*$/.test(shown.slice(last[1], from))) last[1] = to;
-      else found.push((last = [from, to]));
+      else spans.push((last = [from, to]));
     }
+    for (const [from, to] of spans)
+      found.push(shown[from - 1] === "(" && shown[to] === ")" ? [from - 1, to + 1] : [from, to]);
   };
   visit(
     fromMarkdown(shown, {
