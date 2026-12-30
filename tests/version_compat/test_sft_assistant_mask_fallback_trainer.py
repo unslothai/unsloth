@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from hub_once import from_hub
 
 
 if importlib.util.find_spec("torch") is None:
@@ -91,8 +92,8 @@ def _build(tmp_path):
 
     assert SFTTrainer.__name__ == "UnslothSFTTrainer", "SFT patch did not apply"
     try:
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as error:
         pytest.skip(f"could not fetch {_MODEL}: {str(error)[:150]}")
     if tok.pad_token is None:

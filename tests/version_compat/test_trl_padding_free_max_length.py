@@ -16,6 +16,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from hub_once import from_hub
 
 
 if importlib.util.find_spec("torch") is None:
@@ -98,8 +99,8 @@ def _load_plain(model_max_seq_length = _MODEL_MAX_SEQ_LENGTH):
 
     try:
         # No dtype kwarg: `dtype=` fails on 4.52.4, `torch_dtype=` is deprecated from 4.57.6.
-        tok = AutoTokenizer.from_pretrained(_MODEL)
-        model = AutoModelForCausalLM.from_pretrained(_MODEL).to(torch.float32)
+        tok = from_hub(AutoTokenizer, _MODEL)
+        model = from_hub(AutoModelForCausalLM, _MODEL).to(torch.float32)
     except OSError as e:
         pytest.skip(f"could not fetch {_MODEL} (network/hub): {str(e)[:150]}")
     got = next(model.parameters()).dtype
