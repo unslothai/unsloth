@@ -241,6 +241,7 @@ export interface DiffusionGenerateRequest {
   prompt: string;
   saved_prompt?: string;
   source_image?: string;
+  viewer_marked?: boolean;
   temporary_chat?: string;
   unfinished?: string;
   live_preview?: boolean;
@@ -420,6 +421,7 @@ export interface GalleryImage {
     init?: ImageSourceRef;
     mask?: ImageSourceRef;
     marks?: ImageSourceRef;
+    viewer_marked?: boolean;
     references?: ImageSourceRef[];
   } | null;
   parent_id?: string | null;

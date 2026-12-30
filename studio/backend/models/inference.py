@@ -6158,6 +6158,10 @@ class DiffusionGenerateRequest(BaseModel):
         description = "What the gallery lists the image under, when `prompt` also tells the model how to read the "
         "picture (drawn marks, a flat backdrop). The full prompt is then kept as enhanced_prompt.",
     )
+    viewer_marked: bool = Field(
+        False,
+        description = "The viewer drew notes onto init_image. Keep it alongside the clean original for replay.",
+    )
     source_image: Optional[str] = Field(
         None,
         max_length = 32 * 1024 * 1024,

@@ -93,3 +93,8 @@ test("turning a saved size on its side is a change, turning a recommended one is
   assert.equal(sizeChanged(wide, tall, false), false);
   assert.equal(sizeChanged({ width: 1024, height: 1536 }, tall, false), true);
 });
+
+test("a viewer edit needs its flattened input, even if the marks reference is missing", () => {
+  const viewer = image({ sources: { init: { id: "original" }, viewer_marked: true } });
+  assert.equal(restorableSlots(viewer)?.marks, "marks");
+});

@@ -1818,6 +1818,7 @@ type GenerateForm = {
   loras: LoraSpecInput[];
   initImage: string | null;
   initSourceId: string | null;
+  viewerEdit: { original: string; instruction: string; title: string } | null;
   maskImage: PaintedLayer | null;
   referenceImages: string[];
   strength: number;
@@ -2075,6 +2076,7 @@ export function ImagesPage({
   const [strength, setStrength] = useState(0.6);
   const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
   const [maskImage, setMaskImage] = useState<PaintedLayer | null>(null);
+  const [viewerEdit, setViewerEdit] = useState<GenerateForm["viewerEdit"]>(null);
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
@@ -3249,6 +3251,7 @@ export function ImagesPage({
   const handleInitChange = useCallback((dataUrl: string | null, galleryId?: string) => {
     sourceEpoch.current += 1;
     setInitImage(dataUrl);
+    setViewerEdit(null);
     setInitSourceId(dataUrl ? (galleryId ?? null) : null);
     setUploadOnStage(Boolean(dataUrl) && !galleryId);
     setMaskImage(null);
@@ -3268,10 +3271,15 @@ export function ImagesPage({
         const kept = await readImageSources(image.id, slots);
         if (epoch !== sourceEpoch.current) return;
         flushSync(() => {
-          handleInitChange(kept.init, image.sources?.init?.id);
+          if (image.sources?.viewer_marked && kept.init && kept.marks) {
+            handleInitChange(kept.marks, image.sources.init?.id);
+            setViewerEdit({ original: kept.init, instruction: image.enhanced_prompt ?? image.prompt, title: image.prompt });
+          } else {
+            handleInitChange(kept.init, image.sources?.init?.id);
+          }
           if (kept.references.length > 0) setReferenceImages(kept.references);
         });
-        const paint = kept.mask ?? kept.marks;
+        const paint = image.sources?.viewer_marked ? null : kept.mask ?? kept.marks;
         if (kept.init && paint) {
           setPendingMask({ image: kept.init, dataUrl: paint, additive: false, marks: layer === "annotate" });
         }
@@ -5490,7 +5498,7 @@ export function ImagesPage({
   const generateForm = useMemo<GenerateForm>(
     () => ({
       workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
-      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      initImage, initSourceId, viewerEdit, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
       maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
@@ -5498,7 +5506,7 @@ export function ImagesPage({
     }),
     [
       workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
-      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      initImage, initSourceId, viewerEdit, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
       maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
@@ -6309,7 +6317,7 @@ export function ImagesPage({
     const form = submitted ?? generateForm;
     const {
       workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
-      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      initImage, initSourceId, viewerEdit, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
       upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
       maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
@@ -6539,6 +6547,13 @@ export function ImagesPage({
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
         source_image_id: usesInit ? (initSourceId ?? undefined) : undefined,
+        ...(viewerEdit && (isEdit || isReference) && !condFields?.localized_edit
+          ? {
+              viewer_marked: true,
+              source_image: initSourceId ? undefined : viewerEdit.original,
+              saved_prompt: prompt.trim() === viewerEdit.instruction ? viewerEdit.title : undefined,
+            }
+          : {}),
         snapback: isEdit && snapback ? true : undefined,
         init_image: condInit,
         mask_image: condMask,
@@ -7998,7 +8013,7 @@ export function ImagesPage({
     const queues = pressed.toQueue && canQueue && (busy === "generating" ? compareRun === null : queueWaiting);
     if (busy !== null && !(queues && busy === "generating")) return;
     dropPress();
-    const form = { ...pressed.form, workflow, initImage, initSourceId, maskImage, localizedLayer, referenceImages, controlImage };
+    const form = { ...pressed.form, workflow, initImage, initSourceId, viewerEdit, maskImage, localizedLayer, referenceImages, controlImage };
     if (queues) void handleQueue(form);
     else startGenerate(form);
   });

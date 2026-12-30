@@ -180,7 +180,7 @@ export const sourceFields = ({ galleryId, original, temporaryChat }: EditSource 
 
 export function editRequest(
   model: ReadyEditModel,
-  ask: { prompt: string; title: string; image: string; width: number; height: number; references?: readonly string[]; from?: EditSource },
+  ask: { prompt: string; title: string; image: string; marked?: boolean; width: number; height: number; references?: readonly string[]; from?: EditSource },
 ): DiffusionGenerateRequest {
   const conditioning = conditioningOf(model);
   const limits = sizeLimitsFrom(conditioning);
@@ -211,6 +211,7 @@ export function editRequest(
     ...size,
     workflow: workflowOf(model) ?? "edit",
     init_image: ask.image,
+    viewer_marked: ask.marked || undefined,
     reference_images: references.length > 0 ? [...references] : undefined,
     seed: Math.floor(Math.random() * 2 ** 32),
     seed_is_random: true,

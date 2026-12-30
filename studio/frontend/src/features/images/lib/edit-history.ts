@@ -18,7 +18,7 @@ export function restorableSlots(image: Sourced): RestoreSlots | null {
   return {
     init: "init",
     mask: sources.mask ? "mask" : null,
-    marks: sources.marks ? "marks" : null,
+    marks: sources.marks || sources.viewer_marked ? "marks" : null,
     references: (sources.references ?? []).map((_, i) => `references-${i}`),
   };
 }

@@ -529,3 +529,14 @@ test("a queued edit the server no longer knows is reported, and one lost answer 
   assert.equal(await job.startEdit({ key: "k", tool: "describe", model, request: () => ({}) }), false);
   assert.deepEqual([asked, said], [2, [["imageEdit.failed", { description: "imageEdit.noResult" }]]]);
 });
+
+test("marked viewer edits request a separate copy of the input for replay", () => {
+  const [model] = editModels(status, [], []);
+  const ask = { prompt: "At pin 1: blue", title: "blue", image: "marked", width: 640, height: 640 };
+  const marked = editRequest(model, { ...ask, marked: true, from: { galleryId: "clean" } });
+  assert.equal(marked.viewer_marked, true);
+  assert.equal(marked.source_image_id, "clean");
+  assert.equal(marked.init_image, "marked");
+  assert.equal(marked.saved_prompt, "blue");
+  assert.equal(editRequest(model, ask).viewer_marked, undefined);
+});

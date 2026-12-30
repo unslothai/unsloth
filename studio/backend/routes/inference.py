@@ -61826,15 +61826,27 @@ def _record_image_sources(request: DiffusionGenerateRequest) -> Optional[dict]:
     if temporary_media.temporary_chat.get() is not None:
         # A temporary chat leaves nothing the user sent on the disk.
         return {"init": {"id": source_id}} if source_id else None
-    return image_sources.record(
+    # Viewer notes are already flattened into the model input. A localized edit
+    # instead keeps a layer to apply to its original.
+    viewer_marked = (
+        request.viewer_marked
+        and request.workflow in ("edit", "reference")
+        and request.localized_edit is None
+        and request.mask_image is None
+    )
+    marks = request.localized_edit.image if request.localized_edit is not None else None
+    sources = image_sources.record(
         image_gallery.gallery_dir(),
         init_image = request.source_image or request.init_image,
         init_id = source_id,
         mask_image = request.mask_image,
-        marks = request.localized_edit.image if request.localized_edit is not None else None,
+        marks = request.init_image if viewer_marked else marks,
         reference_images = request.reference_images or (),
         init_is_built = request.workflow == "outpaint",
     )
+    if viewer_marked and sources and "marks" in sources:
+        sources["viewer_marked"] = True
+    return sources
 
 
 def _snapback_edit(
