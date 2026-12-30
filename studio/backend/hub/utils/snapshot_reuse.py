@@ -37,6 +37,7 @@ _PATHS_INFO_BATCH = 100
 _REMOTE_DIGEST_COMMITS = 3
 _digest_cache_lock = threading.Lock()
 
+# A background hash stands back while anyone else hashes, and hands on how far it got.
 _turn = threading.Condition()
 _callers = 0
 _quiet_from = 0.0
@@ -234,6 +235,7 @@ def _before_background(key: str) -> Iterator[Optional[_Position]]:
     finally:
         with _turn:
             _callers -= 1
+            # The caller stores its digests after its last file.
             _quiet_from = time.monotonic() + 1
 
 
@@ -282,6 +284,7 @@ def digest_in_background(path: Path, stopped: Callable[[], bool], busy: Callable
         if digest is None and left:
             continue
         if left:
+            # A load may name the file through the real folder of a linked cache.
             real = Path(os.path.realpath(path.parent)) / path.name
             with contextlib.suppress(OSError):
                 _flush(path)

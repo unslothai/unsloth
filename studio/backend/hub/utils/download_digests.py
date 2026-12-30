@@ -29,6 +29,7 @@ _jobs: deque[_Job] = deque()
 
 
 def digest_download_soon(repo_id: str, variant: Optional[str], hub_cache: Optional[str]) -> None:
+    # "@" names the files of an image or audio page, which load_model never checks.
     if not repo_id or not variant or variant.startswith("@"):
         return
     with _lock:
@@ -47,6 +48,7 @@ def stop_digests(
     variant: Optional[str] = None,
     wait: bool = True,
 ) -> None:
+    """Windows cannot remove a folder while a file in it is open, so wait for the block being read."""
     with _lock:
         jobs = [
             job
