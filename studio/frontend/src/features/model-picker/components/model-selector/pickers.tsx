@@ -698,7 +698,6 @@ export function ListLabel({
 
 // No space: "145MB" reads as one value beside the quant chip.
 const compactBytes = (bytes: number) => formatBytes(bytes, "");
-/** What a downloaded model has here, also in other repositories. */
 const bytesHere = (repo: { size_bytes: number; total_size_bytes?: number | null }) =>
   repo.total_size_bytes ?? repo.size_bytes;
 /** One decimal, as the download sizes of the other tabs. */

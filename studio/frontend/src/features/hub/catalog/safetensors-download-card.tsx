@@ -110,7 +110,6 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
-  /** With the files the model uses from other repositories. */
   knownTotalBytes?: number | null;
   onRun?: () => void;
   onConfigure?: () => void;

@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-/* eslint-disable no-restricted-imports -- as the other callers of the plan */
+/* eslint-disable no-restricted-imports */
 import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { useInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { useEffect, useMemo, useState } from "react";
 import { type ImageQuantRow, quantPartsKey, quantsToPlan } from "./create-image-mode";
 
-/** Bytes of the text encoder and VAE that go with the quants of the open row, by `quantPartsKey`. */
 export function useImageQuantParts(
   repoId: string | null,
   rows: readonly ImageQuantRow[],

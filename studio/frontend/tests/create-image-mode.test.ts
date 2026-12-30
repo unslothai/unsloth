@@ -556,7 +556,6 @@ test("the size of a quantization includes its text encoder and VAE, asked once f
   const keyed = imageQuantRows([v("Q2_K", "a"), v("Q4_K_M", "a"), v("Q8_0", "b")], "Q4_K_M");
   assert.deepEqual(plans(keyed), ["Q2_K", "Q8_0"]);
   assert.equal(quantPartsKey(keyed[0]), quantPartsKey(keyed[1]));
-  // An older server names no key: only the recommended file is asked for.
   const plain = imageQuantRows([v("Q2_K"), v("Q4_K_M")], "Q4_K_M");
   assert.deepEqual(plans(plain), ["Q4_K_M"]);
   assert.notEqual(quantPartsKey(plain[0]), quantPartsKey(plain[1]));

@@ -24,7 +24,6 @@ def hidream_te4_plan_files(
     *,
     dense: bool,
 ) -> tuple[Optional[str], dict[str, int]]:
-    """Commit and files that ``hidream_te4_kwargs`` reads from the Llama repository; without ``dense`` no weights."""
     from . import hub_reachability
 
     info = hub_reachability.model_info(api, HIDREAM_LLAMA_REPO, files_metadata = True, token = hf_token)

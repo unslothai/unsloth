@@ -271,7 +271,7 @@ def _total_size_fields(
     audio_type: Optional[str] = None,
     snapshot = None,
 ) -> dict:
-    """Empty when ``row_size`` is all there is to tell. That one counts the older versions too, as Delete does."""
+    """Empty unless older versions are present or the total exceeds ``row_size``, which counts them too."""
     from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
 
     if audio_type:

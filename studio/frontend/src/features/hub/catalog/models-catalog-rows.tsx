@@ -845,7 +845,6 @@ export const InventoryRow = memo(function InventoryRow({
                 : row.isGguf
                   ? "and all of its downloaded quantizations"
                   : "and all of its downloaded files"}
-              {/* A model's summary below says what Delete frees. */}
               {isDataset && row.kind === "cache" ? ` (${formatBytes(row.bytes)})` : ""} from
               disk. You can re-download it later.
             </>

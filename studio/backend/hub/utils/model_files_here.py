@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""What a picture, video or audio model has on this computer outside its own repository. Reads the cache scan, never the Hub."""
-
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
@@ -14,8 +12,8 @@ from loggers import get_logger
 
 logger = get_logger(__name__)
 
-_File = tuple[str, str]  # repository, name in it; both lower case
-_Blobs = dict[str, int]  # blob -> bytes
+_File = tuple[str, str]
+_Blobs = dict[str, int]
 
 _DENOISER = re.compile(r"^(transformer(_\d)?|unet(_\d)?)/")
 _SCHEMES = ("int8", "fp8", "nvfp4")
@@ -31,7 +29,7 @@ def _file(repo_id: Any, name: Any) -> _File:
 
 
 def _current_files(repos: Iterable[Any]) -> dict[str, tuple[str, int]]:
-    """Name -> (blob, bytes), each from the newest revision that has it, without weights that a newer one split anew."""
+    """Name -> (blob, bytes) from the newest revision with it; an older weight a newer one re-shards is skipped."""
     from hub.services.models.cache_inventory import (
         _blob_key,
         _cached_repo_file_name,
@@ -70,7 +68,6 @@ def _families(repo_id: str, names: Iterable[str]) -> list[tuple[str, Any]]:
 def _denoiser_files(
     fam: Any, base: str, scheme: str, has: Callable[[str], bool]
 ) -> list[list[_File]]:
-    """For each denoiser of ``base`` the names its hosted file can have; the other models of a family have their own."""
     from core.inference.diffusion_families import family_prequant_repo
     from core.inference.diffusion_prequant import candidate_filenames_of, resolve_prequant_source
     from core.inference.video_denoiser_prequant import denoiser_components
@@ -93,7 +90,6 @@ def _denoiser_files(
 
 
 def _encoder_files(fam: Any, base: str) -> dict[str, list[_File]]:
-    """Text encoder -> its hosted files, the preferred first."""
     from core.inference.diffusion_te_prequant import (
         TE_INT8_CONVROT_FILES,
         family_te_int8_convrot,
@@ -120,7 +116,6 @@ def _encoder_files(fam: Any, base: str) -> dict[str, list[_File]]:
     found: dict[str, list[_File]] = {}
     for slot in sorted(slots):
         files = []
-        # The pending rows too: whether the Hub has one does not matter, only whether it lies here.
         if int8 := family_te_int8_convrot(view, slot, include_pending = True):
             files.append(_file(int8[0], int8[1]))
         if fp8 := resolve_te_prequant_source(view, slot, "fp8"):
@@ -141,7 +136,6 @@ def _vae_files(fam: Any, base: str) -> list[_File]:
 
 
 def _native_files(kind: str, fam: Any, repo_id: str, name: str) -> list[list[_File]]:
-    """What the native engine reads beside a GGUF; each entry lists the files that can stand in for one another."""
     if kind == "video":
         from core.inference.video_sd_cpp import native_files
         if not fam.name.startswith(("ltx", "wan")):
@@ -167,7 +161,6 @@ def _native_files(kind: str, fam: Any, repo_id: str, name: str) -> list[list[_Fi
 
 
 def _bases(kind: str, fam: Any, repo_id: str, name: str) -> list[str]:
-    """The full models a GGUF can take its other parts from, the one it was made from first."""
     if kind == "video":
         return sorted(assets._with_mirrors([fam.base_repo]))
     from core.inference.diffusion_families import resolve_base_repo
@@ -178,8 +171,6 @@ def _bases(kind: str, fam: Any, repo_id: str, name: str) -> list[str]:
 
 
 class ModelFilesHere:
-    """One look at the cache for a whole list of models."""
-
     def __init__(self, cache_scans: Iterable[Any]):
         self._repos: dict[str, list[Any]] = {}
         for scan in cache_scans or ():
@@ -224,9 +215,7 @@ class ModelFilesHere:
         return {blob: size for blob, size in found.items() if blob not in own}
 
     def sizes(self, repo_id: str, repo_info: Any, *, gguf: bool) -> tuple[int, int]:
-        """Bytes on disk of its own repository and of its files in others; 0, 0 when there is nothing to add.
-
-        ``repo_info`` is the copy on disk, whose id can be that of the mirror."""
+        """(own, elsewhere) bytes, or 0, 0 when nothing is added; ``repo_info`` may carry the mirror's id."""
         from hub.services.models.cache_inventory import repo_unique_size_bytes
         from hub.services.models.common import _is_main_gguf_filename
 
@@ -239,13 +228,12 @@ class ModelFilesHere:
             if not others and not gguf and not self.older_bytes(repo_info):
                 return 0, 0
             return repo_unique_size_bytes(repo_info), sum(others.values())
-        except Exception as exc:  # noqa: BLE001 -- the size of its own repository is still right
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the other files of %s: %s", repo_id, exc)
             return 0, 0
 
     @staticmethod
     def older_bytes(repo_info: Any) -> int:
-        """What only older versions of the repository use."""
         from hub.services.models.cache_inventory import repo_unique_size_bytes
 
         if len(repo_info.revisions) < 2:
@@ -254,12 +242,11 @@ class ModelFilesHere:
         return max(0, repo_unique_size_bytes(repo_info) - sum(current.values()))
 
     def audio_bytes(self, audio_type: Optional[str], snapshot: Any) -> int:
-        """Bytes of the codecs an audio model loads beside its own files."""
         from core.inference.native_audio import native_audio_companions
         try:
             codecs = dict.fromkeys(native_audio_companions(str(snapshot), audio_type))
             return sum(dict(b for repo in codecs for b in self.files(repo).values()).values())
-        except Exception as exc:  # noqa: BLE001 -- the size of its own repository is still right
+        except Exception as exc:  # noqa: BLE001
             logger.debug("Could not size the codecs of %s: %s", snapshot, exc)
             return 0
 
@@ -289,7 +276,6 @@ class ModelFilesHere:
         return found
 
     def _beside_gguf(self, kind: str, fam: Any, repo_id: str, name: str, stored: str) -> _Blobs:
-        """Each part once, from the first place that has it."""
         if str(fam.name) == "minimax-h3":
             return {}  # Its text encoder and VAEs lie beside the GGUF files.
         found: _Blobs = {}
@@ -325,7 +311,6 @@ class ModelFilesHere:
                     elif part not in filled and not _DENOISER.match(file):
                         weights.setdefault(part, {})[blob] = size
                 if "2.3" in f"{repo_id} {name}" and kind == "video":
-                    # LTX-2.3 shares only the text encoder of LTX-2.
                     weights = {k: v for k, v in weights.items() if k == "text_encoder"}
                 for blobs in weights.values():
                     found.update(blobs)

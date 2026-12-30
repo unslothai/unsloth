@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""The size of a downloaded picture, video or audio model counts the files it reads from other repositories."""
-
 from __future__ import annotations
 
 import json
@@ -75,7 +73,6 @@ def test_the_weights_encoder_and_vae_of_the_fp8_repository_count():
 
 def test_a_half_loaded_model_counts_what_is_here():
     assert total({QWEN: SETTINGS, QWEN_FP8: {QWEN_ENCODER: 9000}}, QWEN) == 9003
-    # Nothing elsewhere: its own size stands.
     assert total({QWEN: SETTINGS}, QWEN) == 0
 
 
@@ -145,7 +142,6 @@ def test_hidream_with_a_hosted_encoder_does_not_count_the_dense_llama_that_is_he
 
 
 def versions(repo: str, *files: dict[str, int], main: int):
-    """One repository with several revisions, each with blobs of its own."""
     found = repository(repo, {})
     found.revisions = []
     for i, listed in enumerate(files):
@@ -170,7 +166,6 @@ def test_older_versions_do_not_count(main):
     )
     used = 12_000 if main == 0 else 6000
     assert fields == {"total_size_bytes": 8202 + used, "elsewhere_size_bytes": 0}
-    # The same as the full model of a GGUF.
     quant = repository(ZIMAGE_GGUF, {"z-image-turbo-Q4_K_M.gguf": 4000})
     here = ModelFilesHere([SimpleNamespace(repos = [own, quant])])
     assert here.sizes(ZIMAGE_GGUF, quant, gguf = True) == (4000, 8201)
