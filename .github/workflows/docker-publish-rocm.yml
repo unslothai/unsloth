@@ -87,6 +87,7 @@ jobs:
           if printf '%s' "$REF" | grep -Eq '^[0-9a-f]{40}$'; then
               SHA="$REF"
           else
+              # Full names: ls-remote matches by suffix, so "v1" also lists refs/heads/release/v1.
               TAG="refs/tags/$REF" HEAD="refs/heads/$REF"
               case "$REF" in refs/*) TAG="$REF" HEAD="$REF" ;; esac
               if ! LS_OUT="$(git ls-remote https://github.com/unslothai/unsloth "$TAG" "${TAG}^{}" "$HEAD")"; then
