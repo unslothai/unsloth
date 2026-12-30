@@ -88,7 +88,6 @@ import {
   SizeBoxes,
   StopRing,
   type WallPending,
-  readPicture,
   wallMedia,
   ModelSettingsBar,
   announceModelSettings,
@@ -110,8 +109,8 @@ import {
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
-import { openLibraryImage } from "@/features/library/actions";
-import { MAX_UPLOAD_IMAGE_SIDE } from "@/lib/image-fit";
+import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
   ReloadPendingNote,
@@ -1383,8 +1382,18 @@ function VideoGenerator({
     resolutionIntentRef.current = resolutionIntent;
   }, [resolutionIntent]);
   const [portrait, setPortrait] = useState(false);
-  const [firstFrame, setFirstFrame] = useState<string | null>(null);
-  const [lastFrame, setLastFrame] = useState<string | null>(null);
+  const arriving = useArrivingPictures();
+  const { drop: dropArriving } = arriving;
+  const [firstFrame, storeFirstFrame] = useState<string | null>(null);
+  const [lastFrame, storeLastFrame] = useState<string | null>(null);
+  const setFirstFrame = useCallback((next: string | null) => {
+    dropArriving("start");
+    storeFirstFrame(next);
+  }, [dropArriving]);
+  const setLastFrame = useCallback((next: string | null) => {
+    dropArriving("end");
+    storeLastFrame(next);
+  }, [dropArriving]);
   const [continuationClip, setContinuationClip] = useState<ReferenceMedia | null>(null);
   const [continuationKeep, setContinuationKeep] = useState<VideoContinuationKeep>("last");
   const [keyframeAspect, setKeyframeAspect] = useState<[number, number] | null>(null);
@@ -1638,7 +1647,7 @@ function VideoGenerator({
   useEffect(() => {
     if (modelKnown && !supportsFirstFrame) setFirstFrame(null);
     if (modelKnown && !supportsLastFrame) setLastFrame(null);
-  }, [modelKnown, supportsFirstFrame, supportsLastFrame]);
+  }, [modelKnown, setFirstFrame, setLastFrame, supportsFirstFrame, supportsLastFrame]);
   const supportsContinuation = !hosted && supportsVideoContinuation(status);
   const supportsNegative = hosted ? hosted.supports_negative_prompt : status?.supports_cfg !== false;
   const liveInputs = useRef({ firstFrame, lastFrame, continuationClip });
@@ -1685,7 +1694,7 @@ function VideoGenerator({
     dropContinuationClip("a start frame replaces it");
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
-  }, [dropContinuationClip, heldStart, supportsFirstFrame]);
+  }, [dropContinuationClip, heldStart, setFirstFrame, supportsFirstFrame]);
   const continueRequest = useRef(0);
   const continueClip = useCallback(
     async (video: GalleryVideo) => {
@@ -4215,7 +4224,8 @@ function VideoGenerator({
     ) : (
       emptyNote
     );
-  const readyToGenerate = hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
+  const readyToGenerate =
+    !arriving.busy && (hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null));
 
   const loadControls = (
     <>
@@ -4499,25 +4509,28 @@ function VideoGenerator({
       .catch((error) =>
         toast.error("Could not open the video", { description: error instanceof Error ? error.message : undefined }),
       );
-  const addPicture = async (file: File) => {
-    const dataUrl = await readPicture(file, MAX_UPLOAD_IMAGE_SIDE);
-    if (dataUrl) addStart(dataUrl);
-  };
-  const startOn = (dataUrl: string) => {
-    if (!supportsFirstFrame) return holdStart({ dataUrl });
-    setStartFrom("animate");
-    setFirstFrame(dataUrl);
-    dropContinuationClip("a start frame replaces it");
-  };
-  const endOn = (dataUrl: string) => {
-    setLastFrame(dataUrl);
-    dropContinuationClip("an end frame replaces it");
-  };
-  const addReference = (dataUrl: string) =>
-    setReferenceImages((prev) => (prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev));
+  const startOn = (source: PictureSource) =>
+    void arriving.pick("start", source, (dataUrl) => {
+      if (!supportsFirstFrame) return holdStart({ dataUrl });
+      setStartFrom("animate");
+      setFirstFrame(dataUrl);
+      dropContinuationClip("a start frame replaces it");
+    });
+  const endOn = (source: PictureSource) =>
+    void arriving.pick("end", source, (dataUrl) => {
+      setLastFrame(dataUrl);
+      dropContinuationClip("an end frame replaces it");
+    });
+  const addReference = (source: PictureSource) =>
+    void arriving.pick(null, source, (dataUrl) =>
+      setReferenceImages((prev) =>
+        prev.length < 9 && hasReferenceRoom ? [...prev, stageReferenceImage(dataUrl)] : prev,
+      ),
+    );
+  const hasOrAwaits = (slot: "start" | "end", frame: string | null) => frame !== null || arriving.slots.includes(slot);
   const addStart = supportsReferences
     ? addReference
-    : supportsLastFrame && firstFrame && !lastFrame
+    : supportsLastFrame && hasOrAwaits("start", firstFrame) && !hasOrAwaits("end", lastFrame)
       ? endOn
       : startOn;
   const addSound = async (picked: File) => {
@@ -4528,15 +4541,14 @@ function VideoGenerator({
       onError: (message) => toast.error(message),
     });
   };
-  const pictureChoice = (id: string, label: string, icon: IconSvgElement, title: string, use: (dataUrl: string) => void) => ({
+  const pictureChoice = (id: string, label: string, icon: IconSvgElement, title: string, use: (source: PictureSource) => void) => ({
     id,
     label,
     icon,
     grid: {
       title,
-      onFile: (file: File) =>
-        void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && use(dataUrl)),
-      onItem: (item: LibraryItem) => void openLibraryImage(item, use),
+      onFile: use,
+      onItem: use,
     },
   });
   const missingReference = supportsReferences && referenceImages.length + referenceVideos.length === 0;
@@ -4632,15 +4644,13 @@ function VideoGenerator({
       ];
   const dropPicture = (target: string, { galleryId, file }: DroppedPicture) => {
     showComposer();
-    const use = (dataUrl: string) => {
-      if (target === "describe") void ideas.offer(dataUrl);
-      else if (target === "add") addStart(dataUrl);
-      else if (target === "end") endOn(dataUrl);
-      else startOn(dataUrl);
-    };
     const item = galleryId && useLibraryStore.getState().items.find(({ id }) => id === `image:${galleryId}`);
-    if (item) void openLibraryImage(item, use);
-    else if (file) void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && use(dataUrl));
+    const source = item || file;
+    if (!source) return;
+    if (target === "describe") void openPicture(source, (dataUrl) => void ideas.offer(dataUrl));
+    else if (target === "add") addStart(source);
+    else if (target === "end") endOn(source);
+    else startOn(source);
   };
   useEffect(() => {
     takePicture.current = (file) => dropPicture(supportsReferences ? "add" : "start", { file });
@@ -5033,7 +5043,7 @@ function VideoGenerator({
                       const picture = e.clipboardData.files[0];
                       if (!picture?.type.startsWith("image/")) return;
                       e.preventDefault();
-                      void addPicture(picture);
+                      addStart(picture);
                     }}
                   />
                   {missingReference && (
@@ -5082,10 +5092,11 @@ function VideoGenerator({
                     )}
                     <IdeasButton
                       ideas={ideas}
-                      onFile={(file) => void readPicture(file, MAX_UPLOAD_IMAGE_SIDE).then((dataUrl) => dataUrl && describe(dataUrl))}
-                      onItem={(item) => void openLibraryImage(item, describe)}
+                      onFile={(file) => void openPicture(file, describe)}
+                      onItem={(item) => void openPicture(item, describe)}
                     />
                   </div>
+                  <ArrivingNote note={arriving.note} onCancel={() => arriving.drop()} />
                   {heldStart && !supportsFirstFrame && modelKnown && (
                     <p className={COMPOSER_NOTE}>This model cannot start from a picture.</p>
                   )}
@@ -5315,7 +5326,7 @@ function VideoGenerator({
                           }
                           label="Add"
                           className="h-24"
-                          maxSide={null}
+                          maxSide={referenceUploadSide}
                         />
                       </div>
                     )}
