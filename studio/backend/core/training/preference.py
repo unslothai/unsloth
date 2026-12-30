@@ -33,7 +33,7 @@ METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
 DPO_LOSS_TYPES = ("sigmoid", "ipo", "hinge")
 KTO_LOSS_TYPES = ("kto", "apo_zero_unpaired")
 PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "instruction", "query", "input")
-CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen")
+CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen", "accepted")
 REJECTED_COLUMN_CANDIDATES = ("rejected", "rejected_response", "dispreferred", "response_rejected")
 COMPLETION_COLUMN_CANDIDATES = ("completion", "response", "output", "answer")
 LABEL_COLUMN_CANDIDATES = ("label", "desirable", "is_desirable", "preferred")
@@ -612,6 +612,14 @@ def build_preference_dataset(
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
     cols = resolve_columns(method, columns, settings)
+    if not settings.get("chosen_column") and str(cols.get("chosen")).lower() == "accepted":
+        # `accepted` can also be a flag or a count of votes beside `rejected`.
+        kind = getattr(dataset.features[cols["chosen"]], "dtype", None)
+        if str(kind).startswith(("bool", "int", "uint", "float")):
+            raise PreferenceConfigError(
+                f"The column {cols['chosen']!r} holds no replies. Set preference.chosen_column. "
+                "Columns: " + ", ".join(columns)
+            )
     if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
         context = next((c for c in columns if c.lower() == "input"), None)

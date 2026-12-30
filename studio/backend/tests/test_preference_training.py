@@ -135,6 +135,36 @@ def test_prompt_chosen_rejected_text_columns_become_chat_pairs():
     assert row["rejected"] == [{"role": "assistant", "content": "5"}]
 
 
+@pytest.mark.parametrize("method", ["dpo", "orpo", "kto"])
+def test_preference_reads_the_better_reply_from_accepted(method):
+    # reciperesearch/dolphin-sft-v0.1-preference, on Studio's own dataset list.
+    rows = _dataset(
+        [
+            {"instruction": "Translate.", "input": "Hello", "accepted": "Salut", "rejected": "Bye"},
+            {"instruction": "", "input": "2 + 2?", "accepted": "4", "rejected": "5"},
+        ]
+    )
+    build = _pref().build_preference_dataset
+    mapped, columns = build(rows, method)
+    assert columns["chosen"] == "accepted" and columns["rejected"] == "rejected"
+    assert list(mapped) == list(build(rows.rename_column("accepted", "chosen"), method)[0])
+    assert mapped[0]["prompt"] == [{"role": "user", "content": "Translate.\n\nHello"}]
+    ready, _, errors = _prepare_for_training(rows, {"method": method})
+    assert errors == [None] and list(ready[0]["dataset"]) == list(mapped)
+
+
+@pytest.mark.parametrize("flag", [True, 3, 0.5])
+def test_preference_accepted_as_a_flag_or_count_is_no_reply(flag):
+    pref = _pref()
+    row = {"prompt": "q", "accepted": flag, "rejected": "no"}
+    with pytest.raises(pref.PreferenceConfigError, match = "chosen_column"):
+        pref.build_preference_dataset(_dataset([row]), "dpo")
+    rows = _dataset([{**row, "response_chosen": "yes", "best": "best"}])
+    build = pref.build_preference_dataset
+    assert build(rows, "dpo")[1]["chosen"] == "response_chosen"
+    assert build(rows, "dpo", {"chosen_column": "best"})[1]["chosen"] == "best"
+
+
 def test_preference_prompt_keeps_the_alpaca_input():
     build = _pref().build_preference_dataset
     pairs = _dataset(
@@ -1542,8 +1572,8 @@ def test_empty_rows_are_left_out_of_a_local_file_with_chosen_columns(tmp_path):
     ]
 
 
-@pytest.mark.parametrize("usable", [0, 2])
-def test_the_run_says_how_many_rows_it_left_out(usable):
+def _prepare_for_training(dataset, settings):
+    """The step of the training worker: (what it hands to the trainer, warnings, errors)."""
     pref = _pref()
     method = _function(_tree(_TRAINER), "_prepare_preference_dataset")
     namespace = {
@@ -1559,9 +1589,15 @@ def test_the_run_says_how_many_rows_it_left_out(usable):
         _record_warning = warnings.append,
         _update_progress = lambda error = None, **kw: errors.append(error),
     )
+    ready = namespace["_prepare_preference_dataset"](host, dataset, settings)
+    return ready, warnings, errors
+
+
+@pytest.mark.parametrize("usable", [0, 2])
+def test_the_run_says_how_many_rows_it_left_out(usable):
     rows = [{"prompt": "q", "chosen": "a", "rejected": "b"}] * usable
     rows += [{"prompt": "q", "chosen": "a", "rejected": ""}] * 3
-    ready = namespace["_prepare_preference_dataset"](host, _dataset(rows), {"method": "kto"})
+    ready, warnings, errors = _prepare_for_training(_dataset(rows), {"method": "kto"})
     if usable:
         assert len(ready[0]["dataset"]) == 4 and errors == [None]
         assert warnings == ["Skipped 3 of 5 rows: the prompt or a response is empty."]
