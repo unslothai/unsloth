@@ -1097,7 +1097,7 @@ export function curatedDisplayNameFor(
 }
 
 const LABEL_PART_SEPARATOR = " - ";
-const GGUF_SUFFIX_RE = /-gguf$/i;
+const GGUF_SUFFIX_RE = /[- ]gguf$/i;
 const RESOLUTION_RE = /^\d{3,4}p$/i;
 
 export function curatedArtifactTakesDenseQuant(
@@ -1236,8 +1236,14 @@ export function curatedRowLabelFor(
             artifact.repoId.split("/").pop()?.toLowerCase() === leaf.toLowerCase(),
         ),
       );
+    const name =
+      hit.group.scope !== "audio"
+        ? `${hit.group.displayName.replace(/ distilled$/, "")} GGUF`
+        : GGUF_SUFFIX_RE.test(leaf)
+          ? leaf
+          : `${leaf}-GGUF`;
     return {
-      name: qualify(GGUF_SUFFIX_RE.test(leaf) ? leaf : `${leaf}-GGUF`),
+      name: qualify(name),
       tags: twin ? ["llama.cpp"] : [],
     };
   }
@@ -1291,6 +1297,25 @@ export function loadSpecFor(
   const hit = artifactForRepoId(repoId, catalog);
   if (!hit) return null;
   return { kind: hit.artifact.loadKind, filename: hit.artifact.filename };
+}
+
+/** The page of a built-in model whose Hub card could not be read. */
+export function catalogPageFor(repoId: string | null | undefined): "images" | "video" | undefined {
+  if (!repoId) return undefined;
+  if (artifactForRepoId(repoId, IMAGE_CATALOG)) return "images";
+  return artifactForRepoId(repoId, VIDEO_CATALOG) ? "video" : undefined;
+}
+
+/** How a listed row loads when picked; null for a GGUF repository whose file is not known yet. */
+export function listedLoadOptions(
+  repoId: string,
+  pick: { ggufFilename?: string | null; isGguf?: boolean },
+  catalog: CatalogGroup[],
+): { kind: LoadKind; filename?: string } | null {
+  if (pick.ggufFilename) return { kind: "gguf", filename: pick.ggufFilename };
+  const spec = loadSpecFor(repoId, catalog);
+  if (spec) return spec.kind === "gguf" ? null : spec;
+  return pick.isGguf ? null : { kind: "pipeline" };
 }
 
 const GGUF_QUANT_TOKENS = [

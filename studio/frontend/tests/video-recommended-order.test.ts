@@ -63,9 +63,9 @@ test("video on a dense-quant host: Fast FP8 rows lead, Slow GGUF rows trail", ()
   assert.ok(firstSlow > 2);
   assert.ok(out.slice(firstSlow).every((n) => n?.includes("(Slow)")), out.join(" | "));
   assert.deepEqual(out.slice(firstSlow), [
-    "LTX-2.5-GGUF (Slow)",
-    "MiniMax-H3-GGUF (Slow)",
-    "LTX-2.3-GGUF (Slow)",
+    "LTX 2.5 GGUF (Slow)",
+    "MiniMax H3 GGUF (Slow)",
+    "LTX 2.3 GGUF (Slow)",
   ]);
   assert.equal(out[2], "LTX 2.5 distilled (Single file)");
 });
@@ -83,7 +83,7 @@ test("a video GGUF this card runs fast loses its label and keeps its place", () 
   const rows = { "unsloth/ltx-2.5-gguf": false, "unsloth/ltx-2.3-gguf": false };
   assert.deepEqual(
     ids.slice(-3).map((id) => curatedRowLabelFor(id, VIDEO_CATALOG, "dense-quant", FP8, rows)?.name),
-    ["LTX-2.5-GGUF", "MiniMax-H3-GGUF (Slow)", "LTX-2.3-GGUF"],
+    ["LTX 2.5 GGUF", "MiniMax H3 GGUF (Slow)", "LTX 2.3 GGUF"],
   );
 });
 

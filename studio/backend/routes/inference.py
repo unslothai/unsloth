@@ -4179,7 +4179,12 @@ from state.tool_approvals import (
     tool_decision_is_pending,
 )
 
-from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
+from core.inference.model_ids import (
+    display_model_name,
+    model_changed_msg,
+    model_id_matches,
+    public_model_id,
+)
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
@@ -59355,6 +59360,8 @@ async def diffusion_download_plan(
                     base_repo = request.base_repo,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         from core.inference.diffusion_memory import unified_oversize_scoped
 
@@ -59375,6 +59382,7 @@ async def diffusion_download_plan(
             memory_mode = request.memory_mode,
             cpu_offload = request.cpu_offload,
             transformer_prequant_path = request.transformer_prequant_path,
+            display_repo_id = request.display_repo_id,
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
@@ -59830,6 +59838,8 @@ async def load_diffusion_model_gated(
                 local_files_only = not allow_network,
                 text_encoder_files = request.supplied_text_encoder_files(),
                 gguf_filename = request.gguf_filename,
+                display_repo_id = request.display_repo_id,
+                transformer_prequant_path = request.transformer_prequant_path,
             )
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
@@ -59958,6 +59968,8 @@ async def load_diffusion_model_gated(
                     local_files_only = not allow_network,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         if off_torch is not None:
             if activated == ENGINE_SD_CPP:
@@ -60369,6 +60381,11 @@ _GENERATE_OOM_DETAIL = (
 _GENERATE_OOM_NEEDLES = (
     "out of memory",
     "outofmemory",
+    # How the Vulkan driver spells it.
+    "outofdevicememory",
+    "out_of_device_memory",
+    "outofhostmemory",
+    "out_of_host_memory",
     "oom",
     "cannot make enough memory available",
 )
@@ -61063,15 +61080,23 @@ async def generate_diffusion_image(
     request: DiffusionGenerateRequest,
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
+    """``expect_model`` (``model_ref`` of GET /images/status) refuses the request when another model is loaded."""
     from core.inference import temporary_media
     with temporary_media.made_in(request.temporary_chat):
         return await _padded_for_page(
-            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+            http_request,
+            _generate_direct_image(request, http_request, expect_model),
+            label = "Image generation",
         )
 
 
-async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
+async def _generate_direct_image(
+    request: DiffusionGenerateRequest,
+    http_request: Request,
+    expect_model: Optional[str] = None,
+):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
     headers = http_request.headers if http_request is not None else {}
@@ -61094,6 +61119,17 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
                 detail = IMAGE_LOAD_IN_FLIGHT_MSG,
                 headers = problem_headers("loading", kind = "image"),
             )
+    expected = None
+    if expect_model is not None:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+        status = await asyncio.to_thread(get_active_diffusion_engine().status)
+        try:
+            _require_expected_image_model(status, expect_model)
+        except HTTPException:
+            _direct_sequences.pop(sequence, None)
+            raise
+        expected = _resident_load(status)
     global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
     if _image_queue is not None:
@@ -61103,10 +61139,15 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     stops = _direct_stops
     finished = False
     try:
-        if request.xy is not None:
-            response = await _generate_xy_grid(request)
-        else:
-            response = await _generate_diffusion_image_core(request, coalesce = True)
+        from core.inference.diffusion_families import pin_checkpoint
+
+        load, checkpoint = expected or (None, None)
+        # A model swapped in while the prompt is enhanced, or between the cells of a grid, is refused as well.
+        with pin_checkpoint(checkpoint) if expected else nullcontext():
+            if request.xy is not None:
+                response = await _generate_xy_grid(request, load)
+            else:
+                response = await _generate_diffusion_image_core(request, load, coalesce = True)
         finished = True
         return response
     finally:
@@ -61171,7 +61212,9 @@ def _loaded_diffusion_layer_count() -> int:
     return int(getattr(family, "layer_count", 0) or 0)
 
 
-async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGenerateResponse:
+async def _generate_xy_grid(
+    request: DiffusionGenerateRequest, pinned_load = None
+) -> DiffusionGenerateResponse:
     """A Stop or failing cell ends the grid; earlier cells stay in the gallery."""
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -61205,7 +61248,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
                 # Cells after the first continue the grid, so they go first in line.
                 with generation_ticket(ticket), _follow_up_pass() if position else nullcontext():
                     result = await _generate_diffusion_image_run(
-                        plan.cells[index].request, captured = captured
+                        plan.cells[index].request, captured = captured, pinned_load = pinned_load
                     )
                 records[index] = result.images[0]
                 pictures[index] = await asyncio.to_thread(diffusion_xy.fit_cell, captured[0], plan)
@@ -61543,6 +61586,7 @@ async def _generate_diffusion_image_run(
                                 "base_shift",
                                 "max_shift",
                                 "embeddings",
+                                "edit_match_source",
                                 "mask_blur",
                                 "inpaint_only_masked",
                                 "inpaint_padding",
@@ -62126,13 +62170,18 @@ async def update_gallery_image_flags(
 
 
 @studio_router.delete("/images/gallery/{image_id}")
-async def delete_gallery_image(image_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_image(
+    image_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import image_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(image_gallery.delete, image_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Image not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, image_gallery, image_id, archived_only, "Image not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/images/gallery")
@@ -62365,13 +62414,18 @@ async def add_gallery_audio_to_project(
 
 
 @studio_router.delete("/audio/gallery/{audio_id}")
-async def delete_gallery_audio(audio_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_audio(
+    audio_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import audio_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(audio_gallery.delete, audio_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Audio not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, audio_gallery, audio_id, archived_only, "Audio not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/audio/gallery/group/{group_id}")
@@ -62788,21 +62842,39 @@ async def archive_gallery_transcript(
 
 @studio_router.delete("/audio/transcripts/{transcript_id}")
 async def delete_gallery_transcript(
-    transcript_id: str, current_subject: str = Depends(get_current_subject)
+    transcript_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
 ):
     from core.inference import transcript_gallery
-    if not await asyncio.to_thread(transcript_gallery.delete, transcript_id):
-        raise HTTPException(status_code = 404, detail = "Transcript not found.")
-    return {"deleted": True}
+    from routes.gallery_delete import delete_gallery_item
+
+    deleted = await asyncio.to_thread(
+        delete_gallery_item,
+        transcript_gallery,
+        transcript_id,
+        archived_only,
+        "Transcript not found.",
+    )
+    return {"deleted": deleted}
+
+
+class TranscriptClearRequest(BaseModel):
+    ids: list[str] = Field(max_length = 200_000)
 
 
 @studio_router.delete("/audio/transcripts")
-async def clear_gallery_transcripts(current_subject: str = Depends(get_current_subject)):
+async def clear_gallery_transcripts(
+    payload: Optional[TranscriptClearRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import transcript_gallery
     from core.inference.gallery_flags import FlagsUnavailable
 
     try:
-        removed = await asyncio.to_thread(transcript_gallery.clear)
+        removed = await asyncio.to_thread(
+            transcript_gallery.clear, None if payload is None else payload.ids
+        )
     except FlagsUnavailable as exc:
         logger.warning("transcript_gallery.clear_blocked: %s", exc)
         raise HTTPException(
@@ -63302,6 +63374,9 @@ async def diffusion_status(
         **status_dict,
         "load_id": load_id,
         "resident_load_id": resident_load_id,
+        "model_ref": (
+            remote_unsloth_images.model_id(status_dict) if status_dict.get("loaded") else None
+        ),
         "chat_swap_available": can_swap,
         "chat_swap_model": swap_model,
     }
@@ -63612,6 +63687,14 @@ def _resident_load(status: dict):
     )
 
 
+def _require_expected_image_model(status: dict, expect_model: str) -> None:
+    from core.inference.diffusion_engine_router import annotate_status
+    if status.get("loaded") and (
+        remote_unsloth_images.model_id(annotate_status(status)) != expect_model
+    ):
+        raise HTTPException(status_code = 409, detail = model_changed_msg("image"))
+
+
 def _engine_rendering() -> bool:
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_keepwarm import engine_if_imported
@@ -63909,7 +63992,8 @@ async def enqueue_diffusion_image(
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
     each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
     queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading.
-    ``expect_model`` (an id from this Unsloth's capabilities) refuses the job when another model is loaded."""
+    ``expect_model`` (an id from this Unsloth's capabilities, or ``model_ref`` of GET /images/status) refuses the job
+    when another model is loaded."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -63931,12 +64015,7 @@ async def enqueue_diffusion_image(
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
-        from core.inference.diffusion_engine_router import annotate_status
-        if remote_unsloth_images.model_id(annotate_status(status)) != expect_model:
-            raise HTTPException(
-                status_code = 409,
-                detail = "The image model changed before this image was queued. Pick the model again, then try again.",
-            )
+        _require_expected_image_model(status, expect_model)
     _note_image_account()
     queue = _get_image_queue()
     try:
