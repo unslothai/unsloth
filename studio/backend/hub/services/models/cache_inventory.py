@@ -864,7 +864,9 @@ def _apply_audio_cpp_models(rows: dict[str, dict]) -> None:
         whole = acm.downloaded_models()
         for key in rows.keys() - {model.id.lower() for model in whole}:
             row = rows[key]
-            model = acm.resolve(key, network = False) if acm.is_audio_cpp_repo(key) else None
+            repo_id = row["repo_id"]  # as its folder is spelled: any other case is looked up
+            ours = acm.is_audio_cpp_repo(repo_id)
+            model = acm.resolve(repo_id, network = False) if ours else None
             if model is not None and model.spec_packaged and not model.others:
                 row.update(
                     task = model.hub_task,

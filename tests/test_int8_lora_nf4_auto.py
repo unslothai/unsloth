@@ -12,6 +12,7 @@ from unsloth.kernels.fp8_lora import _is_transposed
 from unsloth.models import float8_training as f8t
 
 GIB = 1 << 30
+_SINGLE_CUDA_DEVICE = f8t._single_cuda_device
 
 
 class Params4bit(torch.nn.Parameter):
@@ -56,6 +57,7 @@ def _qlora_model(
 def geforce(monkeypatch):
     monkeypatch.delenv("UNSLOTH_LORA_BASE_INT8", raising = False)
     monkeypatch.delenv("WORLD_SIZE", raising = False)
+    monkeypatch.delenv("RANK", raising = False)
     state = {"name": "NVIDIA GeForce RTX 5090", "cap": (12, 0), "free": 64 * GIB, "offload": True}
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_name", lambda *a, **k: state["name"])
@@ -115,6 +117,62 @@ def test_qlora_base_stays_4bit_elsewhere(geforce, change, said):
     assert said in f8t.int8_lora_auto_reason(model)
     assert f8t.int8_lora_from_env(model) is None
     assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+
+
+def test_asking_for_int8_keeps_the_automatic_switch_of_a_4bit_base(geforce, monkeypatch, capsys):
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) == f8t.INT8_LORA_RECIPE
+    assert model._unsloth_int8_lora_auto is True
+    assert model._unsloth_int8_lora_nf4 == f8t.INT8_LORA_NF4_PENDING
+    assert "ignored" not in capsys.readouterr().out
+    # Where the automatic switch says no, the reason is printed.
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8_FROM_4BIT", "0")
+    model = _qlora_model()
+    assert f8t.int8_lora_from_env(model) is None
+    assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+    assert "stays 4-bit (UNSLOTH_LORA_BASE_INT8_FROM_4BIT=0)" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "change, kwargs",
+    [
+        ({}, {}),
+        (dict(name = "NVIDIA L4", cap = (8, 9)), {}),
+        (dict(name = "Tesla T4", cap = (7, 5)), {}),
+        (dict(free = 1 * GIB), {}),
+        ({}, dict(full_finetuning = True)),
+        ({}, dict(qat_scheme = "int4")),
+        ({}, dict(fast_inference = True)),
+    ],
+)
+def test_asking_for_int8_decides_a_4bit_base_as_with_nothing_set(
+    geforce, monkeypatch, capsys, change, kwargs
+):
+    geforce.update(change)
+    plain, asked = _qlora_model(), _qlora_model()
+    recipe = f8t.int8_lora_from_env(plain, **kwargs)
+    assert "ignored" not in capsys.readouterr().out
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    assert f8t.int8_lora_from_env(asked, **kwargs) == recipe
+    for flag in ("_unsloth_int8_lora_auto", "_unsloth_int8_lora_nf4"):
+        assert getattr(asked, flag, None) == getattr(plain, flag, None)
+    assert capsys.readouterr().out.count("ignored") == (recipe is None)
+
+
+@pytest.mark.parametrize("devices", [{"0": 0, "1": 1}, {"0": 0, "1": "cpu"}])
+def test_asking_for_int8_keeps_a_split_4bit_base_4bit_and_says_so_once(
+    geforce, monkeypatch, capsys, devices
+):
+    monkeypatch.setattr(f8t, "_single_cuda_device", _SINGLE_CUDA_DEVICE)
+    monkeypatch.setenv("UNSLOTH_LORA_BASE_INT8", "1")
+    for rank, lines in (("0", 1), ("1", 0)):
+        monkeypatch.setenv("RANK", rank)
+        model = _qlora_model()
+        model.hf_device_map = devices
+        assert f8t.int8_lora_from_env(model) is None
+        assert getattr(model, "_unsloth_int8_lora_nf4", None) is None
+        assert capsys.readouterr().out.count("not on one CUDA device") == lines
 
 
 def test_l4_keeps_the_16bit_family_and_hidden_rules(geforce):

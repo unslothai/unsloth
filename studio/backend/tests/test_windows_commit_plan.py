@@ -308,6 +308,14 @@ QWEN16 = "cuda-win|qwen4_35b_a3b_iq3xxs|v16|g4|r32"
 PC32 = {"avail_mib": 25 * 1024, "commit_mib": (26 * 1024, 36 * 1024)}
 
 
+def _rest(plan):
+    argv = list(plan[2])
+    while "--cache-ram" in argv:
+        at = argv.index("--cache-ram")
+        del argv[at : at + 2]
+    return argv
+
+
 def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     if sys.platform != "linux":
         pytest.skip("Linux launch harness")
@@ -319,8 +327,13 @@ def test_a_page_file_with_room_to_grow_or_unread_changes_nothing(tmp_path):
     cells = [f"{cell}|{name}" for cell in (GEMMA16, QWEN16) for name in growth]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        same = (on[cell][2], on[cell][0]["env_added"]) == (off[cell][2], off[cell][0]["env_added"])
+        same = (_rest(on[cell]), on[cell][0]["env_added"]) == (
+            _rest(off[cell]),
+            off[cell][0]["env_added"],
+        )
         assert same == (not cell.endswith("fixed")), cell
+        if not cell.endswith("fixed"):
+            assert _cache_ram(on[cell]) <= min(2048, _cache_ram(off[cell])), cell
 
 
 def test_a_radeon_card_keeps_its_launch(tmp_path):
@@ -334,8 +347,9 @@ def test_a_radeon_card_keeps_its_launch(tmp_path):
     ]
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
-        assert on[cell][2] == off[cell][2], cell
+        assert _rest(on[cell]) == _rest(off[cell]), cell
         assert on[cell][0]["env_added"] == off[cell][0]["env_added"], cell
+        assert _cache_ram(on[cell]) == 0, cell
 
 
 def test_a_load_that_no_longer_fits_loaded_keeps_its_page_lock(tmp_path):
