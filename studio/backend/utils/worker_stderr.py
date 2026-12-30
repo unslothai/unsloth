@@ -493,18 +493,19 @@ def _tail_sink_to_stderr(
             chunk = reader.read(65536)
         except (OSError, ValueError):
             break
-        if not chunk:
-            if stopping:
-                break
-            stop.wait(_TAIL_POLL_S)
-            continue
-        relay.emit(chunk)
+        if chunk:
+            relay.emit(chunk)
+        # Also when nothing new came: a trim that raced the writer can leave far more than the cap.
         if cap_bytes > 0 and _sink_size(sink) > 2 * cap_bytes:
             try:
                 _compact_sink(sink, cap_bytes, reader = reader, emit = relay.emit)
                 reader.seek(0, os.SEEK_END)
             except (OSError, ValueError):
                 pass
+        if not chunk:
+            if stopping:
+                break
+            stop.wait(_TAIL_POLL_S)
     try:
         sink.close()
     except OSError:
