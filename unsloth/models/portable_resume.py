@@ -610,11 +610,12 @@ def _group_layout(
     names,
     with_keys = False,
     conflicts = None,
+    param_groups = None,
 ):
     """Collective: [(hyperparameters, names in 1-GPU order, exact)]; exact: a positional 1-GPU state maps onto it."""
     keys = _tree_keys(model)
     mine = []
-    for group in inner.param_groups:
+    for group in inner.param_groups if param_groups is None else param_groups:
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
@@ -989,10 +990,15 @@ def _named_from_positional(model, inner, state_dict):
         state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
         return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in _named_parameters(model)}
-    groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
-    if groups is not None and [len(g[1]) for g in groups] != sizes:
-        groups = _regroup(groups, sizes, keys)
+    # A pipeline stage cannot tell an older Muon routing by its own groups: compare the whole model's.
+    older = getattr(inner, "older_param_groups", list)()
+    for param_groups in (None, *older):
+        groups, keys = _group_layout(model, inner, names, with_keys = True, param_groups = param_groups)
+        if groups is not None and [len(g[1]) for g in groups] != sizes:
+            groups = _regroup(groups, sizes, keys)
+        if groups is not None:
+            break
     if groups is None:
         raise RuntimeError(
             "Unsloth: this checkpoint's optimizer.pt was written by one GPU with parameter groups of sizes "

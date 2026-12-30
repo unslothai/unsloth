@@ -1792,11 +1792,9 @@ class UnslothMuon(torch.optim.Optimizer):
             )
         defaults = {"lr": lr, "weight_decay": weight_decay}
         super().__init__(groups, defaults)
-        sizes = [len(g["params"]) for g in groups]
-        # Newest first: a checkpoint loads through the first layout whose group sizes match it.
-        self._legacy_layouts = [
-            layout for layout in legacy_layouts if [len(m) for _, m in layout] != sizes
-        ]
+        # Newest first: a checkpoint loads through the first layout that matches it. Every pipeline stage keeps
+        # the same number of layouts, also those equal to its groups: portable_resume compares them across stages.
+        self._legacy_layouts = legacy_layouts
 
     def __setstate__(self, state):
         super().__setstate__(state)
@@ -1877,11 +1875,13 @@ class UnslothMuon(torch.optim.Optimizer):
         legacy = next(filter(fits, self.__dict__.get("_legacy_layouts", [])), None)
         return contextlib.nullcontext() if legacy is None else self._regrouped(legacy)
 
-    @contextlib.contextmanager
-    def _regrouped(self, legacy):
-        current = self.param_groups
-        owner = {id(p): g for g in current for p in g["params"]}
-        self.param_groups = []
+    def older_param_groups(self):
+        """This run's groups as each older routing would have built them, newest first."""
+        return [self._groups_of(layout) for layout in self.__dict__.get("_legacy_layouts", [])]
+
+    def _groups_of(self, legacy):
+        owner = {id(p): g for g in self.param_groups for p in g["params"]}
+        groups = []
         for use_muon, members in legacy:
             base = next(
                 (owner[id(p)] for p in members if owner[id(p)]["use_muon"] == use_muon),
@@ -1890,7 +1890,13 @@ class UnslothMuon(torch.optim.Optimizer):
             group = {k: v for k, v in base.items() if k != "params"}
             for key, value in self._route_defaults[use_muon].items():
                 group.setdefault(key, value)
-            self.param_groups.append({**group, "use_muon": use_muon, "params": list(members)})
+            groups.append({**group, "use_muon": use_muon, "params": list(members)})
+        return groups
+
+    @contextlib.contextmanager
+    def _regrouped(self, legacy):
+        current = self.param_groups
+        self.param_groups = self._groups_of(legacy)
         self.__dict__.pop("_unsloth_portable_groups", None)
         try:
             yield

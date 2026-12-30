@@ -125,7 +125,10 @@ def test_models_without_such_layers_keep_their_groups():
     model = transformers.LlamaForCausalLM(config)
     ids = M.adamw_param_ids_for(model)
     assert set(ids) == set(ids.legacy[0])
-    assert _muon(model)._legacy_layouts == []
+    opt = _muon(model)
+    groups = opt.param_groups
+    with opt.routed_as_saved(opt.state_dict()["param_groups"]):
+        assert opt.param_groups is groups
 
 
 def _older(model):
@@ -225,6 +228,55 @@ def test_an_older_checkpoint_resumes_when_shards_split_the_groups(one_rank):
     for p in new.parameters():
         p.grad = torch.ones_like(p)
     opt.step()
+
+
+def test_an_older_one_device_checkpoint_names_its_weights_on_pipeline_stages(monkeypatch):
+    # A stage holds a part of the weights, and here only the first one holds filters and gates.
+    def build(*stages):
+        torch.manual_seed(0)
+        model = torch.nn.ModuleDict(
+            {
+                "embed": torch.nn.Embedding(8, 16),
+                "hybrid": _Hybrid(),
+                "dense": torch.nn.Linear(16, 16),
+                "lm_head": torch.nn.Linear(16, 8),
+            }
+        )
+        for i, name in enumerate(model):
+            if i // 2 not in stages:
+                model[name] = torch.nn.Identity()
+        decay = [p for p in model.parameters() if p.ndim > 1]
+        rest = [p for p in model.parameters() if p.ndim == 1]
+        return model, [{"params": decay, "weight_decay": DECAY}, {"params": rest}]
+
+    whole, groups = build(0, 1)
+    names = {id(p): n for n, p in whole.named_parameters()}
+    ids = {i for i in M._adamw_only_ids(whole) if names[i].removeprefix("hybrid.") not in ON_ADAMW}
+    older = M.UnslothMuon(groups, lr = LR, adamw_param_ids = ids)
+    _step(whole, older)
+    saved = older.state_dict()
+    want = {names[id(p)]: older.state[p] for g in older.param_groups for p in g["params"]}
+
+    stages = []
+    for rank in (0, 1):
+        model, groups = build(rank)
+        ids = M.adamw_param_ids_for(model)
+        stages.append((model, M.UnslothMuon(groups, lr = LR, adamw_param_ids = ids)))
+    seen = [[], []]
+    for (model, opt), sent in zip(stages, seen):
+        monkeypatch.setattr(portable_resume, "_all_gather_object", lambda x: sent.append(x) or [x])
+        with pytest.raises(RuntimeError, match = "parameter groups of sizes"):
+            portable_resume._named_from_positional(model, opt, saved)
+    for model, opt in stages:
+        gathered = map(list, zip(*seen))
+        monkeypatch.setattr(portable_resume, "_all_gather_object", lambda _: next(gathered))
+        portable_resume.portable_load_optimizer(model, opt, copy.deepcopy(saved))
+        for n, p in model.named_parameters():
+            if n.removeprefix("hybrid.") in ON_ADAMW:
+                assert not opt.state.get(p), n
+                continue
+            for key, value in want[n].items():
+                assert torch.equal(torch.as_tensor(opt.state[p][key]), torch.as_tensor(value)), n
 
 
 def test_the_schedule_resumes_when_the_filters_open_a_new_group():
