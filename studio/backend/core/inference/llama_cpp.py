@@ -8339,6 +8339,22 @@ def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
         kernel32.CloseHandle(handle)
 
 
+def _own_private_mib() -> Optional[int]:
+    """RAM this process holds, without mapped files, untouched commit and its children (llama-server)."""
+    try:
+        if sys.platform == "win32":
+            counters = _windows_private_memory(os.getpid())
+        elif sys.platform == "darwin":
+            counters = LlamaCppBackend._darwin_rusage(os.getpid())
+        else:
+            import psutil
+            info = psutil.Process().memory_info()
+            return max(0, info.rss - info.shared) >> 20
+        return counters[1] >> 20 if counters else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def _vram_reserve_floor_mib(total_mib: float, *, sysmem_fallback: bool = False) -> float:
     """Capped at the default reserve to keep the budget monotonic; sysmem_fallback may override a 100% budget."""
     floor = min(_VRAM_FLOOR_RESERVE_MIB, (1.0 - _CTX_FIT_VRAM_FRACTION) * total_mib)
@@ -21045,6 +21061,17 @@ def _qwen4_step_kernels_whole(cmd: Sequence[str], env: Mapping[str, str]) -> boo
     )
 
 
+def _qwen4_rows_ahead_whole(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
+    return (
+        model.startswith(_QWEN4_LONG_CTX_QUANTS[0])
+        and not _is_wsl()
+        and _last_flag_value(cmd, frozenset({"--fit"})) == "off"
+        and not _moe_cache_on(cmd, env)
+        and not any(on_host for _, on_host in _main_tensor_overrides(cmd, env))
+    )
+
+
 def _qwen4_block_selection_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
     # Timed with UD-Q4_K_XL only; WSL2 has no run.
     model = _model_file_name(_last_flag_value(cmd, frozenset({"-m", "--model"})))
@@ -21145,6 +21172,33 @@ _QSA_ALLFIT_LIMIT_VULKAN = _PinOptIn(
     value = "64",
     off_value = "0",
     gpu_only = True,
+)
+
+# unslothai/llama.cpp#1085: a prompt shares each list of attention cells between 2 tokens instead of 8, and sums the
+# experts in one pass. 8K / 32K prompts of UD-Q4_K_XL: Strix Halo 1.06x / 1.11x on Linux and 1.05x / 1.09x on Windows.
+# An RX 9060 XT, with experts in RAM, gained nothing.
+_QSA_PROMPT_GROUP_ENV = "LLAMA_QSA_PROMPT_GROUP"
+_VK_MOE_SUM_ENV = "GGML_VK_MOE_SUM"
+_QWEN4_VK_PROMPTS_SWITCH = "UNSLOTH_QWEN4_VK_PROMPTS"
+
+
+def _qwen4_vk_prompts(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    model = _last_flag_value(cmd, frozenset({"-m", "--model"}))
+    return _qwen4_vk_quant(model) == "q4" and _argv_fully_gpu_resident(cmd, env)
+
+
+_QWEN4_VK_PROMPT_PIN = _PinOptIn(
+    _VK_MOE_SUM_ENV,
+    _QWEN4_VK_PROMPTS_SWITCH,
+    _GGML_VULKAN_LIB_GLOBS,
+    _QWEN4_ARCHS,
+    backends = frozenset({"vulkan"}),
+    when = _qwen4_vk_prompts,
+    host = _x86_64_linux_or_windows,
+    # The shorter lists alone missed the gain on 8K prompts.
+    sets = ((_QSA_PROMPT_GROUP_ENV, "2"),),
+    hip_archs = frozenset({"gfx1151"}),
+    measured_card_only = True,
 )
 
 _PIN_OPT_INS = (
@@ -22522,6 +22576,7 @@ _PIN_OPT_INS = (
         host = _x86_64_linux_or_windows,
         hip_archs = frozenset({"gfx1151"}),
     ),
+    _QWEN4_VK_PROMPT_PIN,
     # _plan_inkling2_hip_prompts asks the first and the last of these too.
     *(
         _PinOptIn(
@@ -22994,6 +23049,19 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         sets = (("LLAMA_MOE_PROMPT_KEEP", "2"), ("LLAMA_KQ_MASK_FAST", "1")),
         # Older builds could give one chat the rows of another.
+        markers = (b"never shared by two chats",),
+    ),
+    # Timed with the whole model on an RTX 5090: the card waited for the rows of the tables in RAM.
+    _PinOptIn(
+        "LLAMA_ROWS_AHEAD",
+        "UNSLOTH_ROWS_AHEAD",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        when = _qwen4_rows_ahead_whole,
+        host = _x86_64_linux,
+        gpu_only = True,
+        free_mib = _QWEN4_STEP_RTX50_FREE_MIB,
+        cuda_sms = frozenset({120}),
         markers = (b"never shared by two chats",),
     ),
     _PinOptIn(
@@ -30700,14 +30768,18 @@ class LlamaCppBackend:
         if not binary:
             return frozenset()
         try:
-            files = tuple(path.name for path in _llama_lib_dir(binary).iterdir() if path.is_file())
+            folder = _llama_lib_dir(binary)
+            files = [name for name in os.listdir(folder) if "ggml-" in name]
+            backends = set()
+            for backend in ("base", "cpu", "cuda", "hip", "sycl", "vulkan"):
+                stem = f"ggml-{backend}.dll" if sys.platform == "win32" else f"libggml-{backend}.so"
+                if any(
+                    (name == stem or name.startswith(stem + ".")) and (folder / name).is_file()
+                    for name in files
+                ):
+                    backends.add(backend)
         except OSError:
             return frozenset()
-        backends = set()
-        for backend in ("base", "cpu", "cuda", "hip", "sycl", "vulkan"):
-            stem = f"ggml-{backend}.dll" if sys.platform == "win32" else f"libggml-{backend}.so"
-            if any(name == stem or name.startswith(stem + ".") for name in files):
-                backends.add(backend)
         return frozenset(backends)
 
     @staticmethod
@@ -38548,6 +38620,21 @@ class LlamaCppBackend:
             f"{math.ceil(needed_mib / 102.4) / 10:.1f} GB needed to keep the model's experts in RAM. "
             "Close other programs and pages in the Unsloth browser, or choose a file about "
             f"{max(1, math.ceil((needed_mib - free_mib) / 1024))} GB smaller, and reload for full speed."
+            + LlamaCppBackend._own_ram_hint()
+        )
+
+    # A running backend without an image or voice model holds about 1 to 2 GB.
+    _OWN_RAM_HINT_MIN_MIB = 4096
+
+    @staticmethod
+    def _own_ram_hint() -> str:
+        """An ejected image model can leave RAM with this process, and then only a restart frees it (#28207)."""
+        held = _own_private_mib()
+        if held is None or held < LlamaCppBackend._OWN_RAM_HINT_MIN_MIB:
+            return ""
+        return (
+            f" Unsloth itself holds {held / 1024:.1f} GB of RAM: eject image and voice models, "
+            "and if the notice stays, restart Unsloth."
         )
 
     def _pinned_moe_ram_notice(
