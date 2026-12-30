@@ -3006,6 +3006,7 @@ export const ar = {
         datasetsDescription: "جهّز Datasets وتبعياتها للمعاينة والمعالجة.",
         mediaLabel: "نماذج الصور والفيديو",
         mediaDescription: "جهّز Diffusers وتبعيات النماذج المشتركة.",
+        mediaAutomatic: "مُفعّل تلقائيًا لأنه تم تحميل نموذج صور أو فيديو خلال آخر 14 يومًا.",
         advanced: "خيارات متقدمة",
         quantizationLabel: "فحوصات أولية لتكميم الصور",
         quantizationDescription: "تحقّق من الدعم قبل تحميل نموذج صور مكمّم لأول مرة. قد يزيد ذلك استخدام RAM لفترة وجيزة.",
@@ -9597,6 +9598,9 @@ export const ar = {
       updating: "جارٍ التحديث…",
     },
     deleteImpact: {
+      localCounting: "جارٍ التحقق من الملفات التي تخص هذا النموذج…",
+      localFiles: "الملفات التي ستُحذف: {count} ({size})",
+      localKept: "ليست جزءًا من هذا النموذج وستبقى في المجلد: {names}",
       namesPair: "{first} و{second}",
       namesMore: "{first} و{second} و{count} أخرى",
       blocked: "هذه أصول مشتركة لا يزال {models} يحتاج إليها، لذا لا يمكن إزالتها بعد. احذف تلك النماذج أولًا.",

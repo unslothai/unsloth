@@ -138,38 +138,18 @@ test("generic and mixed repositories retain their existing presentation", () => 
   ]);
 });
 
-test("each workflow prefers the same quantization and build as the default", () => {
-  const textRecommended = variant("minimax_h3_fl2va-Q4_K_M.gguf", 20_000);
-  const referenceMatching = variant("minimax_h3_ref2va-Q4_K_M.gguf", 30_000);
-  const referenceCloser = variant("minimax_h3_ref2va_pruned-Q6_K.gguf", 20_001);
-  const groups = groupGgufVariantsForPicker([
-    referenceCloser,
-    textRecommended,
-    referenceMatching,
-  ]);
-
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
-
-  assert.equal(preferred.get("text-frames"), textRecommended);
-  assert.equal(preferred.get("reference-media"), referenceMatching);
-});
-
-test("each workflow uses the nearest-size fallback for different quant names", () => {
-  const textRecommended = variant(
-    "minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf",
-    9_559,
-  );
-  const referenceQ3 = variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716);
+test("each workflow prefers the file the server marked for its task", () => {
+  const text = variant("minimax_h3_fl2va_pruned-UD-Q3_K_XL.gguf", 9_559);
+  const referenceQ3 = {
+    ...variant("minimax_h3_ref2va_pruned-Q3_K.gguf", 8_716),
+    task_default: true,
+  };
   const referenceQ4 = variant("minimax_h3_ref2va_pruned-Q4_K.gguf", 11_381);
-  const groups = groupGgufVariantsForPicker([
-    referenceQ4,
-    textRecommended,
-    referenceQ3,
-  ]);
+  const groups = groupGgufVariantsForPicker([referenceQ4, text, referenceQ3]);
 
-  const preferred = preferredGgufVariantByGroup(groups, textRecommended.quant);
+  const preferred = preferredGgufVariantByGroup(groups, text.quant);
 
-  assert.equal(preferred.get("text-frames"), textRecommended);
+  assert.equal(preferred.get("text-frames"), text);
   assert.equal(preferred.get("reference-media"), referenceQ3);
 });
 

@@ -10,6 +10,14 @@ import torch
 import torch.nn as nn
 from torch.utils._pytree import tree_map
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = [
     "nf4_embedding_requested",
     "quantize_frozen_embeddings_nf4",
@@ -493,7 +501,7 @@ def quantize_frozen_embeddings_nf4(
             continue
         try:
             before, after = _quantize_module(module)
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             continue  # stays 16-bit; the embedding offload can still move it
         saved += before - after
         converted.append(name)

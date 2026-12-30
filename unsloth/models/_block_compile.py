@@ -23,6 +23,17 @@ from collections.abc import Mapping
 import torch
 
 try:
+    from ..out_of_memory import is_out_of_memory, out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
+try:
     from ..rocm_build import is_rocm_torch
 except ImportError:
     import importlib.util as _importlib_util
@@ -164,7 +175,7 @@ def _note_in_parts(layer):
 
 def _cudagraph_tree_error(e):
     """A runtime error raised inside torch's cudagraph trees, not a failed compile."""
-    if isinstance(e, torch.OutOfMemoryError) or _backend_compile_failed(e):
+    if is_out_of_memory(e) or _backend_compile_failed(e):
         return False
     tb = e.__traceback__
     while tb is not None:
@@ -841,12 +852,12 @@ def _cpp_wrapper_probe(device):
                     if not (torch.isfinite(gx).all() and torch.isfinite(gw).all()):
                         why = "non-finite probe gradients"
                         break
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception as e:
             if _deferred_compile(e):
                 raise  # a layer-major window may not compile: not a broken toolchain
-            if isinstance(getattr(e, "inner_exception", None), torch.OutOfMemoryError):
+            if is_out_of_memory(getattr(e, "inner_exception", None)):
                 return _CPP_WRAPPER_PROBE_OOM  # not a broken toolchain: not cached
             why = (str(e).strip().splitlines() or [type(e).__name__])[0][:200]
         _CPP_WRAPPER_PROBED[key] = why
@@ -1751,8 +1762,7 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
     if _CUDAGRAPH_MODE != "on" and is_rocm_torch(torch):
         return kwargs
     module = sys.modules.get(_PACKED_MODULE)
-    static = getattr(module, "block_varlen_static", None)
-    if static is None or getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
+    if getattr(module, "BLOCK_VARLEN_KWARG", None) != _HF_VARLEN_KWARG:
         return kwargs
     try:
         varlen = module.block_varlen_kwargs(layer, hidden_states, kwargs)
@@ -1760,12 +1770,12 @@ def _hf_static_varlen(layer, hidden_states, kwargs):
         return kwargs
     if varlen is None:
         return kwargs
-    if not static(varlen) or any(
+    if not isinstance(varlen, tuple) or any(
         getattr(layer, name, None) is not None for name in ("linear_attn", "mamba", "mixer")
     ):
         # What _run would add: joined here once instead of looked up again per call.
         return {**kwargs, _HF_VARLEN_KWARG: varlen}
-    # Only flash attention reads these per-layout kwargs; this layer's sdpa / flex reads the static varlen inputs.
+    # Only flash attention reads these; kept on some rows only, they make dynamo compile every layer kind again.
     out = {k: v for k, v in kwargs.items() if k not in _HF_FLASH_KWARGS}
     out[_HF_VARLEN_KWARG] = varlen
     return out
@@ -5310,7 +5320,7 @@ def _conv_self_check_for(hidden_states):
     try:
         from ._gdn_op import conv_self_check
         conv_self_check(hidden_states.device, hidden_states.dtype)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         pass
@@ -5369,7 +5379,7 @@ def _check_gdn_dense(layer, hidden_states):
         from ._gdn_op import dense_ok
         make_inputs = _GDN_DENSE_INPUTS[0] or _dense_check_inputs(layer.linear_attn, hidden_states)
         _GDN_DENSE[0] = dense_ok(make_inputs)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         _GDN_DENSE[0] = False
@@ -5383,7 +5393,7 @@ def _check_gdn_dense_now(ctx = None):
         from ._gdn_op import dense_ok, dense_pending
         if dense_pending():
             _GDN_DENSE[0] = dense_ok(make_inputs)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         pass  # still pending: the next eager dense call or trace checks again
     except Exception:
         _GDN_DENSE[0] = False
@@ -5448,7 +5458,7 @@ def _prepare_gdn(
             if not _gdn_routed(gdn):
                 _GDN_STATS["unrouted"] += 1
                 _rank0_note("gdn_unrouted", _GDN_UNROUTED_NOTE.format(type(gdn).__name__))
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         _GDN_OP[0] = None
         raise
     except Exception:
@@ -5771,7 +5781,7 @@ def _band_kernel_check(layer, device):
         ):
             return None
         return any(verdicts)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         return None
     except Exception:
         return False
@@ -5845,7 +5855,7 @@ def _global_interval_mask(layer, hidden_states, kwargs):
         rows = max(1, min(1024, (1 << 24) // max(1, mask.shape[0] * length)))
         try:
             intervals = lh.intervals_from_mask(mask, batch, length, _rows = rows)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             return kwargs
         layer.__dict__[_INTERVALS_SEEN] = intervals is not None
     if intervals is None:
@@ -5939,7 +5949,7 @@ def _segments_supported(attn, mask, window, dtype):
             )
             and packed._varlen_in_graph(device.index, *shape, window, packed.active_flash_impl())
         )
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         return False
     except Exception:
         return False
@@ -5982,7 +5992,7 @@ def _segment_mask(layer, hidden_states, kwargs):
         if _segments_supported(attn, mask, window, hidden_states.dtype):
             try:
                 segments = _padded_segments(mask, window)
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 return kwargs
         if segments is not None:
             torch._dynamo.maybe_mark_dynamic(segments, 0)
@@ -6854,6 +6864,13 @@ def _rocm_math_stays_eager(layer, hidden_states):
     return refused(hidden_states.device.index, batch * heads * length * length)
 
 
+_SOFTCAP_DROPOUT_CAUSE = "Gemma 2 attention dropout runs uncompiled"
+
+
+def _softcap_dropout_stays_eager(layer):
+    return bool(getattr(getattr(layer, "self_attn", None), "attention_dropout", None))
+
+
 def _without_deprecated_names(fn):
     """transformers' deprecate_kwarg decorators share one code object: one layer's graph break makes Dynamo skip all"""
     renamed = {}
@@ -6912,6 +6929,7 @@ def _wrap(
     original, renamed = _without_deprecated_names(original)
     # Host-read packed lengths / PrefixGrouper segments stay stock.
     unsloth_forward = getattr(original, "__module__", "").startswith("unsloth.models.")
+    softcaps = unsloth_forward and cls.__name__ == "Gemma2DecoderLayer"
     try:
         takes_kwargs = any(
             p.kind is inspect.Parameter.VAR_KEYWORD
@@ -7088,7 +7106,7 @@ def _wrap(
             or not cpp["on"]
             or not _backend_compile_failed(e)
             # An OOM wrapped by the compiler is not a failed C++ build.
-            or isinstance(getattr(e, "inner_exception", None), torch.OutOfMemoryError)
+            or is_out_of_memory(getattr(e, "inner_exception", None))
         ):
             return False
         cpp["on"] = False
@@ -7318,9 +7336,7 @@ def _wrap(
                         if (
                             not ddp_run
                             or not _backend_compile_failed(e)
-                            or isinstance(
-                                getattr(e, "inner_exception", None), torch.OutOfMemoryError
-                            )
+                            or is_out_of_memory(getattr(e, "inner_exception", None))
                         ):
                             raise
                         _graphs_off(
@@ -7410,6 +7426,15 @@ def _wrap(
             and _rocm_math_stays_eager(self, hidden_states)
         ):
             _count_layer(self, "skipped", _ROCM_MATH_CAUSE)
+            return original(self, hidden_states, *args, **kwargs)
+        if (
+            softcaps
+            and self.training
+            and mode != _OFF
+            and not tracing
+            and _softcap_dropout_stays_eager(self)
+        ):
+            _count_layer(self, "skipped", _SOFTCAP_DROPOUT_CAUSE)
             return original(self, hidden_states, *args, **kwargs)
         # Training only: eval logits stay bit-equal to transformers.
         stock = (
@@ -7582,7 +7607,7 @@ def _wrap(
                 else:
                     _count_layer(self, "compiled")
                 return out
-            except torch.OutOfMemoryError:
+            except out_of_memory_errors():
                 raise
             except Exception as e:
                 # Early stop of a non-reentrant recompute, or a forward / recompute mismatch: neither is a compile failure.
@@ -7592,8 +7617,8 @@ def _wrap(
                 if _deferred_compile(e):
                     raise
                 # An OOM while Inductor compiles or autotunes is transient, not a compile failure.
-                if _backend_compile_failed(e) and isinstance(
-                    getattr(e, "inner_exception", None), torch.OutOfMemoryError
+                if _backend_compile_failed(e) and is_out_of_memory(
+                    getattr(e, "inner_exception", None)
                 ):
                     raise
                 if os.environ.get("UNSLOTH_BLOCK_COMPILE_DEBUG") == "1":
@@ -8126,7 +8151,7 @@ def _warm_moe_configs(layer, hidden_states):
                     torch.zeros(1, int(top_k), device = device, dtype = torch.long),
                     torch.zeros(1, int(top_k), device = device, dtype = dtype),
                 )
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             raise
         except Exception:
             pass  # the first traced call then sets them as before

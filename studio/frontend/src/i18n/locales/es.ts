@@ -3025,6 +3025,7 @@ export const es = {
         datasetsDescription: "Preparar Datasets y sus dependencias para las vistas previas y el procesamiento.",
         mediaLabel: "Modelos de imagen y vídeo",
         mediaDescription: "Preparar Diffusers y las dependencias compartidas de los modelos.",
+        mediaAutomatic: "Activado automáticamente porque se ha cargado un modelo de imagen o vídeo en los últimos 14 días.",
         advanced: "Avanzado",
         quantizationLabel: "Comprobaciones previas de cuantización de imagen",
         quantizationDescription: "Comprobar la compatibilidad antes de cargar por primera vez un modelo de imagen cuantizado. Puede aumentar brevemente el uso de RAM.",
@@ -9694,6 +9695,9 @@ export const es = {
       updating: "Actualizando…",
     },
     deleteImpact: {
+      localCounting: "Comprobando qué archivos pertenecen a este modelo…",
+      localFiles: "Archivos que se eliminarán: {count} ({size})",
+      localKept: "No forma parte de este modelo y se queda en la carpeta: {names}",
       namesPair: "{first} y {second}",
       namesMore: "{first}, {second} y {count} más",
       blocked: "Son recursos compartidos que {models} todavía necesita, así que aún no se pueden eliminar. Elimina primero esos modelos.",
