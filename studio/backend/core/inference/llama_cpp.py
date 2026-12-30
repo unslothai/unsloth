@@ -35737,9 +35737,12 @@ class LlamaCppBackend:
             on_card = free_vram_bytes + kv_gpu
             gpu = int(min(cap, on_card + compute))
             over = on_card + compute - gpu
-            if price_displaced and over > 0:
+            if price_displaced and not fit_is_effectively_on(argv, _env):
+                if gpu_eligible + kv_gpu + compute > cap:
+                    return None  # nothing moves to RAM without --fit
+            elif price_displaced and over > 0:
                 # --fit moves whole layers to RAM; their mapped weights take no commit, their KV cache does.
-                if not reserves_ram and fit_is_effectively_on(argv, _env):
+                if not reserves_ram:
                     over = min(over, on_card) * kv_gpu / max(1, on_card)
                 private += int(over)
             return private, max(0, gpu)

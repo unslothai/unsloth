@@ -655,6 +655,14 @@ class TestWayOut:
             (cmd, _), refused = self._run(monkeypatch, 40, ram_gb = ram)
             assert refused and (cmd is not None) is fits
 
+    @pytest.mark.parametrize("layers, fits", [("99", False), ("8", True)])
+    def test_without_fit_the_card_must_hold_the_layers_asked_for(self, monkeypatch, layers, fits):
+        monkeypatch.setattr(LlamaCppBackend, "_n_layers", 32, raising = False)
+        card = {"free_mib": (4 if layers == "99" else 12) * _MIB, "ram_gb": 20}
+        extra = ("--fit", "off", "-ngl", layers)
+        (cmd, note), refused = self._run(monkeypatch, 40, *extra, **card)
+        assert refused and (cmd is not None) is fits and "page file" not in note
+
     def test_beside_another_model_the_kv_cache_stays_f16(self, monkeypatch):
         monkeypatch.setattr(LlamaCppBackend, "_other_servers_running", lambda self: True)
         assert self._run(monkeypatch, 23, ram_gb = 17.8)[0][0] is None
