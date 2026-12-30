@@ -323,6 +323,8 @@ test("an amount the passage gives to something else is not cited", () => {
   const perGb = "The Basic plan costs $0.15 per GB.";
   for (const other of [perGb.replace("GB", "Gb"), perGb.replace("GB", "GB/s"), perGb.replace("$", "-US$")])
     assert.equal(cited(perGb, "The Basic plan costs $0.10 per GB with no setup fee. Family costs $0.15.", other, perGb), " [3]");
+  const costPlus = "The Cost Plus plan costs $45 per month.";
+  assert.equal(cited(costPlus, rejected.replace("Basic", "Cost Plus"), costPlus.replace("Cost ", "") + " " + costPlus.replace("45", "25")), "");
   const costco = "The Costco membership costs $45 per year.";
   assert.equal(cited(costco, "The Costco membership costs $25 per year with no setup fee. The PriceSmart membership is $45.", costco.replace("Costco", "PriceSmart")), "");
   const plus = "The Basic Plus plan costs $45 per month.";
