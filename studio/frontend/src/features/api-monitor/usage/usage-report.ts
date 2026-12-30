@@ -77,6 +77,11 @@ export function cacheShare(tokens: UsageTokens): number | null {
     : tokens.cachedTokens / tokens.inputTokens;
 }
 
+/** A sliver still shows as something. */
+export function shareLabel(share: number): string {
+  return share > 0 && share < 0.005 ? "<1%" : `${Math.round(share * 100)}%`;
+}
+
 /** Null without an earlier period to compare with. */
 export function trendPercent(now: number, before: number): number | null {
   return before > 0 ? Math.round(((now - before) / before) * 100) : null;

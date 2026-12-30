@@ -107,7 +107,6 @@ import {
 } from "./monitor-parts";
 import {
   historyAvailable,
-  isHistoryWindow,
   useHistoryStatus,
   useRecordedHistory,
 } from "./history-store";
@@ -1624,7 +1623,8 @@ export function useMonitorCards(view: MonitorView, paused: boolean) {
     [recorded, system],
   );
   const samples = useMemo(() => {
-    if (hasHistory && isHistoryWindow(windowMs)) {
+    // Averages start at a day; below that, live samples keep their detail.
+    if (hasHistory && windowMs >= DAY_MS) {
       return endNow(
         samplesInWindow(history ?? [], now, windowMs),
         latest(allSamples),

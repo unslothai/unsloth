@@ -108,14 +108,19 @@ class MonitorHistoryRecorder:
         if due:
             self.flush()
 
+    def _slot(self, at: float) -> int:
+        """The clock's nearest step, so two recorders on one install share rows."""
+        return round(round(at / self._step_s) * self._step_s)
+
     def _run(self) -> None:
         while not self._stop.is_set():
             try:
                 self.take()
             except Exception as exc:
                 logger.debug("monitor history reading failed: %s", exc)
-            # On the clock's own grid, so two recorders on one install share rows instead of doubling them.
-            self._stop.wait(self._step_s - time.time() % self._step_s)
+            # At least half a step away: rates over a sliver of time are noise.
+            now = time.time()
+            self._stop.wait(self._slot(now) + self._step_s - now)
 
     def _read(self) -> Reading:
         from core.inference.api_monitor import api_monitor
@@ -126,19 +131,18 @@ class MonitorHistoryRecorder:
         # A longer wait means the machine slept; its rates would average the gap.
         fresh = self._counters is not None and 0 < elapsed <= 3 * self._step_s
         rates = build_reading(counters, self._counters if fresh else None)
-        speeds = api_monitor.generation_speeds(elapsed if fresh else self._step_s)
+        speed = api_monitor.generation_speed(elapsed if fresh else self._step_s)
         self._counters, self._counted_at = counters, at
 
         cores = rates["cpu"]["per_core_percent"]
         disk, network = rates["disk"] or {}, rates["network"] or {}
         system = self._read_system()
         return Reading(
-            t = int(at // self._step_s * self._step_s),
+            t = self._slot(at),
             cpu = sum(cores) / len(cores) if cores else None,
             cpu_temp = rates["cpu"]["temperature_c"],
             ram = _number(system.get("ram_used_gb")),
-            decode = speeds and speeds[0],
-            prefill = speeds and speeds[1],
+            decode = speed,
             disk_read = disk.get("read_bytes_per_s"),
             disk_write = disk.get("write_bytes_per_s"),
             net_recv = network.get("recv_bytes_per_s"),
@@ -149,6 +153,7 @@ class MonitorHistoryRecorder:
 
 _state_lock = threading.Lock()
 _read_system: Optional[ReadSystem] = None
+_users = 0
 _recorder: Optional[MonitorHistoryRecorder] = None
 
 
@@ -164,17 +169,21 @@ def _apply_locked(enabled: bool) -> None:
 
 
 def start(read_system: ReadSystem) -> None:
-    global _read_system
+    global _read_system, _users
     with _state_lock:
         _read_system = read_system
+        _users += 1
         _apply_locked(history_enabled())
 
 
 def shutdown() -> None:
-    global _read_system
+    """Overlapping app lifespans share the recorder; the last one out stops it."""
+    global _read_system, _users
     with _state_lock:
-        _read_system = None
-        _apply_locked(False)
+        _users = max(0, _users - 1)
+        if _users == 0:
+            _read_system = None
+            _apply_locked(False)
 
 
 def set_history_enabled(value: Any) -> bool:

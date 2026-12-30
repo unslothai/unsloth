@@ -92,7 +92,7 @@ export const useMonitorWindowStore = create<MonitorWindowState>()(
           windowMs:
             customMinutes != null
               ? customMinutes * 60_000
-              : monitorWindows(null).includes(state.windowMs)
+              : monitorWindows(null, true).includes(state.windowMs)
                 ? state.windowMs
                 : DEFAULT_WINDOW_MS,
         }));

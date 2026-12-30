@@ -36,6 +36,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 interface HistoryState {
   status: HistoryStatus | null;
+  /** Moves when saved history is cleared, so open charts drop it. */
+  cleared: number;
   refresh: () => Promise<void>;
   setEnabled: (enabled: boolean) => Promise<void>;
   clear: () => Promise<void>;
@@ -43,6 +45,7 @@ interface HistoryState {
 
 export const useMonitorHistoryStore = create<HistoryState>((set) => ({
   status: null,
+  cleared: 0,
   refresh: async () => set({ status: await request("/settings") }),
   setEnabled: async (enabled) =>
     set({
@@ -52,7 +55,10 @@ export const useMonitorHistoryStore = create<HistoryState>((set) => ({
         body: JSON.stringify({ enabled }),
       }),
     }),
-  clear: async () => set({ status: await request("", { method: "DELETE" }) }),
+  clear: async () => {
+    const status = await request<HistoryStatus>("", { method: "DELETE" });
+    set((state) => ({ status, cleared: state.cleared + 1 }));
+  },
 }));
 
 /** Null for other accounts and until the server answers. */
@@ -75,7 +81,7 @@ export function historyAvailable(status: HistoryStatus | null): boolean {
   return status !== null && (status.enabled || status.oldest_at !== null);
 }
 
-export function isHistoryWindow(windowMs: number): boolean {
+function isHistoryWindow(windowMs: number): boolean {
   return (HISTORY_WINDOWS_MS as readonly number[]).includes(windowMs);
 }
 
@@ -85,8 +91,10 @@ export function useRecordedHistory(
   available: boolean,
   paused: boolean,
 ): RecordedHistory | null {
+  const cleared = useMonitorHistoryStore((state) => state.cleared);
   const [loaded, setLoaded] = useState<{
     windowMs: number;
+    cleared: number;
     history: RecordedHistory;
   } | null>(null);
   useEffect(() => {
@@ -110,7 +118,7 @@ export function useRecordedHistory(
         if (!live) {
           return;
         }
-        setLoaded({ windowMs, history });
+        setLoaded({ windowMs, cleared, history });
         wait = Math.min(wait, history.bucket_s * 1000);
       } catch {
         // Keeps the last answer on screen.
@@ -127,6 +135,10 @@ export function useRecordedHistory(
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", onVisibility);
     };
-  }, [windowMs, available, paused]);
-  return available && loaded?.windowMs === windowMs ? loaded.history : null;
+  }, [windowMs, available, paused, cleared]);
+  return available &&
+    loaded?.windowMs === windowMs &&
+    loaded.cleared === cleared
+    ? loaded.history
+    : null;
 }

@@ -16,7 +16,6 @@ export interface RecordedSample {
   cpu_temp: number | null;
   ram: number | null;
   decode: number | null;
-  prefill: number | null;
   disk_read: number | null;
   disk_write: number | null;
   net_recv: number | null;
@@ -74,7 +73,7 @@ export function recordedSamples(
         : {}),
     })),
     decode: sample.decode,
-    prefill: sample.prefill,
+    prefill: null,
     diskRead: sample.disk_read,
     diskWrite: sample.disk_write,
     netRecv: sample.net_recv,
@@ -104,9 +103,9 @@ export function fillGaps(
   return [...live, ...missing]
     .sort((a, b) => a.t - b.t)
     .map((sample, index, all) => {
-      const joined =
-        index > 0 && sample.t - all[index - 1].t <= 3 * RECORD_STEP_S * 1000;
-      return sample.gap && joined ? { ...sample, gap: false } : sample;
+      const gap =
+        index > 0 && sample.t - all[index - 1].t > 3 * RECORD_STEP_S * 1000;
+      return gap === (sample.gap ?? false) ? sample : { ...sample, gap };
     });
 }
 

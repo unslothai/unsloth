@@ -3605,8 +3605,11 @@ def _host_memory(logger) -> tuple[int, int, float]:
 
 def _monitor_history_system() -> dict[str, Any]:
     total, available, _percent = _host_memory(logger)
-    # Half a step: fresh for each reading, shared with a monitor that is already polling.
-    gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
+    gpu = inference_gpu = None
+    # Never the first to detect the hardware: that can import torch on a server left idle.
+    if _hw_module.DETECTION_COMPLETE.is_set():
+        # Half a step: fresh for each reading, shared with a monitor that is already polling.
+        gpu, inference_gpu = _get_cached_system_gpu_info(logger, max_age_s = 5.0)
     return {
         "ram_used_gb": max(0, total - available) / 1024**3,
         "gpu": gpu,

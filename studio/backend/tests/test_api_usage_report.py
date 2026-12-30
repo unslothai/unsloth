@@ -14,7 +14,7 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from auth import storage as auth_storage
-from auth.authentication import get_current_subject
+from auth.authentication import authenticated_without_credential, get_current_subject
 from core.inference.api_monitor import ApiMonitor
 from routes import api_usage as usage_route
 from storage import api_usage_report, studio_db
@@ -202,6 +202,8 @@ def test_the_route_reports_for_the_signed_in_caller(monkeypatch):
     app = FastAPI()
     app.include_router(usage_route.router, prefix = "/api/usage")
     app.dependency_overrides[get_current_subject] = lambda: "me"
+    keyless = [False]
+    app.dependency_overrides[authenticated_without_credential] = lambda: keyless[0]
     client = TestClient(app)
     monkeypatch.setattr(api_usage_report.time, "time", lambda: NOW.timestamp())
     _use(NOW)
@@ -211,6 +213,10 @@ def test_the_route_reports_for_the_signed_in_caller(monkeypatch):
     exported = client.get("/api/usage/export?range=7d")
     assert exported.headers["content-type"].startswith("text/csv")
     assert "Qwen3-4B-GGUF" in exported.text
+    keyless[0] = True
+    for path in ("/api/usage", "/api/usage/export"):
+        refused = client.get(path)
+        assert refused.status_code == 403 and "laptop" not in refused.text
 
 
 def test_usage_needs_a_sign_in():

@@ -9,9 +9,11 @@ import {
   breakdownRows,
   cacheShare,
   chartPoints,
+  shareLabel,
   trendPercent,
   usageRange,
 } from "../src/features/api-monitor/usage/usage-report.ts";
+import { readSrc } from "./helpers/kit.ts";
 
 const tokens = {
   requests: 2,
@@ -73,4 +75,27 @@ test("the time breakdown lists busy periods, newest first", () => {
     ["day 3", "day 1"],
   );
   assert.equal(breakdownRows(report, "models", String), report.models);
+});
+
+test("a sliver of the total does not read as nothing", () => {
+  assert.deepEqual([0, 0.001, 0.004, 0.005, 0.5, 1].map(shareLabel), [
+    "0%",
+    "<1%",
+    "<1%",
+    "1%",
+    "50%",
+    "100%",
+  ]);
+});
+
+test("the tour, which ends at the request log, brings the log back", () => {
+  const src = readSrc("features/api-monitor/api-monitor-page.tsx");
+  assert.match(src, /if \(touring\) \{\s*setView\("live"\);/);
+});
+
+test("a failed load does not leave another range's numbers up", () => {
+  assert.match(
+    readSrc("features/api-monitor/usage/usage-api.ts"),
+    /setReport\(\(last\) => \(last\?\.range === range \? last : null\)\);/,
+  );
 });

@@ -18,6 +18,7 @@ import {
   HISTORY_WINDOWS_MS,
   monitorWindows,
   selectedWindowMs,
+  useMonitorWindowStore,
   windowLabel,
 } from "../src/features/monitor/window-store.ts";
 import type { SystemInfoResponse } from "../src/hooks/use-system.ts";
@@ -48,7 +49,6 @@ function recorded(t: number, cpu = 50): RecordedSample {
     cpu_temp: 60,
     ram: 12,
     decode: 30,
-    prefill: 0,
     disk_read: 1,
     disk_write: 2,
     net_recv: 3,
@@ -181,4 +181,35 @@ test("nothing asks for history unless the owner has one", () => {
     readSrc("features/settings/tabs/resources-tab.tsx"),
     /<MonitorWindowSetting \/>\s*<MonitorHistorySetting \/>/,
   );
+});
+
+test("a stretch with neither a monitor nor a recording stays empty", () => {
+  const merged = fillGaps(
+    [live(600_000), live(601_000)],
+    [live(0), live(10_000)],
+  );
+  assert.deepEqual(
+    merged.map((sample) => sample.gap ?? false),
+    [false, false, true, false],
+  );
+});
+
+test("an hour keeps its live samples; only a day or more is all averages", () => {
+  assert.match(
+    readSrc("features/monitor/monitor-page.tsx"),
+    /if \(hasHistory && windowMs >= DAY_MS\) \{\s*return endNow\(/,
+  );
+});
+
+test("leaving the custom range empty keeps a long range", () => {
+  const store = useMonitorWindowStore.getState();
+  store.setWindowMs(HISTORY_WINDOWS_MS[2]);
+  store.setCustomMinutes(null);
+  assert.equal(
+    useMonitorWindowStore.getState().windowMs,
+    HISTORY_WINDOWS_MS[2],
+  );
+  store.setWindowMs(45 * 60_000);
+  store.setCustomMinutes(null);
+  assert.equal(useMonitorWindowStore.getState().windowMs, 300_000);
 });

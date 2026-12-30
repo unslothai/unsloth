@@ -170,6 +170,49 @@ def test_rates_do_not_average_a_sleeping_machine(monkeypatch):
     assert recorder._read().cpu is None
 
 
+@pytest.mark.parametrize("phase", [0.0, 0.05, 4.9, 5.1, 9.95, 9.9999])
+def test_readings_never_sit_a_sliver_apart(monkeypatch, phase):
+    recorder = monitor_history.MonitorHistoryRecorder(lambda: SYSTEM)
+    monkeypatch.setattr(monitor_history.time, "time", lambda: NOW + phase)
+    waits = []
+
+    def wait(seconds):
+        waits.append(seconds)
+        recorder._stop.set()
+
+    monkeypatch.setattr(recorder, "take", lambda: None)
+    monkeypatch.setattr(recorder._stop, "wait", wait)
+    recorder._run()
+    assert 5 <= waits[0] <= 15
+    assert (NOW + phase + waits[0]) % 10 == pytest.approx(0, abs = 1e-3)
+
+
+def test_the_recorder_never_detects_the_hardware_itself(monkeypatch):
+    import main
+
+    probed = []
+    monkeypatch.setattr(
+        main, "_get_cached_system_gpu_info", lambda *a, **k: probed.append(1) or ({}, {})
+    )
+    detected = threading.Event()
+    monkeypatch.setattr(main._hw_module, "DETECTION_COMPLETE", detected)
+    reading = main._monitor_history_system()
+    assert reading["ram_used_gb"] > 0 and reading["gpu"] is None and probed == []
+    detected.set()
+    main._monitor_history_system()
+    assert probed == [1]
+
+
+def test_the_last_of_two_overlapping_servers_stops_the_recorder():
+    monitor_history.set_history_enabled(True)
+    monitor_history.start(lambda: SYSTEM)
+    monitor_history.start(lambda: SYSTEM)
+    monitor_history.shutdown()
+    assert _threads() == ["monitor-history"]
+    monitor_history.shutdown()
+    assert _threads() == []
+
+
 def _finished(monitor: ApiMonitor, clock: list[float], *, tokens: int, seconds: float) -> None:
     entry = monitor.start(endpoint = "/v1/chat/completions", method = "POST", model = "m", prompt = "")
     clock[0] += seconds
@@ -189,7 +232,7 @@ def test_replies_one_after_another_do_not_add_up(clock):
     for _ in range(4):
         _finished(monitor, clock, tokens = 100, seconds = 2)
     clock[0] += 1
-    assert monitor.generation_speeds(10)[0] == 50
+    assert monitor.generation_speed(10) == 50
 
 
 def test_replies_side_by_side_add_up(clock):
@@ -202,15 +245,15 @@ def test_replies_side_by_side_add_up(clock):
     for entry in ids:
         monitor.set_perf(entry, decode_ms = 4000, tok_per_sec = 20)
         monitor.finish(entry)
-    assert monitor.generation_speeds(10)[0] == 60
+    assert monitor.generation_speed(10) == 60
 
 
 def test_idle_reads_zero_and_a_disabled_monitor_reads_unknown(clock):
     monitor = ApiMonitor()
     _finished(monitor, clock, tokens = 100, seconds = 2)
     clock[0] += 60
-    assert monitor.generation_speeds(10) == (0.0, 0.0)
-    assert ApiMonitor(enabled = False).generation_speeds(10) is None
+    assert monitor.generation_speed(10) == 0
+    assert ApiMonitor(enabled = False).generation_speed(10) is None
 
 
 def _client(account: AccountContext | None = None) -> TestClient:

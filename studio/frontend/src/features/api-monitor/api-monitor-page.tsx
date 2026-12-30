@@ -1126,6 +1126,13 @@ export function ApiMonitorPage(): ReactElement {
   const [ejectingKept, setEjectingKept] = useState(false);
   const [exampleModel, setExampleModel] = useState<ServedModel | null>(null);
   const [view, setView] = useState<ApiView>("live");
+  const touring = tour.open;
+  useEffect(() => {
+    // The tour points at the request log.
+    if (touring) {
+      setView("live");
+    }
+  }, [touring]);
   // block raw unloads while a picker load could finish afterward without a lifecycle guard.
   const modelLoading = useChatRuntimeStore((s) => s.modelLoading);
   const residencyKey = useMemo(
@@ -1915,7 +1922,7 @@ export function ApiMonitorPage(): ReactElement {
         />
 
         {view === "usage" ? (
-          <Suspense fallback={null}>
+          <Suspense fallback={<Skeleton className="h-80 w-full rounded-2xl" />}>
             <UsageView />
           </Suspense>
         ) : null}

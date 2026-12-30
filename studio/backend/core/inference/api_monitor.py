@@ -269,12 +269,6 @@ class ApiMonitorEntry:
             start = end - self.decode_ms / 1000
         return None if not rate or start is None else (start, end, rate)
 
-    def _prefill_span(self) -> Optional[tuple[float, float, float]]:
-        end = self.first_token_monotonic or self.finished_monotonic
-        if not self.prompt_tok_per_sec or self.prompt_ms is None or end is None:
-            return None
-        return end - self.prompt_ms / 1000, end, self.prompt_tok_per_sec
-
     def snapshot(
         self,
         *,
@@ -1087,16 +1081,14 @@ class ApiMonitor:
                 attributed = self._attributed(entry, subject),
             )
 
-    def generation_speeds(self, seconds: float) -> Optional[tuple[float, float]]:
-        """(generation, prompt reading) tokens per second over the last `seconds`, all accounts."""
+    def generation_speed(self, seconds: float) -> Optional[float]:
+        """Tokens per second over the last `seconds`, all accounts."""
         if not self._enabled:
             return None
         now = time.monotonic()
         with self._lock:
-            requests = [entry for entry in self._entries if entry.kind == "request"]
-            decode = [entry._decode_span(now) for entry in requests]
-            prefill = [entry._prefill_span() for entry in requests]
-        return _busy_rate(decode, now - seconds), _busy_rate(prefill, now - seconds)
+            spans = [entry._decode_span(now) for entry in self._entries if entry.kind == "request"]
+        return _busy_rate(spans, now - seconds)
 
     def active_count(self, *, subject: Optional[str] = None) -> int:
         with self._lock:

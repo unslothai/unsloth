@@ -53,6 +53,8 @@ export function useUsageReport(range: UsageRange): {
         }
       } catch (cause) {
         if (!controller.signal.aborted) {
+          // Another range's numbers must not stand in for this one's.
+          setReport((last) => (last?.range === range ? last : null));
           setError(
             cause instanceof Error
               ? cause.message

@@ -10,10 +10,14 @@ from fastapi.responses import Response
 
 from auth.authentication import get_current_subject
 from core.inference.api_monitor import api_monitor
+from routes import auth
 from storage.api_usage_report import usage_csv, usage_report
 from storage.profile_stats_db import MAX_TZ_OFFSET_MINUTES
 
-router = APIRouter()
+# As the key list itself: a keyless caller must not learn the names of the keys.
+router = APIRouter(
+    dependencies = [Depends(auth._require_a_credential_of_its_own("Reading API usage"))]
+)
 
 UsageRange = Literal["24h", "7d", "30d", "90d"]
 

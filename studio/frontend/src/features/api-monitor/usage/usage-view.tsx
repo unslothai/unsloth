@@ -8,6 +8,7 @@ import {
   ChartContainer,
   ChartTooltip,
 } from "@/components/ui/chart";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   formatCompactNumber,
   formatFullNumber,
@@ -30,6 +31,7 @@ import {
   breakdownRows,
   cacheShare,
   chartPoints,
+  shareLabel,
   trendPercent,
   usageRange,
 } from "./usage-report";
@@ -272,7 +274,7 @@ function UsageTable({
                 <td className="px-5 py-2 text-right font-medium tabular-nums text-foreground">
                   {count(row.totalTokens)}
                   <span className="ml-2 inline-block w-9 font-normal text-muted-foreground">
-                    {`${Math.round(share * 100)}%`}
+                    {shareLabel(share)}
                   </span>
                 </td>
               </tr>
@@ -331,6 +333,8 @@ export function UsageView(): ReactElement {
   const [by, setBy] = useState<Breakdown>("models");
   const { report, error } = useUsageReport(range);
 
+  // The last report stays up while the next range loads, under its own name.
+  const period = PERIOD[report?.range ?? range];
   const hourly = report?.resolution === "hour";
   const timeLabel = (start: number, full: boolean): string =>
     new Date(start).toLocaleString(
@@ -407,7 +411,7 @@ export function UsageView(): ReactElement {
           hint={
             trend === null
               ? undefined
-              : `${trend > 0 ? "+" : ""}${trend}% vs previous ${PERIOD[range]}`
+              : `${trend > 0 ? "+" : ""}${trend}% vs previous ${period}`
           }
         />
         <UsageStat
@@ -436,6 +440,9 @@ export function UsageView(): ReactElement {
           }
         />
       </section>
+      {report || error ? null : (
+        <Skeleton className="h-60 w-full rounded-2xl" />
+      )}
       {report && report.totals.requests === 0 ? (
         <p
           className={cn(
@@ -443,7 +450,7 @@ export function UsageView(): ReactElement {
             "px-5 py-10 text-center text-sm text-muted-foreground",
           )}
         >
-          {`No API requests in the last ${PERIOD[range]}. Requests from apps and agents that use this server's API are counted here.`}
+          {`No API requests in the last ${period}. Requests from apps and agents that use this server's API are counted here.`}
         </p>
       ) : null}
       {report && report.totals.requests > 0 ? (

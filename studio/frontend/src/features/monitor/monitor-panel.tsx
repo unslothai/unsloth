@@ -40,7 +40,7 @@ export function MonitorPanel({ active }: { active: boolean }): ReactElement {
             </>
           ) : null}
         </span>
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
           <Segmented legend="Time window" value={windowMs} options={windowOptions} onChange={setWindowMs} />
           <IconButton
             label={paused ? "Resume" : "Pause"}

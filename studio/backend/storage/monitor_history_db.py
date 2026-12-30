@@ -25,7 +25,6 @@ _HOST = (
     "cpu_temp",
     "ram",
     "decode",
-    "prefill",
     "disk_read",
     "disk_write",
     "net_recv",
@@ -33,8 +32,8 @@ _HOST = (
 )
 _HOST_PEAKS = ("cpu", "ram")
 _GPU = ("load", "vram", "temp", "power")
-# An average would dilute a short reply, so speeds keep each bucket's best.
-_BEST = frozenset({"decode", "prefill"})
+# An average would dilute a short reply.
+_BEST = frozenset({"decode"})
 
 
 @dataclass(frozen = True)
@@ -53,7 +52,6 @@ class Reading:
     cpu_temp: Optional[float] = None
     ram: Optional[float] = None
     decode: Optional[float] = None
-    prefill: Optional[float] = None
     disk_read: Optional[float] = None
     disk_write: Optional[float] = None
     net_recv: Optional[float] = None
