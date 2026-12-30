@@ -330,6 +330,10 @@ def _match_dit(s: dict[str, list[int]]) -> Optional[CheckpointInfo]:
         pe = s.get("patch_embedding.weight") or []
         width = pe[0] if pe else None
         in_ch = pe[1] if len(pe) > 1 else None
+        bias = s.get("patch_embedding.bias") or []
+        if len(pe) == 4 and len(bias) == 1 and bias[0] and pe[0] % bias[0] == 0:
+            # sd.cpp's converter folds the five dimensions into ggml's four: [width * channels, t, h, w].
+            width, in_ch = bias[0], pe[0] // bias[0]
         if any(k.startswith(("vace_", "motion_encoder", "face_")) for k in tops):
             return _dit(None, "a Wan VACE/Animate diffusion transformer (not supported)", layout)
         if in_ch == 48 and width == 3072:

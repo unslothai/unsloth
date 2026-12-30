@@ -1501,6 +1501,8 @@ export const id = {
       translate: "Terjemahkan",
       characters: "Karakter",
       monitor: "Monitor",
+      usage: "Penggunaan",
+      usageDetails: "Lihat detail penggunaan",
       assistants: "Asisten",
       imagesDescription: "Hasilkan gambar",
       videoDescription: "Hasilkan video",
@@ -2453,6 +2455,10 @@ export const id = {
         searchChats: {
           label: "Cari chat",
           description: "Buka dialog pencarian chat",
+        },
+        openAudioTools: {
+          label: "Alat audio",
+          description: "Buka daftar semua alat audio",
         },
         openMcpServers: {
           label: "Server MCP",
@@ -3599,15 +3605,18 @@ export const id = {
         descriptionCpu:
           "Instalasi ringan (GGUF). Tidak ditemukan GPU yang didukung, jadi instalasi lengkap menambahkan pelatihan di CPU.",
         action: "Tingkatkan ke instalasi lengkap",
-        confirmTitle: "Tingkatkan ke instalasi lengkap?",
+        confirmTitle: "PyTorch perlu dipasang",
         confirmDescription:
-          "Instalasi ringan ini menjalankan model GGUF. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
-        confirmDescriptionMlx:
-          "Instalasi ringan ini menjalankan model GGUF/MLX. Instalasi lengkap menambahkan PyTorch untuk GPU mesin ini, yang mengaktifkan pelatihan, ekspor, video, model safetensors, dan fitur pembuatan gambar tambahan. Proses ini mengunduh beberapa gigabyte (minimal 5 GB ruang disk) dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan, ekspor, video, dan pembuatan gambar cepat memerlukan PyTorch, yang membutuhkan ruang disk 5 GB.",
         confirmDescriptionCpu:
-          "Instalasi ringan ini menjalankan model GGUF. Tidak ditemukan GPU yang didukung di mesin ini, jadi instalasi lengkap menambahkan PyTorch untuk CPU, yang mengaktifkan pelatihan di CPU. Pelatihan di CPU jauh lebih lambat daripada di GPU. Proses ini memerlukan ruang disk minimal 5 GB dan memulai ulang server. Chat, model, dan pengaturan tetap disimpan. Proses ini dapat memakan waktu beberapa menit.",
+          "Pelatihan di CPU komputer ini memerlukan PyTorch, yang membutuhkan ruang disk 5 GB. Jauh lebih lambat daripada di kartu grafis.",
         runCommand: "Tutup Unsloth, lalu jalankan ini di komputer tempat Unsloth terinstal:",
-        confirmAction: "Tingkatkan",
+        modelTitle: "Model ini memerlukan PyTorch",
+        modelDescription: "PyTorch memakai ruang disk 5 GB. Versi GGUF berjalan tanpa PyTorch.",
+        modelDescriptionNoGguf:
+          "PyTorch memakai ruang disk 5 GB. Model ini tidak punya versi GGUF.",
+        useGguf: "Gunakan GGUF",
+        installPyTorch: "Pasang PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors instalasi lengkap tingkatkan pelatihan latih ekspor gambar",
       },
@@ -4056,6 +4065,15 @@ export const id = {
       monitorWindowOff: "Mati",
       monitorRefresh: "Laju penyegaran",
       monitorRefreshDescription: "Laju yang lebih lambat memakai lebih sedikit CPU dan jaringan melalui koneksi jarak jauh.",
+      monitorHistoryShort: "Rekam riwayat",
+      monitorHistory: "Rekam riwayat di latar belakang",
+      monitorHistoryDescription: "Mengambil pembacaan setiap {seconds} detik selama Unsloth berjalan, meski tidak ada monitor yang terbuka, dan menyimpannya {days} hari. Memakai sedikit CPU dan dapat membuat GPU sebagian laptop tetap aktif.",
+      monitorHistorySaved: "Riwayat tersimpan",
+      monitorHistorySavedDescription: "{size} sejak {date}",
+      monitorHistoryClear: "Hapus",
+      monitorHistoryClearTitle: "Hapus riwayat tersimpan?",
+      monitorHistoryClearDescription: "Semua pembacaan yang direkam akan dihapus. Tindakan ini tidak dapat dibatalkan.",
+      monitorHistoryError: "Riwayat monitor tidak dapat diperbarui",
       monitorWindowUnit: "mnt",
       showFloatingWindow: "Tampilkan jendela mengambang",
       showFloatingWindowDescription:

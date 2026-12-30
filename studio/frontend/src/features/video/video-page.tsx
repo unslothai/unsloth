@@ -143,7 +143,7 @@ import {
 } from "@/features/native-intents";
 import { useVideoStartHandoffStore, type VideoStart } from "@/stores/video-start-handoff";
 import { buildVideoTourSteps } from "./tour";
-import { guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
+import { fixedRecipeNote, guidanceNote, negativePromptHint, usesNegativePrompt } from "./guidance-notes";
 import {
   type ConnectedVideoSettings,
   connectedPhaseLabel,
@@ -166,7 +166,6 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
-import { NativeVideoNotice } from "./native-video-notice";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -191,7 +190,7 @@ import {
 import { type RestyleRecipe, VideoRestylePanel } from "./restyle-panel";
 import { checkMediaCodecsOnce, desktopMissingMediaCodecPackages } from "./media-codec-notice";
 import { FullInstallDialog } from "@/features/settings/components/full-install-dialog";
-import { useFullInstallBringsVideo } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, usePyTorchCanBeAdded } from "@/hooks/use-full-install-upgrade";
 import {
   notifyGalleryChanged,
   subscribeGalleryChanged,
@@ -496,9 +495,10 @@ function useVideoModels(
   slowRows: SlowMediaRows,
 ): ModelOption[] {
   const catalog = useVideoCatalog();
+  const withPyTorchRows = usePyTorchCanBeAdded();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows, withPyTorchRows),
+    [catalog, host, denseQuantSchemes, slowRows, withPyTorchRows],
   );
 }
 
@@ -1258,9 +1258,7 @@ export function VideoPage({
               <HugeiconsIcon icon={Cancel01Icon} strokeWidth={1.75} className="size-3.5" />
             </Button>
           </div>
-        ) : (
-          hardware.videoNativeOnly && <NativeVideoNotice active={active} repair={isTauri ? fullInstall : null} />
-        )
+        ) : null
       }
       onInitialReady={onInitialReady}
       connectedModels={connectedModels}
@@ -1796,7 +1794,8 @@ function VideoGenerator({
   }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
-  const distilledNote = guidanceNote(defaultGuidance, guidance);
+  const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
+  const distilledNote = fixedNote ?? guidanceNote(defaultGuidance, guidance);
   const familyDefaultFrames = status?.defaults?.num_frames;
   const defaultFlowShift = status?.defaults?.flow_shift ?? null;
   const defaultAudioFlowShift = status?.defaults?.audio_flow_shift ?? null;
@@ -4116,6 +4115,11 @@ function VideoGenerator({
       }
     };
     submittedAt.current = performance.now();
+    if (!hosted && fixedNote && defaultSteps != null && defaultGuidance != null) {
+      setSteps(defaultSteps);
+      setGuidance(defaultGuidance);
+      toast.info(fixedNote, { id: "video-fixed-recipe" });
+    }
     saveLastPrompt("video", prompt);
     if (!adding) runsStopped.current = false;
     const showRefusal = (err: unknown, taken = 0) => {
@@ -4214,6 +4218,9 @@ function VideoGenerator({
   }, [
     addMoreClip,
     clipForm,
+    defaultGuidance,
+    defaultSteps,
+    fixedNote,
     generating,
     heldStart,
     hosted,
