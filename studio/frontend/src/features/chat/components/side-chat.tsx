@@ -33,7 +33,6 @@ import { toast } from "@/lib/toast";
 import { ChatActiveContext, ChatRuntimeProvider, useChatActive } from "../runtime-provider";
 import { useSelectionQuotes } from "../quotes/selection-quotes-store";
 import {
-  SideChatClearContext,
   SideChatOriginContext,
   followMainThread,
   setMainChat,
@@ -48,7 +47,6 @@ import {
   type SideChatSession,
   adoptSideChats,
   bindSideChatTab,
-  clearSideChatMessages,
   closedSideChats,
   deleteSideChat,
   forgetSideChats,
@@ -495,10 +493,6 @@ export function SideChatPanel() {
 
 function SideChatView({ active, tabId, chat, onPickerOpen }: { active: boolean; tabId: string; chat: string; onPickerOpen: () => void }) {
   const aui = useAui();
-  const clearMessages = useCallback(
-    (clear: () => void) => clearSideChatMessages(tabId, clear),
-    [tabId],
-  );
   const pickerSource = useSideChatModelPickerSource(active, onPickerOpen);
   const { ref: nativeDrop } = useNativeFileDrop({
     onFiles: async (files) => {
@@ -526,11 +520,11 @@ function SideChatView({ active, tabId, chat, onPickerOpen }: { active: boolean; 
       >
         <SideChatEmpty tabId={tabId} chat={chat} />
         <SideChatBar tabId={tabId} chat={chat} />
-        <SideChatClearContext.Provider value={clearMessages}>
+        <SurfaceTabIdContext.Provider value={tabId}>
           <ComposerModelPickerContext.Provider value={pickerSource}>
             <Thread hideWelcome={true} />
           </ComposerModelPickerContext.Provider>
-        </SideChatClearContext.Provider>
+        </SurfaceTabIdContext.Provider>
       </div>
     </ChatActiveContext.Provider>
   );

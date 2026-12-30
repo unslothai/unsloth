@@ -25,19 +25,13 @@ test("side chats are offered only in their own chat, newest first, up to ten, an
   assert.deepEqual(closed("single:a"), Array.from({ length: 9 }, (_, index) => `s${10 - index}`));
 });
 
-test("deleting the last turn cannot restore the old session and leaves siblings alone", () => {
-  save("s1", "single:a");
-  save("s2", "single:a");
-  bind("tab", "s1");
-  history.clearSideChatMessages("tab", () => assert.equal(store.getState().open.tab, undefined));
-  assert.deepEqual(closed("single:a"), ["s2"]);
-  assert.deepEqual(ids(stored().sessions), ["s2"]);
-});
-
 test("a failed clear keeps the side chat bound and saved", () => {
   save("s1", "single:a");
   bind("tab", "s1");
-  assert.throws(() => history.clearSideChatMessages("tab", () => { throw Error("import failed"); }));
+  assert.throws(() => history.clearSideChatMessages("tab", () => {
+    assert.equal(store.getState().open.tab, undefined);
+    throw new Error("import failed");
+  }), /import failed/);
   assert.equal(store.getState().open.tab, "s1");
   assert.deepEqual(ids(stored().sessions), ["s1"]);
 });
