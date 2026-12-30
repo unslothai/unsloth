@@ -580,7 +580,9 @@ def test_a_server_that_listens_itself_needs_no_process_scan(monkeypatch):
         "import socket, time; s = socket.create_server(('127.0.0.1', 0)); "
         "print(s.getsockname()[1], flush = True); time.sleep(60)"
     )
-    child = subprocess.Popen([sys.executable, "-c", code], stdout = subprocess.PIPE, text = True)
+    # A Windows venv's python.exe is only a launcher: the listener would be its child.
+    python = getattr(sys, "_base_executable", None) or sys.executable
+    child = subprocess.Popen([python, "-c", code], stdout = subprocess.PIPE, text = True)
     try:
         assert _server_on(child, int(child.stdout.readline()))._port_is_ours() is True
         assert scans == []
