@@ -3785,7 +3785,13 @@ def _tool_result_ids(messages: list) -> Optional[collections.Counter]:
             call_id = message.get("tool_call_id")
             if not isinstance(call_id, str) or not call_id:
                 return None
-            ids[call_id] += 1
+            if message.get("name") == "search_knowledge_base":
+                content = message.get("content")
+                if not isinstance(content, str):
+                    return None
+                ids[call_id, content] += 1
+            else:
+                ids[call_id] += 1
     return ids or None
 
 
