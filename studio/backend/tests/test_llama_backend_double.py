@@ -31,6 +31,12 @@ def test_status_runtime_fields_survive_a_double_that_answers_none():
         ) from None
 
 
+def test_the_real_backend_answers_every_runtime_field():
+    """The double answers any field of the model, so a field that a GGUF load cannot answer passes with it."""
+    from core.inference.llama_cpp import LlamaCppBackend
+    assert inference_route._llama_runtime_fields(LlamaCppBackend())["vision_needs_gpu"] is False
+
+
 def test_the_double_claims_nothing_the_real_backend_lacks():
     from core.inference.llama_cpp import LlamaCppBackend
 
