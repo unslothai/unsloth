@@ -18,7 +18,7 @@ if getattr(huggingface_hub, "set_client_factory", None) is None:  # pragma: no c
 from huggingface_hub.utils import _http as _hub_http  # noqa: E402
 
 import routes.inference as inf  # noqa: E402
-from core.inference import hub_replay, llama_cpp  # noqa: E402
+from core.inference import hub_pause, hub_replay, llama_cpp  # noqa: E402
 from core.inference.llama_cpp import GgufLoadIntent, LlamaCppBackend  # noqa: E402
 from hub.utils.download_manifest import ExpectedFile, write_manifest  # noqa: E402
 from models.inference import ValidateModelRequest  # noqa: E402
@@ -126,6 +126,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(llama_cpp, "hf_hub_download_with_xet_fallback", fetch)
     monkeypatch.setattr(hub_replay, "_records_dir", lambda: tmp_path / "records")
     monkeypatch.setattr(hub_replay, "_checked", {})
+    hub_pause.reset()
     monkeypatch.setattr(hub_replay, "_gave_up", {}, raising = False)
     monkeypatch.setattr(hub_replay, "_check_later", state.checks.append)
     hooks = _hub_http.default_client_factory().event_hooks
@@ -544,6 +545,81 @@ def test_a_load_that_gave_up_reads_no_projector_header(hub):
         model_config.detect_gguf_model_remote(REPO)
         assert llama_cpp._remote_mmproj_is_image(REPO, VISION, None) is False
     assert len(hub.asked) == 1
+
+
+def _text_model(hub):
+    """No vision file, neither on disk nor listed, and no download record that says so."""
+    (hub.snapshot / VISION).unlink()
+    del hub.files[VISION]
+
+
+def _listings(hub):
+    return [asked for asked in hub.asked if "/paths-info/" not in asked]
+
+
+def test_a_first_load_asks_for_one_listing(hub):
+    hub.files[DRAFTER] = _gguf()
+    assert _pick(hub)[0] == [MAIN, VISION, DRAFTER]
+    assert _listings(hub) == [f"GET /api/models/{REPO}"]
+    assert hub.probed == []
+
+
+@pytest.mark.parametrize("status,headers", [(429, {"ratelimit": '"api";r=0;t=200'}), (503, {})])
+def test_after_a_refusal_every_model_on_disk_loads_without_a_question(hub, status, headers):
+    _text_model(hub)
+    who = hub_replay._who(None)
+    hub_pause.note_answer(who, hub_pause.LISTINGS, status, headers, 0.1)
+    assert _pick(hub) == ([MAIN], 0)
+    hub_pause.reset()
+    hub.files[VISION] = _gguf("clip")
+    assert _pick(hub)[0] == [MAIN, VISION]
+
+
+def test_after_a_slow_answer_only_what_the_disk_cannot_tell_is_asked(hub):
+    hub_pause.note_answer(hub_replay._who(None), hub_pause.LISTINGS, 200, {}, 9.0)
+    assert _pick(hub) == ([MAIN, VISION], 0)
+    (hub.snapshot / VISION).unlink()
+    assert _pick(hub)[0] == [MAIN, VISION]
+    assert len(_listings(hub)) == 1
+
+
+def test_a_slow_answer_to_a_chat_load_starts_the_pause(hub, monkeypatch):
+    _text_model(hub)
+    monkeypatch.setattr(hub_pause, "SLOW_SECONDS", 0.3)
+    hub.down = "slow"
+    assert _pick(hub)[0] == [MAIN]
+    assert len(_listings(hub)) == 1
+    assert [pause.answers for pause in hub_pause._pauses.values()] == [True, True]
+
+
+def test_an_update_of_studio_keeps_what_is_known_about_the_disk(hub, monkeypatch):
+    _text_model(hub)
+    assert _pick(hub)[0] == [MAIN]
+    monkeypatch.setattr(hub_replay, "_build_stamp", lambda: "the next version")
+    monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.5)
+    hub.down = "silent"
+    assert _pick(hub) == ([MAIN], 1)
+    assert hub.probed == []
+    hub_pause.reset()
+    hub_replay._gave_up.clear()
+    hub.down = None
+    hub.files[VISION] = _gguf("clip")
+    assert _pick(hub)[0] == [MAIN, VISION]
+
+
+@pytest.mark.parametrize("reachable", [False, True])
+def test_a_late_answer_is_waited_for_only_on_a_line_that_works(hub, monkeypatch, reachable):
+    _text_model(hub)
+    monkeypatch.setattr(hub_replay, "_HASTY_WAIT_SECONDS", 0.1)
+    monkeypatch.setattr(
+        transformers_version,
+        "hf_endpoint_unreachable",
+        lambda *_a, **_k: hub.probed.append(1) or not reachable,
+    )
+    hub.down = "slow" if reachable else "silent"
+    assert _pick(hub)[0] == [MAIN]
+    assert len(_listings(hub)) == 1
+    assert hub.probed == [1]
 
 
 def test_the_load_route_is_covered():
