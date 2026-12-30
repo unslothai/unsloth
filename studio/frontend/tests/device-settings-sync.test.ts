@@ -752,6 +752,39 @@ test("a refresh started during initialization wins even when it finishes last", 
   }
 });
 
+test("a debounced migration cannot overwrite a direct save awaiting its reply", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(original);
+  const realFetch = globalThis.fetch;
+  let release!: () => void;
+  const reply = new Promise<void>((resolve) => (release = resolve));
+  let server = "";
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method !== "PUT") return Response.json(empty);
+    const body = JSON.parse(String(init.body));
+    server = body.globalSystemPrompt.systemPrompt;
+    const result = Response.json({ ...empty, globalSystemPrompt: body.globalSystemPrompt });
+    if (body.baseGlobalSystemPrompt) await reply;
+    return result;
+  };
+  const stop = startClientPreferencesSync();
+  try {
+    await elapse(100);
+    assert.ok(readPending().globalSystemPrompt);
+    const saving = saveGlobalPrompt(updated, original);
+    await settle();
+    release();
+    await saving;
+    await settle();
+    assert.equal(server, "After");
+  } finally {
+    release();
+    globalThis.fetch = realFetch;
+    stop();
+  }
+});
+
 test("a direct save retires a failed migration before the next refresh or background write", async () => {
   freshBrowser();
   const { saveGlobalPrompt, refreshGlobalPrompt } = await import(

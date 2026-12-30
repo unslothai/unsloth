@@ -243,10 +243,24 @@ export async function refreshGlobalPrompt(): Promise<void> {
   read.applied(remote);
 }
 
+let saving = Promise.resolve();
+
 export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   if (accountTransitionPending()) throw new Error("Account changed");
   const before = useGlobalSystemPromptStore.getState();
+  const result = saving.then(() => writeGlobalPrompt(value, base, account, before));
+  saving = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function writeGlobalPrompt(
+  value: GlobalSystemPrompt,
+  base: GlobalSystemPrompt,
+  account: string | null,
+  before: GlobalSystemPrompt,
+) {
+  if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
   const changes = Object.fromEntries(
     Object.entries(value).filter(([key, text]) => base[key as keyof GlobalSystemPrompt] !== text),
   );
@@ -294,7 +308,6 @@ export function startClientPreferencesSync(): () => void {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   const switched = () => accountTransitionPending() || !sameBrowserAccount(account);
 
-  let saving: Promise<void> = Promise.resolve();
   const pushAll = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {

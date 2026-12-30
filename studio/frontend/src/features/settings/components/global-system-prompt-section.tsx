@@ -77,8 +77,13 @@ export function GlobalSystemPromptSection() {
         submitted.systemPrompt !== current.systemPrompt ||
         submitted.systemPromptEditor !== current.systemPromptEditor
       ) {
-        if (!conflict && current.promptBase && current.promptBase === submitted.promptBase)
-          setDrafts({ promptBase: value });
+        const pending = current.promptBase;
+        if (!conflict && pending) {
+          setDrafts({ promptBase: {
+            systemPrompt: pending.systemPrompt === original.systemPrompt ? value.systemPrompt : pending.systemPrompt,
+            systemVariables: pending.systemVariables === original.systemVariables ? value.systemVariables : pending.systemVariables,
+          } });
+        }
         return;
       }
       if (conflict) {

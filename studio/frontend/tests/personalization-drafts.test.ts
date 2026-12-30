@@ -78,6 +78,7 @@ beforeEach(() => {
       refreshGlobalPrompt: async () => {},
       saveGlobalPrompt: async (value: {systemPrompt: string}, base: {systemPrompt: string}) => {
         writes.push(value);
+        await inFlight;
         if (base.systemPrompt !== saved.prompt) return { systemPrompt: saved.prompt, systemVariables: "" };
         saved.prompt = value.systemPrompt;
         return null;
@@ -311,6 +312,23 @@ function holdSave() {
   inFlight = new Promise((done) => (finish = done));
   return finish;
 }
+
+test("a reopened prompt draft can revert a completed save", async () => {
+  const first = await reopen(sections.prompt);
+  await first.type("submitted");
+  const finish = holdSave();
+  await first.click("save");
+  first.close();
+  const next = await reopen(sections.prompt);
+  await next.type("new draft");
+  finish();
+  await next.settle();
+  assert.equal(saved.prompt, "submitted");
+  await next.type("saved prompt");
+  await next.click("save");
+  assert.equal(saved.prompt, "saved prompt");
+  assert.equal(next.has("cancel"), false);
+});
 
 test("instructions: typing back to the old text during a save is kept", async () => {
   const view = await reopen(sections.instructions);
