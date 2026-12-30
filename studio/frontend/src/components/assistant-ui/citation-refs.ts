@@ -217,11 +217,14 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
 
-/** The words right before the amount: "Basic plan" in "The cost of the Basic plan is $45". */
-function phraseBeforeNumber(sentence: string): string[] {
+/** "Basic plan" in "The cost of the Basic plan is $45" and "The Basic plan has a cost of $45". */
+function ownerOfNumber(sentence: string): string[] {
   const phrase: string[] = [];
-  const before = sentence.slice(0, sentence.search(HAS_NUMBER)).toLowerCase();
-  for (const word of before.split(/[^\p{L}\p{M}]+/u).reverse()) {
+  const [before] = sentence
+    .slice(0, sentence.search(HAS_NUMBER))
+    .toLowerCase()
+    .split(/\sha(?:s|d|ve)\s/);
+  for (const word of before!.split(/[^\p{L}\p{M}]+/u).reverse()) {
     if (word && !COMMON.has(word)) phrase.push(...terms(word));
     else if (phrase.length) break;
   }
@@ -252,7 +255,7 @@ function givesAnotherNumber(
   const lead = wanted.slice(0, wanted.indexOf(number!));
   const subject = lead.find((term) => other?.found.has(term));
   if (!other || !subject) return false;
-  const phrase = phraseBeforeNumber(claim);
+  const phrase = ownerOfNumber(claim);
   const named = phrase.length < lead.length ? phrase : [subject];
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
