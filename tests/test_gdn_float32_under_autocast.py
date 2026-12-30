@@ -67,6 +67,7 @@ def run(monkeypatch):
     )
     for name, value in (("_GDN_OP", True), ("_GDN_DENSE", True), ("_GDN_VARLEN", True)):
         monkeypatch.setattr(B, name, [value])
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
     monkeypatch.setattr(B, "_count_at_trace", lambda fn: None)
     adapter = B._gdn_chunk_adapter(kernel)
 
@@ -120,10 +121,11 @@ def trace(monkeypatch):
     assert _gdn_op._gdn_chunk is not None
     for name in ("_GDN_OP", "_GDN_DENSE", "_GDN_VARLEN"):
         monkeypatch.setattr(B, name, [True])
+    monkeypatch.setattr(B, "_GDN_FP32_FAULTS", [frozenset()])
     adapter = B._gdn_chunk_adapter(lambda q, k, v, g = None, beta = None, **kwargs: (v, None))
     graphs = []
 
-    def block(x, g, cu_seqlens):
+    def block(x, g, beta, cu_seqlens):
         for _ in range(3):
             q = x.view(1, 6, 2, 4)
             out = adapter(
@@ -131,7 +133,7 @@ def trace(monkeypatch):
                 q + 1,
                 q * 2,
                 g = g,
-                beta = x[..., :2],
+                beta = beta,
                 use_qk_l2norm_in_kernel = True,
                 cu_seqlens = cu_seqlens,
             )[0]
@@ -149,8 +151,10 @@ def trace(monkeypatch):
         with FakeTensorMode():
             x = torch.empty(1, 6, 8, dtype = dtype, device = "cuda:0")
             g = torch.empty(1, 6, 2, device = "cuda:0")
+            # Not a slice of x: a CPU build of torch cannot copy a fake CUDA tensor.
+            beta = torch.empty(1, 6, 2, dtype = dtype, device = "cuda:0")
             cu = torch.empty(3, dtype = torch.int32, device = "cuda:0") if packed else None
-            assert compiled(x, g, cu).dtype == dtype
+            assert compiled(x, g, beta, cu).dtype == dtype
         ops = [n for n in graphs[-1].graph.nodes if "qwen3_5_gdn_chunk_v2" in str(n.target)]
         dtypes = [tuple(a.meta["example_value"].dtype for a in n.args[:5]) for n in ops]
         guards = "".join(str(e.guard_manager) for e in _debug_get_cache_entry_list(block.__code__))
