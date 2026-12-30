@@ -39,6 +39,14 @@ interface CardPlan {
   offer?: DownloadOffer;
 }
 
+/** A plan that says why this PC cannot run the model is an answer: the window shows it on its row. */
+function assertRunsHere(plan: DiffusionDownloadPlan): void {
+  if (plan.incompatible_reason)
+    throw plan.incompatible_code === "no-engine-package"
+      ? new NoEnginePackageError(plan.incompatible_reason)
+      : new Error(plan.incompatible_reason);
+}
+
 const DENSE = { transformer_quant: "none", text_encoder_quant: "none" } as const;
 // What the two plan routes answer for a family Studio has no pipeline for (ERNIE-Image, Wan 2.2 I2V A14B).
 const UNKNOWN_FAMILY = /is not a supported (?:diffusion image|text-to-video) model/;
@@ -92,10 +100,6 @@ export function useRequiredAssetsDownload({
       throw new IncompletePlanError(
         "Required file information is incomplete. Please try again.",
       );
-    if (plan.incompatible_reason)
-      throw plan.incompatible_code === "no-engine-package"
-        ? new NoEnginePackageError(plan.incompatible_reason)
-        : new Error(plan.incompatible_reason);
     return plan;
   }, [repoId, token, runtime]);
   const mediaRuntime = runtime === "images" || runtime === "video";
@@ -126,6 +130,7 @@ export function useRequiredAssetsDownload({
       for (const next of offers.offers) {
         try {
           const { plan, offer } = await offers.planOf(next);
+          assertRunsHere(plan);
           return { plan, offers: { ...offers, picked: next.kind }, offer };
         } catch (e) {
           if (e instanceof IncompletePlanError) throw e;
@@ -134,7 +139,9 @@ export function useRequiredAssetsDownload({
       }
       throw refusal;
     }
-    return { plan: await readPlan(inventory, { repoId, filename, dense }), offers };
+    const plan = await readPlan(inventory, { repoId, filename, dense });
+    assertRunsHere(plan);
+    return { plan, offers };
   }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan]);
   const cached = useRef<{
     fetch: typeof fetchPlan;
