@@ -213,7 +213,6 @@ def test_webm_export_of_an_rgb_coded_clip_stays_playable(tmp_path):
 
 
 def _training_keys(tmp_path, path):
-    """(key now, key of the versions before the colour and mirror repairs)"""
     from core.training import diffusion_h3_trainer as h3
     from core.training.diffusion_train_extras import PersistentConditioningCache
 

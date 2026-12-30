@@ -209,7 +209,6 @@ def test_captions_from_a_wrong_gemma_4_are_not_reused(
     monkeypatch.delenv("UNSLOTH_LTX25_TE_BOS", raising = False)
     linux_rocm([arch], takes = takes)
     assert (dit._ltx25_conditioning_key(cfg) != "te-bf16-pack-bos") is apart
-    # No other trained family has a text encoder with such heads: their captions stay.
     cache = PersistentConditioningCache(str(tmp_path), "z-image", 64)
     assert cache.text_key("a cat").startswith("txt_v1_z-image_")
 

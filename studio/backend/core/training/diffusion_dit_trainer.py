@@ -2887,7 +2887,7 @@ def _ltx25_conditioning_key(cfg) -> str:
 
     tail = "-bos" if _bos_enabled() else ""
     if linux_host_may_have_gfx11():
-        # Gemma 4 has heads of 512: a wrong PyTorch may have made the captions of before, as in _latent_cache_salt.
+        # Some gfx11 wheels computed Gemma 4's 512-wide heads wrongly (#25240), so old captions are not reused.
         tail += "-g"
     te_quant = _ltx25_te_quant(cfg)
     if te_quant is None:

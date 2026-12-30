@@ -273,7 +273,6 @@ def decode_clip(
 
 
 def _display_turn(frame: Any, stream: Any) -> tuple[int, bool]:
-    """Degrees, and whether the clip is only mirrored. PyAV ignores the display matrix."""
     import math
     import struct
 

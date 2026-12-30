@@ -569,7 +569,6 @@ def _open_h3_image_cache(
 
 
 def _flattened_key(path: str) -> tuple[str, ...]:
-    """Empty for pictures that were always read right, so their existing cache entries stay valid."""
     from PIL import Image
 
     from core.inference.mcp_images import flatten_background

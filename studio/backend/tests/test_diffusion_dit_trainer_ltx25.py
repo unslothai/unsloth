@@ -715,7 +715,6 @@ def test_a_warm_caption_cache_never_starts_the_encoder_worker(tiny_trainer, tmp_
 def test_captions_a_wrong_pytorch_may_have_made_are_not_trained_on(
     tiny_trainer, tmp_path, monkeypatch, gfx11
 ):
-    """Linux ROCm on gfx11: some wheels computed Gemma 4's heads of 512 wrongly, without an error (#25240)."""
     from core import _rocm_wide_head_sdpa as wide
 
     def losses(events):
@@ -732,7 +731,7 @@ def test_captions_a_wrong_pytorch_may_have_made_are_not_trained_on(
         return embeds.flip(-1), mask
 
     with monkeypatch.context() as before:
-        before.setattr(wide, "linux_host_may_have_gfx11", lambda: False)  # names of before
+        before.setattr(wide, "linux_host_may_have_gfx11", lambda: False)
         before.setattr(_FakeClient, "encode", wrong_encode)
         wrong = losses(tiny_trainer.run("wrong", cond_cache_dir = cache))
     assert wrong != right and all(torch.isfinite(torch.tensor(wrong)))
