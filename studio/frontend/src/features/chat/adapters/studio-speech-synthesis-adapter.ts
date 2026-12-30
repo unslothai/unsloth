@@ -17,6 +17,7 @@ import {
 } from "../../settings/api/openai-model-catalog";
 import { encryptProviderApiKey } from "../api/providers-api";
 import { getExternalProviderApiKey } from "../external-providers";
+import { liveNames } from "../live/live-names";
 import { stripSearchImageTokens } from "../search-images/search-images";
 import { useExternalProvidersStore } from "../stores/external-providers-store";
 import { markdownToSpeechText } from "../utils/speech-text";
@@ -703,6 +704,8 @@ export class StudioSpeechSynthesisAdapter implements SpeechSynthesisAdapter {
     const selected = takeReadSelection();
     const text = markdownToSpeechText(
       stripSearchImageTokens(selected ?? (routed ? routed.text : spokenText)),
+      undefined,
+      liveNames(),
     );
     const subscribers = new Set<() => void>();
     let quiet = () => {};

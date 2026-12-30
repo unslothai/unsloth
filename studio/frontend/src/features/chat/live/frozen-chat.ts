@@ -1,0 +1,59 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+// The Linux app leaves a note when its page froze or its process ended: which chat was open. Any
+// page in it may be the cause, also one whose start mark was cleared long before. So all of them
+// get their mark back before a page can start, and wait for a click.
+
+import { isTauri } from "@/lib/api-base";
+import { defaultParseSearch } from "@tanstack/react-router";
+import { listChatThreads } from "../api/chat-api";
+import { readLivePages, saveLivePage } from "../api/live-pages-api";
+import { validateChatSearch } from "../chat-search";
+
+const ANSWER_LIMIT_MS = 5000;
+
+const inTime = <T>(answer: Promise<T>): Promise<T> =>
+  Promise.race([answer, new Promise<never>((_, reject) => setTimeout(reject, ANSWER_LIMIT_MS))]);
+
+async function command(name: "frozen_chat_read" | "frozen_chat_clear"): Promise<string | null> {
+  try {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return await invoke<string | null>(name);
+  } catch {
+    return null;
+  }
+}
+
+async function chatsOf(address: string): Promise<string[]> {
+  const search = defaultParseSearch(address.slice(address.indexOf("?")));
+  const { thread, compare } = validateChatSearch(search);
+  if (!compare) return thread ? [thread] : [];
+  return (await listChatThreads({ pairId: compare, includeArchived: true })).map(({ id }) => id);
+}
+
+async function markPages(chatId: string): Promise<void> {
+  const pages = await readLivePages(chatId);
+  if (!pages) return;
+  const answers = await Promise.all(
+    pages.map(({ messageId, pageKey }) => saveLivePage(chatId, messageId, pageKey, { startMark: true })),
+  );
+  if (answers.includes("noAnswer")) throw new Error("a start mark wasn't saved");
+}
+
+export async function markFrozenChat(hold: (chatId?: string) => void): Promise<void> {
+  if (!isTauri || !/linux/i.test(navigator.userAgent)) return;
+  const address = await command("frozen_chat_read");
+  if (!address) return;
+  let marked = true;
+  const failed = (chatId?: string) => {
+    marked = false;
+    hold(chatId);
+  };
+  try {
+    const chats = await inTime(chatsOf(address));
+    await Promise.all(chats.map((chatId) => inTime(markPages(chatId)).catch(() => failed(chatId))));
+  } catch {
+    failed();
+  }
+  if (marked) await command("frozen_chat_clear");
+}

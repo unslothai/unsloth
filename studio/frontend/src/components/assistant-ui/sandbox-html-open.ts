@@ -15,7 +15,12 @@ export type SandboxHtmlPorts = {
   openPage: (page: { sandbox: SandboxHtmlTarget; code: string; name: string; key: string; view: HtmlView }) => void;
 };
 
-export type SandboxHtmlTarget = { sessionId: string; file: string };
+export type SandboxHtmlTarget = {
+  sessionId: string;
+  file: string;
+  pictures?: Record<string, string>;
+  onMissing?: (name: string) => void;
+};
 
 export type StillWanted = () => boolean;
 
@@ -42,10 +47,17 @@ export function createSandboxHtmlOpener(ports: SandboxHtmlPorts) {
 
   return {
     async open(
-      target: SandboxHtmlTarget & { view: HtmlView; stillWanted?: StillWanted; maxBytes?: number },
+      target: SandboxHtmlTarget & {
+        view: HtmlView;
+        stillWanted?: StillWanted;
+        maxBytes?: number;
+        after?: Promise<unknown>;
+      },
     ): Promise<SandboxHtmlOpenResult> {
       try {
-        const blob = await load(target);
+        const [loaded] = await Promise.allSettled([load(target), target.after]);
+        if (loaded.status === "rejected") throw loaded.reason;
+        const blob = loaded.value;
         if (target.maxBytes !== undefined && blob.size > target.maxBytes) {
           return { ok: false, reason: "too-large" };
         }

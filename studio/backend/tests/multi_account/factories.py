@@ -54,6 +54,26 @@ def seed_chat(account) -> dict[str, str]:
     return {"thread_id": THREAD_ID, "message_id": MESSAGE_ID}
 
 
+LIVE_PAGE_KEY = "matrix-page"
+
+
+@seeder("chat-live-page")
+def seed_chat_live_page(account) -> dict[str, str]:
+    from storage import studio_db
+    from utils.account_context import run_as
+
+    params = seed_chat(account)
+    run_as(
+        account,
+        studio_db.save_live_page,
+        THREAD_ID,
+        MESSAGE_ID,
+        LIVE_PAGE_KEY,
+        {"startMark": True, "height": 240, "data": {"score": SENTINEL}},
+    )
+    return {**params, "page_key": LIVE_PAGE_KEY}
+
+
 @seeder("project")
 def seed_project(account) -> dict[str, str]:
     root = run_as(account, workspace_root) / "projects" / PROJECT_ID
@@ -205,6 +225,17 @@ CORE_FACTORIES = {
     ),
     "routes.chat_history:PUT:/threads/{thread_id}/messages": Factory(
         "chat", {"messages": [MESSAGE]}, fragment = SENTINEL
+    ),
+    "routes.chat_history:GET:/threads/{thread_id}/live-pages": Factory(
+        "chat-live-page", fragment = SENTINEL, absent = SENTINEL
+    ),
+    "routes.chat_history:PUT:/threads/{thread_id}/messages/{message_id}/live-pages/{page_key}": (
+        Factory(
+            "chat-live-page",
+            {"data": {"score": EDITED}},
+            fragment = EDITED,
+            absent = SENTINEL,
+        )
     ),
     "routes.chat_history:GET:/projects/{project_id}": Factory("project", fragment = SENTINEL),
     "routes.chat_history:GET:/projects/{project_id}/instructions": Factory(

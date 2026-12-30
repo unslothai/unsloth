@@ -86,6 +86,7 @@ function load(failFrom = Infinity, engine = "studio", linuxVoice: object = { can
       "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },
       "../api/providers-api": { encryptProviderApiKey: async () => "" },
       "../external-providers": { getExternalProviderApiKey: () => "" },
+      "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
           getState: () => ({ ttsEngine: engine, ttsStudioVoiceId: "", ttsRate: 1, ttsPitch: 1, ttsVolume: 1 }),

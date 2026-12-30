@@ -27,18 +27,7 @@ export function usesTailwind(source: string): boolean {
 }
 
 // `importedNames` is absent for namespace, `export *` and side-effect imports.
-export function previewBootstrap(available: readonly string[]): string {
-  return `(() => {
-  "use strict";
-  const reg = (globalThis.__unslothModules ??= Object.create(null));
-  const AVAILABLE = ${scriptJson([...available].sort())};
-  const lookup = (id) => {
-    if (!Object.prototype.hasOwnProperty.call(reg, id)) {
-      throw new Error(JSON.stringify(String(id)) + " isn't available in previews. Available: " + AVAILABLE.join(", "));
-    }
-    return reg[id];
-  };
-  window.__unslothPreview = {
+const MODULE_RUNNER = `{
     import: async (id, meta) => {
       const mod = lookup(id);
       const names = meta && meta.importedNames;
@@ -62,7 +51,39 @@ export function previewBootstrap(available: readonly string[]): string {
       }
     },
     importMeta: (file) => Object.freeze({ url: "preview:///" + file, env: Object.freeze({ MODE: "production", DEV: false, PROD: true, SSR: false }) }),
+  }`;
+
+export function previewBootstrap(available: readonly string[]): string {
+  return `(() => {
+  "use strict";
+  const reg = (globalThis.__unslothModules ??= Object.create(null));
+  const AVAILABLE = ${scriptJson([...available].sort())};
+  const lookup = (id) => {
+    if (!Object.prototype.hasOwnProperty.call(reg, id)) {
+      throw new Error(JSON.stringify(String(id)) + " isn't available in previews. Available: " + AVAILABLE.join(", "));
+    }
+    return reg[id];
   };
+  window.__unslothPreview = ${MODULE_RUNNER};
+})();`;
+}
+
+const compiledScope = (file: string) => `const __vite_ssr_exports__ = Object.create(null);
+  const __vite_ssr_import__ = P.import;
+  const __vite_ssr_dynamic_import__ = P.dynamicImport;
+  const __vite_ssr_exportAll__ = (source) => P.exportAll(__vite_ssr_exports__, source);
+  const __vite_ssr_import_meta__ = P.importMeta(${scriptJson(file)});`;
+
+export function pageModule(code: string, file: string, deps: readonly string[]): string {
+  return `${deps.map((dep, i) => `import * as m${i} from ${scriptJson(dep)};\n`).join("")}(async () => {
+  "use strict";
+  const modules = {${deps.map((dep, i) => `${scriptJson(dep)}: m${i}`).join(", ")}};
+  const lookup = (id) => modules[id];
+  const P = ${MODULE_RUNNER};
+  ${compiledScope(file)}
+  return (async () => {
+${code}
+  })();
 })();`;
 }
 
@@ -71,11 +92,7 @@ export function componentScript(code: string, file: string): string {
   return `(async () => {
   "use strict";
   const P = window.__unslothPreview;
-  const __vite_ssr_exports__ = Object.create(null);
-  const __vite_ssr_import__ = P.import;
-  const __vite_ssr_dynamic_import__ = P.dynamicImport;
-  const __vite_ssr_exportAll__ = (source) => P.exportAll(__vite_ssr_exports__, source);
-  const __vite_ssr_import_meta__ = P.importMeta(${scriptJson(file)});
+  ${compiledScope(file)}
   const __unsloth_local_app__ = await (async () => {
 ${code}
 ;return typeof App === "undefined" ? undefined : App;
@@ -133,21 +150,25 @@ ${inline(componentScript(code, file))}
 </html>`;
 }
 
-export function buildCompileErrorHtml(diagnostics: readonly CompileDiagnostic[], title: string): string {
+export function compileErrorScript(diagnostics: readonly CompileDiagnostic[]): string {
   const messages = diagnostics.map(({ message, line, column }) => {
     const where = line > 0 ? (column > 0 ? `line ${line}, column ${column}` : `line ${line}`) : "";
     return where ? `Compile error at ${where}: ${message}` : `Compile error: ${message}`;
   });
+  return `(() => {
+  for (const message of ${scriptJson(messages)}) {
+    window.dispatchEvent(new ErrorEvent("error", { message }));
+  }
+})();`;
+}
+
+export function buildCompileErrorHtml(diagnostics: readonly CompileDiagnostic[], title: string): string {
   return `${DOCUMENT_HEAD}
 <title>${escapeHtml(title)}</title>
 </head>
 <body>
 <script>
-(() => {
-  for (const message of ${scriptJson(messages)}) {
-    window.dispatchEvent(new ErrorEvent("error", { message }));
-  }
-})();
+${compileErrorScript(diagnostics)}
 </script>
 </body>
 </html>`;

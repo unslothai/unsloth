@@ -43,6 +43,7 @@ export type SandboxHtmlAutoOpenFacts = {
   appSessionStartedAtMs: number;
   htmlFileCount: number;
   fileSizeBytes: number | null;
+  liveReply: "writing" | "showsPage" | null;
   panelAvailable: boolean;
   openFilesInBrowser: boolean;
 };
@@ -59,7 +60,8 @@ export function sandboxHtmlAutoOpen(facts: SandboxHtmlAutoOpenFacts): SandboxHtm
   }
   if (facts.htmlFileCount !== 1) return "never";
   if (facts.fileSizeBytes !== null && facts.fileSizeBytes > AUTO_OPEN_MAX_BYTES) return "never";
-  if (!facts.panelAvailable) return "wait";
+  if (facts.liveReply === "showsPage") return "never";
+  if (facts.liveReply === "writing" || !facts.panelAvailable) return "wait";
   return facts.openFilesInBrowser ? "open" : "declined";
 }
 

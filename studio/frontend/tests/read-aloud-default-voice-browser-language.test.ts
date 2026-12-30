@@ -70,6 +70,7 @@ function speakWith(
         "../stores/external-providers-store": { useExternalProvidersStore: { getState: () => ({}) } },
         "../api/providers-api": {},
         "../external-providers": {},
+        "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
         "@/features/settings/stores/voice-settings-store": {
           useVoiceSettingsStore: {
             getState: () => ({

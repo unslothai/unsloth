@@ -207,6 +207,19 @@ def _probe(
     return found
 
 
+def _content_digest(workdir: str, rel: str, size: int) -> Optional[str]:
+    try:
+        fd = os.open(
+            os.path.join(workdir, rel),
+            os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0),
+        )
+        with os.fdopen(fd, "rb") as fh:
+            data = fh.read(size + 1)
+    except OSError:
+        return None
+    return hashlib.sha256(data).hexdigest() if len(data) == size else None
+
+
 def _holds(workdir: str, rel: str, data: Optional[bytes]) -> bool:
     try:
         key = _probe(workdir, [rel], strict = True).get(rel)
@@ -732,6 +745,23 @@ class FileHistory:
             ):
                 wrote.setdefault(rel, set()).add(digest)
         return wrote
+
+    def read_version(self, workdir: str, rel: str, digest: str) -> Optional[bytes]:
+        workdir = os.path.realpath(workdir)
+        with self._lock:
+            known = self._load_state(workdir).get(rel)
+            recorded = self._db.execute(
+                "SELECT 1 FROM file_versions fv JOIN checkpoints c ON c.id=fv.checkpoint_id"
+                " WHERE c.workdir=? AND fv.rel_path=? AND ? IN (fv.before_blob, fv.after_blob)"
+                " LIMIT 1",
+                (workdir, rel, digest),
+            ).fetchone()
+            if recorded is None and (known is None or known.blob != digest):
+                return None
+        try:
+            return self._get_blob(digest)
+        except OSError:
+            return None
 
     def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
         """What this chat last wrote there; without a copy of it, whether *path* is a later version."""

@@ -314,7 +314,7 @@ fn status(launch: &LaunchState, stored: GpuRendering) -> GpuRenderingStatus {
     }
 }
 
-fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+pub fn config_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     app.path()
         .app_config_dir()
         .map_err(|error| format!("Could not determine app configuration directory: {error}"))

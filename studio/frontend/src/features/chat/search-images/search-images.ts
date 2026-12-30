@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { findCodeBlockRegions, isInRegion } from "../../../lib/latex.ts";
+import { closeLiveBlocks } from "../live/live-closing.ts";
 
 export const SEARCH_IMAGES_MARKER = "\n__WEB_IMAGES__:";
 export const SEARCH_IMAGE_TAG = "search-image";
@@ -104,8 +105,9 @@ export function rewriteSearchImageTokens(
   });
 }
 
-export function stripSearchImageTokens(text: string): string {
-  if (!text.includes("[[img:")) return text;
+export function stripSearchImageTokens(reply: string): string {
+  if (!reply.includes("[[img:")) return reply;
+  const text = closeLiveBlocks(reply);
   const codeRegions = findCodeBlockRegions(text);
   // One pass keeps code-region offsets valid.
   return text.replace(
@@ -118,8 +120,9 @@ function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-export function placedImageTokens(text: string): string {
-  if (!text.includes("[[img:")) return "";
+export function placedImageTokens(reply: string): string {
+  if (!reply.includes("[[img:")) return "";
+  const text = closeLiveBlocks(reply);
   const regions = findCodeBlockRegions(text);
   let tokens = "";
   for (const match of text.matchAll(TOKEN_RE)) {

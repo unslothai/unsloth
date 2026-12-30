@@ -4619,6 +4619,7 @@ export const cs = {
       },
       menu: {
         createImage: "Vytvořit obrázek",
+        liveReplies: "Interaktivní odpovědi",
         library: "Přidat soubory z knihovny",
         keys: {
           title: "Klávesové zkratky",
@@ -4680,6 +4681,10 @@ export const cs = {
         "oznámení upozornění hotovo dokončeno připraveno odpověď pozadí minimalizováno zvuk notify notification alert done finished complete ready response reply background minimized desktop sound",
       showLinkPreviews: "Náhledy odkazů",
       showLinkPreviewsDescription: "Zobrazovat náhledy při najetí na odkazy na zdroje.",
+      replyShapes: {
+        label: "Čísla, časové osy a galerie",
+        description: "V interaktivních odpovědích zobrazí krátké tabulky jako velká čísla, seznamy s daty jako časové osy a skupiny obrázků jako mřížku.",
+      },
       showResponseModel: "Model odpovědi",
       showResponseModelDescription:
         "Zobrazovat v odpovědích asistenta podrobnosti o modelu.",
@@ -4838,8 +4843,7 @@ export const cs = {
         collapseHtmlBlocksDescription:
           "Zobrazovat úplné dokumenty HTML v chatu jako kartu, která se otevře v prohlížeči, místo jako kód.",
         allowNetworkAccess: "Povolit stránkám HTML přístup k síti",
-        allowNetworkAccessDescription:
-          "Umožnit stránkám HTML z chatu načítat externí skripty, styly, písma a média. Pro offline náhledy vypněte.",
+        allowNetworkAccessDescription: "Umožnit stránkám HTML z chatu, včetně stránek v odpovědích, načítat soubory z jiných webů a vyměňovat si s nimi data. Pro offline náhledy vypněte.",
         blockedBanner: "Zablokované externí prostředky z {hosts}: {count}.",
         blockedBannerPlural:
           "Zablokované externí prostředky z {hosts}: {count}.",
@@ -9135,6 +9139,57 @@ export const cs = {
       reply: "Smaže se odpověď. Nelze to vrátit zpět.",
       dontAsk: "Příště se neptat",
     },
+  },
+  liveReplies: {
+    turnOff: "Vypnout interaktivní odpovědi",
+    needsPrompt: "Chcete-li tu používat interaktivní odpovědi, přidejte systémový prompt. Studio zde nemůže přečíst vlastní prompt modelu a nenahradí ho.",
+    unsupported: "Tento model nepřijímá systémový prompt, proto s ním interaktivní odpovědi nefungují.",
+    needsContext: "Délka kontextu tohoto modelu je pro interaktivní odpovědi příliš malá. Načtěte ho s větší.",
+    names: {
+      drawing: "Nákres",
+      page: "Stránka",
+    },
+    showDrawing: "Zobrazit nákres",
+    endedEarly: "Odpověď skončila dřív, než se tohle dokončilo.",
+    failed: "Tohle nelze zobrazit.",
+    unreadable: "Tento nákres nelze přečíst, proto je tu jeho kód.",
+    hiddenPart: "Část tohoto nákresu by nebyla vidět, proto je tu jeho kód.",
+    tooLarge: "Tento nákres je na zobrazení příliš velký, proto je tu jeho kód.",
+    saveFailed: "Soubor se nepodařilo uložit.",
+    page: {
+      show: "Zobrazit stránku",
+      pressRun: "Stránku spustíte tlačítkem Spustit.",
+      runOnline: "Spustit s přístupem k síti",
+      stoppedBefore: "Tato stránka byla naposledy zastavena nebo se možná zasekla. Spustíte ji tlačítkem Spustit.",
+      noAnswer: "Tato stránka 20 sekund neodpovídala, proto byla zastavena.",
+      cantStart: "Tuto stránku zatím nelze spustit. Pokud to tak zůstane, načtěte Studio znovu.",
+      threeRunning: "Už běží tři stránky. Tlačítko Spustit zastaví tu, která se spustila jako první.",
+      leftAddress: "Tato stránka se pokusila otevřít {address}, proto byla zastavena.",
+      needsNetwork: "Tato stránka potřebuje síť: {hosts}.",
+      missingLibrary: "Tato stránka potřebuje knihovnu {library}, kterou Studio neobsahuje.",
+      otherSite: "Tato stránka zobrazuje jiný web, {hosts}, což funguje jen vedle chatu.",
+      usesPrompt: "Tato stránka se ptá pomocí prompt(), což tady nefunguje.",
+      fileMissing: "Soubor {name} se v souborech tohoto chatu nepodařilo najít.",
+      fileTooLarge: "Soubor {name} je příliš velký, aby se tu zobrazil. Otevřete ho z jeho karty.",
+      openBeside: "Otevřít vedle chatu",
+      startOver: "Začít znovu",
+    },
+    details: {
+      allowed: "Povoleno",
+      drawings: "Nákresy",
+      drawingsAndPages: "Nákresy a stránky",
+      shown: "Zobrazeno",
+      failed: "Nepodařilo se vykreslit",
+      endedEarly: "Odpověď skončila předčasně",
+      running: "Běží",
+      stopped: "Zastaveno",
+      notStarted: "Nespuštěno",
+    },
+  },
+  replyShapes: {
+    asWritten: "Zobrazit, jak bylo napsáno",
+    showChart: "Zobrazit graf",
+    chartFailed: "Graf se nepodařilo načíst. Zkuste to znovu.",
   },
   chatPage: {
     newChat: "Nový chat",

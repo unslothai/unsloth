@@ -84,9 +84,15 @@ function withoutServerLinks(value: Dict): Dict {
   );
 }
 
+function withoutTrustedPages(value: Dict): Dict {
+  return "liveReplies" in value ? { ...value, liveReplies: "drawings" } : value;
+}
+
 function detachMetadata(metadata: Dict): Dict {
-  const detached = withoutServerLinks(metadata);
-  if (isDict(detached.custom)) detached.custom = withoutServerLinks(detached.custom);
+  const detached = withoutTrustedPages(withoutServerLinks(metadata));
+  if (isDict(detached.custom)) {
+    detached.custom = withoutTrustedPages(withoutServerLinks(detached.custom));
+  }
   return detached;
 }
 

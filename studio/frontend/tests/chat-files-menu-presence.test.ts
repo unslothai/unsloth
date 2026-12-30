@@ -17,6 +17,12 @@ import { loadWithStubs } from "./helpers/module-stubs.ts";
 const components = new URL("../src/features/chat/components/", import.meta.url);
 const common = {
   react: React,
+  "@/components/assistant-ui/thread-feature-flags": { LIVE_PAGES_ENABLED: false },
+  "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
+  "../live/live-colors": {},
+  "../live/drawing-svg": {},
+  "../live/drawing-style": {},
+  "../live/live-text": {},
   "react/jsx-runtime": jsxRuntime,
   "@hugeicons/react": { HugeiconsIcon: () => null },
   "@hugeicons/core-free-icons": {},

@@ -56,6 +56,7 @@ import {
   rendersAsRow,
 } from "@/components/assistant-ui/thread-message-slot";
 import { useAdjustForContentInsertedAbove } from "@/components/assistant-ui/use-intent-aware-autoscroll";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports -- pure helpers; the barrel would pull character components into the thread.
 import { isHiddenRoleplayTurn } from "@/features/characters/meta";
@@ -238,6 +239,7 @@ type ThreadMessage = {
   content?: readonly { type?: string; text?: string }[];
   composer?: { isEditing?: boolean };
   metadata?: unknown;
+  status?: { type?: string };
 };
 
 type Metas = {
@@ -258,7 +260,11 @@ function metaOf(message: ThreadMessage, index: number, expanded: Expanded): RowM
   const meta: RowMeta = {
     id: message.id ?? `#${index}`,
     role,
-    weight: messageWeight(message.content, expanded),
+    weight: messageWeight(
+      message.content,
+      expanded,
+      message.status?.type !== "running" && liveMarkOf(message.metadata) !== null,
+    ),
     equations: renders && role === "assistant" ? numberedEquations(message.content, expanded) : 0,
     renders,
     revision: message.content,

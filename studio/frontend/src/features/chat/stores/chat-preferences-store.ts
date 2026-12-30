@@ -48,6 +48,8 @@ export interface ChatPreferencesState {
   setShowResponseModel: (value: boolean) => void;
   showLinkPreviews: boolean;
   setShowLinkPreviews: (value: boolean) => void;
+  showReplyShapes: boolean;
+  setShowReplyShapes: (value: boolean) => void;
   showReplyTimes: boolean;
   setShowReplyTimes: (value: boolean) => void;
   showGenerationDetails: boolean;
@@ -130,6 +132,8 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
       setShowResponseModel: (showResponseModel) => set({ showResponseModel }),
       showLinkPreviews: true,
       setShowLinkPreviews: (showLinkPreviews) => set({ showLinkPreviews }),
+      showReplyShapes: true,
+      setShowReplyShapes: (showReplyShapes) => set({ showReplyShapes }),
       showReplyTimes: false,
       setShowReplyTimes: (showReplyTimes) => set({ showReplyTimes }),
       showGenerationDetails: false,
@@ -199,6 +203,7 @@ export const useChatPreferencesStore = create<ChatPreferencesState>()(
           alwaysDeleteChatFiles: saved?.alwaysDeleteChatFiles ?? false,
           showResponseModel: saved?.showResponseModel ?? false,
           showLinkPreviews: saved?.showLinkPreviews !== false,
+          showReplyShapes: saved?.showReplyShapes !== false,
           showReplyTimes: saved?.showReplyTimes === true,
           showGenerationDetails: saved?.showGenerationDetails === true,
           generationStatsUpdates: normaliseGenerationStatsUpdates(

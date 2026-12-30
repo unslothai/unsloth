@@ -141,6 +141,18 @@ test("an edit offers its file when the last row for it opens another folder", ()
   assert.deepEqual(edit(["plan.md", p1, 1], [["plan.md", p1, 1]]), nothing);
 });
 
+test("moving an edited page keeps the version and size of the recorded edit", () => {
+  const file = { name: "beam.html", size: 123, version: "a".repeat(64) };
+  const previous = { text: "", files: [file], images: [], sessionId: "chat" };
+  const history = [{ content: [{ toolName: "python", result: previous }] }];
+  const result = {
+    text: "Edited ./beam.html (1 replacement)", sessionId: "project-p",
+    files: [{ ...file, edited: true as const }],
+  };
+  assert.deepEqual(sandboxFiles.withRowAfterMove("edit_file", result, history).files, [file]);
+  assert.equal(result.files[0].edited, true);
+});
+
 test("an edit replayed after it was saved keeps the row of its file", () => {
   const carried: { part: unknown; at: number }[] = [];
   const history = [{ content: [ran("python", "chat")] }];
@@ -216,6 +228,7 @@ test("the row of a changed file says so", async () => {
     "react/jsx-runtime": jsxRuntime,
     "@/components/assistant-ui/sandbox-files": sandboxFiles,
     "@/components/assistant-ui/use-side-session": { useSideSession: (sessionId: string) => sessionId },
+    "./sandbox-files": sandboxFiles,
     "./tool-arg-text": toolArgs,
     "@/lib/api-base": { isTauri: false },
     "@/i18n": { useT: () => (key: string) => key },

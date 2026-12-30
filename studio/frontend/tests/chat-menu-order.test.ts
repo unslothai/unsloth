@@ -31,10 +31,10 @@ test("deep research and browser use are menu items, shown by default", () => {
   assert.equal(pins.browserUse, true);
 });
 
-test("the default Tools order: files, skills, browser, MCP, create image, research, computer", () => {
+test("the default Tools order: files, skills, browser, MCP, create image, live replies, research, computer", () => {
   const { order } = usePlusMenuPrefsStore.getInitialState();
   assert.deepEqual(section(order, "heading:tools"), [
-    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "createImage", "deepResearch", "computerUse",
+    "webSearch", "tools", "chatWithFiles", "skills", "browserUse", "mcp", "createImage", "liveReplies", "deepResearch", "computerUse",
   ]);
   assert.deepEqual(section(order, "heading:add"), ["addFiles", "library", "projects"]);
   const saved = PLUS_MENU_ORDER.filter((id) => id !== "memory").reverse();
@@ -420,8 +420,11 @@ test("Memory sits in Chat, with Character and Assistant Chat above Compare chat;
   assert.deepEqual(normalizePlusMenuOrder(headedV1.filter((id) => id !== "assistants")), PLUS_MENU_ORDER);
   const moved = [...headedV1.slice(1, 4), headedV1[0], ...headedV1.slice(4)];
   // An arrangement of its own keeps it; entries added since slot in after their default predecessor.
+  const imageAt = moved.indexOf("createImage") + 1;
   const exportAt = moved.indexOf("exportChat") + 1;
-  assert.deepEqual(normalizePlusMenuOrder(moved), [...moved.slice(0, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt)]);
+  assert.deepEqual(normalizePlusMenuOrder(moved), [
+    ...moved.slice(0, imageAt), "liveReplies", ...moved.slice(imageAt, exportAt), "connectedApps", "skillList", ...moved.slice(exportAt),
+  ]);
 });
 
 test("+ menu search also matches each row's label in the UI language, in both composers", async () => {

@@ -25,10 +25,19 @@ MODEL_CONFIG = source_path(
     "studio/frontend/src/features/model-picker/model-config/per-model-config.ts"
 )
 EXTERNAL_PROVIDERS = source_path("studio/frontend/src/features/chat/external-providers.ts")
+LIVE_REPLIES = source_path("studio/frontend/src/features/chat/live/live-replies.ts")
 
 TEMP = WORKDIR / "temp" / "token_count_prompt_parity"
 
-SOURCES = (ADAPTER, CAPABILITIES, MODEL_SIZE, COMPACTION, MODEL_CONFIG, EXTERNAL_PROVIDERS)
+SOURCES = (
+    ADAPTER,
+    CAPABILITIES,
+    MODEL_SIZE,
+    COMPACTION,
+    MODEL_CONFIG,
+    EXTERNAL_PROVIDERS,
+    LIVE_REPLIES,
+)
 
 
 def _prune_helpers() -> str:
@@ -37,6 +46,12 @@ def _prune_helpers() -> str:
         "function assistantTurnCarriesPayload(",
         "function extractImageBase64(",
     )
+
+
+def _live_request() -> str:
+    """The mark and the fields made from it, which the count and the request share."""
+    start = "export function liveRepliesForRun("
+    return start + read(LIVE_REPLIES).split(start, 1)[1]
 
 
 def _outbound_builder() -> str:
@@ -135,6 +150,11 @@ function translate(key: string): string {
 // The composer's Create image switch (#23782), off as on a fresh install. The count and the
 // request both read useCreateImageStore for localMediaToolsForTurn, so parity holds either way.
 const useCreateImageStore: any = { getState: () => ({ enabled: false }) };
+
+// The chats that have done their Deep Research.
+const useResearchRunStore: any = {
+  getState: () => ({ claimedThreadIds: state.claimedThreadIds ?? {} }),
+};
 // No global system prompt, as on a fresh install; the count and the request both read it.
 const useGlobalSystemPromptStore: any = {
   getState: () => ({ systemPrompt: "", systemVariables: "" }),
@@ -154,6 +174,9 @@ function isKnownCharacterChat(_threadId: any): boolean {
 function browserAgentToolsForTurn(): string[] {
   return [];
 }
+
+// Live replies: the switch is part of the seeded state.
+const LIVE_PAGES_ENABLED = false;
 
 // Computer use off too; the count and the request both call computerUseToolsForTurn().
 function computerUseToolsForTurn(): string[] {
@@ -221,7 +244,12 @@ def _estimate(contents: list[str]) -> int:
 
 def _harness_source() -> str:
     return (
-        HARNESS + _prune_helpers() + _outbound_builder() + _reasoning_builder() + _extras_builder()
+        HARNESS
+        + _prune_helpers()
+        + _live_request()
+        + _outbound_builder()
+        + _reasoning_builder()
+        + _extras_builder()
     )
 
 

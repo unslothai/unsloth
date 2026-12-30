@@ -696,6 +696,8 @@ export interface OpenAIChatCompletionsRequest {
   preserve_thinking?: boolean | null;
   continue_final_message?: boolean;
   thinking?: { type: "disabled" | "enabled" } | null;
+  live_replies?: true;
+  live_pages?: "offline" | "network";
   enable_tools?: boolean | null;
   enabled_tools?: string[];
   tool_choice?:

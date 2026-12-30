@@ -20,7 +20,7 @@ import { cn } from "@/lib/utils";
 
 import { FileContextMenu, loadSandboxFile } from "./link-context-menu";
 import { saveSandboxFile } from "./sandbox-download";
-import { type SandboxFile, sandboxFilePath } from "./sandbox-files";
+import { type SandboxFile, createdFiles, sandboxFilePath } from "./sandbox-files";
 import { revealSandbox } from "./sandbox-reveal";
 
 function SandboxFileRow({
@@ -154,7 +154,7 @@ function SandboxFolderLabel({
 
 export function SandboxFiles({
   sessionId,
-  files,
+  files: listed,
   edited = false,
   className,
 }: {
@@ -163,6 +163,7 @@ export function SandboxFiles({
   edited?: boolean;
   className?: string;
 }) {
+  const files = createdFiles(listed);
   const t = useT();
   if (!sessionId || files.length === 0) return null;
   return (

@@ -4933,18 +4933,21 @@ html[data-chat-font] .aui-root {
 		font-weight: 600;
 	}
 
+	:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) {
+		display: flex;
+		align-items: center;
+		gap: 0.125rem;
+		opacity: 0;
+		pointer-events: none;
+		transition: opacity 120ms ease;
+	}
+
 	.aui-md-table-actions {
 		position: absolute;
 		top: calc(0.25rem * var(--ui-space-scale, 1));
 		right: 0;
-		display: flex;
-		align-items: center;
-		gap: 0.125rem;
 		padding-left: 1rem;
 		isolation: isolate;
-		opacity: 0;
-		pointer-events: none;
-		transition: opacity 120ms ease;
 	}
 
 	/* On a pseudo-element, so the fade's mask leaves the copy and download menus alone. */
@@ -4958,8 +4961,11 @@ html[data-chat-font] .aui-root {
 	}
 
 	.aui-md-table:hover > .aui-md-table-actions,
-	.aui-md-table-actions:focus-within,
-	.aui-md-table-actions:has(> .relative > div) {
+	.aui-md-table-actions:has(> .relative > div),
+	.aui-live:hover .aui-live-actions,
+	.aui-live-actions[data-menu-open],
+	.aui-shape:hover .aui-shape-actions,
+	:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions):focus-within {
 		opacity: 1;
 		pointer-events: auto;
 	}
@@ -4970,6 +4976,8 @@ html[data-chat-font] .aui-root {
 		}
 		.aui-md-table-actions {
 			top: 0;
+		}
+		:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) {
 			opacity: 1;
 			pointer-events: auto;
 		}
@@ -4979,7 +4987,7 @@ html[data-chat-font] .aui-root {
 		display: flex;
 	}
 
-	.aui-md-table-actions > button,
+	:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) > button,
 	.aui-md-table-actions > .relative > button {
 		display: flex;
 		align-items: center;
@@ -4992,7 +5000,7 @@ html[data-chat-font] .aui-root {
 		cursor: pointer;
 	}
 
-	.aui-md-table-actions > button:hover:not(:disabled),
+	:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) > button:is(:hover:not(:disabled), [aria-pressed="true"]),
 	.aui-md-table-actions > .relative > button:hover:not(:disabled) {
 		background-color: var(--color-chat-icon-bg-hover);
 		color: var(--color-chat-icon-fg-hover);
@@ -5005,6 +5013,370 @@ html[data-chat-font] .aui-root {
 	.aui-md-table-actions > button:disabled {
 		cursor: not-allowed;
 		opacity: 0.5;
+	}
+
+	.aui-md-chart {
+		display: grid;
+		gap: calc(1.25rem * var(--ui-space-scale, 1));
+		margin-top: calc(1rem * var(--ui-space-scale, 1));
+		font-size: calc(12px * var(--ui-font-scale, 1));
+		font-variant-numeric: tabular-nums;
+		line-height: 1.35;
+		color: var(--muted-foreground);
+		user-select: none;
+	}
+
+	.aui-md-chart > div {
+		min-width: 0;
+		scroll-margin-block: 1rem calc(10rem * var(--ui-space-scale, 1));
+	}
+
+	.aui-md-chart-names {
+		display: flex;
+		flex-wrap: wrap;
+		gap: calc(0.25rem * var(--ui-space-scale, 1)) calc(1rem * var(--ui-space-scale, 1));
+		margin-bottom: calc(0.5rem * var(--ui-space-scale, 1));
+		font-size: calc(0.82rem * var(--ui-font-scale, 1));
+		color: var(--foreground);
+	}
+
+	.aui-md-chart-names > span {
+		display: flex;
+		align-items: center;
+		gap: calc(0.4rem * var(--ui-space-scale, 1));
+	}
+
+	.aui-md-chart-names i {
+		flex-shrink: 0;
+		width: 10px;
+		height: 10px;
+		border-radius: 3px;
+	}
+
+	.aui-md-chart-plot {
+		width: 100%;
+		height: 220px;
+		font-size: inherit;
+	}
+
+	.aui-md-chart-plot text {
+		unicode-bidi: plaintext;
+	}
+
+	.aui-md-chart .recharts-cartesian-axis-tick-value {
+		fill: var(--muted-foreground);
+	}
+
+	.aui-md-chart-labels {
+		display: grid;
+		grid-template-columns: repeat(var(--rows), minmax(0, 1fr));
+		padding-top: calc(0.4rem * var(--ui-space-scale, 1));
+		text-align: center;
+	}
+
+	.aui-md-chart-labels > span {
+		display: -webkit-box;
+		overflow: hidden;
+		padding-inline: 4px;
+		overflow-wrap: anywhere;
+		-webkit-box-orient: vertical;
+		-webkit-line-clamp: 3;
+	}
+
+	@supports (width: round(1.5px, 1px)) {
+		.aui-md-figures table {
+			--fit: 1;
+			--in-row: round(up, var(--figures) / round(up, var(--figures) / var(--fit), 1), 1);
+			display: grid;
+			grid-auto-columns: minmax(min-content, 1fr);
+			column-gap: calc(1.5rem * var(--ui-space-scale, 1));
+		}
+
+		@container (width >= 16.5rem) {
+			.aui-md-figures table {
+				--fit: 2;
+			}
+		}
+
+		@container (width >= 25.5rem) {
+			.aui-md-figures table {
+				--fit: 3;
+			}
+		}
+
+		@container (width >= 34.5rem) {
+			.aui-md-figures table {
+				--fit: 4;
+			}
+		}
+
+		@container (width >= 43.5rem) {
+			.aui-md-figures table {
+				--fit: 5;
+			}
+		}
+
+		@container (width >= 52.5rem) {
+			.aui-md-figures table {
+				--fit: 6;
+			}
+		}
+
+		.aui-md-figures :is(thead, tbody, tr) {
+			display: contents;
+		}
+
+		.aui-md-figures :is(th, td) {
+			--figure: 0;
+			--row: round(down, var(--figure) / var(--in-row), 1);
+			grid-row: calc(2 * var(--row) + 1);
+			grid-column: calc(mod(var(--figure), var(--in-row)) + 1);
+			justify-self: start;
+			min-width: 0;
+			padding: 0;
+			text-align: start !important;
+		}
+
+		.aui-md-figures :is(th, td):nth-child(2) {
+			--figure: 1;
+		}
+
+		.aui-md-figures :is(th, td):nth-child(3) {
+			--figure: 2;
+		}
+
+		.aui-md-figures :is(th, td):nth-child(4) {
+			--figure: 3;
+		}
+
+		.aui-md-figures :is(th, td):nth-child(5) {
+			--figure: 4;
+		}
+
+		.aui-md-figures :is(th, td):nth-child(6) {
+			--figure: 5;
+		}
+
+		.aui-md-figures th {
+			align-self: end;
+			padding-top: calc(min(1, var(--row)) * 1rem * var(--ui-space-scale, 1));
+			font-size: calc(0.82rem * var(--ui-font-scale, 1));
+			font-weight: 400;
+			line-height: 1.4;
+			color: var(--muted-foreground);
+		}
+
+		.aui-md-figures td {
+			grid-row: calc(2 * var(--row) + 2);
+			margin-top: calc(0.1rem * var(--ui-space-scale, 1));
+			font-size: calc(1.6rem * var(--ui-font-scale, 1));
+			font-weight: 600;
+			font-variant-numeric: tabular-nums;
+			line-height: 1.25;
+			letter-spacing: -0.02em;
+		}
+	}
+
+	:is(.aui-live, .aui-shape) {
+		position: relative;
+	}
+
+	.aui-timeline {
+		display: table;
+		width: 100%;
+		margin-block: calc(1rem * var(--ui-space-scale, 1));
+		padding: 0 !important;
+		border-collapse: collapse;
+		list-style: none;
+		overflow-wrap: anywhere;
+	}
+
+	.aui-timeline > li {
+		display: table-row;
+	}
+
+	.aui-timeline > li:not(:first-child) {
+		border-top: calc(0.85rem * var(--ui-space-scale, 1)) solid transparent;
+	}
+
+	.aui-timeline .aui-timeline-text {
+		display: contents;
+	}
+
+	.aui-timeline > li > p:not(.aui-timeline-text) {
+		display: block;
+	}
+
+	.aui-timeline > li > :is(blockquote, div, ol, pre, ul) {
+		contain: inline-size;
+	}
+
+	.aui-timeline [data-streamdown="code-block"] {
+		width: 100% !important;
+		max-width: 100% !important;
+		margin-inline: 0 !important;
+	}
+
+	.aui-timeline .aui-timeline-date {
+		position: relative;
+		display: table-cell;
+		width: calc(5.6rem * var(--ui-space-scale, 1));
+		padding-inline-end: calc(2rem * var(--ui-space-scale, 1));
+		font-variant-numeric: tabular-nums;
+		white-space: nowrap;
+	}
+
+	.aui-timeline-long .aui-timeline-date {
+		width: calc(12rem * var(--ui-space-scale, 1));
+		white-space: normal;
+	}
+
+	.aui-timeline .aui-timeline-date::before {
+		content: "";
+		position: absolute;
+		top: 0.55em;
+		inset-inline-end: calc(1.25rem * var(--ui-space-scale, 1) - 7px);
+		width: 7px;
+		height: 7px;
+		border-radius: 50%;
+		background: color-mix(in srgb, var(--foreground) 38%, var(--background));
+	}
+
+	.aui-timeline > li:not(:last-child) .aui-timeline-date::after {
+		content: "";
+		position: absolute;
+		top: calc(0.55em + 11px);
+		bottom: calc(-0.85rem * var(--ui-space-scale, 1) - 0.2em);
+		inset-inline-end: calc(1.25rem * var(--ui-space-scale, 1) - 4px);
+		width: 1px;
+		background: var(--border);
+	}
+
+	.aui-timeline .aui-timeline-separator {
+		font-size: 0;
+		letter-spacing: 0;
+	}
+
+	@media (forced-colors: active) {
+		.aui-timeline > li:not(:first-child) {
+			border-top-color: Canvas;
+		}
+		.aui-timeline .aui-timeline-date::before,
+		.aui-timeline > li:not(:last-child) .aui-timeline-date::after {
+			background: CanvasText;
+		}
+		.aui-md-chart-names i {
+			forced-color-adjust: none;
+		}
+		:is(.aui-live, .aui-live-code, .aui-shape, .aui-md-table) button:focus-visible {
+			outline: 2px solid Highlight !important;
+		}
+	}
+
+	.aui-gallery {
+		display: grid;
+		grid-template-columns: repeat(
+			auto-fit,
+			minmax(min(calc(50% - 0.25rem * var(--ui-space-scale, 1)), 9rem), 1fr)
+		);
+		gap: calc(0.5rem * var(--ui-space-scale, 1));
+	}
+
+	.aui-gallery > [data-streamdown="image-wrapper"] {
+		display: block;
+		margin: 0;
+		aspect-ratio: 1;
+	}
+
+	.aui-gallery [data-streamdown="image"] {
+		width: 100%;
+		height: 100%;
+		object-fit: cover;
+	}
+
+	.aui-gallery > br {
+		display: none;
+	}
+
+	.aui-shape-actions {
+		position: absolute;
+		top: calc(0.25rem * var(--ui-space-scale, 1));
+		inset-inline-end: calc(0.25rem * var(--ui-space-scale, 1));
+		z-index: 1;
+		border-radius: 9999px;
+		background: var(--glass-page-popover, var(--popover));
+		box-shadow: 0 0 0 1px var(--border);
+	}
+
+	@media (hover: none) {
+		/* Streamdown takes the margin from a first child, which put the button over what comes before. */
+		.aui-shape {
+			margin-top: calc(var(--spacing) * 12) !important;
+		}
+		.aui-shape-actions {
+			top: calc(var(--spacing) * -8);
+			inset-inline-end: 0;
+			background: none;
+			box-shadow: none;
+		}
+	}
+
+	:is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) > button:focus-visible,
+	.aui-md-table-actions > .relative > button:focus-visible {
+		box-shadow: 0 0 0 1px var(--ring-soft);
+	}
+	html[data-input-modality="pointer"]
+		:is(.aui-live-actions, .aui-shape-actions, .aui-md-table-actions)
+		button:focus-visible {
+		box-shadow: none;
+	}
+
+	/* As high as its buttons before they come too, or a drawing would move as it finishes. The buttons fill
+	   the gap to the next block. At the end of a reply, where the last margins are reset, they keep their own. */
+	.aui-live-below {
+		display: flex;
+		align-items: flex-start;
+		justify-content: flex-end;
+		gap: calc(var(--spacing) * 3);
+		min-height: calc(var(--spacing) * 8);
+		margin-bottom: calc(var(--spacing) * -4);
+	}
+
+	.aui-live-below:has(> :first-child:not(:empty, .aui-live-actions)) {
+		margin-bottom: 0;
+	}
+
+	.aui-live-below > .aui-live-actions {
+		flex-shrink: 0;
+	}
+
+	.aui-live-view {
+		--live-view-surface: var(--glass-page-bg, var(--background));
+		position: fixed;
+		inset: var(--studio-custom-titlebar-height, 0px) 0 0;
+		display: flex;
+		flex-direction: column;
+		width: auto;
+		max-width: none;
+		height: auto;
+		max-height: none;
+		margin: 0;
+		padding: var(--studio-mac-titlebar-height, 0px) 0 0;
+		border: 0;
+		overflow: hidden;
+		overscroll-behavior: contain;
+		outline: none;
+		color: var(--foreground);
+		background: var(--live-view-surface);
+	}
+
+	html.tauri .aui-live-view {
+		inset: max(4px, var(--studio-custom-titlebar-height, 0px)) 4px 4px;
+		box-shadow:
+			-4px 0 0 var(--live-view-surface),
+			4px 0 0 var(--live-view-surface),
+			-4px 4px 0 var(--live-view-surface),
+			4px 4px 0 var(--live-view-surface);
 	}
 
 	.aui-md-table-dialog {
@@ -5073,7 +5445,9 @@ html[data-chat-font] .aui-root {
 
 	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-streamdown="code-block"],
 	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > [data-streamdown="code-block"],
-	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > div > [data-streamdown="code-block"] {
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > div > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] > [data-chat-snippet] > div > div > [data-streamdown="code-block"],
+	.aui-thread-root [dir="rtl"] > [data-streamdown="list-item"] .aui-live-code [data-streamdown="code-block"] {
 		margin-left: 0;
 		margin-right: calc(-1.25rem * var(--ui-space-scale, 1));
 	}
@@ -6737,6 +7111,10 @@ body[data-edit-bar-open] [data-overlay-rail] {
 	/* Beats the fontSize presentation attribute. */
 	font-size: calc(0.625rem * var(--ui-font-scale, 1));
 }
+.aui-md-chart .recharts-text {
+	font-size: inherit;
+	letter-spacing: normal;
+}
 .react-flow__edge-text.react-flow__edge-text {
 	/* Doubled class: react-flow's stylesheet loads after this file. */
 	font-size: calc(0.625rem * var(--ui-font-scale, 1));
@@ -6884,7 +7262,9 @@ body[data-edit-bar-open] [data-overlay-rail] {
 }
 
 /* Must follow the block above to outrank it; even sizes center glyphs in 32px buttons. */
-:is(.aui-root.aui-thread-root, .aui-md-table.aui-md-table) :is(.aui-chat-icon-btn, .aui-md-table-actions button) svg {
+:is(.aui-root.aui-thread-root, .aui-md-table.aui-md-table)
+	:is(.aui-chat-icon-btn, :is(.aui-md-table-actions, .aui-live-actions, .aui-shape-actions) button)
+	svg {
 	width: round(var(--icon-size), 2px);
 	height: round(var(--icon-size), 2px);
 }

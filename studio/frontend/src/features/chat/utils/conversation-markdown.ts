@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { closeLiveBlocks } from "../live/live-closing.ts";
 import {
   formatMcpToolName,
   mcpServerFromProvenance,
@@ -123,7 +124,7 @@ const PERSISTENT_ELEMENTS: ReadonlySet<string> = new Set([
 ]);
 
 function closeOpenBlocks(text: string): string {
-  const parts = text.split(/(\r\n|[\r\n])/);
+  const parts = closeLiveBlocks(text).split(/(\r\n|[\r\n])/);
   let fence: { readonly run: string; readonly indent: string; readonly quoted: boolean } | null =
     null;
   let block: (typeof LITERAL_BLOCKS)[number] | null = null;

@@ -103,6 +103,131 @@ pub fn web_content_terminated(webview: &tauri::Webview) {
     }
 }
 
+/// GTK and WebKit call all of this on the main thread, where STUCK is thread-local.
+#[cfg(target_os = "linux")]
+mod stuck_page {
+    use super::{is_reload_key, RendererRecovery};
+    use crate::frozen_chat;
+    use gtk::prelude::*;
+    use log::{info, warn};
+    use std::cell::RefCell;
+    use std::time::Duration;
+    use tauri::Manager;
+    use webkit2gtk::{WebView, WebViewExt};
+
+    /// The question comes back this long after Wait: WebKit reports a hang only once.
+    const ASK_AGAIN: Duration = Duration::from_secs(30);
+
+    #[derive(Default)]
+    struct StuckPage {
+        view: Option<WebView>,
+        older_note: Option<String>,
+        dialog: Option<gtk::MessageDialog>,
+        ask_again: Option<glib::SourceId>,
+    }
+
+    thread_local! {
+        static STUCK: RefCell<StuckPage> = RefCell::default();
+    }
+
+    pub fn responsive_changed(app: &tauri::AppHandle, view: &WebView) {
+        if !view.is_web_process_responsive() {
+            let older_note = frozen_chat::save(app);
+            STUCK.with_borrow_mut(|stuck| {
+                stuck.view = Some(view.clone());
+                stuck.older_note = older_note;
+            });
+            ask(app, view);
+            return;
+        }
+        let older_note = STUCK.with_borrow_mut(|stuck| stuck.older_note.take());
+        if forget().is_some() {
+            info!("The page answers again");
+            frozen_chat::take_back(app, older_note);
+        }
+    }
+
+    pub fn forget() -> Option<WebView> {
+        let stuck = STUCK.take();
+        if let Some(timer) = stuck.ask_again {
+            timer.remove();
+        }
+        close(stuck.dialog);
+        stuck.view
+    }
+
+    pub fn reload(app: &tauri::AppHandle) -> bool {
+        // First, because WebKit says that the page answers once its process is gone.
+        let Some(view) = forget() else {
+            return false;
+        };
+        if let Some(state) = app.try_state::<RendererRecovery>() {
+            state.reset();
+        }
+        info!("Reload requested; ending the page that stopped answering");
+        view.terminate_web_process();
+        true
+    }
+
+    fn ask(app: &tauri::AppHandle, view: &WebView) {
+        warn!("The page stopped answering; asking whether to reload");
+        // GTK's own dialog: the dialog plugin can't close one that is open.
+        let dialog = gtk::MessageDialog::builder()
+            .title("Unsloth")
+            .message_type(gtk::MessageType::Warning)
+            .text("Unsloth isn't responding.")
+            .secondary_text(
+                "A page in this chat may be stuck. Reloading keeps your model, downloads and \
+                 training running. A temporary chat is lost.",
+            )
+            .destroy_with_parent(true)
+            .build();
+        dialog.set_transient_for(view.toplevel().and_downcast_ref::<gtk::Window>());
+        dialog.add_button("Wait", gtk::ResponseType::Cancel);
+        dialog.add_button("Reload", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let handle = app.clone();
+        dialog.connect_response(move |_, response| {
+            if response == gtk::ResponseType::Accept {
+                reload(&handle);
+            } else {
+                wait(&handle);
+            }
+        });
+        let handle = app.clone();
+        dialog.connect_key_press_event(move |_, event| {
+            if is_reload_key(event) && reload(&handle) {
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        dialog.show();
+        STUCK.with_borrow_mut(|stuck| stuck.dialog = Some(dialog));
+    }
+
+    fn wait(app: &tauri::AppHandle) {
+        close(STUCK.with_borrow_mut(|stuck| stuck.dialog.take()));
+        let app = app.clone();
+        let timer = glib::timeout_add_local_once(ASK_AGAIN, move || {
+            let view = STUCK.with_borrow_mut(|stuck| {
+                stuck.ask_again = None;
+                stuck.view.clone()
+            });
+            if let Some(view) = view {
+                ask(&app, &view);
+            }
+        });
+        STUCK.with_borrow_mut(|stuck| stuck.ask_again = Some(timer));
+    }
+
+    fn close(dialog: Option<gtk::MessageDialog>) {
+        if let Some(dialog) = dialog {
+            // SAFETY: nothing uses the dialog after this.
+            unsafe { dialog.destroy() };
+        }
+    }
+}
+
 /// The key position counts only for non-ASCII keys, or Dvorak's P would reload.
 #[cfg(any(target_os = "linux", test))]
 fn is_reload_chord(
@@ -120,14 +245,27 @@ fn is_reload_chord(
 }
 
 #[cfg(target_os = "linux")]
+fn is_reload_key(event: &gdk::EventKey) -> bool {
+    // The X11/xkb keycode of the key labelled R on a US keyboard.
+    const HARDWARE_R: u16 = 27;
+
+    let state = event.state();
+    is_reload_chord(
+        event.keyval().to_unicode(),
+        event.hardware_keycode() == HARDWARE_R,
+        state.contains(gdk::ModifierType::CONTROL_MASK),
+        state.contains(gdk::ModifierType::SHIFT_MASK),
+        state.contains(gdk::ModifierType::MOD1_MASK),
+    )
+}
+
+#[cfg(target_os = "linux")]
 pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use crate::frozen_chat;
     use gtk::prelude::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use webkit2gtk::WebViewExt;
-
-    // The X11/xkb keycode of the key labelled R on a US keyboard.
-    const HARDWARE_R: u16 = 27;
 
     let window = app.get_webview_window("main").ok_or_else(|| {
         std::io::Error::new(std::io::ErrorKind::NotFound, "main window not found")
@@ -139,7 +277,18 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     window.with_webview(move |webview| {
         let view = webview.inner();
         main_view_set.store(view.as_ptr() as usize, Ordering::Relaxed);
+        let app = handle.clone();
+        view.connect_uri_notify(move |view| {
+            frozen_chat::address_changed(&app, &view.uri().unwrap_or_default());
+        });
+        let app = handle.clone();
+        view.connect_is_web_process_responsive_notify(move |view| {
+            stuck_page::responsive_changed(&app, view);
+        });
         view.connect_web_process_terminated(move |_, reason| {
+            stuck_page::forget();
+            // The page that ended it would start again otherwise.
+            frozen_chat::save(&handle);
             renderer_terminated(&handle, &format!("WebKit web process: {reason:?}"));
         });
     })?;
@@ -153,17 +302,10 @@ pub fn install(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
             let other_view_focused = window.focused_widget().is_some_and(|focus| {
                 main != 0 && focus.is::<webkit2gtk::WebView>() && focus.as_ptr() as usize != main
             });
-            let state = event.state();
-            if !other_view_focused
-                && is_reload_chord(
-                    event.keyval().to_unicode(),
-                    event.hardware_keycode() == HARDWARE_R,
-                    state.contains(gdk::ModifierType::CONTROL_MASK),
-                    state.contains(gdk::ModifierType::SHIFT_MASK),
-                    state.contains(gdk::ModifierType::MOD1_MASK),
-                )
-            {
-                reload_requested(&handle);
+            if !other_view_focused && is_reload_key(event) {
+                if !stuck_page::reload(&handle) {
+                    reload_requested(&handle);
+                }
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed

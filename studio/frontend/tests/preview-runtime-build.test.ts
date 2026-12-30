@@ -26,10 +26,10 @@ const code = (name: string): string => {
   return file.code;
 };
 
-test("exactly the five runtime files, hashed, under assets/preview-runtime", () => {
+test("exactly the six runtime files, hashed, under assets/preview-runtime", () => {
   assert.deepEqual(
     files.map((f) => f.name),
-    ["react", "lucide-react", "recharts", "motion", "tailwind"],
+    ["react", "lucide-react", "recharts", "motion", "three", "tailwind"],
   );
   for (const f of files) {
     const hash = createHash("sha256").update(f.code).digest("hex").slice(0, 10);
@@ -44,6 +44,7 @@ test("exactly the five runtime files, hashed, under assets/preview-runtime", () 
     "react",
     "recharts",
     "tailwind",
+    "three",
   ]);
   assert.equal(manifest.tailwind, "tailwind");
 });
@@ -70,6 +71,9 @@ test("every importable specifier maps to the file that registers it", () => {
     motion: "motion",
     "motion/react": "motion",
     "framer-motion": "motion",
+    three: "three",
+    "three/addons/controls/OrbitControls.js": "three",
+    "three/examples/jsm/controls/OrbitControls.js": "three",
   });
 });
 
@@ -84,6 +88,7 @@ test("versions are the locked ones, and Tailwind's browser build matches the app
   assert.equal(manifest.files["lucide-react"]?.version, locked("lucide-react"));
   assert.equal(manifest.files.recharts?.version, locked("recharts"));
   assert.equal(manifest.files.motion?.version, locked("motion"));
+  assert.equal(manifest.files.three?.version, locked("three"));
   assert.equal(
     manifest.files.tailwind?.version,
     locked("@tailwindcss/browser"),
@@ -106,7 +111,7 @@ test("only the react file has React in it", () => {
   const internals =
     "__CLIENT_INTERNALS_DO_NOT_USE_OR_WARN_USERS_THEY_CANNOT_UPGRADE";
   assert.ok(code("react").includes(internals));
-  for (const name of ["lucide-react", "recharts", "motion", "tailwind"]) {
+  for (const name of ["lucide-react", "recharts", "motion", "three", "tailwind"]) {
     assert.ok(!code(name).includes(internals), `${name} bundles React`);
     assert.ok(!code(name).includes("unstable_scheduleCallback"), name);
   }
@@ -156,7 +161,7 @@ function run(names: string[]): Record<string, Record<string, unknown>> {
 }
 
 test("the files register module namespaces, React first and shared", () => {
-  const r = run(["react", "lucide-react", "recharts", "motion"]);
+  const r = run(["react", "lucide-react", "recharts", "motion", "three"]);
   assert.deepEqual(Object.keys(r).sort(), Object.keys(manifest.modules).sort());
   const react = r.react as Record<string, unknown>;
   const reactDefault = react.default as Record<string, unknown>;

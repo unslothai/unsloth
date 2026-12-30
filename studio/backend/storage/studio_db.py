@@ -746,6 +746,24 @@ def _ensure_schema(conn: sqlite3.Connection) -> None:
         )
         """
     )
+    # A reply's live pages (progress, height, start mark). No trigger: the key covers every way a
+    # message can be deleted, and saving progress must not bump a chat's revision.
+    conn.execute(
+        """
+        CREATE TABLE IF NOT EXISTS live_pages (
+            message_id TEXT NOT NULL REFERENCES chat_messages(id) ON DELETE CASCADE,
+            page_key TEXT NOT NULL,
+            start_mark INTEGER NOT NULL DEFAULT 0,
+            height INTEGER,
+            data_json TEXT,
+            write_seqs TEXT,
+            updated_at INTEGER NOT NULL,
+            PRIMARY KEY (message_id, page_key)
+        ) WITHOUT ROWID
+        """
+    )
+    if not any(row[1] == "write_seqs" for row in conn.execute("PRAGMA table_info(live_pages)")):
+        conn.execute("ALTER TABLE live_pages ADD COLUMN write_seqs TEXT")
     tombstone_schema = """
         CREATE TABLE chat_attachment_tombstones (
             thread_id TEXT NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
@@ -2765,7 +2783,7 @@ def _with_folder(folders: list[dict], folder: dict) -> tuple[list[dict], int]:
     return [*folders, folder], len(folders)
 
 
-def _chat_message_from_row(row: sqlite3.Row) -> dict:
+def _chat_message_from_row(row: sqlite3.Row, *, progress: Optional[dict] = None) -> dict:
     data = dict(row)
     message = {
         "id": data["id"],
@@ -2777,6 +2795,8 @@ def _chat_message_from_row(row: sqlite3.Row) -> dict:
     }
     attachments = _json_loads(data.get("attachments_json"), None)
     metadata = _json_loads(data.get("metadata_json"), None)
+    if progress and data["id"] in progress:
+        metadata = {**(metadata or {}), "livePageProgress": progress[data["id"]]}
     if attachments is not None:
         message["attachments"] = attachments
     if metadata is not None:
@@ -3075,6 +3095,18 @@ def update_chat_thread(
         conn.close()
 
 
+def _advance_write(seqs: dict, writer: str, seq: int) -> bool:
+    seen = seqs.get(writer)
+    if isinstance(seen, int) and seq <= seen:
+        return False
+    # Evict by last use, never by counter: each tab starts at 1.
+    seqs.pop(writer, None)
+    seqs[writer] = seq
+    while len(seqs) > _MAX_SETTINGS_WRITERS:
+        seqs.pop(next(iter(seqs)))
+    return True
+
+
 def _write_chat_thread_settings_in_conn(
     conn,
     id: str,
@@ -3097,17 +3129,8 @@ def _write_chat_thread_settings_in_conn(
         return None
     seqs = _json_loads(row["settings_seqs"], None) if "settings_seqs" in row.keys() else None
     seqs = seqs if isinstance(seqs, dict) else {}
-    if seq is not None and writer is not None:
-        seen = seqs.get(writer)
-        if isinstance(seen, int) and seq <= seen:
-            # Older than the stored snapshot is a straggler; per-writer watermark survives other tabs' writes.
-            return False
-        # Re-inserted to keep LRU order.
-        seqs.pop(writer, None)
-        seqs[writer] = seq
-        # Evict by last use, never by counter: each session's counter starts at 1.
-        while len(seqs) > _MAX_SETTINGS_WRITERS:
-            seqs.pop(next(iter(seqs)))
+    if seq is not None and writer is not None and not _advance_write(seqs, writer, seq):
+        return False
     stored = _json_loads(row["settings_json"], None)
     stored = stored if isinstance(stored, dict) else {}
     settings = None
@@ -3710,6 +3733,7 @@ def build_chat_history_export(
         message_rows = conn.execute(
             f"SELECT * FROM chat_messages {in_archived} ORDER BY created_at ASC, id ASC"
         ).fetchall()
+        progress = export_live_page_progress(conn, archived_only = archived_only)
         clones = sources = {}
         if any(
             row["forked_from_thread_id"] or row["fork_boundary_message_id"] for row in thread_rows
@@ -3722,7 +3746,7 @@ def build_chat_history_export(
                 if mid not in clones and (original := _restored_source(conn, raw, clones)):
                     sources.setdefault(mid, original)
         conn.commit()
-        messages = [_chat_message_from_row(row) for row in message_rows]
+        messages = [_chat_message_from_row(row, progress = progress) for row in message_rows]
         if clones or sources:
             for message in messages:
                 source = message["id"]
@@ -5874,10 +5898,17 @@ def sync_chat_messages(
             conn, thread_id, [m["id"] for m in reconciled_messages]
         )
         changed_rows = []
+        restored_pages = []
         accepted_ids = set()
         for original, m in zip(messages, reconciled_messages):
             message_id = m["id"]
             prior = current_rows.get(message_id)
+            metadata = m.get("metadata")
+            if isinstance(metadata, dict) and "livePageProgress" in metadata:
+                metadata = metadata.copy()
+                progress = metadata.pop("livePageProgress")
+                if prior is None and m["role"] == "assistant" and isinstance(progress, dict):
+                    restored_pages.extend(_restored_live_pages(message_id, progress))
             attachments = _keep_stored_attachment_originals(m, prior[3] if prior else None).get(
                 "attachments"
             )
@@ -5886,7 +5917,7 @@ def sync_chat_messages(
                 m["role"],
                 json.dumps(m.get("content", [])),
                 json.dumps(attachments) if attachments is not None else None,
-                json.dumps(m.get("metadata")) if m.get("metadata") is not None else None,
+                json.dumps(metadata) if metadata is not None else None,
                 int(m["createdAt"]),
             )
             if prior == values:
@@ -5932,6 +5963,12 @@ def sync_chat_messages(
             """,
             [(message_id, thread_id, *values) for message_id, values in changed_rows],
         )
+        if restored_pages:
+            conn.executemany(
+                "INSERT INTO live_pages (message_id, page_key, height, data_json, updated_at) "
+                "VALUES (?, ?, ?, ?, ?)",
+                restored_pages,
+            )
         # A clean inventory already matches every unchanged row.
         for message_id, (_, _, content_json, attachments_json, _, _) in changed_rows:
             _replace_chat_attachment_inventory(
@@ -6299,6 +6336,21 @@ def fork_chat_thread(
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             """,
             fork_messages,
+        )
+        live_rows = conn.execute(
+            """
+            SELECT page.message_id, page.page_key, page.start_mark, page.height,
+                   page.data_json, page.updated_at
+            FROM live_pages page
+            JOIN chat_messages message ON message.id = page.message_id
+            WHERE message.thread_id = ?
+            """,
+            (source_thread_id,),
+        ).fetchall()
+        conn.executemany(
+            "INSERT INTO live_pages (message_id, page_key, start_mark, height, data_json, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?)",
+            [(id_map[row[0]], *row[1:]) for row in live_rows if row[0] in id_map],
         )
         conn.executemany(
             """INSERT OR REPLACE INTO chat_usage_links (message_id, usage_id)
@@ -6715,6 +6767,138 @@ def get_chat_message(thread_id: str, message_id: str) -> Optional[dict]:
             (thread_id, message_id),
         ).fetchone()
         return _chat_message_from_row(row) if row is not None else None
+    finally:
+        conn.close()
+
+
+LIVE_PAGE_DATA_MAX_BYTES = 20_480
+
+
+def encode_live_page_data(data: dict[str, str]) -> str:
+    return json.dumps(data, separators = (",", ":"), ensure_ascii = False)
+
+
+def export_live_page_progress(
+    conn: sqlite3.Connection,
+    *,
+    thread_id: Optional[str] = None,
+    archived_only: bool = False,
+) -> dict:
+    query = "SELECT message_id, page_key, height, data_json FROM live_pages"
+    if thread_id is not None:
+        query += " WHERE message_id IN (SELECT id FROM chat_messages WHERE thread_id = ?)"
+    elif archived_only:
+        query += (
+            " WHERE message_id IN (SELECT m.id FROM chat_messages m "
+            "JOIN chat_threads t ON m.thread_id = t.id WHERE t.archived = 1)"
+        )
+    progress = {}
+    for mid, key, height, raw in conn.execute(query, (thread_id,) if thread_id is not None else ()):
+        if raw is not None or height is not None:
+            progress.setdefault(mid, {})[key] = {"data": _json_loads(raw, None), "height": height}
+    return progress
+
+
+def _restored_live_pages(message_id: str, progress: dict):
+    # The enclosing message supplies the new id. Run permission and writer sequences never travel.
+    for key, page in progress.items():
+        if not isinstance(page, dict) or not re.fullmatch(r"[0-9a-z-]{1,32}", key):
+            continue
+        height, data = page.get("height"), page.get("data")
+        if height is not None and (type(height) is not int or not 0 <= height <= 100_000):
+            continue
+        raw = None
+        if data is not None:
+            if not isinstance(data, dict) or not all(isinstance(v, str) for v in data.values()):
+                continue
+            raw = encode_live_page_data(data)
+            try:
+                if len(raw.encode("utf-8")) > LIVE_PAGE_DATA_MAX_BYTES:
+                    continue
+            except UnicodeEncodeError:
+                continue
+        if height is not None or raw is not None:
+            yield message_id, key, height, raw, now_ms()
+
+
+def _live_page_from_row(row: sqlite3.Row) -> dict:
+    return {
+        "messageId": row["message_id"],
+        "pageKey": row["page_key"],
+        "startMark": bool(row["start_mark"]),
+        "height": row["height"],
+        "data": json.loads(row["data_json"]) if row["data_json"] is not None else None,
+    }
+
+
+def list_live_pages(thread_id: str) -> Optional[list[dict]]:
+    conn = get_connection()
+    try:
+        if conn.execute("SELECT 1 FROM chat_threads WHERE id = ?", (thread_id,)).fetchone() is None:
+            return None
+        rows = conn.execute(
+            """
+            SELECT page.* FROM live_pages page
+            JOIN chat_messages message ON message.id = page.message_id
+            WHERE message.thread_id = ?
+            ORDER BY message.created_at ASC, message.id ASC, page.page_key ASC
+            """,
+            (thread_id,),
+        ).fetchall()
+        return [_live_page_from_row(row) for row in rows]
+    finally:
+        conn.close()
+
+
+def save_live_page(
+    thread_id: str,
+    message_id: str,
+    page_key: str,
+    changes: dict[str, Any],
+    *,
+    writer: Optional[str] = None,
+    seq: Optional[int] = None,
+) -> Optional[dict]:
+    values: dict[str, Any] = {"updated_at": now_ms()}
+    if "startMark" in changes:
+        values["start_mark"] = int(changes["startMark"])
+    if "height" in changes:
+        values["height"] = changes["height"]
+    if "data" in changes:
+        data = changes["data"]
+        values["data_json"] = None if data is None else encode_live_page_data(data)
+    conn = get_connection()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        owner = conn.execute(
+            "SELECT 1 FROM chat_messages WHERE id = ? AND thread_id = ?",
+            (message_id, thread_id),
+        ).fetchone()
+        if owner is None:
+            conn.rollback()
+            return None
+        if writer is not None and seq is not None:
+            previous = conn.execute(
+                "SELECT * FROM live_pages WHERE message_id = ? AND page_key = ?",
+                (message_id, page_key),
+            ).fetchone()
+            seqs = _json_loads(previous["write_seqs"], {}) if previous else {}
+            if not _advance_write(seqs, writer, seq):
+                conn.rollback()
+                return _live_page_from_row(previous)
+            values["write_seqs"] = json.dumps(seqs)
+        row = conn.execute(
+            f"INSERT INTO live_pages (message_id, page_key, {', '.join(values)}) "
+            f"VALUES (?, ?{', ?' * len(values)}) ON CONFLICT(message_id, page_key) DO UPDATE SET "
+            + ", ".join(f"{column} = excluded.{column}" for column in values)
+            + " RETURNING *",
+            (message_id, page_key, *values.values()),
+        ).fetchone()
+        conn.commit()
+        return _live_page_from_row(row)
+    except Exception:
+        conn.rollback()
+        raise
     finally:
         conn.close()
 

@@ -23,6 +23,8 @@ import {
   updateChatThread,
 } from "../api/chat-api";
 import { parseExternalModelId } from "../external-providers";
+import { livePages } from "../live/live-pages";
+import { mayHoldLive } from "../live/live-word";
 import { disposableTimeoutSignal } from "../../hub/lib/abort-signals";
 import { normalizeModelIdentity } from "../../hub/lib/model-identity";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
@@ -33,6 +35,7 @@ import {
   listStoredChatMessages,
   listStoredChatThreads,
 } from "../utils/chat-history-storage";
+import type { MessageRecord } from "../types";
 import { savedBranchHead } from "../utils/branch-head";
 import { orderByParentChain } from "../utils/message-order";
 import {
@@ -113,9 +116,10 @@ export function canForkChatRow(item: SidebarItem): boolean {
   return item.type === "single";
 }
 
-/** Settle settings first, or the fork's settings_json copy loses a debounced edit. */
+/** Settle settings and live pages first, or the fork's copy loses a debounced edit. */
 export async function forkChatRow(item: SidebarItem) {
   const messageId = liveThreadBranch(item.id)?.at(-1);
+  await livePages.settle(item.id);
   await settleThreadScopedSettingsForCopy(item.id);
   try {
     return await forkChatThread(item.id, {
@@ -230,6 +234,18 @@ export async function regenerateChatTitleWithToast(chat: SidebarItem): Promise<v
   }
 }
 
+async function withTitledLiveBlocks(messages: MessageRecord[]): Promise<MessageRecord[]> {
+  const texts = messages.flatMap(({ content }) =>
+    Array.isArray(content) ? content.map((part) => (part.type === "text" ? part.text : "")) : String(content ?? ""),
+  );
+  if (!texts.some(mayHoldLive)) return messages;
+  const [{ messagesWithLiveTitles }, { liveNames }] = await Promise.all([
+    import("../live/live-text"),
+    import("../live/live-names"),
+  ]);
+  return messagesWithLiveTitles(messages, liveNames());
+}
+
 async function regenerateChatTitleNow(
   item: SidebarItem,
   run: { expired: boolean },
@@ -241,7 +257,7 @@ async function regenerateChatTitleNow(
     const selected = !modelLoading ? params.checkpoint : "";
     const [thread, raw, panes] = await Promise.all([
       getStoredChatThread(threadId),
-      listStoredChatMessages(threadId),
+      listStoredChatMessages(threadId).then(withTitledLiveBlocks),
       item.type === "single"
         ? Promise.resolve(null)
         : listStoredChatThreads({ pairId: item.id, includeArchived: true }),

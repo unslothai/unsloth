@@ -12,6 +12,7 @@ import pytest
 
 import routes.browser as browser_mod
 import routes.inference as inference_mod
+from utils.live_page_frame import LIVE_PAGE_FRAME_HTML
 
 _SCRIPT = re.compile(r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>", re.S | re.I)
 
@@ -30,6 +31,7 @@ def _served_pages():
         "browser frame": browser_mod._FRAME_HTML,
         "browser print": browser_mod._PRINT_HTML,
         "artifact preview frame": inference_mod._artifact_preview_frame_html(),
+        "live page frame": LIVE_PAGE_FRAME_HTML,
     }
 
 

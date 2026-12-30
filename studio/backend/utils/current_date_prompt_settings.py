@@ -10,6 +10,7 @@ import re
 from typing import Any
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
+from utils.live_replies_prompt import is_live_replies_prompt
 from utils.bool_settings import read_bool_setting, save_bool_setting
 
 CURRENT_DATE_PROMPT_SETTING_KEY = "include_current_date_in_prompt"
@@ -299,7 +300,17 @@ def template_dates_itself(
     )
 
 
-def leading_date_turn(messages: list) -> str | None:
+def studio_system_text(text: str) -> tuple[str, str] | None:
+    """(date line, live replies guide) of a system text that holds only one or both of them."""
+    date_line, more, guide = text.partition("\n\n")
+    if not CURRENT_DATE_PROMPT_LINE_RE.fullmatch(date_line):
+        date_line, guide = "", text
+    elif not more:
+        return date_line, ""
+    return (date_line, guide) if is_live_replies_prompt(guide) else None
+
+
+def _leading_studio_text(messages: list) -> tuple[str, str] | None:
     if len(messages) < 2:
         return None
     if messages[0].get("role") != "system" or messages[1].get("role") != "user":
@@ -308,16 +319,24 @@ def leading_date_turn(messages: list) -> str | None:
     if isinstance(content, list):
         part = content[0] if len(content) == 1 else None
         content = part.get("text") if isinstance(part, dict) else None
-    if not isinstance(content, str) or not CURRENT_DATE_PROMPT_LINE_RE.fullmatch(content):
-        return None
-    return content[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
+    return studio_system_text(content) if isinstance(content, str) else None
+
+
+def leading_date_turn(messages: list) -> str | None:
+    """The ISO date when the chat opens with a system turn that is only the date line, with or
+    without the live replies guide, before a user turn."""
+    date_line, _ = _leading_studio_text(messages) or ("", "")
+    return date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1] or None
 
 
 def date_as_own_turns(messages: list, chat_template: str | None) -> list:
     """Gemma 3 answers about a date in the user turn, so give a folded date its own exchange."""
-    iso = leading_date_turn(messages) if isinstance(chat_template, str) else None
-    if iso is None:
+    if not isinstance(chat_template, str):
         return messages
+    date_line, guide = _leading_studio_text(messages) or ("", "")
+    if not date_line:
+        return messages
+    iso = date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1]
     parts = isinstance(messages[0]["content"], list)
     try:
         in_user_turn = template_system_text(chat_template, date.fromisoformat(iso))[1]
@@ -325,11 +344,12 @@ def date_as_own_turns(messages: list, chat_template: str | None) -> list:
         return messages
     if not in_user_turn:
         return messages
-    said, answer = (
+    said, answer, rest = (
         [{"type": "text", "text": text}] if parts else text
-        for text in (f"Today's date is {iso}.", "Understood.")
+        for text in (f"Today's date is {iso}.", "Understood.", guide)
     )
     return [
+        *([{**messages[0], "content": rest}] if guide else []),
         {"role": "user", "content": said},
         {"role": "assistant", "content": answer},
         *messages[1:],

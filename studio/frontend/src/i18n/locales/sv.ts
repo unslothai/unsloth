@@ -4519,6 +4519,7 @@ export const sv = {
       },
       menu: {
         createImage: "Skapa bild",
+        liveReplies: "Interaktiva svar",
         library: "Lägg till filer från biblioteket",
         keys: {
           title: "Kortkommandon",
@@ -4579,6 +4580,10 @@ export const sv = {
         "avisering notis meddelande klar färdig svar bakgrund minimerad notify notification alert done finished reply background",
       showLinkPreviews: "Länkförhandsvisningar",
       showLinkPreviewsDescription: "Visa förhandsvisningar när du håller muspekaren över källänkar.",
+      replyShapes: {
+        label: "Siffror, tidslinjer och gallerier",
+        description: "Visar i interaktiva svar korta tabeller som stora siffror, daterade listor som tidslinjer och grupper av bilder som ett rutnät.",
+      },
       showResponseModel: "Svarsmodell",
       showResponseModelDescription:
         "Visa modellinformation i assistentens svar.",
@@ -4730,8 +4735,7 @@ export const sv = {
         collapseHtmlBlocksDescription:
           "Visa fullständiga HTML-dokument i chatten som ett kort som öppnas i webbläsaren, i stället för som kod.",
         allowNetworkAccess: "Tillåt nätverksåtkomst för Canvas",
-        allowNetworkAccessDescription:
-          "Låt Canvas läsa in externa skript, stilar, teckensnitt och media. Stäng av för offline-förhandsvisningar.",
+        allowNetworkAccessDescription: "Låt HTML-sidor från chatten, även sidor i svar, läsa in filer från andra webbplatser och utbyta data med dem. Stäng av för offline-förhandsvisningar.",
         blockedBanner: "Blockerade {count} extern resurs från {hosts}.",
         blockedBannerPlural:
           "Blockerade {count} externa resurser från {hosts}.",
@@ -8961,6 +8965,57 @@ export const sv = {
       reply: "Det här tar bort svaret. Det går inte att ångra.",
       dontAsk: "Fråga inte igen",
     },
+  },
+  liveReplies: {
+    turnOff: "Stäng av interaktiva svar",
+    needsPrompt: "Lägg till en systemprompt för att använda interaktiva svar här. Studio kan inte läsa modellens egen prompt här och ersätter den inte.",
+    unsupported: "Den här modellen tar inte emot någon systemprompt, så interaktiva svar fungerar inte med den.",
+    needsContext: "Den här modellens kontextlängd är för liten för interaktiva svar. Ladda den med en större.",
+    names: {
+      drawing: "Teckning",
+      page: "Sida",
+    },
+    showDrawing: "Visa teckning",
+    endedEarly: "Svaret tog slut innan det här var klart.",
+    failed: "Det här kunde inte visas.",
+    unreadable: "Den här teckningen går inte att läsa, så här är dess kod.",
+    hiddenPart: "En del av teckningen skulle inte synas, så här är dess kod.",
+    tooLarge: "Den här teckningen är för stor för att visas, så här är dess kod.",
+    saveFailed: "Det gick inte att spara filen.",
+    page: {
+      show: "Visa sidan",
+      pressRun: "Tryck på Kör för att starta sidan.",
+      runOnline: "Kör med nätverksåtkomst",
+      stoppedBefore: "Den här sidan stoppades, eller kan ha hängt sig, förra gången. Tryck på Kör för att starta den.",
+      noAnswer: "Den här sidan svarade inte på 20 sekunder, så den stoppades.",
+      cantStart: "Den här sidan kan inte starta än. Läs in Studio igen om det fortsätter så.",
+      threeRunning: "Tre sidor körs redan. Kör stoppar den som startade först.",
+      leftAddress: "Den här sidan försökte öppna {address}, så den stoppades.",
+      needsNetwork: "Den här sidan behöver nätverket: {hosts}.",
+      missingLibrary: "Den här sidan behöver {library}, som inte ingår i Studio.",
+      otherSite: "Den här sidan visar en annan webbplats, {hosts}, vilket bara fungerar bredvid chatten.",
+      usesPrompt: "Den här sidan ställer en fråga med prompt(), vilket inte fungerar här.",
+      fileMissing: "Det gick inte att hitta {name} bland chattens filer.",
+      fileTooLarge: "{name} är för stor för att visas här. Öppna filen från dess kort.",
+      openBeside: "Öppna bredvid chatten",
+      startOver: "Börja om",
+    },
+    details: {
+      allowed: "Tillåtet",
+      drawings: "Teckningar",
+      drawingsAndPages: "Teckningar och sidor",
+      shown: "Visas",
+      failed: "Kunde inte ritas",
+      endedEarly: "Svaret tog slut i förtid",
+      running: "Körs",
+      stopped: "Stoppad",
+      notStarted: "Inte startad",
+    },
+  },
+  replyShapes: {
+    asWritten: "Visa som skrivet",
+    showChart: "Visa diagram",
+    chartFailed: "Det gick inte att läsa in diagrammet. Försök igen.",
   },
   chatPage: {
     newChat: "Ny chatt",

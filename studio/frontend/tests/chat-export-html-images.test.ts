@@ -18,6 +18,8 @@ import {
   createConversationMarkdownBuilder,
   createConversationMarkdownExporter,
 } from "../src/features/chat/utils/conversation-markdown-export.ts";
+import { liveMarkOf } from "../src/features/chat/live/live-replies.ts";
+import { mayHoldLive } from "../src/features/chat/live/live-word.ts";
 import { orderByParentChain } from "../src/features/chat/utils/message-order.ts";
 import { unwrapPastedTextContent } from "../src/features/chat/utils/pasted-text.ts";
 import { conversationModelLabel } from "../src/features/chat/utils/conversation-markdown-export.ts";
@@ -106,6 +108,8 @@ async function exportedBodies(turns: unknown[] = TURNS) {
     conversationExportBasename: () => "chart",
     conversationModelLabel,
     replyModel,
+    liveMarkOf,
+    mayHoldLive,
     orderByParentChain,
     characterChatTranscript,
     unwrapPastedTextContent,

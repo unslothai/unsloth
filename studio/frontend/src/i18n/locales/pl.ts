@@ -4640,6 +4640,7 @@ export const pl = {
       },
       menu: {
         createImage: "Utwórz obraz",
+        liveReplies: "Interaktywne odpowiedzi",
         library: "Dodaj pliki z biblioteki",
         keys: {
           title: "Skróty klawiszowe",
@@ -4701,6 +4702,10 @@ export const pl = {
         "notify notification alert done finished complete ready response reply background minimized desktop sound powiadomienie alert gotowe zakończone odpowiedź tło zminimalizowany dźwięk",
       showLinkPreviews: "Podglądy linków",
       showLinkPreviewsDescription: "Pokazuj podglądy po najechaniu kursorem na linki do źródeł.",
+      replyShapes: {
+        label: "Liczby, osie czasu i galerie",
+        description: "W interaktywnych odpowiedziach pokazuje krótkie tabele jako duże liczby, listy z datami jako osie czasu, a grupy obrazów jako siatkę.",
+      },
       showResponseModel: "Model odpowiedzi",
       showResponseModelDescription:
         "Pokazuj szczegóły modelu w odpowiedziach asystenta.",
@@ -4862,8 +4867,7 @@ export const pl = {
         collapseHtmlBlocksDescription:
           "Pokazuj pełne dokumenty HTML w czacie jako kartę otwieraną w przeglądarce zamiast jako kod.",
         allowNetworkAccess: "Zezwalaj stronom HTML na dostęp do sieci",
-        allowNetworkAccessDescription:
-          "Pozwól stronom HTML z czatu wczytywać zewnętrzne skrypty, style, czcionki i multimedia. Wyłącz dla podglądów offline.",
+        allowNetworkAccessDescription: "Pozwól stronom HTML z czatu, w tym stronom w odpowiedziach, wczytywać pliki z innych witryn i wymieniać z nimi dane. Wyłącz dla podglądów offline.",
         blockedBanner: "Zablokowano {count} zasób zewnętrzny z {hosts}.",
         blockedBannerPlural:
           "Zablokowane zasoby zewnętrzne z {hosts}: {count}.",
@@ -9172,6 +9176,57 @@ export const pl = {
       reply: "Spowoduje to usunięcie odpowiedzi. Tej operacji nie można cofnąć.",
       dontAsk: "Nie pytaj ponownie",
     },
+  },
+  liveReplies: {
+    turnOff: "Wyłącz interaktywne odpowiedzi",
+    needsPrompt: "Dodaj prompt systemowy, aby używać tu interaktywnych odpowiedzi. Studio nie może tu odczytać własnego promptu modelu i go nie zastąpi.",
+    unsupported: "Ten model nie przyjmuje promptu systemowego, więc interaktywne odpowiedzi z nim nie działają.",
+    needsContext: "Długość kontekstu tego modelu jest za mała na interaktywne odpowiedzi. Załaduj go z większą.",
+    names: {
+      drawing: "Rysunek",
+      page: "Strona",
+    },
+    showDrawing: "Pokaż rysunek",
+    endedEarly: "Odpowiedź zakończyła się, zanim to było gotowe.",
+    failed: "Nie udało się tego pokazać.",
+    unreadable: "Nie można odczytać tego rysunku, więc oto jego kod.",
+    hiddenPart: "Część tego rysunku nie byłaby widoczna, więc oto jego kod.",
+    tooLarge: "Ten rysunek jest zbyt duży, aby go wyświetlić, więc oto jego kod.",
+    saveFailed: "Nie udało się zapisać pliku.",
+    page: {
+      show: "Pokaż stronę",
+      pressRun: "Naciśnij Uruchom, aby uruchomić tę stronę.",
+      runOnline: "Uruchom z dostępem do sieci",
+      stoppedBefore: "Ostatnio ta strona została zatrzymana lub mogła się zawiesić. Naciśnij Uruchom, aby ją uruchomić.",
+      noAnswer: "Ta strona nie odpowiadała przez 20 sekund, więc została zatrzymana.",
+      cantStart: "Ta strona nie może się jeszcze uruchomić. Jeśli to się nie zmieni, załaduj ponownie Studio.",
+      threeRunning: "Trzy strony już działają. Przycisk Uruchom zatrzyma tę, która została uruchomiona jako pierwsza.",
+      leftAddress: "Ta strona próbowała otworzyć {address}, więc została zatrzymana.",
+      needsNetwork: "Ta strona potrzebuje sieci: {hosts}.",
+      missingLibrary: "Ta strona wymaga biblioteki {library}, której Studio nie zawiera.",
+      otherSite: "Ta strona pokazuje inną witrynę, {hosts}, co działa tylko obok czatu.",
+      usesPrompt: "Ta strona zadaje pytanie za pomocą prompt(), co tutaj nie działa.",
+      fileMissing: "Nie znaleziono pliku {name} w plikach tego czatu.",
+      fileTooLarge: "Plik {name} jest za duży, aby go tu pokazać. Otwórz go z jego karty.",
+      openBeside: "Otwórz obok czatu",
+      startOver: "Zacznij od nowa",
+    },
+    details: {
+      allowed: "Dozwolone",
+      drawings: "Rysunki",
+      drawingsAndPages: "Rysunki i strony",
+      shown: "Pokazano",
+      failed: "Nie udało się narysować",
+      endedEarly: "Odpowiedź zakończyła się wcześniej",
+      running: "Działa",
+      stopped: "Zatrzymano",
+      notStarted: "Nie uruchomiono",
+    },
+  },
+  replyShapes: {
+    asWritten: "Pokaż w oryginalnej postaci",
+    showChart: "Pokaż wykres",
+    chartFailed: "Nie udało się wczytać wykresu. Spróbuj ponownie.",
   },
   chatPage: {
     newChat: "Nowy czat",

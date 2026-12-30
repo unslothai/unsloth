@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { closeLiveBlocks } from "../../features/chat/live/live-closing.ts";
+import { findLiveFences } from "../../features/chat/live/live-fences.ts";
 import { findCodeBlockRegions } from "../../lib/latex.ts";
 
 /** pins: ascending mounted rows outside [start, end). */
@@ -36,6 +38,7 @@ const MIN_ROW_PX = 24;
 const CHARS_PER_LINE = 90;
 const COLLAPSED_PART_LINES = 2;
 const MEDIA_PART_LINES = 12;
+const LIVE_BLOCK_LINES = 17;
 
 type Part = { type?: string; text?: string; argsText?: string; result?: unknown };
 
@@ -54,14 +57,28 @@ function textLines(text: string): number {
   }
 }
 
+function liveTextLines(reply: string): number {
+  const text = closeLiveBlocks(reply);
+  let lines = 0;
+  let from = 0;
+  for (const { start, end, closed } of findLiveFences(text)) {
+    if (!closed) continue;
+    lines += textLines(text.slice(from, start)) + LIVE_BLOCK_LINES;
+    from = end;
+  }
+  return lines + textLines(text.slice(from));
+}
+
 export function messageWeight(
   content: readonly Part[] | undefined,
   expanded: Expanded = COLLAPSED,
+  live = false,
 ): number {
   if (!content) return 0;
+  const linesOf = live ? liveTextLines : textLines;
   let weight = 0;
   for (const part of content) {
-    if (part.type === "text") weight += part.text ? textLines(part.text) : 0;
+    if (part.type === "text") weight += part.text ? linesOf(part.text) : 0;
     else if (part.type === "image" || part.type === "file") weight += MEDIA_PART_LINES;
     else if (part.type === "source") continue;
     else {
@@ -81,7 +98,8 @@ const NUMBERED_ENV = /\\begin\{(equation|multline|align|gather|alignat|flalign|e
 /** KaTeX refuses numbered environments inline. */
 const DISPLAY_MATH = /\$\$([\s\S]*?)\$\$|\\\[([\s\S]*?)\\\]/g;
 
-function withoutCode(text: string): string {
+function withoutCode(reply: string): string {
+  const text = closeLiveBlocks(reply);
   let prose = "";
   let cursor = 0;
   for (const [start, end] of findCodeBlockRegions(text)) {

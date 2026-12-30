@@ -93,6 +93,7 @@ function load(
       },
       "../api/providers-api": { encryptProviderApiKey: async () => "" },
       "../external-providers": { getExternalProviderApiKey: () => "" },
+      "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
           getState: () => ({

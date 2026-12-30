@@ -12,6 +12,8 @@ import {
   extractHtmlFences,
   extractReactFences,
 } from "@/features/chat/artifacts/html-fences";
+import { closeLiveBlocks } from "@/features/chat/live/live-closing";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { useAuiState } from "@assistant-ui/react";
 import { type FC, useMemo } from "react";
 
@@ -33,8 +35,13 @@ export const MessageHtmlArtifacts: FC = () => {
   const hasRenderHtmlTool = useAuiState(({ message }) =>
     partsHaveRenderableRenderHtmlTool(message.parts),
   );
-  const textBlob = useAuiState(({ message }) =>
+  const text = useAuiState(({ message }) =>
     visibleTextBlob(message.content),
+  );
+  const skipLive = useAuiState(({ message }) => liveMarkOf(message.metadata) !== null);
+  const parts = useMemo(
+    () => (isRunning ? [] : text.split(PART_SEPARATOR).map(closeLiveBlocks)),
+    [isRunning, text],
   );
   const collapseHtmlArtifacts = useChatRuntimeStore(
     (state) => state.collapseHtmlArtifacts,
@@ -46,24 +53,20 @@ export const MessageHtmlArtifacts: FC = () => {
   const collapsesFullDocs = collapseHtmlArtifacts && !loadedIsDiffusion;
 
   const fences = useMemo(() => {
-    if (isRunning || hasRenderHtmlTool) {
+    if (hasRenderHtmlTool) {
       return [];
     }
-    return textBlob
-      .split(PART_SEPARATOR)
-      .flatMap((part) => extractHtmlFences(part))
+    return parts
+      .flatMap((part) => extractHtmlFences(part, skipLive))
       .filter(
         (fence) =>
           !(fence.isFullDocument && fence.isPlainFence && collapsesFullDocs),
       );
-  }, [isRunning, hasRenderHtmlTool, textBlob, collapsesFullDocs]);
+  }, [hasRenderHtmlTool, parts, collapsesFullDocs, skipLive]);
 
   const reactFences = useMemo(
-    () =>
-      isRunning
-        ? []
-        : textBlob.split(PART_SEPARATOR).flatMap((part) => extractReactFences(part)),
-    [isRunning, textBlob],
+    () => parts.flatMap((part) => extractReactFences(part, skipLive)),
+    [parts, skipLive],
   );
 
   if (fences.length === 0 && reactFences.length === 0) {

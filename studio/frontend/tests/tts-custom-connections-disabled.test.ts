@@ -123,6 +123,7 @@ function load(
       "../external-providers": {
         getExternalProviderApiKey: () => legacyKey,
       },
+      "../live/live-names": { liveNames: () => ({ drawing: "Drawing", page: "Page" }) },
       "@/features/settings/stores/voice-settings-store": {
         useVoiceSettingsStore: {
           getState: () => ({

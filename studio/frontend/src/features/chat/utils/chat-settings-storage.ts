@@ -361,6 +361,7 @@ const SETTING_SANITIZERS = {
   autoCompactEnabled: sanitizeBool,
   autoCompactPercent: sanitizeAutoCompactPercent,
   autoCompactPercentByModel: sanitizeAutoCompactPercentByModel,
+  liveRepliesEnabled: sanitizeBool,
   keepRunningWhenTabClosed: sanitizeBool,
   maxToolCallsPerMessage: (value) => sanitizeInt(value, 0),
   toolCallTimeout: (value) => sanitizeInt(value, 1),

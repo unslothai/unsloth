@@ -42,6 +42,7 @@ import {
   MaskTheater02Icon,
   McpServerIcon,
   Scroll01Icon,
+  Shapes01Icon,
   Telescope02Icon,
 } from "@hugeicons/core-free-icons";
 import { AssistantIcon, BookmarkIcon, FileSearchIcon } from "@/lib/hugeicons-derived";
@@ -97,6 +98,17 @@ const PLUS_MENU_SETTINGS: {
     icon: (
       <HugeiconsIcon
         icon={ImageIcon}
+        strokeWidth={2}
+        className={PLUS_MENU_ICON_CLASS}
+      />
+    ),
+  },
+  {
+    id: "liveReplies",
+    labelKey: "settings.chat.menu.liveReplies",
+    icon: (
+      <HugeiconsIcon
+        icon={Shapes01Icon}
         strokeWidth={2}
         className={PLUS_MENU_ICON_CLASS}
       />
@@ -438,6 +450,12 @@ export function ChatTab() {
   );
   const setShowLinkPreviews = useChatPreferencesStore(
     (state) => state.setShowLinkPreviews,
+  );
+  const showReplyShapes = useChatPreferencesStore(
+    (state) => state.showReplyShapes,
+  );
+  const setShowReplyShapes = useChatPreferencesStore(
+    (state) => state.setShowReplyShapes,
   );
   const showReplyTimes = useChatPreferencesStore(
     (state) => state.showReplyTimes,
@@ -887,6 +905,16 @@ export function ChatTab() {
             aria-label={t("settings.chat.showLinkPreviews")}
             checked={showLinkPreviews}
             onCheckedChange={setShowLinkPreviews}
+          />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.chat.replyShapes.label")}
+          description={t("settings.chat.replyShapes.description")}
+        >
+          <Switch
+            aria-label={t("settings.chat.replyShapes.label")}
+            checked={showReplyShapes}
+            onCheckedChange={setShowReplyShapes}
           />
         </SettingsRow>
         <SettingsRow

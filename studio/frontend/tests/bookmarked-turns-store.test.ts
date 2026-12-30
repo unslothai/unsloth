@@ -66,7 +66,7 @@ test("deleting a message forgets its bookmark, and the rail resyncs after keyboa
     new URL("../src/components/assistant-ui/thread.tsx", import.meta.url),
     "utf8",
   );
-  assert.match(thread, /forgetTurns\(remoteId, \[messageId\]\)/);
+  assert.match(thread, /const deleted = await deleteThreadMessage\([\s\S]*?forgetTurns\(remoteId, deleted\)/);
   const nav = await readFile(
     new URL(
       "../src/components/assistant-ui/turn-navigation.tsx",

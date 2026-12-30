@@ -6031,6 +6031,7 @@ class ChatPrefsPayload(BaseModel):
     alwaysDeleteChatFiles: Optional[bool] = None
     showResponseModel: Optional[bool] = None
     showLinkPreviews: Optional[bool] = None
+    showReplyShapes: Optional[bool] = None
     showReplyTimes: Optional[bool] = None
     showGenerationDetails: Optional[bool] = None
     showInlineEditResponse: Optional[bool] = None

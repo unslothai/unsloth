@@ -4380,6 +4380,7 @@ export const en = {
         title: "Chat menu",
         description: "Show, hide and reorder items in chat's + menu.",
         createImage: "Create image",
+        liveReplies: "Live replies",
         deepResearch: "Deep research",
         browserUse: "Browser use",
         computerUse: "Computer use",
@@ -4437,6 +4438,11 @@ export const en = {
         "notify notification alert done finished complete ready response reply background minimized desktop sound",
       showLinkPreviews: "Link previews",
       showLinkPreviewsDescription: "Show previews when hovering over source links.",
+      replyShapes: {
+        label: "Figures, timelines and galleries",
+        description:
+          "In live replies, shows short tables as large numbers, dated lists as timelines and groups of images as a grid.",
+      },
       showResponseModel: "Response model",
       showResponseModelDescription:
         "Show model details in assistant responses.",
@@ -4588,7 +4594,7 @@ export const en = {
           "Show full HTML documents in chat as a card that opens in the browser, instead of as code.",
         allowNetworkAccess: "Allow HTML pages network access",
         allowNetworkAccessDescription:
-          "Let HTML pages from chat load external scripts, styles, fonts, and media. Turn off for offline previews.",
+          "Let HTML pages from chat exchange data with other sites. Pages inside replies wait for you to run them with network access.",
         blockedBanner: "Blocked {count} external resource from {hosts}.",
         blockedBannerPlural: "Blocked {count} external resources from {hosts}.",
         blockedBannerAction: "Allow for this page",
@@ -8776,6 +8782,65 @@ export const en = {
       reply: "This deletes the reply. It can't be undone.",
       dontAsk: "Don't ask again",
     },
+  },
+  liveReplies: {
+    turnOff: "Turn off live replies",
+    needsPrompt:
+      "Add a system prompt to use live replies here. Studio can't read the model's own prompt here and won't replace it.",
+    unsupported:
+      "This model takes no system prompt, so live replies don't work with it.",
+    needsContext: "This model's context length is too small for live replies. Load it with a larger one.",
+    names: {
+      drawing: "Drawing",
+      page: "Page",
+    },
+    showDrawing: "Show drawing",
+    endedEarly: "The reply ended before this was finished.",
+    failed: "This couldn't be shown.",
+    unreadable: "This drawing can't be read, so here is its code.",
+    hiddenPart: "Part of this drawing wouldn't show, so here is its code.",
+    tooLarge: "This drawing is too large to show, so here is its code.",
+    saveFailed: "Couldn't save the file.",
+    page: {
+      show: "Show page",
+      pressRun: "Press Run to start this page.",
+      runOnline: "Run with network access",
+      stoppedBefore:
+        "This page was stopped, or may have been stuck, last time. Press Run to start it.",
+      noAnswer: "This page didn't answer for 20 seconds, so it was stopped.",
+      cantStart:
+        "This page can't start yet. If it stays this way, reload Studio.",
+      threeRunning:
+        "Three pages are already running. Run stops the one that started first.",
+      leftAddress: "This page tried to open {address}, so it was stopped.",
+      needsNetwork: "This page needs the network: {hosts}.",
+      missingLibrary:
+        "This page needs {library}, which Studio doesn't include.",
+      otherSite:
+        "This page shows another website, {hosts}, which only works beside the chat.",
+      usesPrompt:
+        "This page asks a question with prompt(), which doesn't work here.",
+      fileMissing: "Couldn't find {name} in this chat's files.",
+      fileTooLarge: "{name} is too large to show here. Open it from its card.",
+      openBeside: "Open beside the chat",
+      startOver: "Start over",
+    },
+    details: {
+      allowed: "Allowed",
+      drawings: "Drawings",
+      drawingsAndPages: "Drawings and pages",
+      shown: "Shown",
+      failed: "Couldn't be drawn",
+      endedEarly: "Reply ended early",
+      running: "Running",
+      stopped: "Stopped",
+      notStarted: "Not started",
+    },
+  },
+  replyShapes: {
+    asWritten: "Show as written",
+    showChart: "Show chart",
+    chartFailed: "Couldn't load the chart. Try again.",
   },
   chatPage: {
     newChat: "New chat",

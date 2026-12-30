@@ -152,6 +152,8 @@ _served_engines: dict[
 _served_versions: dict[tuple[str, str], tuple[float, bool]] = {}
 _served_vision: dict[tuple[str, str, str, str], tuple[float, Optional[bool]]] = {}
 _served_ollama: dict[tuple[str, str], tuple[float, bool]] = {}
+# Not pruned: the last good answer still counts when a later read fails.
+_served_prompts: dict[tuple[str, str, str, str, bool], tuple[float, Optional[str]]] = {}
 # outlives the TTL: Ollama unloads an idle model after keep_alive and reloads it at the same window.
 _ollama_last_windows: dict[tuple[str, str, str, str], int] = {}
 
@@ -1113,6 +1115,133 @@ def llama_server_effort(
         from core.inference.llama_cpp import _clamp_reasoning_effort_to_levels
         return _clamp_reasoning_effort_to_levels(effort, levels) or effort
     return _LOCAL_SERVER_EFFORT_ALIASES.get(effort, effort)
+
+
+# Ollama renders these models itself, with a default prompt that any system turn replaces.
+_OLLAMA_RENDERERS_WITH_A_PROMPT = frozenset(
+    {
+        "olmo3",
+        "olmo3.1",
+        "olmo3-think",
+        "olmo3-32b-think",
+        "laguna",
+        "poolside-v1",
+        "glimmer",
+    }
+)
+# A remote server sends the template, so nothing here may take more than linear time.
+_GO_SYSTEM = r"[$.](?=\w*system)\w+"
+_MAX_GO_BLOCKS = 100
+_GO_STRING_RE = re.compile(r'"(?:[^"\\]|\\.)*"?|`[^`]*`?')
+_CONTROL_TOKEN_RE = re.compile(
+    r"<\|[\w.-]+\|>|</?s>|<</?SYS>>|\[/?(?:INST|SYS|SYSTEM_PROMPT|AVAILABLE_TOOLS|TOOL_RESULTS)\]"
+)
+_GO_EMPTY_SYSTEM_ARGS = rf'(?:{_GO_SYSTEM}\s+""|""\s+{_GO_SYSTEM})'
+_GO_NO_SYSTEM_RE = re.compile(
+    rf"\bnot\s+{_GO_SYSTEM}|\beq\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE
+)
+_GO_HAS_SYSTEM_RE = re.compile(rf"{_GO_SYSTEM}|ne\s+{_GO_EMPTY_SYSTEM_ARGS}", re.IGNORECASE)
+_MESSAGE_RANGE = re.compile(r"(\$\w+)\s*,\s*\$\w+\s*:?=\s*\$?\.Messages")
+_FIRST_INDEX = re.compile(r"\b(?:not\s+|eq\s+0\s+|eq\s+(?=\$\w+\s+0\b))(\$\w+)")
+
+
+def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
+    if not isinstance(template, str):
+        return False
+
+    def is_prose(text: str) -> bool:
+        return bool(re.search(r"[^\W\d_]", _CONTROL_TOKEN_RE.sub(" ", text)))
+
+    blocks: list[str] = []
+    starts: list[int] = []
+    aliases: dict[str, str] = {}
+    end = 0
+    while (start := template.find("{{", end)) >= 0 and len(blocks) <= _MAX_GO_BLOCKS:
+        close = template.find("}}", start + 2)
+        if close < 0:
+            break
+        text, code = template[end:start], template[start + 2 : close]
+        end = close + 2
+        code = code.removeprefix("-").removesuffix("-").strip()
+        assignment = re.match(r"(?:(with|if)\s+)?(\$\w+)\s*:?=", code)
+        if assignment:
+            code = code[assignment.end() :].strip()
+        if aliases:
+            code = re.sub(r"\$\w+", lambda m: aliases.get(m[0], m[0]), code)
+        code = re.sub(r"\bindex\s+(?:\$?\.Messages|\.)\s+0\b", ".FirstMessage", code)
+        code = re.sub(r"\(\s*\$?\.(FirstMessage|Messages|Tools)\s*\)", r".\1", code)
+        active = "skip" not in blocks
+        if "first" in blocks:
+            code = re.sub(r"(?<!\w)\.Role\b", ".SystemRole", code)
+        code = code.replace(".FirstMessage.Role", ".SystemRole")
+        system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
+        first = ".FirstIndex" in code or any(i in blocks for i in _FIRST_INDEX.findall(code))
+        role = ".Role" in code
+        prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))
+        if active and assignment:
+            # Save fixed-size tags, never the expression: a template can repeatedly double it.
+            value = code.removeprefix("$")
+            if system:
+                value = ".System" if _GO_HAS_SYSTEM_RE.fullmatch(code) else "(.System)"
+            elif first or role:
+                value = (".FirstIndex" if first else "") + (".Role" if role else "")
+            elif value not in (".FirstMessage", ".Messages", ".Tools"):
+                value = '"prompt"' if prose else ""
+            if value and aliases.setdefault(assignment[2], value) != value:
+                return True
+        if active and system and prose and re.search(r"\bor\s", code):
+            return True
+        if active and ("none" in blocks or "maybe" in blocks) and (is_prose(text) or prose):
+            return True
+        terms = [assignment[1], code] if assignment and assignment[1] else code.split(maxsplit = 1)
+        chained = bool(terms and terms[0] == "else" and blocks)
+        if chained:
+            blocks[-1] = {"none": "some", "some": "none", "take": "skip", "skip": "take"}.get(
+                blocks[-1], blocks[-1]
+            )
+            if len(terms) == 1:
+                continue
+            terms = terms[1].split(maxsplit = 1)
+        elif code == "end" and starts:
+            del blocks[starts.pop() :]
+        if len(terms) == 2 and terms[0] in ("if", "with", "range", "block", "define"):
+            # An else-if nests inside the else but shares its end.
+            if not chained:
+                starts.append(len(blocks))
+            keyword, condition = terms
+            tool_check = re.fullmatch(r"(not\s+)?(?:len\s+)?\$?\.Tools", condition)
+            indexed = keyword == "range" and _MESSAGE_RANGE.fullmatch(condition)
+            if indexed:
+                blocks.append(indexed[1])
+            elif keyword == "with" and condition == ".FirstMessage":
+                blocks.append("first")
+            elif tool_check:
+                blocks.append("skip" if tools == bool(tool_check[1]) else "take")
+            elif _GO_NO_SYSTEM_RE.search(condition):
+                blocks.append("none")
+            elif keyword != "range" and _GO_HAS_SYSTEM_RE.fullmatch(condition):
+                blocks.append("some")
+            elif re.search(_GO_SYSTEM, condition, re.IGNORECASE):
+                # For arbitrary Go expressions either branch may supply the default.
+                blocks.append("maybe")
+            else:
+                # In a message loop only the first role changes when a system turn is prepended.
+                if (first and (role or "role" in blocks)) or (role and "first" in blocks):
+                    blocks.append("maybe")
+                else:
+                    blocks.append("first" if first else "role" if role else "")
+    return False
+
+
+def _ollama_own_prompt(body: Any, tools: bool = False) -> Optional[str]:
+    if not isinstance(body, dict) or not body.keys() & {"details", "modelfile", "template"}:
+        raise ValueError("not a model")
+    system = body.get("system")
+    if isinstance(system, str) and system.strip():
+        return system.strip()
+    if body.get("renderer") in _OLLAMA_RENDERERS_WITH_A_PROMPT:
+        return None
+    return None if _go_template_has_a_prompt(body.get("template"), tools) else ""
 
 
 def llama_cpp_template_controls(
@@ -2613,7 +2742,7 @@ class ExternalProviderClient:
         ):
             await self.served_engine(model)
         # Only what is sent: the context fit keeps a system turn, but would drop an exchange as the oldest turns.
-        if self.provider_type == "llama_cpp" and leading_date_turn(messages):
+        if self.provider_type in ("llama_cpp", "vllm") and leading_date_turn(messages):
             messages = date_as_own_turns(messages, await self.served_chat_template(model))
         served_kind = self._served_as or self.provider_type
         # Continuing rejects add_generation_prompt; strict endpoints 400 on unknown fields.
@@ -8866,6 +8995,39 @@ class ExternalProviderClient:
         modalities = body.get("modalities") if isinstance(body, dict) else None
         vision = modalities.get("vision") if isinstance(modalities, dict) else None
         return vision if isinstance(vision, bool) else None
+
+    async def own_system_prompt(
+        self,
+        model: str,
+        *,
+        tools: bool = False,
+    ) -> Optional[str]:
+        """The prompt an Ollama model brings along, "" without one, None while that can't be told.
+
+        Ollama adds it only to a chat without a system turn, so Studio's turn has to carry it.
+        """
+        now = time.monotonic()
+        key = (self.provider_type, self.base_url, self._credential_digest(), model, tools)
+        cached = _served_prompts.get(key)
+        if cached is not None and cached[0] > now:
+            return cached[1]
+        prompt = cached[1] if cached is not None else None
+        try:
+            response = await _client().post(
+                _native_server_path(self.base_url, "/api/show"),
+                json = {"model": model},
+                headers = self._auth_headers(),
+                timeout = _SERVED_WINDOW_TIMEOUT_S,
+            )
+            response.raise_for_status()
+            prompt = _ollama_own_prompt(response.json(), tools)
+        except httpx.ConnectError as exc:
+            logger.info("No model prompt from %s: %s", self.base_url, type(exc).__name__)
+            return prompt
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.info("No model prompt from %s: %s", self.base_url, type(exc).__name__)
+        _served_prompts[key] = (now + _SERVED_WINDOW_TTL_S, prompt)
+        return prompt
 
     async def _openrouter_listing_within(self, deadline: float) -> Optional[list[dict[str, Any]]]:
         """A timed-out lookup returns the stale listing without cancelling the shared refresh."""

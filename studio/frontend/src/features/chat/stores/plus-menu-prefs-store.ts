@@ -8,6 +8,7 @@ import { forcePending } from "../../settings/lib/client-prefs-pending.ts";
 
 export type PlusMenuItemId =
   | "createImage"
+  | "liveReplies"
   | "addFiles"
   | "library"
   | "webSearch"
@@ -68,6 +69,7 @@ export const PLUS_MENU_ORDER: PlusMenuEntry[] = [
   "browserUse",
   "mcp",
   "createImage",
+  "liveReplies",
   "deepResearch",
   "computerUse",
   "heading:chat",
@@ -97,6 +99,7 @@ const DEFAULT_PINS: Record<PlusMenuItemId, boolean> = {
   webSearch: true,
   tools: true,
   createImage: true,
+  liveReplies: true,
   deepResearch: true,
   chatWithFiles: true,
   browserUse: true,
@@ -177,7 +180,7 @@ export function migrateV3Pins<T extends { pins?: Partial<Record<string, boolean>
 
 const V4_ORDER: PlusMenuEntry[] = [
   "heading:add", "addFiles", "library", "projects",
-  "heading:tools", "webSearch", "tools", "createImage", "chatWithFiles", "skills", "browserUse", "mcp",
+  "heading:tools", "webSearch", "tools", "createImage", "liveReplies", "chatWithFiles", "skills", "browserUse", "mcp",
   "deepResearch", "computerUse",
   "heading:chat", "enhancePrompt", "savedPrompts", "memory", "characters", "assistants", "compareChat", "exportChat",
   "connectedApps", "skillList",

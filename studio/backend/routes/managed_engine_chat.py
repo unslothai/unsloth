@@ -35,6 +35,7 @@ from core.inference.external_provider import with_studio_timings
 from core.inference.http_stream import closing_response_lines
 from core.inference.studio_tool_loop import ToolLoopPolicy, ToolLoopRun, stream_with_studio_tools
 from utils.api_errors import openai_error_body
+from utils.live_replies_prompt import PYTHON_PAGE, live_replies_prompt
 
 
 class ManagedToolTransport:
@@ -332,11 +333,13 @@ async def managed_tool_chat(
             payload.tool_choice,
             getattr(payload, "mcp_image", None),
         )
+    has_live_guide = live_replies_prompt(payload) in (system_prompt or "")
     tools = (
         await api._select_request_tools(
             payload,
             tools_on = tools_on,
             mcp_allowed = mcp_on,
+            guide_known = has_live_guide,
             supports_vision = bool(info.get("is_vision")),
             ui_events = ui_events,
             encoder = await asyncio.to_thread(
@@ -394,6 +397,9 @@ async def managed_tool_chat(
         nudge = await api._apply_rag_nudge(nudge, tools, rag_scope = payload.rag_scope)
         if not api._tool_calls_are_disabled(payload):
             nudge = api._apply_compaction_nudge(nudge, tools, payload = payload)
+        # The guide was written before the tools were known, so its line about Python goes here.
+        if has_live_guide and api._python_saves_live_pages(payload, request, tools):
+            nudge = "\n\n".join(filter(None, (nudge, PYTHON_PAGE)))
         if nudge:
             messages = api._append_to_system_message(messages, nudge)
     try:

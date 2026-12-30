@@ -208,7 +208,7 @@ export async function deleteThreadMessage(args: {
   thread: ThreadImportExport;
   messageId: string;
   remoteId: string | undefined;
-}): Promise<void> {
+}): Promise<string[]> {
   const { thread, messageId, remoteId } = args;
   const exported = thread.export();
   const repo = new MessageRepository();
@@ -246,11 +246,13 @@ export async function deleteThreadMessage(args: {
       } as ThreadMessage,
     };
   });
+  const deletedMessageIds = [messageId, ...assistantReplyIds];
   if (remoteId) {
     await syncExportedRepositoryToBackend(remoteId, next, {
       pruneMissing: true,
-      deletedMessageIds: [messageId, ...assistantReplyIds],
+      deletedMessageIds,
     });
   }
   thread.import(next);
+  return deletedMessageIds;
 }

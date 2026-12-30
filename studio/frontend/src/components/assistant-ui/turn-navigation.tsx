@@ -54,6 +54,9 @@ import {
   useChatPreferencesStore,
   useChatRuntimeStore,
 } from "@/features/chat";
+import { liveNames } from "@/features/chat/live/live-names";
+import { withLiveTitles } from "@/features/chat/live/live-text";
+import { mayHoldLive } from "@/features/chat/live/live-word";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { prefersReducedMotion } from "@/features/settings";
 import { useT } from "@/i18n";
@@ -265,9 +268,35 @@ function shineTurn(target: HTMLElement): void {
 
 type PreviewPart = { type: string; text?: string };
 
-function previewText(content: readonly PreviewPart[], maxChars: number) {
+const TITLED_TEXT_RENEW_MS = 500;
+const TITLED_TEXTS_MAX = 50;
+const titledTexts = new Map<string, { text: string; titled: string; at: number }>();
+
+function titledText(part: string, text: string, running: boolean): string {
+  if (!mayHoldLive(text)) return text;
+  const names = liveNames();
+  const key = [part, names.drawing, names.page].join("\n");
+  const known = titledTexts.get(key);
+  const now = performance.now();
+  if (known && (known.text === text || (running && now - known.at < TITLED_TEXT_RENEW_MS))) {
+    return known.titled;
+  }
+  const titled = withLiveTitles(text, names);
+  titledTexts.delete(key);
+  titledTexts.set(key, { text, titled, at: now });
+  if (titledTexts.size > TITLED_TEXTS_MAX) {
+    titledTexts.delete(titledTexts.keys().next().value as string);
+  }
+  return titled;
+}
+
+function previewText(
+  content: readonly PreviewPart[],
+  maxChars: number,
+  textOf: (part: PreviewPart, index: number) => string = (part) => part.text ?? "",
+) {
   const text = content
-    .map((part) => (part.type === "text" ? (part.text ?? "") : ""))
+    .map((part, index) => (part.type === "text" ? textOf(part, index) : ""))
     .join("\n")
     .slice(0, maxChars * 4)
     .replace(/```[^\n]*/g, " ")
@@ -284,6 +313,7 @@ type PreviewMessage = {
   role: string;
   metadata?: unknown;
   content: readonly PreviewPart[];
+  status?: { type: string };
 };
 
 function turnReplyText(
@@ -296,7 +326,10 @@ function turnReplyText(
       break;
     }
     if (message.role === "assistant") {
-      const text = previewText(message.content, REPLY_PREVIEW_CHARS);
+      const running = message.status?.type === "running";
+      const text = previewText(message.content, REPLY_PREVIEW_CHARS, (part, at) =>
+        titledText(`${message.id}:${at}`, part.text ?? "", running),
+      );
       if (text) {
         return text;
       }

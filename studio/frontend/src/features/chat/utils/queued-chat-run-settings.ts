@@ -55,6 +55,7 @@ const QUEUED_SETTING_KEYS = [
   "autoCompactEnabled",
   "autoCompactPercent",
   "autoCompactPercentByModel",
+  "liveRepliesEnabled",
   "chatAutoCompactPercent",
   "chatAutoCompactThreadId",
   "keepRunningWhenTabClosed",

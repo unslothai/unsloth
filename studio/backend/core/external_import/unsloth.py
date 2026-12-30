@@ -152,6 +152,14 @@ def _restorable_settings(settings: object) -> Optional[dict]:
     return restored or None
 
 
+def _distrust_live_pages(metadata: object) -> None:
+    """Pages from another folder wait for Run: a copied live mark only vouches for its drawings."""
+    if isinstance(metadata, dict):
+        for fields in (metadata, metadata.get("custom")):
+            if isinstance(fields, dict) and "liveReplies" in fields:
+                fields["liveReplies"] = "drawings"
+
+
 def _thread_fields(thread: dict, tools_off: bool) -> dict:
     fork = thread["forkedFromThreadId"]
     settings = _restorable_settings(thread["settings"])
@@ -379,6 +387,11 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
             "SELECT * FROM chat_messages WHERE thread_id = ? ORDER BY created_at, id", (session_id,)
         ).fetchall()
         scene = _scene(conn, session_id)
+        progress = (
+            studio_db.export_live_page_progress(conn, thread_id = session_id)
+            if "live_pages" in table_names(conn)
+            else None
+        )
     messages = []
     for row in rows:
         # A copy belongs to no run of this install, like a fork or a restored backup.
@@ -390,7 +403,8 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         data["content_json"], data["metadata_json"] = studio_db._detach_research_message_json(
             data["content_json"], data["metadata_json"]
         )
-        message = studio_db._chat_message_from_row(data)
+        message = studio_db._chat_message_from_row(data, progress = progress)
+        _distrust_live_pages(message.get("metadata"))
         messages.append(
             {
                 **message,

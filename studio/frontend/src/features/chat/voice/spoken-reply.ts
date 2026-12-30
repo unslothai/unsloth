@@ -7,6 +7,7 @@ import { useCharacterPreferences } from "@/features/characters/preferences-store
 import type { Character } from "@/features/characters/types";
 import { spokenReply } from "@/features/characters/voice";
 import { requestReplySpeech } from "../adapters/studio-speech-synthesis-adapter";
+import { closeLiveBlocks } from "../live/live-closing";
 import { answerTextFromParts, stripSearchImageTokens } from "../search-images/search-images";
 import type { OpenAIChatCompletionsRequest } from "../types/api";
 import { audioPlayerTag } from "../utils/audio-player-tag";
@@ -40,7 +41,7 @@ function replySpeechText(
   content: ReadonlyArray<{ type: string; text?: unknown }>,
   speaker: Character | undefined,
 ): string {
-  const answer = withoutCodeBlocks(stripSearchImageTokens(answerTextFromParts(content)));
+  const answer = withoutCodeBlocks(stripSearchImageTokens(closeLiveBlocks(answerTextFromParts(content))));
   return markdownToSpeechText(
     speaker ? spokenReply(answer, speaker, useCharacterPreferences.getState().narration) : answer,
     numberedCitations(content).map((citation) => citation.number as number),

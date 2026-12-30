@@ -4,6 +4,7 @@
 import { downloadBlobStreaming } from "@/lib/native-files";
 
 import { backupAttachmentOriginals } from "../attachment-originals";
+import { livePages } from "../live/live-pages";
 import {
   type ChatExportData,
   filterArchivedChatExport,
@@ -11,7 +12,17 @@ import {
 import { readBranchHead } from "./branch-head";
 import { buildStoredChatExport } from "./chat-history-storage";
 
-export const buildChatExport = buildStoredChatExport;
+export async function buildChatExport(archived = false) {
+  const failed = await livePages.settleForExport();
+  const data = await buildStoredChatExport(archived);
+  if (failed.size && data.threads.some((entry) => {
+    const thread = entry as { id: string; archived?: boolean };
+    return (!archived || thread.archived) && failed.has(thread.id);
+  })) {
+    throw new Error("Could not save page changes before exporting chats");
+  }
+  return data;
+}
 
 function dateStamp(): string {
   return new Date().toISOString().slice(0, 10);

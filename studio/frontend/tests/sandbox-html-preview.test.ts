@@ -57,6 +57,7 @@ const live: SandboxHtmlAutoOpenFacts = {
   appSessionStartedAtMs: 5_000,
   htmlFileCount: 1,
   fileSizeBytes: 10_240,
+  liveReply: null,
   panelAvailable: true,
   openFilesInBrowser: true,
 };

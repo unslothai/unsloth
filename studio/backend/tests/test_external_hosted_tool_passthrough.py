@@ -31,6 +31,9 @@ class FakeExternalClient:
     async def served_context_window(self, model):
         return None
 
+    async def listed_context_window(self, model):
+        return None
+
     async def served_engine(self, model):
         return None, None
 
@@ -125,9 +128,15 @@ def _payload(**overrides):
     return ChatCompletionRequest(**base)
 
 
-def _run(inf, payload):
+def _run(
+    inf,
+    payload,
+    request = None,
+):
     async def go():
-        resp = await inf._proxy_to_external_provider(payload, _request(), current_subject = "t")
+        resp = await inf._proxy_to_external_provider(
+            payload, request or _request(), current_subject = "t"
+        )
         return [chunk async for chunk in resp.body_iterator]
 
     return _drive(go())
@@ -355,6 +364,83 @@ def test_full_access_on_ollama_keeps_the_date_the_nudge_costs_nothing_to_carry(m
     assert seen["messages"][0]["role"] == "system"
     assert seen["messages"][0]["content"].startswith("The current date is 2026-08-15.\n\n")
     assert "sandbox" in seen["messages"][0]["content"], "the Full access nudge is still delivered"
+
+
+@pytest.mark.parametrize("system", [None, "Be terse."])
+def test_a_server_that_gets_no_live_page_guide_keeps_the_tool_that_makes_pages(monkeypatch, system):
+    """vLLM does not show its template, so without a system prompt the guide could displace its own."""
+    inf = _install(monkeypatch, "vllm")
+    seen = {}
+
+    def _capture(*_args, **kwargs):
+        seen.update(kwargs)
+        raise LoopEntered(kwargs.get("policy"))
+
+    monkeypatch.setattr(inf, "stream_with_studio_tools", _capture)
+    turns = [{"role": "system", "content": system}] if system else []
+    with pytest.raises(LoopEntered):
+        _run(
+            inf,
+            _payload(
+                messages = [*turns, {"role": "user", "content": "draw a clock"}],
+                enable_tools = True,
+                enabled_tools = ["python", "render_html"],
+                run_tools_locally = True,
+                live_replies = True,
+                live_pages = "offline",
+            ),
+        )
+    guided = "```html live" in str(seen["run"].messages)
+    assert guided is bool(system)
+    assert ("render_html" in inf._catalog_names(seen["policy"].tools)) is not guided
+
+
+@pytest.mark.parametrize("provider", ["openai", "llama_cpp"])
+def test_the_page_guide_can_replace_the_only_studio_tool(monkeypatch, provider):
+    inf = _install(monkeypatch, provider)
+    if provider == "llama_cpp":
+        monkeypatch.setattr(
+            FakeExternalClient,
+            "served_template",
+            "{% if not tools and messages[0]['role'] != 'system' %}<system>Keep it brief.</system>{% endif %}"
+            "{% for m in messages %}<{{ m.role }}>{{ m.content }}</{{ m.role }}>{% endfor %}",
+        )
+    _run(
+        inf,
+        _payload(
+            enable_tools = True,
+            enabled_tools = ["render_html"],
+            run_tools_locally = True,
+            live_replies = True,
+            live_pages = "offline",
+        ),
+    )
+    sent = FakeExternalClient.last["passthrough"]
+    assert "```html live" in str(sent["messages"])
+    assert not sent.get("tools")
+    if provider == "llama_cpp":
+        assert sent["messages"][0]["content"].endswith("Keep it brief.")
+
+
+def test_only_tools_left_after_the_page_guide_require_a_confirmation_channel(monkeypatch):
+    from fastapi import HTTPException
+
+    inf = _install(monkeypatch, "openai")
+    request = _request()
+    request.headers.clear()
+    options = dict(
+        enable_tools = True,
+        run_tools_locally = True,
+        permission_mode = "ask",
+        live_replies = True,
+        live_pages = "offline",
+    )
+    with pytest.raises(HTTPException) as exc:
+        _run(inf, _payload(**options, enabled_tools = ["python", "render_html"]), request)
+    assert exc.value.status_code == 400 and "X-Unsloth-Events" in str(exc.value.detail)
+    _run(inf, _payload(**options, enabled_tools = ["render_html"]), request)
+    sent = FakeExternalClient.last["passthrough"]
+    assert "html live" in str(sent["messages"]) and not sent.get("tools")
 
 
 def test_a_hosted_code_execution_is_not_dropped(monkeypatch):

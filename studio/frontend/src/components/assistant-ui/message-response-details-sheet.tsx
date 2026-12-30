@@ -24,12 +24,15 @@ import {
   connectionModelLabel,
   useClaudeAgentModelNames,
 } from "@/features/chat";
+import { liveMarkOf } from "@/features/chat/live/live-replies";
 import { FIND_SKIP_ATTRIBUTE } from "@/features/find-in-page";
 import { cn } from "@/lib/utils";
 import { useMessage, useMessageTiming } from "@assistant-ui/react";
 import { InformationCircleIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type FC, type ReactNode, useEffect, useState } from "react";
+import { type FC, type ReactNode, Suspense, lazy, useEffect, useState } from "react";
+
+const LiveDetails = lazy(() => import("@/features/chat/live/live-details"));
 
 type ResponseDetailsMetadata = {
   modelId?: string;
@@ -242,7 +245,7 @@ function calledTools(
   ).join(", ");
 }
 
-function DetailSection({
+export function DetailSection({
   title,
   children,
 }: {
@@ -257,7 +260,7 @@ function DetailSection({
   );
 }
 
-function DetailRow({
+export function DetailRow({
   label,
   value,
   mono = false,
@@ -269,7 +272,7 @@ function DetailRow({
   if (value == null || value === "") return null;
   return (
     <div className="grid grid-cols-[8.5rem_minmax(0,1fr)] items-start gap-3 text-ui-13">
-      <span className="text-muted-foreground">{label}</span>
+      <span className="min-w-0 break-words text-muted-foreground">{label}</span>
       <span
         className={cn(
           "min-w-0 break-words text-right text-foreground",
@@ -585,6 +588,12 @@ const MessageResponseDetailsSheetContent: FC<{
             <DetailRow label="Session" value={responseDetails?.sessionId} mono />
             <DetailRow label="Run ID" value={responseDetails?.cancelId} mono />
           </DetailSection>
+
+          {liveMarkOf(message.metadata) ? (
+            <Suspense fallback={null}>
+              <LiveDetails message={message} />
+            </Suspense>
+          ) : null}
         </div>
       </SheetContent>
     </Sheet>

@@ -204,6 +204,9 @@ import {
   claimUntitledRunTitle,
   noteRunStartTitle,
 } from "./utils/untitled-fork-title";
+import { liveNames } from "./live/live-names";
+import { livePages } from "./live/live-pages";
+import { startsPages, withLiveTitles } from "./live/live-text";
 import type { MessageRecord, ModelType, ThreadRecord } from "./types";
 import type { OpenAIChatChunk } from "./types/api";
 import {
@@ -1307,7 +1310,8 @@ function extractTextParts(m: ThreadMessage | undefined): string {
   const content = Array.isArray(m.content) ? m.content : [];
   return content
     .filter((p): p is Extract<typeof p, { type: "text" }> => p.type === "text")
-    .map((p) => p.text)
+    // Before the join: after a tool call, a live block no longer starts on its own line.
+    .map((p) => (m.role === "assistant" ? withLiveTitles(p.text, liveNames()) : p.text))
     .join("")
     .trim();
 }
@@ -3132,6 +3136,12 @@ function useStudioRuntimeAdapters(
           activeGenerationRuns = [];
           activeGenerationRunsLoaded = false;
         }
+        const pagesRead = msgs.some((message) => startsPages(message))
+          ? Promise.race([
+              livePages.read(remoteId),
+              new Promise((resolve) => window.setTimeout(resolve, 1000)),
+            ])
+          : null;
         activeGenerationRuns = activeGenerationRuns.filter(
           (run) => !isTerminalChatGenerationRun(run),
         );
@@ -3212,6 +3222,7 @@ function useStudioRuntimeAdapters(
             .getState()
             .setThreadClaimed(remoteId, researchThreadState.hasRun);
         }
+        await pagesRead;
         const activeResearchRun = researchThreadState?.activeRun ?? null;
         if (activeResearchRun) ingestResearchUpdate(activeResearchRun);
         if (activeResearchRun?.assistantMessageId) {

@@ -71,6 +71,17 @@ export const PREVIEW_RUNTIME_SPECS: readonly PreviewRuntimeSpec[] = [
     },
   },
   {
+    name: "three",
+    versionOf: "three",
+    modules: {
+      three: "three",
+      "three/addons/controls/OrbitControls.js":
+        "three/examples/jsm/controls/OrbitControls.js",
+      "three/examples/jsm/controls/OrbitControls.js":
+        "three/examples/jsm/controls/OrbitControls.js",
+    },
+  },
+  {
     name: "tailwind",
     versionOf: "@tailwindcss/browser",
     classic: "@tailwindcss/browser",

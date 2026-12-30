@@ -88,6 +88,7 @@ export interface PersistedChatSettings {
   autoCompactEnabled?: boolean;
   autoCompactPercent?: number;
   autoCompactPercentByModel?: Record<string, number>;
+  liveRepliesEnabled?: boolean;
   keepRunningWhenTabClosed?: boolean;
 }
 

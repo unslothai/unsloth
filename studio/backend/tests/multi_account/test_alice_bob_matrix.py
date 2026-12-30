@@ -3,6 +3,7 @@
 
 import sqlite3
 from contextlib import closing
+from pathlib import Path
 
 import pytest
 from fastapi import APIRouter, FastAPI
@@ -15,6 +16,7 @@ from utils.account_context import run_as
 from .factories import (
     FACTORIES,
     SKIPPED,
+    Factory,
     format_path,
     initialize_workspaces,
     seed_resource,
@@ -28,6 +30,7 @@ from .inventory import (
     render_inventory,
     walk_router,
 )
+from .seed import SENTINEL
 from .support import bearer
 
 ACTORS = ("owner", "right", "wrong", "unauthenticated", "deactivated")
@@ -144,6 +147,51 @@ def test_owner_can_still_use_own_resource(case, accounts):
             json = factory.body,
         )
     assert response.status_code in (factory.self_expected or (factory.success,)), response.text
+
+
+@pytest.mark.parametrize(
+    "username, status", [("alice", 200), ("unsloth", 404), ("bob", 404), (None, 401)]
+)
+def test_live_replies_state_knows_only_the_callers_own_connections(accounts, username, status):
+    """The matrix covers ids in the path; this address takes the connection in its query."""
+    from routes.inference import studio_router
+
+    from .factories_providers import WINDOW_MODEL
+
+    initialize_workspaces(accounts)
+    connection = seed_resource(Factory("prov-provider-with-model"), accounts["alice"])
+    app = FastAPI()
+    app.include_router(studio_router)
+    with TestClient(app, raise_server_exceptions = False) as client:
+        response = client.get(
+            "/live-replies-state",
+            params = {"model": WINDOW_MODEL, **connection},
+            headers = bearer(username) if username else {},
+        )
+    assert response.status_code == status, response.text
+
+
+@pytest.mark.parametrize(
+    "username, status", [("alice", 200), ("unsloth", 404), ("bob", 404), (None, 401)]
+)
+def test_a_page_from_a_chats_folder_comes_only_to_its_account(accounts, username, status):
+    """As above: this address takes the chat and the file in its query."""
+    from core.inference.tools import get_sandbox_workdir
+    from routes.inference import studio_router
+
+    initialize_workspaces(accounts)
+    folder = Path(run_as(accounts["alice"], get_sandbox_workdir, "page-session"))
+    (folder / "beam.html").write_text(SENTINEL, encoding = "utf-8")
+    app = FastAPI()
+    app.include_router(studio_router)
+    with TestClient(app, raise_server_exceptions = False) as client:
+        response = client.get(
+            "/sandbox-page",
+            params = {"session_id": "page-session", "filename": "beam.html"},
+            headers = bearer(username) if username else {},
+        )
+    assert response.status_code == status, response.text
+    assert (SENTINEL in response.text) == (status == 200)
 
 
 def test_first_database_use_in_each_account_initializes_its_schema(accounts):

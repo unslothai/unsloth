@@ -18,6 +18,7 @@ import {
 } from "@/components/assistant-ui/message-jump";
 import { findChatOutputTarget } from "@/components/assistant-ui/chat-output-target";
 import { findChatSnippetTarget } from "@/components/assistant-ui/chat-snippet-target";
+import { LIVE_PAGES_ENABLED } from "@/components/assistant-ui/thread-feature-flags";
 import {
   Popover,
   PopoverContent,
@@ -120,6 +121,11 @@ import { decodeHtmlAttachmentBytes } from "../attachment-content";
 import { chatFilePreviewSource } from "../lib/chat-file-preview-source";
 import { summaryOutputs, withNetEdits, withoutFolderFiles } from "../lib/chat-summary";
 import { matchRanges } from "../lib/match-ranges";
+import { styledDrawing } from "../live/drawing-style";
+import { readDrawing } from "../live/drawing-svg";
+import { liveColors } from "../live/live-colors";
+import { liveNames } from "../live/live-names";
+import { liveTitle } from "../live/live-text";
 import {
   showActivitySidebar,
   useActivitySidebar,
@@ -152,6 +158,7 @@ const NO_FOLDERS: ChatFolder[] = [];
 
 
 export function ChatFilesBridge() {
+  const locale = useLocale();
   const settled = useAuiState(({ thread }) =>
     thread.isRunning ? null : thread.messages,
   );
@@ -247,11 +254,12 @@ export function ChatFilesBridge() {
     const messages =
       settled ?? aui.thread().getState().messages.slice(0, settledCount);
     return scheduleChatFiles(messages, folders, setFound, {
+      live: { names: liveNames(), pages: LIVE_PAGES_ENABLED },
       unmarked: chatSession && unmarkedFolder
         ? [folderSession({ sessionId: chatSession }), folderSession({ sessionId: chatSession, folder: unmarkedFolder })]
         : undefined,
     });
-  }, [aui, sessionKey, settled, settledCount, folders, chatSession, unmarkedFolder]);
+  }, [aui, sessionKey, settled, settledCount, folders, chatSession, unmarkedFolder, locale]);
   useEffect(() => {
     const files = chatSession
       ? withNetEdits(found, edits, (madeIn = project?.folder) =>
@@ -274,18 +282,38 @@ export function ChatFilesBridge() {
   return null;
 }
 
+const SVG_TYPE = "image/svg+xml";
+
+async function finishedLiveFile({ live }: ChatFile): Promise<string | null> {
+  if (!live || live.cutOff) return null;
+  if (live.kind === "page") {
+    const { pageFile } = await import("../live/prepare-page");
+    return pageFile({ source: live.source, lang: live.lang, title: liveTitle(live, liveNames()) });
+  }
+  const drawing = readDrawing(live.source);
+  return typeof drawing === "string" ? null : styledDrawing(drawing, liveColors().white, { file: true });
+}
+
+/** What the model wrote can hold scripts, which run in a file named .svg. */
+function unfinishedName({ name, live }: ChatFile): string {
+  return live?.kind === "drawing" ? name.replace(/\.svg$/, ".txt") : name;
+}
+
 async function saveChatFile(file: ChatFile): Promise<void> {
   if (file.sandbox) {
     await saveSandboxFile(file.sandbox.sessionId, file.sandbox.name, file.name);
   } else if (file.dataUrl) {
     await downloadUrl(file.dataUrl, file.name);
   } else if (file.text != null) {
+    const finished = await finishedLiveFile(file);
     await downloadFile(
-      file.text,
-      file.name,
-      file.kind === "html"
-        ? "text/html;charset=utf-8"
-        : "text/plain;charset=utf-8",
+      finished ?? file.text,
+      finished ? file.name : unfinishedName(file),
+      finished && file.live?.kind === "drawing"
+        ? `${SVG_TYPE};charset=utf-8`
+        : file.kind === "html"
+          ? "text/html;charset=utf-8"
+          : "text/plain;charset=utf-8",
     );
   }
 }
@@ -342,6 +370,7 @@ export async function openChatFile(
   const place = file.sandbox;
   const read = options.load ?? (place && (() => loadSandboxFile(place.sessionId, place.name)));
   let found: Blob | null;
+  let plainText = false;
   if (read) {
     try {
       found = await read();
@@ -353,7 +382,11 @@ export async function openChatFile(
   } else if (file.dataUrl) {
     found = dataUrlBlob(file.dataUrl);
   } else if (file.text != null) {
-    found = new Blob([file.text], { type: "text/plain" });
+    const finished = await finishedLiveFile(file);
+    plainText = Boolean(file.live) && !finished;
+    found = new Blob([finished ?? file.text], {
+      type: finished && file.live?.kind === "drawing" ? SVG_TYPE : "text/plain",
+    });
   } else {
     return false;
   }
@@ -367,7 +400,7 @@ export async function openChatFile(
       return openChatFile(options.current?.() ?? listed ?? file, { ...options, wanted });
     });
   }
-  if (html) {
+  if (html && !plainText) {
     openHtmlInBrowser({
       deleted,
       sandbox: file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name },
@@ -383,7 +416,16 @@ export async function openChatFile(
   const plain = opaque && !canShowFile(file.name, "application/octet-stream") && (await looksLikeText(blob));
   const contentType = opaque ? (plain ? "text/plain" : undefined) : blob.type;
   const sandbox = file.sandbox && { sessionId: file.sandbox.sessionId, file: file.sandbox.name };
-  openFileInBrowser({ blob, name: file.name, contentType, key, diff, sandbox, deleted });
+  openFileInBrowser({
+    blob,
+    name: plainText ? unfinishedName(file) : file.name,
+    contentType,
+    key,
+    diff,
+    sandbox,
+    deleted,
+    ...(plainText && { plainText }),
+  });
   const tabId = useBrowserStore.getState().activeTabId;
   if (diff && tabId) {
     useBrowserStore.getState().setFileView(tabId, { mode: view ?? "changes", ...(view === "preview" ? {} : { wrap: true }) });

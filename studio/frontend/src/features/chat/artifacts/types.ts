@@ -109,13 +109,17 @@ export function createChatArtifact(input: ChatArtifactInput): ChatArtifact {
 
 export function getArtifactFilename(
   artifact: Pick<ChatArtifact, "title">,
-  extension: "html" | "jsx" | "tsx" = "html",
+  extension: "html" | "jsx" | "tsx" | "svg" = "html",
 ): string {
-  const slug = artifact.title
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 48);
-  return `${slug || (extension === "html" ? "page" : "component")}.${extension}`;
+  const slug = Array.from(
+    artifact.title
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{M}\p{N}]+/gu, "-")
+      .replace(/^-+|-+$/g, ""),
+  )
+    .slice(0, 48)
+    .join("");
+  const unnamed = { html: "page", svg: "drawing", jsx: "component", tsx: "component" }[extension];
+  return `${slug || unnamed}.${extension}`;
 }

@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { decodeNamedCharacterReference } from "decode-named-character-reference";
 import emojiRegex from "emoji-regex";
 import type { Nodes, Root, RootContent } from "mdast";
 import { fromMarkdown } from "mdast-util-from-markdown";
@@ -10,9 +9,13 @@ import { mathFromMarkdown } from "mdast-util-math";
 import { gfm } from "micromark-extension-gfm";
 import { math } from "micromark-extension-math";
 import { defaultRehypePlugins } from "streamdown";
+import { decodeEntities } from "../../../lib/decode-entities.ts";
 import { cjkEmphasis } from "../../../lib/cjk-emphasis.ts";
 import { normalizeEscapedInlineMath } from "../../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../../lib/latex.ts";
+import { type LiveNames, liveTitle } from "../live/live-text.ts";
+import { closeLiveBlocks } from "../live/live-closing.ts";
+import { liveFenceOf } from "../live/live-fences.ts";
 import { withoutCitationMarkers } from "../../../components/assistant-ui/citation-refs.ts";
 import { stripAudioPlayerTags } from "./audio-player-tag.ts";
 
@@ -56,8 +59,9 @@ function removeTtsEmojis(text: string): string {
 export function markdownToSpeechText(
   markdown: string,
   cited?: readonly number[],
+  names?: LiveNames,
 ): string {
-  const reply = withoutCitationMarkers(stripAudioPlayerTags(markdown), cited);
+  const reply = withoutCitationMarkers(closeLiveBlocks(stripAudioPlayerTags(markdown)), cited);
   let root: Root;
   try {
     // Matches the chat renderer's preprocessing, else "$5 and $10" parses as math.
@@ -80,6 +84,7 @@ export function markdownToSpeechText(
       node,
       node.type === "footnoteDefinition" ? notes : out,
       false,
+      names,
     );
   }
   return removeTtsEmojis(
@@ -91,6 +96,7 @@ function collectBlocks(
   node: RootContent,
   out: string[],
   inList: boolean,
+  names: LiveNames | undefined,
 ): void {
   switch (node.type) {
     case "paragraph":
@@ -100,9 +106,11 @@ function collectBlocks(
     case "heading":
       out.push(sentence(inline(node)));
       return;
-    case "code":
-      out.push(node.value);
+    case "code": {
+      const live = names && liveFenceOf(node);
+      out.push(live ? sentence(liveTitle(live, names)) : node.value);
       return;
+    }
     case "math":
       out.push(mathToSpeech(node.value));
       return;
@@ -129,12 +137,12 @@ function collectBlocks(
     case "yaml":
       return;
     case "listItem":
-      for (const child of node.children) collectBlocks(child, out, true);
+      for (const child of node.children) collectBlocks(child, out, true, names);
       return;
     default:
       if ("children" in node) {
         for (const child of node.children) {
-          collectBlocks(child as RootContent, out, inList);
+          collectBlocks(child as RootContent, out, inList, names);
         }
       }
   }
@@ -162,23 +170,19 @@ function inline(node: Nodes): string {
 }
 
 function htmlText(html: string): string {
-  return html
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(
-      /<\/?([a-z][^\s/<>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
-      (tag, name: string) => {
-        const lower = name.toLowerCase();
-        if (!SCHEMA_TAGS.has(lower)) return tag;
-        if (lower === "td" || lower === "th") return " ";
-        return LINE_TAGS.has(lower) ? "\n" : "";
-      },
-    )
-    .replace(/&(#x[\da-f]+|#\d+|[a-z][a-z\d]*);/gi, (ref, body: string) => {
-      if (body[0] !== "#") return decodeNamedCharacterReference(body) || ref;
-      const hex = body[1] === "x" || body[1] === "X";
-      const code = Number.parseInt(body.slice(hex ? 2 : 1), hex ? 16 : 10);
-      return code > 0 && code <= 0x10ffff ? String.fromCodePoint(code) : ref;
-    });
+  return decodeEntities(
+    html
+      .replace(/<!--[\s\S]*?-->/g, "")
+      .replace(
+        /<\/?([a-z][^\s/<>]*)(?:[^<>"']|"[^"]*"|'[^']*')*>/gi,
+        (tag, name: string) => {
+          const lower = name.toLowerCase();
+          if (!SCHEMA_TAGS.has(lower)) return tag;
+          if (lower === "td" || lower === "th") return " ";
+          return LINE_TAGS.has(lower) ? "\n" : "";
+        },
+      ),
+  );
 }
 
 function sentence(text: string): string {

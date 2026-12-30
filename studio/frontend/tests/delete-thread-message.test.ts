@@ -136,11 +136,12 @@ test("the survivors are relinked onto the deleted prompt's parent", async () => 
 
 test("deleting the first prompt cascades and leaves no dangling root", async () => {
   const t = threadOver(linear(3));
-  await deleteThreadMessage({
+  const deleted = await deleteThreadMessage({
     thread: t.thread,
     messageId: "u1",
     remoteId: undefined,
   });
+  assert.deepEqual(deleted, ["u1", "a1"]);
   assert.deepEqual(idsOf(t.result()), ["u2", "a2", "u3", "a3"]);
   assert.equal(parentOf(t.result(), "u2"), null);
 });

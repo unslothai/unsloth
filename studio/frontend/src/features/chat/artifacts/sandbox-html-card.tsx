@@ -56,6 +56,8 @@ import {
 } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { liveMarkOf } from "../live/live-replies";
+import { showsPage } from "../live/python-page";
 import {
   ARTIFACT_CARD_HOVER_CLASS,
   ARTIFACT_CARD_ICON_DISC_CLASS,
@@ -74,6 +76,8 @@ import { PageOpenError, openInDefaultBrowser } from "./default-browser-page";
 
 // Same tab as the file chip above the card.
 const opener = createSandboxHtmlOpener({ load: loadSandboxFile, openPage: openHtmlInBrowser });
+
+let lastAutoOpen: Promise<unknown> = Promise.resolve();
 
 type Failure = Extract<SandboxHtmlTextResult, { ok: false }>["reason"];
 
@@ -190,13 +194,14 @@ function SandboxHtmlCard({
     autoOpenAttemptedRef.current = true;
     // A declined page takes its claim too, so turning the preference on later opens nothing old.
     if (!sandboxHtmlAutoOpens.claim(autoOpenClaim) || autoOpen === "declined") return;
-    void opener
+    lastAutoOpen = opener
       .open({
         sessionId,
         file,
         view: "preview",
         stillWanted: whileThisChatShows(),
         maxBytes: AUTO_OPEN_MAX_BYTES,
+        after: lastAutoOpen,
       })
       .then((result) => settle(result.ok ? null : result.reason, true));
   }, [autoOpen, autoOpenClaim, file, sessionId, settle]);
@@ -296,13 +301,22 @@ function SandboxHtmlCards({ sessionId, files }: { sessionId: string; files: Sand
   const messageCreatedAtMs = useAuiState(({ message }) =>
     message.createdAt instanceof Date ? message.createdAt.getTime() : null,
   );
+  const [first] = files;
+  const writing = useAuiState(
+    ({ message }) => liveMarkOf(message.metadata) === "pages" && message.status?.type === "running",
+  );
+  const parts = useAuiState(({ message }) =>
+    liveMarkOf(message.metadata) === "pages" && message.status?.type !== "running" ? message.parts : null,
+  );
+  const shown = useMemo(() => parts !== null && showsPage(parts, first.name), [parts, first.name]);
   const panelAvailable = useBrowserPanelAvailable();
   const openFilesInBrowser = useBrowserPrefsStore((state) => state.openFilesInBrowser);
   const autoOpen = sandboxHtmlAutoOpen({
     messageCreatedAtMs,
     appSessionStartedAtMs: appSessionStartedAt(),
     htmlFileCount: files.length,
-    fileSizeBytes: files[0]?.size ?? null,
+    fileSizeBytes: first.size ?? null,
+    liveReply: writing ? "writing" : shown ? "showsPage" : null,
     panelAvailable,
     openFilesInBrowser,
   });

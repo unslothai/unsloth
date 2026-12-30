@@ -1098,6 +1098,7 @@ test("a Studio backup brings attached documents back byte for byte on another in
     {
       "@/lib/native-files": { downloadBlobStreaming: async (blob: Blob) => { exported = blob; } },
       "./branch-head": { readBranchHead: () => null },
+      "../live/live-pages": { livePages: { settleForExport: async () => new Set() } },
       "./chat-history-storage": { buildStoredChatExport: async () => data },
       ...originalsStubs({
         fetchChatAttachmentBlob: async (messageId: string, attachmentId: string) => {

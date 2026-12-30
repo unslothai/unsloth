@@ -24,7 +24,7 @@ const RULE: &str = r#"# Written by Unsloth. Turn it off in Settings > Appearance
 }
 "#;
 
-fn remove_if_present(path: &Path) -> Result<()> {
+pub fn remove_if_present(path: &Path) -> Result<()> {
     match fs::remove_file(path) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
         other => other,

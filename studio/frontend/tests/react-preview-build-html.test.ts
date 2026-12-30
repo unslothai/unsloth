@@ -10,12 +10,20 @@ import {
   buildReactPreviewHtml,
   componentScript,
   escapeInlineScript,
+  pageModule,
   previewBootstrap,
   usesTailwind,
 } from "../src/features/chat/artifacts/react-preview/build-html.ts";
 
 const AVAILABLE = ["react", "react/jsx-runtime", "lucide-react"];
 const ELEMENT = Symbol.for("react.transitional.element");
+
+test("live page variables do not collide with the module loader", async () => {
+  const code = "const P = 1000, modules = 2, lookup = 3; await Promise.resolve(); globalThis.result = P + modules + lookup;";
+  const context = vm.createContext({});
+  await vm.runInContext(pageModule(code, "page.tsx", []), context);
+  assert.equal(context.result, 1005);
+});
 
 class FakeErrorEvent {
   type: string;

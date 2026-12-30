@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { LIVE_PAGES_ENABLED } from "../../../components/assistant-ui/thread-feature-flags.ts";
 import { approvalOutcomeOf } from "../../../components/assistant-ui/tool-arg-text.ts";
 
 export type CodeFence = {
@@ -65,8 +66,82 @@ export function getCodeFence(blockContent: string): CodeFence | null {
   };
 }
 
+export function fenceLanguage(firstLine: string): string {
+  return (firstLine.trim().split(/\s+/)[0] ?? "").replace(/[-:]live$/i, "");
+}
+
+export type LiveFence = {
+  kind: "drawing" | "page";
+  lang: "svg" | "html" | "xml" | "jsx" | "tsx";
+  source: string;
+};
+
+const LIVE_LINE_RE = /^\s*(svg|html|xml|jsx|tsx)(?:[\t ]+|[-:])live(?!\S)/i;
+const SVG_LEAD_RE = /\s*(?:<\?xml[^>]*>|<!--[\s\S]*?-->|<!doctype\s+svg\b[^[>]*(?:\[[^\]]*\]\s*)?>)/iy;
+const SVG_OPEN_RE = /\s*<svg(?=[\s/>]|$)/iy;
+const COMMENT_RE = /\s*<!--[\s\S]*?(?:-->|$)/y;
+const MARKUP_RE =
+  /<!--[\s\S]*?(?:-->|$)|<!\[CDATA\[[\s\S]*?(?:\]\]>|$)|<(\/?)([a-z][^\s/<>"']*)(?=[\s/>"'])((?:"[^"]*"|'[^']*'|[^"'<>])*)>/gi;
+const HANDLER_RE = /(?:^|[\s/"'])on[a-z]+\s*=/i;
+
+function skipAll(pattern: RegExp, source: string, from: number): number {
+  let at = from;
+  for (pattern.lastIndex = at; pattern.test(source); pattern.lastIndex = at) {
+    at = pattern.lastIndex;
+  }
+  return at;
+}
+
+function readSvg(source: string): { alone: boolean; code: boolean; end: number | null } | null {
+  const start = skipAll(SVG_LEAD_RE, source, 0);
+  SVG_OPEN_RE.lastIndex = start;
+  if (!SVG_OPEN_RE.test(source)) return null;
+  let depth = 0;
+  let end = source.length;
+  let closed = false;
+  let code = false;
+  MARKUP_RE.lastIndex = start;
+  for (let tag = MARKUP_RE.exec(source); tag; tag = MARKUP_RE.exec(source)) {
+    const name = tag[2]?.toLowerCase();
+    if (name === undefined) continue;
+    code ||= name === "script" || HANDLER_RE.test(tag[3].replace(/"[^"]*"|'[^']*'/g, '""'));
+    if (name === "script" && !tag[1] && !tag[3].trimEnd().endsWith("/")) {
+      const inside = source.slice(MARKUP_RE.lastIndex).search(/<\/script/i);
+      MARKUP_RE.lastIndex = inside === -1 ? source.length : MARKUP_RE.lastIndex + inside;
+    }
+    if (name !== "svg" || closed) continue;
+    if (tag[1]) depth -= 1;
+    else if (!tag[3].trimEnd().endsWith("/")) depth += 1;
+    if (depth > 0) continue;
+    closed = true;
+    end = MARKUP_RE.lastIndex;
+  }
+  const alone = source.slice(skipAll(COMMENT_RE, source, end)).trim() === "";
+  return { alone, code, end: closed ? end : null };
+}
+
+export function svgEnd(source: string): number | null {
+  return readSvg(source)?.end ?? null;
+}
+
+export function liveFence(
+  firstLine: string,
+  source: string,
+  pages: boolean = LIVE_PAGES_ENABLED,
+): LiveFence | null {
+  const lang = LIVE_LINE_RE.exec(firstLine)?.[1].toLowerCase() as LiveFence["lang"] | undefined;
+  if (!lang) return null;
+  const svg = readSvg(source);
+  if (lang === "xml" && !svg?.alone) return null;
+  let kind: LiveFence["kind"];
+  if (svg?.code) kind = "page";
+  else if (svg?.alone) kind = "drawing";
+  else kind = lang === "svg" && !isFullHtmlDocument(source) ? "drawing" : "page";
+  return kind === "page" && !pages ? null : { kind, lang, source };
+}
+
 export function isSvgFence(codeFence: CodeFence): boolean {
-  const lang = codeFence.language?.toLowerCase() ?? "";
+  const lang = fenceLanguage(codeFence.language ?? "").toLowerCase();
   if (lang === "svg") return true;
   if (lang === "xml" || lang === "html") {
     const trimmed = codeFence.source.trimStart();
@@ -77,7 +152,7 @@ export function isSvgFence(codeFence: CodeFence): boolean {
 }
 
 export function isHtmlFence(codeFence: CodeFence): boolean {
-  const lang = codeFence.language?.toLowerCase() ?? "";
+  const lang = fenceLanguage(codeFence.language ?? "").toLowerCase();
   return lang === "html" && !isSvgFence(codeFence);
 }
 
@@ -96,7 +171,7 @@ export interface HtmlFence {
 const FENCE_OPEN_RE = /^( {0,3})(`{3,})([^`\r\n]*)$/;
 
 // Line-based, so backticks in a <script> never split a block.
-export function extractHtmlFences(text: string): HtmlFence[] {
+export function extractHtmlFences(text: string, skipLive = false): HtmlFence[] {
   const lines = text.split(/\r?\n/);
   const fences: HtmlFence[] = [];
   let i = 0;
@@ -110,7 +185,7 @@ export function extractHtmlFences(text: string): HtmlFence[] {
     }
     const indent = open[1].length;
     const ticks = open[2].length;
-    const lang = open[3].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+    const lang = fenceLanguage(open[3]).toLowerCase();
 
     const closeRe = new RegExp(`^ {0,3}\`{${ticks},}\\s*$`);
     const indentRe = indent > 0 ? new RegExp(`^ {0,${indent}}`) : null;
@@ -132,7 +207,10 @@ export function extractHtmlFences(text: string): HtmlFence[] {
 
     if (lang === "html") {
       const source = body.join("\n");
-      if (!isSvgFence({ language: "html", source })) {
+      if (
+        !isSvgFence({ language: "html", source }) &&
+        !(skipLive && liveFence(open[3], source))
+      ) {
         fences.push({
           source,
           isFullDocument: isFullHtmlDocument(source),
@@ -162,7 +240,7 @@ const RENDERABLE_ENTRY_RE =
 
 // Require a default export or App, else TS snippets get failing cards.
 export function reactFenceLang(language: string | null, source: string): ReactFenceLang | null {
-  const lang = language?.trim().split(/\s+/)[0]?.toLowerCase() ?? "";
+  const lang = fenceLanguage(language ?? "").toLowerCase();
   if (!RENDERABLE_ENTRY_RE.test(source)) return null;
   if (lang === "jsx" || lang === "tsx") return lang;
   if (!IMPORTS_REACT_RE.test(source)) return null;
@@ -171,7 +249,7 @@ export function reactFenceLang(language: string | null, source: string): ReactFe
   return null;
 }
 
-export function extractReactFences(text: string): ReactFence[] {
+export function extractReactFences(text: string, skipLive = false): ReactFence[] {
   const lines = text.split(/\r?\n/);
   const fences: ReactFence[] = [];
   let i = 0;
@@ -204,7 +282,7 @@ export function extractReactFences(text: string): ReactFence[] {
     }
 
     const source = body.join("\n");
-    const lang = reactFenceLang(open[3], source);
+    const lang = skipLive && liveFence(open[3], source) ? null : reactFenceLang(open[3], source);
     if (lang) fences.push({ source, lang, index: index++ });
 
     i = j + 1;

@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import { ChartContainer, ChartTooltip, ChartTooltipContent } from "@/components/ui/chart";
+import { useLocale } from "@/i18n";
+import { tickLabels, ticksAround } from "@/lib/written-numbers";
+import { type CSSProperties, useLayoutEffect, useRef, useState } from "react";
+import {
+  Bar,
+  BarChart,
+  CartesianGrid,
+  LabelList,
+  Line,
+  LineChart,
+  ReferenceLine,
+  XAxis,
+  YAxis,
+} from "recharts";
+import { SidewaysScroll } from "./markdown-table";
+import type { ChartPanel, TableNumbers } from "./reply-shapes";
+
+const COLORS = ["var(--chart-1)", "var(--chart-3)", "var(--chart-5)", "var(--chart-4)"];
+const BAR = 24;
+
+type Row = { label: string; at: number; names: string[]; values: number[]; texts: string[] };
+
+const rowsOf = ({ labels, positions }: TableNumbers, { series }: ChartPanel): Row[] =>
+  labels.map((label, row) => ({
+    label,
+    at: positions[row],
+    names: series.map((one) => one.name),
+    values: series.map((one) => one.values[row]),
+    texts: series.map((one) => one.texts[row]),
+  }));
+
+const configOf = ({ series }: ChartPanel) =>
+  Object.fromEntries(series.map((one, at) => [`s${at}`, { label: one.name, color: COLORS[at] }]));
+
+const tooltip = (
+  <ChartTooltipContent
+    className="[&_.font-mono]:font-sans"
+    labelFormatter={(_, payload) => payload[0]?.payload.label}
+    formatter={(_value, _name, item, at) => [item.payload.texts[at], item.payload.names[at]]}
+  />
+);
+
+type Measure = { rem: number; widest: (texts: string[]) => number };
+
+function useMeasure() {
+  const box = useRef<HTMLDivElement>(null);
+  const [measure, setMeasure] = useState<Measure>({ rem: 16, widest: () => 0 });
+  useLayoutEffect(() => {
+    const context = document.createElement("canvas").getContext("2d");
+    if (!box.current || !context) return;
+    const { fontFamily, fontSize } = getComputedStyle(box.current);
+    context.font = `${fontSize} ${fontFamily}`;
+    setMeasure({
+      rem: Number.parseFloat(getComputedStyle(document.documentElement).fontSize),
+      widest: (texts) => Math.max(...texts.map((text) => context.measureText(text).width)),
+    });
+  }, []);
+  return { box, measure };
+}
+
+type PanelProps = { chart: TableNumbers; panel: ChartPanel; measure: Measure };
+
+const namesOf = ({ series }: ChartPanel) => series.map((one) => one.name).join(", ");
+
+function LinePanel({ chart, panel, measure: { widest } }: PanelProps) {
+  const locale = useLocale();
+  const ticks = ticksAround(panel.series.flatMap((one) => one.values));
+  const [bottom, top] = [ticks[0], ticks[ticks.length - 1]];
+  const format = tickLabels(ticks, locale, panel.unit);
+  const rows = rowsOf(chart, panel).sort((a, b) => a.at - b.at);
+  const labels = new Map(rows.map((row) => [row.at, row.label]));
+  const left = widest([rows[0].label]) / 2 + 2 - widest(ticks.map(format));
+  const right = widest([rows[rows.length - 1].label]) / 2 + 2;
+  return (
+    <ChartContainer config={configOf(panel)} className="aui-md-chart-plot aspect-auto">
+      <LineChart
+        data={rows}
+        margin={{ top: 8, right: Math.max(12, right), bottom: 0, left: Math.max(0, left) }}
+        aria-label={namesOf(panel)}
+      >
+        <CartesianGrid vertical={false} />
+        <XAxis
+          dataKey="at"
+          type="number"
+          domain={["dataMin", "dataMax"]}
+          ticks={rows.map((row) => row.at)}
+          tickFormatter={(at) => labels.get(at) ?? ""}
+          interval="equidistantPreserveEnd"
+          minTickGap={16}
+          tickMargin={8}
+          tickLine={false}
+          axisLine={false}
+        />
+        <YAxis
+          width="auto"
+          domain={[bottom, top]}
+          ticks={ticks}
+          tickFormatter={format}
+          tickMargin={6}
+          tickLine={false}
+          axisLine={false}
+        />
+        <ChartTooltip isAnimationActive={false} content={tooltip} />
+        {panel.series.map((_, at) => (
+          <Line
+            key={at}
+            dataKey={`values.${at}`}
+            name={`s${at}`}
+            type="linear"
+            stroke={COLORS[at]}
+            strokeWidth={2}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            dot={false}
+            activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--background)" }}
+            isAnimationActive={false}
+          />
+        ))}
+      </LineChart>
+    </ChartContainer>
+  );
+}
+
+function BarPanel({ chart, panel, measure: { rem, widest } }: PanelProps) {
+  const { labels } = chart;
+  const { series } = panel;
+  const bar = Math.max(1.75 * rem, widest(series.flatMap((one) => one.texts)) + 8);
+  const words = widest(labels.flatMap((label) => label.split(/(?<=[\s_/-])/)));
+  const label = Math.min(8 * rem, Math.max(words, widest(labels) / 2.5));
+  const row = Math.max(bar * series.length + rem, label + 8);
+  const all = series.flatMap((one) => one.values);
+  const [bottom, top] = [Math.min(0, ...all), Math.max(0, ...all)];
+  return (
+    <SidewaysScroll>
+      <div style={{ minWidth: row * labels.length }}>
+        <ChartContainer config={configOf(panel)} className="aui-md-chart-plot aspect-auto">
+          <BarChart
+            data={rowsOf(chart, panel)}
+            barSize={BAR}
+            barGap={bar - BAR}
+            margin={{ top: 20, right: 0, bottom: bottom < 0 ? 20 : 0, left: 0 }}
+            aria-label={namesOf(panel)}
+          >
+            <XAxis dataKey="at" hide={true} />
+            <YAxis hide={true} domain={[bottom, top === bottom ? 1 : top]} />
+            <ChartTooltip isAnimationActive={false} content={tooltip} />
+            {series.map((_, at) => (
+              <Bar
+                key={at}
+                dataKey={`values.${at}`}
+                name={`s${at}`}
+                fill={COLORS[at]}
+                radius={[4, 4, 0, 0]}
+                isAnimationActive={false}
+              >
+                <LabelList
+                  dataKey={({ texts }) => (texts as string[])[at].replaceAll(" ", "\u00A0")}
+                  position="top"
+                  fill="var(--foreground)"
+                />
+              </Bar>
+            ))}
+            <ReferenceLine y={0} stroke="var(--border)" />
+          </BarChart>
+        </ChartContainer>
+        <div className="aui-md-chart-labels" style={{ "--rows": labels.length } as CSSProperties}>
+          {labels.map((text, at) => (
+            <span key={at} dir="auto" title={text}>
+              {text}
+            </span>
+          ))}
+        </div>
+      </div>
+    </SidewaysScroll>
+  );
+}
+
+export function TableChart({ chart }: { chart: TableNumbers }) {
+  const { box, measure } = useMeasure();
+  const Panel = chart.kind === "line" ? LinePanel : BarPanel;
+  return (
+    <div ref={box} className="aui-md-chart" dir="ltr">
+      {chart.panels.map((panel, at) => (
+        <div key={at}>
+          <div className="aui-md-chart-names">
+            {panel.series.map((one, series) => (
+              <span key={series} dir="auto">
+                <i style={{ background: COLORS[series] }} />
+                {one.name}
+              </span>
+            ))}
+          </div>
+          <Panel chart={chart} panel={panel} measure={measure} />
+        </div>
+      ))}
+    </div>
+  );
+}

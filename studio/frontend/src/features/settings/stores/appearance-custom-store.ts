@@ -654,7 +654,7 @@ const DEFAULT_HEADING_STACK =
   '"Hellix", "Space Grotesk Variable", var(--font-sans)';
 const DEFAULT_MONO_STACK = "JetBrains Mono, monospace";
 
-function hexLuminance(hex: string): number {
+export function hexLuminance(hex: string): number {
   const channel = (i: number) => {
     const c = Number.parseInt(hex.slice(i, i + 2), 16) / 255;
     return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
@@ -668,14 +668,14 @@ const FOREGROUND_DARK_FALLBACK = "#000000";
 const FOREGROUND_CONTRAST_FLOOR = 4.5;
 const ACCENT_TEXT_FLOOR = 2.5;
 const ACCENT_TEXT_WASH_OPACITY = 0.2;
-const MIX_STEPS = 255;
+export const MIX_STEPS = 255;
 
-function contrastRatio(a: number, b: number): number {
+export function contrastRatio(a: number, b: number): number {
   const [high, low] = a >= b ? [a, b] : [b, a];
   return (high + 0.05) / (low + 0.05);
 }
 
-function mixColors(hex: string, target: string, amount: number): string {
+export function mixColors(hex: string, target: string, amount: number): string {
   const channel = (index: number) => {
     const value = Number.parseInt(hex.slice(index, index + 2), 16);
     const targetValue = Number.parseInt(target.slice(index, index + 2), 16);

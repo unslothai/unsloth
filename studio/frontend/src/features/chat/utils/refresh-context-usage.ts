@@ -204,6 +204,8 @@ export function currentContextUsageSettingsKey(
     state.permissionMode,
     state.sandboxLevel,
     state.maxToolCallsPerMessage,
+    state.liveRepliesEnabled,
+    state.allowArtifactNetworkAccess,
     browserTools,
     localMediaToolsForTurn({ ...state, createImageEnabled }),
   ]);

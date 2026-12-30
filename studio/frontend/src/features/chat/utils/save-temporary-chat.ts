@@ -4,6 +4,7 @@
 import type { useAui } from "@assistant-ui/react";
 import { notifyGalleryChanged } from "@/lib/gallery-flags";
 import { withSavedAttachmentOriginals } from "../attachment-originals";
+import { livePages } from "../live/live-pages";
 import { persistTemporaryThread } from "../runtime-provider";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
 import { isThreadIncognito } from "./chat-history-storage";
@@ -16,6 +17,7 @@ export async function saveTemporaryChat(aui: ReturnType<typeof useAui>): Promise
     modelType: "base",
     messages: aui.thread().export().messages,
   });
+  livePages.keep(threadId);
   for (const kind of ["images", "videos", "audio"] as const) notifyGalleryChanged(kind);
   if (aui.threadListItem().getState().remoteId !== threadId) return;
   // Patch, as importing the old export undoes later edits.

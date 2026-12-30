@@ -7,6 +7,7 @@ import ts from "@typescript/typescript6";
 
 import * as citationUtils from "../src/components/assistant-ui/citation-utils.ts";
 import { spokenReply } from "../src/features/characters/voice.ts";
+import { closeLiveBlocks } from "../src/features/chat/live/live-closing.ts";
 import { answerTextFromParts, stripSearchImageTokens } from "../src/features/chat/search-images/search-images.ts";
 import * as audioPlayerTag from "../src/features/chat/utils/audio-player-tag.ts";
 import { markdownToSpeechText } from "../src/features/chat/utils/speech-text.ts";
@@ -27,6 +28,7 @@ const { canSpeakReplyDirectly, readReplyAloud } = loadWithStubs<typeof import(".
     "@/features/characters/preferences-store": { useCharacterPreferences: { getState: () => ({ narration }) } },
     "@/features/characters/voice": { spokenReply },
     "../adapters/studio-speech-synthesis-adapter": { requestReplySpeech: (text: string, model: string) => speak(text, model) },
+    "../live/live-closing": { closeLiveBlocks },
     "../search-images/search-images": { answerTextFromParts, stripSearchImageTokens },
     "../utils/audio-player-tag": audioPlayerTag,
     "../utils/speech-text": { markdownToSpeechText },

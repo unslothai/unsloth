@@ -1334,6 +1334,18 @@ def test_a_plain_run_drops_a_speaker_left_on_its_reply(chat_home):
     assert "roleplay" not in metadata and metadata["keep"] == 1
 
 
+def test_a_live_reply_keeps_its_mark_through_a_cancel(chat_home):
+    request = _sanitize_request(_model(live_replies = True))
+    _create(request = request)
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["liveReplies"] == "drawings"
+    runs_db.request_cancel("run-1", "alice")
+    stored = studio_db.get_chat_message("thread-1", "assistant-1")
+    assert stored["metadata"]["liveReplies"] == "drawings"
+    with pytest.raises(runs_db.ChatGenerationConflictError):
+        _create(request = _sanitize_request(_model()))
+
+
 def test_a_speaker_cannot_overwrite_the_run_fields(chat_home):
     runs_db.create_run(
         run_id = "run-1",

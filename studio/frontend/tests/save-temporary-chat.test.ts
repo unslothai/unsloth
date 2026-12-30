@@ -181,6 +181,7 @@ function saveWorld() {
     {
       "@/lib/gallery-flags": { notifyGalleryChanged: (kind: string) => refreshed.push(kind) },
       "../attachment-originals": originals,
+      "../live/live-pages": { livePages: { keep: (threadId: string) => events.push(`pages ${threadId}`) } },
       "../runtime-provider": {
         persistTemporaryThread: (args: { threadId: string; messages: unknown }) => {
           persisted.push(args);
@@ -214,7 +215,7 @@ test("a save gives the shown chat the uploaded originals, then leaves temporary 
   world.finish();
   await pending;
   assert.deepEqual(world.refreshed, ["images", "videos", "audio"]);
-  assert.deepEqual(world.events, ["import temp-1", "incognito false temp-1", "title temp-1"]);
+  assert.deepEqual(world.events, ["pages temp-1", "import temp-1", "incognito false temp-1", "title temp-1"]);
   assert.deepEqual(world.chats["temp-1"]!.messages[0]!.message.attachments, [{ id: "doc", name: "r.docx", original: docx }]);
 });
 
@@ -225,7 +226,7 @@ test("opening another temporary chat during the save leaves that chat untouched"
   world.show("temp-2");
   world.finish();
   await pending;
-  assert.deepEqual(world.events, []);
+  assert.deepEqual(world.events, ["pages temp-1"]);
   assert.deepEqual(world.refreshed, ["images", "videos", "audio"]);
   assert.equal(world.chats["temp-2"], second);
 });

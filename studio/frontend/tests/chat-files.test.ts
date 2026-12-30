@@ -541,6 +541,15 @@ test("a fence in a list item's continuation paragraph is found with its indentat
   );
 });
 
+const svgBlock = (title: string, info = "svg live") =>
+  `\`\`\`${info}\n<svg viewBox="0 0 9 9">${title && `<title>${title}</title>`}<rect width="9" height="9"/></svg>\n\`\`\``;
+const PAGE_BLOCK = "```html live\n<title>Small quiz</title><button>Go</button>\n```";
+const ENGLISH = { drawing: "Drawing", page: "Page" };
+
+function liveReply(text: string, metadata: object = { liveReplies: "pages" }) {
+  return { id: "a1", role: "assistant", content: [{ type: "text", text }], metadata: { custom: metadata } };
+}
+
 test("standard assistant image parts (imported chats) are listed", () => {
   const files = collectChatFiles([
     {

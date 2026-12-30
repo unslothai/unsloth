@@ -129,7 +129,7 @@ test("View prompt shows each block a send puts ahead of the character prompt, an
   const adapter = read("features/chat/api/chat-adapter.ts");
   assert.match(adapter, /export function characterInstructionParts\(threadId: string\): Promise<InstructionParts> \{\s*return instructionParts\(threadId, undefined, \{ agentsMd: true \}\);/);
   assert.match(adapter, /return composeChatInstructions\(\{\s*\.\.\.\(await instructionParts\(threadId, readThreadRecord, opts\)\),\s*systemPrompt,\s*\}\);/);
-  assert.match(adapter, /export function projectInstructionsFor\(threadId: string, systemPrompt = ""\): Promise<string> \{\s*return withProjectInstructions\(threadId, systemPrompt, undefined, \{ agentsMd: true \}\);/);
+  assert.match(adapter, /export function projectInstructionsFor\(threadId: string \| undefined, systemPrompt = ""\): Promise<string> \{\s*return withProjectInstructions\(threadId, systemPrompt, undefined, \{ agentsMd: true \}\);/);
 });
 
 test("Write my reply carries the project block the reply would", () => {

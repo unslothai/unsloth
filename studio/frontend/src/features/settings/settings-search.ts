@@ -215,6 +215,7 @@ export const SETTINGS_SEARCH_INDEX: Record<SettingsTab, TranslationKey[]> = {
     "settings.chat.webSearch.blocked",
     "settings.chat.webSearch.images",
     "settings.chat.showLinkPreviews",
+    "settings.chat.replyShapes.label",
     "settings.chat.inlineEditResponse",
     "settings.chat.showReplyTimes",
     "settings.chat.showGenerationDetails",
@@ -635,6 +636,7 @@ export const SETTINGS_SEARCH_KEYWORDS: Partial<
   "settings.chat.autoScroll": "settings.chat.autoScrollKeywords",
   "settings.chat.replyNotification": "settings.chat.replyNotificationKeywords",
   "settings.chat.showLinkPreviews": "settings.chat.showLinkPreviewsDescription",
+  "settings.chat.replyShapes.label": "settings.chat.replyShapes.description",
   "settings.resources.llamaBackend.title": "settings.resources.llamaBackend.description",
   "settings.resources.llamaBackend.label": "settings.resources.llamaBackend.description",
   "settings.resources.llamaBackend.customPath.label":

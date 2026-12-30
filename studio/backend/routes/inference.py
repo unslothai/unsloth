@@ -95,7 +95,7 @@ from dataclasses import dataclass, fields as dataclass_fields, replace
 import re as _re
 from pydantic import Field, BeforeValidator, ValidationError
 from pydantic_core import to_json
-from urllib.parse import quote as _urlquote, unquote as _urlunquote
+from urllib.parse import unquote as _urlunquote
 
 from utils.lazy_model import BaseModel
 
@@ -4292,18 +4292,22 @@ import io
 import base64
 import zlib
 
+from utils.content_disposition import attachment_disposition
 from utils.current_date_prompt_settings import (
-    CURRENT_DATE_PROMPT_LINE_RE,
     CURRENT_DATE_PROMPT_PREFIX,
     PROBE_RENDER_KEYS,
     PROBE_TOOLS,
+    _request_local_date,
     contains_current_date_prompt_line,
     current_date_prompt_line,
     date_as_own_turns,
+    studio_system_text,
     template_dates_itself,
     template_system_turn,
     replace_current_date_prompt_lines,
 )
+from utils.live_page_frame import LIVE_PAGE_FRAME_HTML
+from utils.live_replies_prompt import fit_live_replies, guide_fits, live_replies_prompt
 
 if TYPE_CHECKING:
     import numpy as np
@@ -4319,7 +4323,8 @@ _ARTIFACT_PREVIEW_FRAME_ANCESTORS = (
 )
 _ARTIFACT_PREVIEW_FRAME_STRICT_CSP = (
     "default-src 'none'; "
-    "script-src 'unsafe-inline'; "
+    # data: for the libraries of a page from a reply. A page can already run any code inside it.
+    "script-src 'unsafe-inline' data:; "
     "style-src 'unsafe-inline'; "
     "img-src data: blob:; "
     "font-src data:; "
@@ -4705,26 +4710,45 @@ async def _authenticate_header_or_query(request: Request, token: Optional[str]) 
 
 
 @studio_router.get("/artifact-preview-frame", include_in_schema = False)
-async def artifact_preview_frame(allow_network: bool = False):
-    """Serve the opaque sandbox shell for client-side HTML canvases.
+async def artifact_preview_frame(allow_network: bool = False, live: bool = False):
+    """Serve the opaque sandbox shell for client-side HTML canvases, or with live the frame of a
+    page inside a reply.
 
     No auth token by design: the URL is readable by the untrusted canvas via
     location.href, and this static shell exposes no server resource (frame-ancestors
-    plus the sandbox already gate it), so the CSP is chosen from allow_network alone.
+    plus the sandbox already gate it), so the CSP is chosen from allow_network and live alone.
     """
 
     csp = (
         _ARTIFACT_PREVIEW_FRAME_NETWORK_CSP if allow_network else _ARTIFACT_PREVIEW_FRAME_STRICT_CSP
     )
+    headers = {
+        "Cache-Control": "no-store",
+        "Referrer-Policy": "no-referrer",
+        "X-Content-Type-Options": "nosniff",
+    }
+    if live:
+        headers["Permissions-Policy"] = (
+            "camera=(), microphone=(), geolocation=(), display-capture=(), "
+            "clipboard-read=(), payment=(), usb=()"
+        )
+        # frame-src keeps the page at its own address: no other local app, no networked variant.
+        csp = csp.replace("object-src", "frame-src 'none'; object-src") + " allow-forms"
+        if not allow_network:
+            csp = csp.replace("'unsafe-inline' data:", "'unsafe-inline' 'unsafe-eval' data:")
+        # Its own process in Chromium 137+, so a stuck page doesn't freeze the others.
+        headers["Document-Isolation-Policy"] = (
+            "isolate-and-credentialless" if allow_network else "isolate-and-require-corp"
+        )
+    headers["Content-Security-Policy"] = csp
+    if not allow_network:
+        # A CSP does not cover WebRTC, which can still send data out. Chromium 152+ closes it on
+        # this header; with network access it would also cut what the user allowed.
+        headers["Connection-Allowlist"] = "()"
     return Response(
-        content = _artifact_preview_frame_html(),
+        content = LIVE_PAGE_FRAME_HTML if live else _artifact_preview_frame_html(),
         media_type = "text/html; charset=utf-8",
-        headers = {
-            "Cache-Control": "no-store",
-            "Content-Security-Policy": csp,
-            "Referrer-Policy": "no-referrer",
-            "X-Content-Type-Options": "nosniff",
-        },
+        headers = headers,
     )
 
 
@@ -7506,6 +7530,43 @@ def _with_create_image_note(
     return out
 
 
+def _asks_for_live_pages(payload: Any) -> bool:
+    return bool(getattr(payload, "live_replies", None) and getattr(payload, "live_pages", None))
+
+
+def _local_model_takes_guide(payload: Any, tool_loop: bool) -> bool:
+    today, controls = _request_local_date(None), _template_controls(payload)
+    own = _local_own_prompt(
+        today,
+        image = _request_has_attached_image(payload) or _request_has_video(payload),
+        tools = tool_loop,
+        controls = controls,
+        kept = not tool_loop,
+    )
+    return own.state == "ready"
+
+
+async def _local_request_tools(
+    payload,
+    *,
+    system_prompt: str,
+    cached_mcp = None,
+    **kwargs,
+) -> list[dict]:
+    tools = await _select_request_tools(payload, **kwargs)
+    if cached_mcp:
+        tools = tools + cached_mcp
+    if not _asks_for_live_pages(payload) or "render_html" not in _catalog_names(tools):
+        return tools
+    # Dropping the last tool switches back to the template's own system prompt.
+    others = [t for t in tools if t["function"]["name"] != "render_html"]
+    tool_loop = bool(others or _client_tools_beside_studio_tools(payload, others))
+    if system_prompt or await asyncio.to_thread(_local_model_takes_guide, payload, tool_loop):
+        return others
+    payload.live_pages = None
+    return tools
+
+
 async def _select_request_tools(
     payload: ChatCompletionRequest,
     *,
@@ -7518,8 +7579,11 @@ async def _select_request_tools(
     encoder: "Optional[str | Callable[[], str]]" = None,
     recall_only: bool = False,
     window: Optional[int] = None,
+    guide_known: bool = True,
 ) -> list[dict]:
-    """Empty result skips the loop, so a built-in call cannot ride an empty allow-list."""
+    """Empty result skips the loop, so a built-in call cannot ride an empty allow-list.
+
+    ``guide_known``: False where the live replies guide may still be left out, so render_html stays."""
     from core.inference.tools import (
         ALL_TOOLS,
         apply_full_access_tool_descriptions,
@@ -7580,10 +7644,13 @@ async def _select_request_tools(
         from core.inference.task_list import TOOL as TASK_LIST_TOOL, TOOL_NAME as TASK_LIST_NAME
         if TASK_LIST_NAME in payload.enabled_tools:
             tools.append(TASK_LIST_TOOL)
+    left_out = {"read_skill", "create_skill"}
+    if engine is None and guide_known and _asks_for_live_pages(payload):
+        left_out.add("render_html")
     tools = [
         tool
         for tool in tools
-        if tool["function"]["name"] not in {"read_skill", "create_skill"}
+        if tool["function"]["name"] not in left_out
         and (supports_vision or tool["function"]["name"] != "view_image")
     ]
     # Inline on purpose: an await here escapes the api_monitor cancel handling.
@@ -7994,6 +8061,100 @@ def _template_controls(payload: Any) -> tuple:
     return tuple((name, value) for name, value in zip(names, values) if value is not None)
 
 
+class _OwnPrompt(NamedTuple):
+    """What a chat without a system prompt lets the live replies guide do, and the prompt of the
+    model's own that has to follow the guide, since Studio's system turn displaces it."""
+
+    state: Literal["ready", "needs_prompt", "unsupported"]
+    text: str = ""
+    template: Optional[str] = None
+
+
+def _template_own_prompt(
+    template: Optional[str], today: Any, tools: bool, controls: tuple, kept: bool
+) -> _OwnPrompt:
+    """`kept` is False where the model's own prompt is lost with or without the guide."""
+    takes_turn, default = template_system_turn(template, today, tools, controls)
+    if not takes_turn:
+        return _OwnPrompt("unsupported", template = template)
+    if not kept:
+        return _OwnPrompt("ready", template = template)
+    if default is None:
+        return _OwnPrompt("needs_prompt", template = template)
+    return _OwnPrompt("ready", default, template)
+
+
+def _local_own_prompt(
+    today: Any,
+    image: bool = False,
+    tools: bool = False,
+    controls: tuple = (),
+    kept: bool = True,
+) -> _OwnPrompt:
+    # Such an engine picks its tools after the system prompt is built, so its prompt always counts as kept.
+    if _local_managed_engine():
+        return _OwnPrompt("needs_prompt")
+    if _local_extra_args_pick_the_template():
+        return _OwnPrompt("needs_prompt" if kept else "ready")
+    return _template_own_prompt(_local_chat_template(image, tools), today, tools, controls, kept)
+
+
+async def _connection_own_prompt(
+    client,
+    provider_type: str,
+    model: str,
+    today: Any,
+    *,
+    payload: Any = None,
+    tools: bool = False,
+    kept: bool = True,
+) -> _OwnPrompt:
+    if kept and provider_type == "custom" and await client.serves_ollama():
+        provider_type = "ollama"
+    if kept and provider_type == "ollama":
+        own = await client.own_system_prompt(model, tools = tools)
+        return _OwnPrompt("needs_prompt") if own is None else _OwnPrompt("ready", own)
+    template = await _connection_template(client, provider_type, model)
+    if template:
+        controls = llama_cpp_template_controls(
+            getattr(payload, "enable_thinking", None),
+            getattr(payload, "reasoning_effort", None),
+            getattr(payload, "preserve_thinking", None),
+            served_template = template,
+            model = model,
+        )
+        return _template_own_prompt(template, today, tools, controls, kept)
+    unknown = kept and provider_type in _SERVER_SYSTEM_PROMPT_PROVIDERS
+    return _OwnPrompt("needs_prompt" if unknown else "ready")
+
+
+def _request_date_line(request: Any, include_api_key: bool) -> str:
+    if _date_gate_blocks(request, include_api_key):
+        return ""
+    return current_date_prompt_line(request = request)
+
+
+def _prompt_day(date_line: str, request: Any) -> Any:
+    from datetime import date
+    if date_line:
+        return date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+    return _request_local_date(request)
+
+
+def _python_saves_live_pages(payload: Any, request: Any, tools: Any) -> bool:
+    """Whether the live replies guide sends the model to Python for a page. Only to Studio's own, and
+    not for an API key: the file would stay on this machine, where the reader can't load it."""
+    return (
+        _asks_for_live_pages(payload)
+        and "python" in _catalog_names(tools)
+        and not _request_used_api_key(request)
+    )
+
+
+def _live_guide_for(payload: Any, request: Any, tools: Any) -> str:
+    return live_replies_prompt(payload, python = _python_saves_live_pages(payload, request, tools))
+
+
 def _apply_current_date_prompt(
     system_prompt: str,
     request: Any = None,
@@ -8003,22 +8164,25 @@ def _apply_current_date_prompt(
     image: bool = False,
     tools: bool = False,
     controls: tuple = (),
+    guide: str = "",
+    add_date: bool = True,
 ) -> str:
-    """Date goes before the user's system prompt so its trailing instruction stays last."""
-    if _date_gate_blocks(request, include_api_key):
+    """Date and live replies guide go before the user's system prompt so its trailing instruction stays last."""
+    date_line = _request_date_line(request, include_api_key) if add_date else ""
+    if not date_line and not guide:
         return system_prompt
-    date_line = current_date_prompt_line(request = request)
-    if not date_line:
+    today = _prompt_day(date_line, request)
+    if date_line:
+        system_prompt, stated, _ = _refresh_stated_date(system_prompt, date_line)
+        if stated or _local_template_dates_itself(today, image, tools, controls):
+            date_line = ""
+    if guide and not system_prompt:
+        own = _local_own_prompt(today, image, tools, controls, kept = template_default)
+        guide = guide if own.state == "ready" else ""
+        system_prompt = own.text
+    if not date_line and not guide:
         return system_prompt
-    refreshed_prompt, stated, _ = _refresh_stated_date(system_prompt, date_line)
-    if stated:
-        return refreshed_prompt
-    from datetime import date
-
-    today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
-    if _local_template_dates_itself(today, image, tools, controls):
-        return system_prompt
-    if not system_prompt:
+    if not guide and not system_prompt:
         takes_turn, default = _local_template_system_turn(today, image, tools, controls)
         if not takes_turn or (template_default and default is None):
             # No template-faithful system turn renders here; the date never goes into user turns.
@@ -8026,7 +8190,8 @@ def _apply_current_date_prompt(
         if template_default:
             # Our system turn displaces the template's default one, so carry that default along.
             system_prompt = default
-    return f"{date_line}\n\n{system_prompt.lstrip()}" if system_prompt else date_line
+    lead = "\n\n".join(filter(None, (date_line, guide)))
+    return f"{lead}\n\n{system_prompt.lstrip()}" if system_prompt else lead
 
 
 # Mirrors the Transformers backend's default audio instruction.
@@ -8050,12 +8215,13 @@ def _prepend_current_date_to_messages(
     served_template: str | None = None,
     tools: bool = False,
     controls: tuple = (),
+    guide: str = "",
+    own_prompt: str = "",
 ) -> list[dict]:
-    """Without a system turn, server-prompt providers get no date unless served_template is known."""
-    if _date_gate_blocks(request, include_api_key):
-        return messages
-    date_line = current_date_prompt_line(request = request)
-    if not date_line:
+    """Without a system turn, server-prompt providers get no date unless served_template is known. A guide always
+    gets a turn, with own_prompt behind it: callers leave it out where the server's prompt would be lost."""
+    date_line = _request_date_line(request, include_api_key)
+    if not date_line and not guide:
         return messages
     copied = [dict(msg) for msg in messages]
     stated = False
@@ -8063,39 +8229,53 @@ def _prepend_current_date_to_messages(
     for msg in copied:
         if msg.get("role") not in ("system", "developer"):
             continue
+        if guide and _system_text_holds(msg.get("content"), guide):
+            guide = ""
+        if not date_line:
+            continue
         content, content_stated, changed = _refresh_stated_date(msg.get("content"), date_line)
         stated = stated or content_stated
         if changed:
             msg["content"] = content
             refreshed = True
     if stated:
+        date_line = ""
+    if not date_line and not guide:
         if not refreshed:
             return messages
         return copied
+    lead = "\n\n".join(filter(None, (date_line, guide)))
     for msg in copied:
         if msg.get("role") not in ("system", "developer"):
             continue
         content = msg.get("content", "")
         if isinstance(content, str):
-            msg["content"] = date_line + "\n\n" + content.lstrip()
+            msg["content"] = lead + "\n\n" + content.lstrip()
             return copied
         if isinstance(content, list):
             copied_parts = [dict(part) if isinstance(part, dict) else part for part in content]
             for part in copied_parts:
                 if not isinstance(part, dict) or not isinstance(part.get("text"), str):
                     continue
-                part["text"] = date_line + "\n\n" + part["text"].lstrip()
+                part["text"] = lead + "\n\n" + part["text"].lstrip()
                 msg["content"] = copied_parts
                 return copied
-            msg["content"] = [{"type": "text", "text": date_line}, *copied_parts]
+            msg["content"] = [{"type": "text", "text": lead}, *copied_parts]
             return copied
+    if guide:
+        if date_line and template_dates_itself(
+            served_template, _prompt_day(date_line, request), tools, controls
+        ):
+            lead = guide
+        return [
+            {"role": "system", "content": "\n\n".join(filter(None, (lead, own_prompt)))},
+            *copied,
+        ]
     if provider_type in _SERVER_SYSTEM_PROMPT_PROVIDERS:
         if served_template is None:
             # A new system turn would cost the server's own prompt (#10436); no exemption if one gets added later anyway.
             return messages
-        from datetime import date
-
-        today = date.fromisoformat(date_line[len(CURRENT_DATE_PROMPT_PREFIX) : -1])
+        today = _prompt_day(date_line, request)
         takes_turn, default = template_system_turn(served_template, today, tools, controls)
         if not takes_turn or default is None:
             return messages
@@ -8106,13 +8286,26 @@ def _prepend_current_date_to_messages(
     return [{"role": "system", "content": date_line}, *copied]
 
 
+def _system_text_holds(content: Any, text: str) -> bool:
+    if isinstance(content, str):
+        return text in content
+    return isinstance(content, list) and any(
+        isinstance(part, dict) and text in str(part.get("text") or "") for part in content
+    )
+
+
 def _date_a_fitted_system_turn(
-    messages: list[dict], request: Any, include_api_key: bool
+    messages: list[dict],
+    request: Any,
+    include_api_key: bool,
+    guide: str = "",
 ) -> list[dict]:
-    # A fit-prepended checkpoint block displaces the server's prompt anyway, so it takes the date.
-    if not any(m.get("role") in ("system", "developer") for m in messages):
+    # A fit-prepended checkpoint block displaces the server's prompt anyway, so it takes the date and guide.
+    if not _has_system_turn(messages):
         return messages
-    return _prepend_current_date_to_messages(messages, request, include_api_key = include_api_key)
+    return _prepend_current_date_to_messages(
+        messages, request, include_api_key = include_api_key, guide = guide
+    )
 
 
 # Strip leaked tool-call markup: every shared-parser format plus the leak shapes
@@ -21237,7 +21430,7 @@ def _names_the_resident_model(resident: Optional[str], model_path: str) -> bool:
 
 
 def _has_system_turn(messages) -> bool:
-    return any(m.role in ("system", "developer") for m in messages)
+    return any(_is_system_turn(m) for m in messages)
 
 
 def _resident_ollama_system_prompt(llama_backend) -> str:
@@ -34637,18 +34830,25 @@ def _external_token_counter(
     return _count
 
 
-async def _external_mcp_listing_window(payload, client, model: str, managed) -> Optional[int]:
+async def _external_prompt_window(context_window, client, model: str, managed) -> Optional[int]:
     """Window used to size an external chat's MCP listing; None lists every tool in full."""
     if managed is not None and managed.context_length:
         served = managed.context_length
     else:
         served = await client.served_context_window(model)
-    if served or payload.context_window:
-        return min(filter(None, (payload.context_window, served)))
+    if served or context_window:
+        return min(filter(None, (context_window, served)))
     from routes.providers import cached_catalog_model_context
 
     # A saved connection resolves its type on the client; payload.provider_type may be unset.
     return cached_catalog_model_context(client.provider_type, model)
+
+
+async def _live_replies_window(context_window, client, model: str, managed) -> Optional[int]:
+    """Also takes a window that a custom gateway only lists. It is too unsure to hide tools or compact
+    a chat, but enough to leave the live replies guide out."""
+    window = await _external_prompt_window(context_window, client, model, managed)
+    return window or await client.listed_context_window(model)
 
 
 def _external_fit_limits(payload, prompt_tokens: int) -> tuple[int, Optional[int]]:
@@ -35976,6 +36176,7 @@ async def _proxy_to_external_provider(
                 update = {"compaction_threshold": _fit_length_for_trigger(payload)}
             )
         _codex_promoted_parts: list = []
+        fit_live_replies(payload, _codex_window)
         chat_messages = await _build_external_messages_async(
             payload.messages,
             model_supports_vision,
@@ -36017,10 +36218,12 @@ async def _proxy_to_external_provider(
                 )
             chat_messages = _append_to_codex_instructions(chat_messages, _codex_nudge)
         _refuse_unused_mcp_image(_mcp_image, _catalog_names(studio_tool_payloads))
+        _live_guide = _live_guide_for(payload, request, studio_tool_payloads)
         chat_messages = _prepend_current_date_to_messages(
             chat_messages,
             request,
             include_api_key = bool(studio_tool_payloads),
+            guide = _live_guide,
         )
         cancel_event = _external_cancel_event(request)
         cancel_keys = tuple(
@@ -36216,7 +36419,7 @@ async def _proxy_to_external_provider(
                     if manual and plan.summary_error:
                         yield cloud_compaction.compaction_failed_sse_line(plan.summary_error)
                 manual = False
-                fitted = _date_a_fitted_system_turn(fitted, request, bool(policy))
+                fitted = _date_a_fitted_system_turn(fitted, request, bool(policy), _live_guide)
                 if refused is not None and count(fitted) >= before:
                     yield None
                     return
@@ -36592,6 +36795,10 @@ async def _proxy_to_external_provider(
         client.set_header_context(payload.thread_id, model)
     if size_memory:
         await _apply_served_memory(payload, provider_type, client, model)
+    if payload.live_replies:
+        fit_live_replies(
+            payload, await _live_replies_window(payload.context_window, client, model, managed)
+        )
     _live_inputs = None
     if (
         provider_type == "openrouter"
@@ -36660,8 +36867,8 @@ async def _proxy_to_external_provider(
     if studio_tool_loop:
         if payload.mcp_enabled:
             from core.inference.tools import set_mcp_listing_context_tokens
-            _mcp_listing_window = await _external_mcp_listing_window(
-                payload, client, model, managed
+            _mcp_listing_window = await _external_prompt_window(
+                payload.context_window, client, model, managed
             )
             set_mcp_listing_context_tokens(
                 _mcp_listing_window,
@@ -36676,6 +36883,7 @@ async def _proxy_to_external_provider(
             tools_on = _effective_enable_tools(payload) is True,
             mcp_allowed = bool(payload.mcp_enabled),
             ui_events = _ui_events,
+            guide_known = _has_system_turn(payload.messages),
         )
         if managed is None and provider_type not in _MEMORY_SELF_HOSTED_PROVIDERS:
             # It costs a second request, which a hosted model bills; only small open models were seen to need it.
@@ -36692,18 +36900,17 @@ async def _proxy_to_external_provider(
             recall_only = True,
         )
     run_studio_tool_loop = bool(external_studio_tools)
-    _external_fit_tools = external_studio_tools if run_studio_tool_loop else payload.tools
     _refuse_unused_mcp_image(_mcp_image, _catalog_names(external_studio_tools))
-    if run_studio_tool_loop:
-        # Check after the catalog is known: MCP with no tools skips the loop and needs no channel.
-        _reject_confirm_gate_without_channel(
-            payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
-        )
+    _tools_beside_guide = external_studio_tools
+    if _asks_for_live_pages(payload):
+        _tools_beside_guide = [
+            t for t in external_studio_tools if t["function"]["name"] != "render_html"
+        ]
     # Build before the date: a nudge displaces the server prompt, voiding its exemption.
     _external_nudge = ""
-    if run_studio_tool_loop:
+    if _tools_beside_guide:
         _external_nudge = _build_tool_action_nudge(
-            tools = external_studio_tools,
+            tools = _tools_beside_guide,
             model_name = model,
             full_access = bool(payload.bypass_permissions),
             user_folder = await _tools_run_in_user_folder(payload, external_studio_tools),
@@ -36717,11 +36924,39 @@ async def _proxy_to_external_provider(
     _served_template = None
     _published_efforts: list[str] = []
     _date_provider_type = None if _external_nudge else provider_type
+    _live_guide = _fitted_guide = _live_guide_for(payload, request, external_studio_tools)
+    _own_prompt = _OwnPrompt("ready")
+    if _live_guide and not _has_system_turn(chat_messages):
+        _own_prompt = await _connection_own_prompt(
+            client,
+            provider_type,
+            model,
+            _request_local_date(request),
+            payload = payload,
+            tools = bool(_tools_beside_guide or payload.tools),
+            kept = not _external_nudge,
+        )
+        _served_template = _own_prompt.template
+        if _own_prompt.state != "ready":
+            _live_guide = ""
+        if _own_prompt.state == "unsupported":
+            _fitted_guide = ""
+        if provider_type in ("llama_cpp", "vllm"):
+            payload._served_template = _served_template
+    if _live_guide and run_studio_tool_loop:
+        external_studio_tools = _tools_beside_guide
+        run_studio_tool_loop = bool(external_studio_tools)
+    if run_studio_tool_loop:
+        _reject_confirm_gate_without_channel(
+            payload, _ui_events, monitor_id, _catalog_names(external_studio_tools)
+        )
+    _external_fit_tools = external_studio_tools or payload.tools
     _date_asks_server = (
-        _date_provider_type in ("llama_cpp", "custom")
+        not _live_guide
+        and _date_provider_type in ("llama_cpp", "custom")
         and not _date_gate_blocks(request, run_studio_tool_loop)
         and bool(current_date_prompt_line(request = request))
-        and not any(m.get("role") in ("system", "developer") for m in chat_messages)
+        and not _has_system_turn(chat_messages)
     )
     if provider_type == "custom" and api_type == "chat_completions" and managed is None:
         _asks_engine = (
@@ -36776,6 +37011,8 @@ async def _proxy_to_external_provider(
             model = model,
             published = _published_efforts,
         ),
+        guide = _live_guide,
+        own_prompt = _own_prompt.text,
     )
     if _external_nudge:
         chat_messages = _append_to_system_message(chat_messages, _external_nudge)
@@ -37111,7 +37348,7 @@ async def _proxy_to_external_provider(
             if plan.force == "manual" and plan.summary_error and not _non_stream_custom_responses:
                 yield cloud_compaction.compaction_failed_sse_line(plan.summary_error)
         _refuse_what_ollama_would_cut(provider_type, truncation, payload.context_window)
-        fitted = _date_a_fitted_system_turn(fitted, request, run_studio_tool_loop)
+        fitted = _date_a_fitted_system_turn(fitted, request, run_studio_tool_loop, _fitted_guide)
         # Measure whether the refit shrank: a replayed summary reports drops on every fit.
         _overflow_shrunk = block_refused or (
             force == "overflow" and _external_token_counter(payload, tools)(fitted) < refused_tokens
@@ -37193,7 +37430,9 @@ async def _proxy_to_external_provider(
             )
         except context_refusal.ContextBudgetExceeded as exc:
             raise _context_budget_http_error(exc)
-        chat_messages = _date_a_fitted_system_turn(chat_messages, request, run_studio_tool_loop)
+        chat_messages = _date_a_fitted_system_turn(
+            chat_messages, request, run_studio_tool_loop, _fitted_guide
+        )
         _last_fit = chat_messages
     elif _fit_active and not run_studio_tool_loop:
         _prefit_plan = await asyncio.to_thread(
@@ -39680,9 +39919,9 @@ async def produce_openai_chat_completions(
         payload.seed = payload._scheduled_seed
     # Auto-switching also selects kept slots: budget facts against the serving model.
     _messages_before_memory = payload.messages
-    apply_to_request(
-        payload, _npu.loaded_context_length if _using_npu else _monitor_context_length()
-    )
+    _loaded_window = _npu.loaded_context_length if _using_npu else _monitor_context_length()
+    apply_to_request(payload, _loaded_window)
+    fit_live_replies(payload, _loaded_window)
     if _pre_parsed is not None and payload.messages is not _messages_before_memory:
         _pre_parsed = await _extract_content_parts_async(payload.messages, keep_tool_images = True)
     if _using_npu:
@@ -40668,8 +40907,13 @@ async def produce_openai_chat_completions(
         )
     )
     _date_controls = _template_controls(payload)
+    _live_guide = live_replies_prompt(payload)
     system_prompt = _apply_current_date_prompt(
-        system_prompt, request, image = _renders_media, controls = _date_controls
+        system_prompt,
+        request,
+        image = _renders_media,
+        controls = _date_controls,
+        guide = _live_guide,
     )
 
     if not chat_messages and (using_gguf or not (payload.audio_base64 and _mlx_chat_hears_audio)):
@@ -40827,8 +41071,9 @@ async def produce_openai_chat_completions(
                 payload.tool_choice,
                 getattr(payload, "mcp_image", None),
             )
-            tools_to_use = await _select_request_tools(
+            tools_to_use = await _local_request_tools(
                 payload,
+                system_prompt = _user_system_prompt,
                 supports_vision = bool(getattr(llama_backend, "is_vision", False)),
                 tools_on = _tools_on,
                 mcp_allowed = _mcp_allowed,
@@ -40899,6 +41144,7 @@ async def produce_openai_chat_completions(
                 template_default = False,
                 tools = True,
                 controls = _date_controls,
+                guide = _live_guide_for(payload, request, tools_to_use),
             )
             gguf_messages = _place_system_prompt(gguf_messages, system_prompt, _keep_late_system)
             _nudge = _build_tool_action_nudge(
@@ -41945,13 +42191,13 @@ async def produce_openai_chat_completions(
                     admission_lease.release()
                 _tracker.__exit__(None, None, None)
 
-        # Qwen4 can emit a second thinking block as answer text after a date-only system turn; patch before admission.
+        # Qwen4 can emit a second thinking block as answer text after Studio's own system turn; patch before admission.
         _image_prefix = None
         if (
             _gguf_has_image
             and not _user_system_prompt
             and system_prompt
-            and CURRENT_DATE_PROMPT_LINE_RE.fullmatch(system_prompt)
+            and studio_system_text(system_prompt)
             and ("enable_thinking", False) in _date_controls
             and ("reasoning_effort", "off") in _date_controls
             and gguf_messages[-1]["role"] == "user"
@@ -43109,8 +43355,9 @@ async def produce_openai_chat_completions(
             payload.tool_choice,
             getattr(payload, "mcp_image", None),
         )
-        _sf_tools_to_use = await _select_request_tools(
+        _sf_tools_to_use = await _local_request_tools(
             payload,
+            system_prompt = _user_system_prompt,
             tools_on = _sf_tools_on,
             mcp_allowed = _sf_mcp_allowed,
             supports_vision = bool(_sf_model_info.get("is_vision")),
@@ -43197,6 +43444,7 @@ async def produce_openai_chat_completions(
             image = _sf_has_any_image or bool(_video_clips),
             tools = True,
             controls = _date_controls,
+            guide = _live_guide_for(payload, request, _sf_tools_to_use),
         )
         if _sf_nudge:
             if _sf_system_prompt:
@@ -43987,6 +44235,7 @@ async def produce_openai_chat_completions(
             image = _sf_has_any_image or bool(_video_clips),
             tools = bool(_sf_client_catalog),
             controls = _date_controls,
+            guide = _live_guide,
         )
         if served_images:
             _sf_rebuilt, _sf_payloads = _conversation_with_image_markers(
@@ -45443,11 +45692,7 @@ async def serve_sandbox_file(
     }
     if media_type is None:
         media_type = "application/octet-stream"
-        ascii_name = safe_filename.encode("ascii", "replace").decode("ascii").replace('"', "_")
-        quoted = _urlquote(safe_filename)
-        headers["Content-Disposition"] = (
-            f"attachment; filename=\"{ascii_name}\"; filename*=UTF-8''{quoted}"
-        )
+        headers["Content-Disposition"] = attachment_disposition(safe_filename, "download")
 
     if changed:
         headers[remote_unsloth.FILE_CHANGED_HEADER] = "1"
@@ -45469,6 +45714,94 @@ async def serve_sandbox_file(
                 yield chunk
 
     return StreamingResponse(_read(), media_type = media_type, headers = headers)
+
+
+def _sandbox_page_limit(filename: str, version: Optional[str]) -> int:
+    from core.inference.tools import _PAGE_IMAGES_MAX_BYTES, _SANDBOX_PAGE_MAX_BYTES, _is_page
+
+    image = os.path.splitext(filename)[1].lower() in _SANDBOX_MEDIA_TYPES
+    if not _is_page(filename) and not (image and version):
+        raise HTTPException(status_code = 404, detail = "Not found")
+    if version is not None and not _re.fullmatch(r"[0-9a-f]{64}", version):
+        raise HTTPException(status_code = 404, detail = "Not found")
+    return _PAGE_IMAGES_MAX_BYTES if image else _SANDBOX_PAGE_MAX_BYTES
+
+
+def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> bytes:
+    from core.inference import file_history
+    from core.inference.tools import _read_changed_file
+
+    limit = _sandbox_page_limit(filename, version)
+    sandbox_dir, _path = _contained_sandbox_path(session_id, filename)
+    name = "/".join(p for p in filename.replace("\\", "/").split("/") if p not in ("", "."))
+    page = None
+    if version is not None:
+        try:
+            read = file_history.store().read_version
+            recorded = recorded_workdir(session_id) or sandbox_dir
+            page = read(recorded, name, version)
+            if page is None and recorded != sandbox_dir:
+                page = read(sandbox_dir, name, version)
+        except Exception:
+            logger.warning("file history: could not read a page", exc_info = True)
+    if page is None:
+        sandbox_dir, _path = _sandbox_regular_file(session_id, filename)
+        try:
+            page = _read_changed_file(sandbox_dir, name, limit)
+        except OSError:
+            raise HTTPException(status_code = 404, detail = "Not found") from None
+        too_large = len(page) > limit
+        if version is not None and not too_large and _hashlib.sha256(page).hexdigest() != version:
+            raise HTTPException(status_code = 404, detail = "Not found")
+    if len(page) > limit:
+        raise HTTPException(status_code = 413, detail = "This page is too large to show in a reply")
+    return page
+
+
+@studio_router.get("/sandbox-page")
+async def get_sandbox_page(
+    request: Request,
+    session_id: str = Query(min_length = 1, max_length = 4096),
+    filename: str = Query(max_length = 4096),
+    version: Optional[str] = None,
+    token: Optional[str] = None,
+):
+    """A page that a tool call saved, for a live block that names it: as it was at ``version``, or as
+    it is now. Like serve_sandbox_file it only gives a download, which can't run in Studio's origin."""
+    from starlette.concurrency import run_in_threadpool
+
+    await _authenticate_header_or_query(request, token)
+    try:
+        page = await run_in_threadpool(_sandbox_page, session_id, filename, version)
+    except HTTPException as exc:
+        if (
+            exc.status_code != 404
+            or request.headers.get(remote_unsloth.PEER_LOOKUP_HEADER)
+            or not _caller_may_use_saved_key(request, token)
+        ):
+            raise
+        limit = _sandbox_page_limit(filename, version)
+        plain, _ = await run_in_threadpool(split_folder_session, session_id)
+        account = current_account_id()
+        if not remote_unsloth.ran_remotely(plain, account):
+            raise
+        found = await remote_unsloth.fetch_remote_sandbox_file(
+            _external_http_client(), plain, filename, account, version = version, limit = limit
+        )
+        if found is None:
+            raise
+        page, _ = found
+    return Response(
+        content = page,
+        media_type = _SANDBOX_MEDIA_TYPES.get(
+            os.path.splitext(filename)[1].lower(), "application/octet-stream"
+        ),
+        headers = {
+            "Cache-Control": "private, no-store",
+            "Content-Disposition": attachment_disposition(os.path.basename(filename), "download"),
+            "X-Content-Type-Options": "nosniff",
+        },
+    )
 
 
 _OWNED_BY = "unsloth-studio"
@@ -52001,9 +52334,14 @@ async def _mlx_count_chat_tokens(
         )
     )
     _date_controls = _template_controls(payload)
+    _live_guide = live_replies_prompt(payload)
     if request is not None:
         system_prompt = _apply_current_date_prompt(
-            system_prompt, request, image = _renders_media, controls = _date_controls
+            system_prompt,
+            request,
+            image = _renders_media,
+            controls = _date_controls,
+            guide = _live_guide,
         )
 
     from core.inference.chat_template_helpers import (
@@ -52079,17 +52417,17 @@ async def _mlx_count_chat_tokens(
                     status_code = 503,
                     detail = "Cannot count tokens until enabled MCP tools have been discovered.",
                 )
-        _tools_to_use = (
-            await _select_request_tools(
-                payload,
-                tools_on = _tools_on,
-                mcp_allowed = False,
-                supports_vision = bool(entry.get("is_vision")),
-                checkpoint_fitted = _rolling_context_policy(payload) is not None,
-                engine = backend,
-                encoder = functools.partial(_loaded_model_type, active, entry),
-            )
-        ) + _mcp_tools
+        _tools_to_use = await _local_request_tools(
+            payload,
+            system_prompt = _user_system_prompt,
+            tools_on = _tools_on,
+            mcp_allowed = False,
+            cached_mcp = _mcp_tools,
+            supports_vision = bool(entry.get("is_vision")),
+            checkpoint_fitted = _rolling_context_policy(payload) is not None,
+            engine = backend,
+            encoder = functools.partial(_loaded_model_type, active, entry),
+        )
         _count_studio_tools = _tools_to_use
         # The loop renders client tools after Unsloth's; the nudge names only Unsloth's.
         _count_client_tools = _client_tools_beside_studio_tools(payload, _tools_to_use)
@@ -52149,6 +52487,7 @@ async def _mlx_count_chat_tokens(
                 image = _renders_media,
                 tools = bool(_tools_to_use),
                 controls = _date_controls,
+                guide = _live_guide,
             )
         messages = _set_or_prepend_system_message(messages, _client_system_prompt)
         system_prompt = ""
@@ -52201,6 +52540,7 @@ async def _mlx_count_chat_tokens(
                 image = _renders_media,
                 tools = True,
                 controls = _date_controls,
+                guide = _live_guide_for(payload, request, _count_studio_tools),
             )
         if _nudge:
             system_prompt = (system_prompt.rstrip() + "\n\n" + _nudge) if system_prompt else _nudge
@@ -52585,6 +52925,69 @@ def _count_chat_context_tokens(
     return total, parts, rendered.get("prompt")
 
 
+class LiveRepliesStateResponse(BaseModel):
+    state: Literal["ready", "needs_prompt", "unsupported", "needs_context"]
+
+
+@studio_router.get("/live-replies-state", response_model = LiveRepliesStateResponse)
+async def get_live_replies_state(
+    model: str = Query(min_length = 1, max_length = 1024),
+    provider_id: Optional[str] = Query(None, max_length = 256),
+    tools: bool = Query(False),
+    current_subject: str = Depends(get_current_subject),
+    request: Request = None,
+):
+    """What the live replies guide needs in a chat without a system prompt, asked as the chat asks.
+    Only ``needs_context`` also goes for a chat with one.
+
+    ``tools``: the chat adds text about Studio's tools, which displaces the model's own prompt."""
+    today = _request_local_date(request)
+    run = {"tools": tools, "kept": not tools}
+    if provider_id is None:
+        await _route_to_extra_slot(model, touch = False)
+        hidden = account_access.managed_account() and await asyncio.to_thread(
+            lambda: account_access.resident_hidden("chat", _loaded_slot_ident())
+        )
+        if hidden or not await asyncio.to_thread(_loaded_satisfies, model):
+            raise HTTPException(status_code = 404, detail = "Model not found")
+        from core.inference.npu_backend import peek_npu_backend
+
+        on_npu = _resident_npu_model() is not None
+        if not guide_fits(
+            peek_npu_backend().loaded_context_length if on_npu else _monitor_context_length()
+        ):
+            return LiveRepliesStateResponse(state = "needs_context")
+        if on_npu:
+            own = await _connection_own_prompt(None, "lemonade", model, today, **run)
+        else:
+            own = await asyncio.to_thread(_local_own_prompt, today, **run)
+            gguf = get_llama_cpp_backend()
+            if own.state == "needs_prompt" and gguf.is_loaded:
+                if await asyncio.to_thread(_resident_ollama_system_prompt, gguf):
+                    return LiveRepliesStateResponse(state = "ready")
+        return LiveRepliesStateResponse(state = own.state)
+
+    from routes.providers import cached_catalog_model_context, saved_chat_client
+
+    row = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if row is None or not row["is_enabled"] or model not in (row.get("models") or []):
+        raise HTTPException(status_code = 404, detail = "Connection model not found")
+    client = await saved_chat_client(
+        provider_id, model, "", request, _SERVER_SYSTEM_PROMPT_PROVIDERS | _SERVED_WINDOW_PROVIDERS
+    )
+    window = (
+        cached_catalog_model_context(row["provider_type"], model)
+        if client is None
+        else await _live_replies_window(None, client, model, None)
+    )
+    if not guide_fits(window):
+        return LiveRepliesStateResponse(state = "needs_context")
+    if client is None:
+        return LiveRepliesStateResponse(state = "ready")
+    own = await _connection_own_prompt(client, row["provider_type"], model, today, **run)
+    return LiveRepliesStateResponse(state = own.state)
+
+
 @router.post("/chat/count_tokens", dependencies = [Depends(_refuse_ignored_alias_load_settings)])
 async def chat_count_tokens(
     payload: ChatCountTokensRequest,
@@ -52629,7 +53032,9 @@ async def chat_count_tokens(
         ):
             _tool["type"] = "function"
 
-    memory_text = apply_to_request(payload, _monitor_context_length())
+    _loaded_window = _monitor_context_length()
+    memory_text = apply_to_request(payload, _loaded_window)
+    fit_live_replies(payload, _loaded_window)
 
     # /apply-template swaps each image for a short marker, so refuse rather than undercount.
     if _request_has_attached_image(payload):
@@ -52718,12 +53123,13 @@ async def chat_count_tokens(
     if not _has_system_turn(payload.messages):
         _system_prompt = await asyncio.to_thread(_resident_ollama_system_prompt, llama_backend)
         _hoisted_system_prompt = _system_prompt
-    # The verbatim passthrough carries no date line.
     _user_system_prompt = _system_prompt
-    _date_controls = _template_controls(payload)
-    if not _takes_passthrough:
+    if _takes_passthrough:
+        _system_prompt = _passthrough_system_prompt(payload, _system_prompt)
+    else:
+        _date_controls = _template_controls(payload)
         _system_prompt = _apply_current_date_prompt(
-            _system_prompt, request, controls = _date_controls
+            _system_prompt, request, controls = _date_controls, guide = live_replies_prompt(payload)
         )
     openai_messages = _place_system_prompt(openai_messages, _system_prompt, _keep_late_system)
 
@@ -52801,17 +53207,17 @@ async def chat_count_tokens(
             )
         )
     ):
-        tools_to_use = await _select_request_tools(
+        tools_to_use = await _local_request_tools(
             payload,
+            system_prompt = _user_system_prompt,
             tools_on = _tools_on,
             mcp_allowed = _mcp_allowed,
+            cached_mcp = _mcp_tools,
             supports_vision = bool(getattr(llama_backend, "is_vision", False)),
             checkpoint_fitted = _rolling_context_policy(payload) is not None,
             engine = llama_backend,
             encoder = getattr(llama_backend, "_mmproj_projector_type", None) or "",
         )
-        # Appended where _select_request_tools would, so the order matches.
-        tools_to_use = tools_to_use + _mcp_tools
         _count_client_tools = _client_tools_beside_studio_tools(payload, tools_to_use)
         if tools_to_use or _count_client_tools:
             openai_tools = tools_to_use + _count_client_tools
@@ -52825,6 +53231,7 @@ async def chat_count_tokens(
                     template_default = False,
                     tools = True,
                     controls = _date_controls,
+                    guide = _live_guide_for(payload, request, tools_to_use),
                 ),
             )
             _count_nudge = await _apply_rag_nudge(
@@ -57312,6 +57719,19 @@ def _response_format_beside_tools(payload, tools):
     return _extract_response_format(payload)
 
 
+def _passthrough_system_prompt(payload, prompt: str) -> str:
+    guide = live_replies_prompt(payload)
+    if not guide:
+        return prompt
+    return _apply_current_date_prompt(
+        prompt,
+        tools = bool(_passthrough_client_tools(payload)),
+        controls = () if prompt else _template_controls(payload),
+        guide = guide,
+        add_date = False,
+    )
+
+
 def _build_openai_passthrough_body(
     payload,
     backend_ctx = None,
@@ -57330,7 +57750,9 @@ def _build_openai_passthrough_body(
         system_prompt = _leading_system_prompt(payload.messages)
     if llama_backend is not None and not _has_system_turn(payload.messages):
         system_prompt = _resident_ollama_system_prompt(llama_backend)
-    messages = _place_system_prompt(messages, system_prompt, keep_late)
+    messages = _place_system_prompt(
+        messages, _passthrough_system_prompt(payload, system_prompt), keep_late
+    )
     if llama_backend is not None:
         messages = _without_promoted_thought_echo(llama_backend, payload, messages)
     # Control markup is neutralized later, in _build_passthrough_payload (#7066).

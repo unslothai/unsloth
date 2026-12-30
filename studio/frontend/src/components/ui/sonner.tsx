@@ -10,6 +10,7 @@ import {
 import { HugeiconsIcon } from "@hugeicons/react";
 import { useTheme } from "@/features/settings/stores/theme-store";
 import { subscribeLocale, translate } from "@/i18n";
+import { isExpanded, subscribeExpanded } from "@/lib/expanded-surface";
 import { createLoadingToastIcon } from "@/lib/toast";
 import { cornerInsetScope } from "@/lib/toast-offset";
 import { Toaster as Sonner, type ToasterProps } from "sonner";
@@ -141,14 +142,55 @@ function watchToasts(scope: HTMLElement): () => void {
   };
 }
 
+const RAISED = {
+  display: "block",
+  position: "fixed",
+  inset: "0",
+  width: "auto",
+  height: "auto",
+  margin: "0",
+  padding: "0",
+  border: "0",
+  overflow: "visible",
+  color: "inherit",
+  background: "none",
+  "pointer-events": "none",
+};
+
+// An expanded drawing or page is in the browser's top layer, above every z-index. Raised after it,
+// the notices are above it. The scope also holds the insets of toast-offset.ts, which stay.
+function raiseOverExpanded(scope: HTMLElement): () => void {
+  const lower = () => {
+    if (!scope.popover) return;
+    scope.hidePopover();
+    scope.removeAttribute("popover");
+    for (const name of Object.keys(RAISED)) scope.style.removeProperty(name);
+    scope.style.display = "contents";
+  };
+  const update = () => {
+    lower();
+    if (!isExpanded()) return;
+    for (const [name, value] of Object.entries(RAISED)) scope.style.setProperty(name, value);
+    scope.popover = "manual";
+    scope.showPopover();
+  };
+  const unsubscribe = subscribeExpanded(update);
+  return () => {
+    unsubscribe();
+    lower();
+  };
+}
+
 function toasterScope(element: HTMLDivElement | null) {
   if (!element) return undefined;
   const releaseInsets = cornerInsetScope(element);
   const releaseToasts = watchToasts(element);
+  const releaseTopLayer = raiseOverExpanded(element);
   const releaseTap = toggleFullTextOnTap(element);
   return () => {
     releaseInsets?.();
     releaseToasts();
+    releaseTopLayer();
     releaseTap();
   };
 }

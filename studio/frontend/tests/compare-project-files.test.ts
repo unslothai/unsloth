@@ -180,5 +180,5 @@ test("an exported side keeps the pictures it drew", async () => {
   assert.equal(await exported("project-p1"), chart);
   assert.equal(await exported("left", "left"), "/api/inference/sandbox/left/chart.png");
   assert.match(dialog, /const side = thread\?\.pairId \? threadId : undefined;/);
-  assert.match(dialog, /withSandboxImages\(msg\.content, side\)/);
+  assert.match(dialog, /withSandboxImages\(await withLiveDrawings\(msg\), side\)/);
 });
