@@ -20685,12 +20685,17 @@ _READ_ENDED = "\n\n... (this earlier read ended here)"
 
 
 _BREAKS = (re.compile(r"\n"), re.compile(r"[.!?。！？](?=\s)|[。！？]"), re.compile(r"\s"))
+_METADATA_RECORD_RE = re.compile(r'\{"source": "(?:JSON-LD|microdata)", ')
 
 
 def _between_lines(text: str, cut: int) -> int:
     """Moves cut back to the end of a line, sentence or word."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
+    line = text.rfind("\n", 0, cut) + 1
+    # A clipped offer can change its meaning, so a metadata record moves whole to the next read.
+    if line and _METADATA_RECORD_RE.match(text, line):
+        return line
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
         # One further, to see the space after a sentence that ends at the cut.

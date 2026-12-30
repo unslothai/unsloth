@@ -227,3 +227,51 @@ def test_page_metadata_keeps_the_offer_and_variant_separate_from_visible_prices(
     ]
     assert "missing currency" not in result
     assert _read('<script type="application/ld+json">broken</script>') == _read("")
+
+
+@pytest.mark.parametrize(
+    "price",
+    [
+        '<p itemprop="price">89<p>123',
+        '<p itemprop="price">89<div>123</div>',
+        '<ul><li itemprop="price">89<li>123</ul>',
+        '<dl><dt>Price<dd itemprop="price">89<dt>Stock<dd>123</dl>',
+        '<table><tr><td itemprop="price">89<td>123</table>',
+    ],
+)
+def test_a_metadata_price_without_an_end_tag_stops_at_the_next_element(price):
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        f'<meta itemprop="priceCurrency" content="GBP">{price}</div></div>'
+    )
+    assert '"offer": "89 GBP"' in out
+
+
+@pytest.mark.parametrize("paragraphs", [0, 30])
+def test_metadata_records_stay_whole_across_reads(paragraphs, monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offers = [
+        {"sku": f"{i}" * 100, "size": "s" * 100, "color": "c" * 100, "price": f"{i}9.90"}
+        for i in range(1, 5)
+    ]
+    data = {
+        "@type": "Product",
+        "name": "Boots",
+        "offers": [{**offer, "priceCurrency": "GBP"} for offer in offers],
+    }
+    main = "".join(f"<p>{i}. {PROSE}</p>" for i in range(paragraphs))
+    page = f'<main>{main}</main><script type="application/ld+json">{json.dumps(data)}</script>'
+    for size in range(1000, 1500, 50):
+        start, found = 0, []
+        while True:
+            out = tools._render_page(("html", "https://shop.example/", page), size, start)
+            found += [line for line in out.splitlines() if '"source"' in line or "GBP" in line]
+            notice = tools._PAGE_READ_ON_RE.search(out)
+            if notice is None:
+                break
+            assert int(notice[2]) > start
+            start = int(notice[2])
+        assert [json.loads(line)["offer"] for line in found] == [
+            f"{offer['price']} GBP" for offer in offers
+        ]

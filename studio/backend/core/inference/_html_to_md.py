@@ -3592,7 +3592,24 @@ class _BusinessData(HTMLParser):
         elif value != record[key]:
             record[key] = (_items(record[key]) + [value])[:16]
 
+    def _pop_to(self, i):
+        for _, record, key, pieces in self.stack[i:]:
+            if pieces:
+                self._put(record, key, _field("".join(pieces)))
+        del self.stack[i:]
+
+    def _close_implicit(self, tag):
+        barriers = _IMPLICIT_CLOSE_BARRIERS.get(tag, frozenset())
+        for i in range(len(self.stack) - 1, -1, -1):
+            name = self.stack[i][0]
+            if tag in _IMPLICIT_CLOSERS.get(name, ()):
+                self._pop_to(i)
+            elif name in barriers:
+                break
+
     def handle_starttag(self, tag, attrs):
+        if tag in _ANY_IMPLICIT_CLOSER:
+            self._close_implicit(tag)
         if len(self.stack) >= 96 or self.fields >= 512 or len(self.microdata) >= 256:
             raise ValueError("metadata budget")
         attr = dict(attrs)
@@ -3605,7 +3622,12 @@ class _BusinessData(HTMLParser):
             self.microdata.add(id(record))
             if parent and key:
                 self._put(parent, key, record)
-            if kind not in ("Offer", "AggregateOffer", "PostalAddress", "OpeningHoursSpecification"):
+            if kind not in (
+                "Offer",
+                "AggregateOffer",
+                "PostalAddress",
+                "OpeningHoursSpecification",
+            ):
                 if len(self.records) < 64:
                     self.records.append(record)
             key = ""
@@ -3639,10 +3661,7 @@ class _BusinessData(HTMLParser):
             self.reading = False
         for i in range(len(self.stack) - 1, -1, -1):
             if self.stack[i][0] == tag:
-                for _, record, key, pieces in self.stack[i:]:
-                    if pieces:
-                        self._put(record, key, _field("".join(pieces)))
-                del self.stack[i:]
+                self._pop_to(i)
                 break
 
     def handle_data(self, data):
@@ -3722,7 +3741,9 @@ def _details(record):
         for spec in _items(record.get(key)):
             if not isinstance(spec, dict):
                 continue
-            times = {k: _field(spec.get(k)) for k in ("opens", "closes", "validFrom", "validThrough")}
+            times = {
+                k: _field(spec.get(k)) for k in ("opens", "closes", "validFrom", "validThrough")
+            }
             days = [_field(day).rsplit("/", 1)[-1] for day in _items(spec.get("dayOfWeek"))]
             if (any(days) or times["validFrom"]) and times["opens"] and times["closes"]:
                 yield {**place, key: days, **{k: v for k, v in times.items() if v}}
@@ -3752,7 +3773,10 @@ def business_details(source_html: str) -> str:
                 remaining -= len(line) + 1
     if not lines:
         return ""
-    return "\n\nPage metadata (compare with visible text, report conflicting offers separately):\n" + "\n".join(lines)
+    return (
+        "\n\nPage metadata (compare with visible text, report conflicting offers separately):\n"
+        + "\n".join(lines)
+    )
 
 
 def footer_contact(source_html: str, page_url: str) -> str:
