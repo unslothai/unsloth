@@ -614,6 +614,67 @@ def test_adapters_refuse_a_full_finetune_and_keep_the_base_revision(tmp_path, mo
     assert reloaded.decision_config["base_revision"] == "main"
 
 
+def _load_with_fast_model(monkeypatch, name, **kwargs):
+    # The loader of a GPU, with the weights on the CPU.
+    from unsloth.models import llama, vision
+    with monkeypatch.context() as patch:
+        for module in (llama, vision):
+            patch.setattr(module, "get_device_stats", lambda: ("cpu", "", 0))
+        patch.setattr(decision, "_device", lambda: torch.device("cuda"))
+        return FastDecisionModel.from_pretrained(
+            str(name),
+            max_seq_length = 512,
+            dtype = torch.float32,
+            device_map = {"": "cpu"},
+            use_gradient_checkpointing = False,
+            **kwargs,
+        )
+
+
+def _language_lora(folder, revision = None):
+    from peft import LoraConfig, get_peft_model
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    lm = AutoModelForCausalLM.from_pretrained(TINY_QWEN3, dtype = torch.float32)
+    lm = get_peft_model(lm, LoraConfig(r = 4, target_modules = ["q_proj", "v_proj"]))
+    lm.peft_config["default"].revision = revision
+    lm.save_pretrained(str(folder))
+    AutoTokenizer.from_pretrained(TINY_QWEN3).save_pretrained(str(folder))
+
+
+def test_a_language_lora_refuses_a_full_finetune(tmp_path, monkeypatch):
+    _language_lora(tmp_path / "language_lora")
+    with pytest.raises(ValueError, match = "save_pretrained_merged"):
+        _load_with_fast_model(monkeypatch, tmp_path / "language_lora", full_finetuning = True)
+
+
+@pytest.mark.parametrize("revision", [None, "main"])
+def test_a_language_lora_trains_on_and_keeps_its_base(revision, tmp_path, monkeypatch):
+    monkeypatch.setattr(decision, "_device", lambda: torch.device("cpu"))
+    lora = tmp_path / "language_lora"
+    _language_lora(lora, revision)
+
+    model, processor = _load_with_fast_model(monkeypatch, lora, head_width = 32)
+    items, _ = FastDecisionModel.build_dataset(_rows(8), processor, model)
+    _train(model, processor, items, tmp_path, steps = 2)
+    model.save_pretrained(str(tmp_path / "decision"))
+    # The first LoRA is no longer needed.
+    lora.rename(tmp_path / "moved")
+
+    adapter = json.loads((tmp_path / "decision" / "adapter_config.json").read_text())
+    saved = json.loads((tmp_path / "decision" / "unsloth_decision_config.json").read_text())
+    assert adapter["base_model_name_or_path"] == saved["base_model"] == TINY_QWEN3
+    assert adapter["revision"] == saved.get("base_revision") == revision
+
+    row = _rows(1)[0]
+    reloaded, processor = _load_with_fast_model(monkeypatch, tmp_path / "decision")
+    # The head is saved in bfloat16.
+    model.head.to(torch.bfloat16).float()
+    want = FastDecisionModel.predict(model, processor, row["state"], row["questions"])
+    got = FastDecisionModel.predict(reloaded, processor, row["state"], row["questions"])
+    assert got == want
+
+
 def test_a_full_finetune_restores_its_own_checkpoint(tmp_path, monkeypatch):
     model, processor = _tiny_lm(monkeypatch, full_finetuning = True)
     trainer = DecisionTrainer(

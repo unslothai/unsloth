@@ -1934,9 +1934,7 @@ def test_supertonic_gets_the_language_top_level_as_a_code():
 
 
 def test_ming_speaks_in_a_voice_of_its_own_or_as_described():
-    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None) or (
-        acm._voice_option(acm.FAMILIES["ming3_tts"].voices, "US_Emma"),
-    )
+    schema = acm.option_schema(acm.FAMILIES["ming3_tts"], None, None)
     b, srv = _backend_with(_speech_model("ming3_tts", options = schema), SPEECH_WAV)
     for given, voice in (({}, "US_Emma"), ({"voice": "UK_George"}, "UK_George")):
         b.generate_audio_response("Good evening.", audio_options = given)

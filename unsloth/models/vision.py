@@ -254,6 +254,7 @@ from ._utils import (
     _is_seq2seq_lm_config,
     _own_pad_token_id,
     _set_generate_param,
+    warn_unmatched_lora_targets,
 )
 from ._utils import *
 from ._utils import _ignore_block_swap_params_for_ddp
@@ -7496,6 +7497,8 @@ class FastBaseModel:
                 _audio_kwargs["language_tags"] = list(_language_tag_default) + [
                     re.escape(_core_prefix)
                 ]
+        if not _targets_remapped:
+            warn_unmatched_lora_targets(model, target_modules)
         # The caller's leaf list: get_peft_regex adds MLP names to attention-only leaves, which would train experts.
         _moe_detect_target = target_modules if type(target_modules) in (list, tuple) else None
         if _targets_remapped:
