@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""publish-pin-update.sh keeps one issue per update, however often it runs."""
-
 import json
 import os
 import re
@@ -76,7 +74,6 @@ def job(tmp_path):
     git("push", "-q", "origin", "HEAD:main")
 
     def run(version):
-        """One scheduled run on a fresh main, with `version` the newest release."""
         git("checkout", "-qf", "--detach", "origin/main")
         old = (work / "pins.json").read_text()
         (work / "pins.json").write_text(version)

@@ -1,11 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-# Pushes changed pins to their own branch and keeps one issue open about them.
-# An issue, because this repo does not let Actions open pull requests.
-#
-# usage: publish-pin-update.sh TITLE NOTES_FILE
-# env: GH_TOKEN, REPO, BASE, BRANCH, PINS, CHANGES (file with one change per line, empty when the pins are current)
+# Uses an issue, not a pull request, because this repo does not let Actions open pull requests.
 
 set -euo pipefail
 
