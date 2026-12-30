@@ -98,7 +98,7 @@ test("Delete names the repositories whose files go with the model", () => {
     "react/jsx-runtime": stubJsxRuntime(),
     "@/features/hub/lib/format": { formatBytes: (bytes: number) => `${bytes} B` },
     "@/i18n": {
-      translate: (key: string, values: Record<string, string>) => Object.values(values).join("+"),
+      translate: (_key: string, values: Record<string, string>) => Object.values(values).join("+"),
       useT: () => (key: string, values: Record<string, string>) =>
         `${key.split(".").at(-1)}(${values.size}, ${values.assets})`,
     },
