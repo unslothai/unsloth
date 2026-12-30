@@ -2123,6 +2123,7 @@ jobs:
           PY
           python -m pytest -q --tb=short tests/_zoo_apply_fused_lm_head_shim.py
           rm -f tests/_zoo_apply_fused_lm_head_shim.py
+
       - name: Models load on the CPU on a machine without Triton (HARD GATE)
         # Last, because it removes Triton for good. Every test runs in full: a skip here would hide the guard.
         if: ${{ !cancelled() && matrix.combo.id == 'pyproject' }}
@@ -2372,7 +2373,7 @@ jobs:
           pip show unsloth_zoo
           echo "::endgroup::"
           echo "Core zoo job done. Coverage:"
-          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/, shard ${{ matrix.shard }}/2 (GPU-only cases deselected)"
+          echo "  - unsloth_zoo @ ${UNSLOTH_ZOO_REF} pytest tests/, ${{ matrix.part || format('shard {0}/{1}', matrix.shard, matrix.record && 3 || 2) }} (GPU-only cases deselected)"
           echo "  - unsloth_zoo.compiler.test_apply_fused_lm_head"
 
   # What a change can affect, when that is too long for the Core jobs, and the full shards of a setup without a record.

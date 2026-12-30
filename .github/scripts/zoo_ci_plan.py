@@ -155,6 +155,8 @@ def affected(git: Git, base: str, head: str, data: dict) -> set:
     moved = {path for path in then.keys() | now.keys() if then.get(path) != now.get(path)}
     stale = {path for path in current if path not in record.files or path in moved}
     for path in moved:
+        if path.startswith(shared.EVERYTHING):
+            raise shared.Everything(f"{path} of unsloth_zoo changed since the record")
         stale |= shared._loaders(path, record)
     print(
         f"{len(tests & current)} affected, {len((stale - tests) & current)} without a current record, of {len(current)}"

@@ -179,9 +179,9 @@ def test_a_changed_helper_runs_the_files_that_name_it(run):
     assert _named(run(_save("return x + 1"), {"tests/_other.py": "x = 2\n"})) == {SAVES, FIXES}
 
 
-def test_a_changed_conftest_or_what_it_imports_runs_the_full_suite(run):
-    for path in ("tests/_helper.py", "tests/conftest.py"):
-        assert run(_save("return x + 1"), {path: ZOO[path] + "y = 1\n"})["zoo_suite"] == "true"
+@pytest.mark.parametrize("path", ["tests/_helper.py", "tests/conftest.py"])
+def test_a_changed_conftest_or_what_it_imports_runs_the_full_suite(run, path):
+    assert run(_save("return x + 1"), {path: ZOO[path] + "y = 1\n"})["zoo_suite"] == "true"
 
 
 def test_a_new_use_of_the_changed_module_in_the_package_runs_the_full_suite(run):
