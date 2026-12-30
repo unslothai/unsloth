@@ -379,15 +379,18 @@ def _collator_packing_conflict(
     return None
 
 
-def _unpacked_for_evaluation(trainer, collator):
+def _unpacked_for_evaluation(trainer):
     """Evaluation counts examples by input_ids.shape[0], so eval / test loaders get an unpacked collator copy."""
-    unpacked = copy.copy(collator)
-    unpacked._padding_free = False
 
     def unpack(original):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
-            packed, trainer.data_collator = trainer.data_collator, unpacked
+            packed = trainer.data_collator
+            if not getattr(packed, "padding_free", False):
+                return original(*args, **kwargs)
+            # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
+            trainer.data_collator = unpacked = copy.copy(packed)
+            unpacked._padding_free = False
             try:
                 return original(*args, **kwargs)
             finally:
@@ -2798,7 +2801,7 @@ def _patch_sft_trainer_auto_packing(trl_module):
                     f"Unsloth: UnslothVisionDataCollator(padding_free=True) ignored ({reason})."
                 )
             else:
-                _unpacked_for_evaluation(self, collator)
+                _unpacked_for_evaluation(self)
 
         if (
             packed_rows == "text_prepended"
