@@ -604,7 +604,6 @@ def patch_length_grouped_samplers():
 
 
 def _repeat_length_groups_after_a_resume(sampler):
-    """Groups come from torch's global RNG, so a run resumed in a later epoch redrew the first epoch's."""
     import functools
 
     if sampler is None or hasattr(sampler, "set_epoch") or hasattr(sampler, "_unsloth_epoch"):
@@ -649,7 +648,6 @@ def _repeat_length_groups_after_a_resume(sampler):
                 found = found.batch_sampler
             found = getattr(found, "sampler", None)
             if type(found) is sampler:
-                # Never back: accelerate < 1.15 sends a late set_epoch(0) after a resume.
                 found._unsloth_epoch = max(int(epoch), found._unsloth_epoch)
 
         return wrapper

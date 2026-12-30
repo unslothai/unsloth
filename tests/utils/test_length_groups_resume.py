@@ -31,7 +31,7 @@ def _loader(rank, processes, **kwargs):
         loader,
         num_processes = processes,
         process_index = rank,
-        use_seedable_sampler = True,  # as the Trainer does
+        use_seedable_sampler = True,
         **{"put_on_device": False, **kwargs},
     )
 
@@ -50,7 +50,7 @@ def test_a_resumed_loader_goes_on_in_its_epoch(processes, late_zero):
     for rank in range(processes):
         loader = _loader(rank, processes, **kwargs)
         first = _batches(loader)
-        torch.rand(5)  # training moves the global random state
+        torch.rand(5)
         loader.set_epoch(1)
         second = _batches(loader)
         assert first != second
@@ -143,6 +143,5 @@ def test_a_resumed_training_run_sees_every_row_once(tmp_path, accumulation, disp
         return trainer.model.seen
 
     whole = train()
-    # 16 steps per epoch: step 24 is mid-epoch 2.
     first_part = train(callbacks = [_Stop()])
     assert first_part + train(str(tmp_path / "checkpoint-24")) == whole
