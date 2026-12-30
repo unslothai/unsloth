@@ -577,6 +577,23 @@ def host_cuda_sms() -> tuple[list[str], list[str]]:
     return _HOST_SMS_CACHE[0]
 
 
+_DRIVER_TOO_OLD_CACHE: list[bool] = []
+
+
+def pinned_cuda_needs_newer_driver() -> bool:
+    """The pinned CUDA builds stop below CUDA 12.4 with "device kernel image is invalid"; an unknown driver is False."""
+    if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:
+        return False
+    if not _DRIVER_TOO_OLD_CACHE:
+        try:
+            host = _llama_installer().detect_host()
+            _DRIVER_TOO_OLD_CACHE.append(_core.driver_below_cuda_prebuilt_floor(host))
+        except Exception as exc:  # noqa: BLE001 -- an unread driver keeps the CUDA build
+            print(f"sd-cli: NVIDIA driver detection failed ({exc})", flush = True)
+            _DRIVER_TOO_OLD_CACHE.append(False)
+    return _DRIVER_TOO_OLD_CACHE[0]
+
+
 def pinned_cuda_lacks_host(cuda_major: Optional[str] = None) -> bool:
     """True when no usable NVIDIA GPU here can run the pinned CUDA build; unknown GPUs and other pins are False."""
     if _repo() != DEFAULT_REPO or _pinned_tag() != DEFAULT_TAG:

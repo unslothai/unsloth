@@ -2314,7 +2314,7 @@ def processor_notice(
         elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
             why = "does not run on this PC"
             if cuda_build_lacks_card(klass):
-                why = "has no code for this graphics card and its Vulkan build cannot be used here"
+                why = f"{_cuda_build_gap()} and its Vulkan build cannot be used here"
                 remedy = "Update the graphics card's driver, then restart Studio and load the model again."
             elif not _library_update_lifts_failure(klass):
                 remedy = "Studio tries the card again after the next update of the engine."
@@ -2418,12 +2418,13 @@ def clear_accelerator_runtime_failures() -> None:
     _persist_refused_builds({})
 
 
-# Decisive: the build has no code for this card.
+# Decisive: the build has no code for this card or this driver.
 _ACCELERATOR_DECISIVE_FAILURE_MARKERS: tuple[str, ...] = (
     "hipblassetstream",
     "cublas_status_invalid_value",
     "hiperrornobinaryforgpu",
     "no kernel image is available",
+    "device kernel image is invalid",
     "invalid device function",
     "errorincompatibledriver",
     "vk_error_incompatible_driver",
@@ -2638,17 +2639,24 @@ def _integrated_radeon_prefers_vulkan(accelerator: Optional[str], card: Optional
         return False
 
 
-def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
-    """A GTX 10 or older: our CUDA build starts there and then has no code to run."""
-    if _accelerator_class_of(accelerator) != "cuda":
-        return False
+def _cuda_build_gap() -> Optional[str]:
+    """What our CUDA build lacks on this PC: it starts there and fails at its first step."""
     try:
-        lacks_host = _installer_module().pinned_cuda_lacks_host
+        installer = _installer_module()
+        lacks_host = installer.pinned_cuda_lacks_host
         # The higher floor first: a newer card never pays for reading the CUDA line from disk.
-        return lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major"))
+        if lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major")):
+            return "has no code for this graphics card"
+        if installer.pinned_cuda_needs_newer_driver():
+            return "needs NVIDIA driver 550 or newer"
     except Exception as exc:  # noqa: BLE001 -- an unread card keeps the CUDA build
         logger.debug("could not compare the CUDA build with the card: %s", exc)
-        return False
+    return None
+
+
+def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
+    """A GTX 10 or older, or an NVIDIA driver older than 550."""
+    return _accelerator_class_of(accelerator) == "cuda" and _cuda_build_gap() is not None
 
 
 _old_nvidia_card_logged = False
@@ -2662,8 +2670,8 @@ def _build_for_old_nvidia_card() -> str:
     if not _old_nvidia_card_logged:
         _old_nvidia_card_logged = True
         logger.info(
-            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build has no code for this graphics card; "
-            "using the %s build",
+            "sd_cpp.cuda_skipped: the CUDA stable-diffusion.cpp build %s; using the %s build",
+            _cuda_build_gap(),
             build,
         )
     return build
@@ -2675,7 +2683,7 @@ def engine_build_info(wanted: Optional[str], binary: Optional[str]) -> Optional[
         return None
     return {
         "name": _GRAPHICS_BUILD_NAMES["vulkan"],
-        "reason": "The CUDA build of the engine has no code for this graphics card, so the Vulkan build is used.",
+        "reason": f"The CUDA build of the engine {_cuda_build_gap()}, so the Vulkan build is used.",
     }
 
 
