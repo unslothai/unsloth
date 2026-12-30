@@ -5917,6 +5917,26 @@ def _assert_merge_has_adapter_layers(model):
             "or `unload()` removed them, so a merge would write the base model. Save the model "
             "that call returned: `model = model.merge_and_unload()`."
         )
+    # The merge writes only `.weight` / `.bias` of a modules_to_save copy: trained expert stacks would be lost.
+    for name, module in model.named_modules():
+        copies = getattr(module, "modules_to_save", None)
+        if not isinstance(copies, torch.nn.ModuleDict):
+            continue
+        kept = dict(module.original_module.named_parameters())
+        for adapter in getattr(module, "active_adapters", None) or []:
+            if adapter not in copies:
+                continue
+            for key, param in copies[adapter].named_parameters():
+                old = kept.get(key)
+                if key.rpartition(".")[2] in ("weight", "bias") or (
+                    old is not None and torch.equal(param.detach().to(old), old)
+                ):
+                    continue
+                raise NotImplementedError(
+                    f"Unsloth: `{name}` was trained through `modules_to_save`, and a merged export cannot write "
+                    f"its `{key}` yet. Save the adapter with `model.save_pretrained(...)`, or the merged model with "
+                    "`model.merge_and_unload().save_pretrained(...)`."
+                )
 
 
 def _fsdp2_export_on_rank0(

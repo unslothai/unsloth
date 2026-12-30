@@ -72,3 +72,129 @@ def test_every_weight_of_a_saved_module_trains(dtype):
     assert not any(p.requires_grad for n, p in model.named_parameters() if "original_module" in n)
     if dtype == torch.float16:
         assert all(p.dtype == torch.float32 for p in saved.values())
+
+
+STACKS = ("gate_up_proj", "down_proj")
+
+
+def _moe(dtype = torch.bfloat16):
+    torch.manual_seed(0)
+    config = transformers.Qwen3MoeConfig(
+        vocab_size = 96,
+        hidden_size = 64,
+        intermediate_size = 64,
+        moe_intermediate_size = 32,
+        num_hidden_layers = 2,
+        num_attention_heads = 2,
+        num_key_value_heads = 1,
+        head_dim = 32,
+        num_experts = 4,
+        num_experts_per_tok = 2,
+        decoder_sparse_step = 1,
+        mlp_only_layers = [],
+    )
+    return transformers.Qwen3MoeForCausalLM(config).to(dtype)
+
+
+def _stacked(model):
+    experts = model.model.layers[0].mlp.experts
+    if not all(isinstance(getattr(experts, name, None), torch.nn.Parameter) for name in STACKS):
+        pytest.skip("this transformers keeps the experts as separate linear layers")
+    return experts
+
+
+def _train_experts(model):
+    config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], modules_to_save = ["mlp.experts"])
+    model = peft.get_peft_model(model, config)
+    return FastBaseModel.post_patch_model(
+        model, use_gradient_checkpointing = False, trust_remote_code = True
+    )
+
+
+def _quantize(model, kind):
+    for layer in model.model.layers:
+        experts = layer.mlp.experts
+        for name in STACKS:
+            weight = getattr(experts, name).detach().float().contiguous()
+            if kind == "fp8":
+                scale = weight.abs().amax(-1, keepdim = True) / 448
+                new = torch.nn.Parameter(
+                    (weight / scale).to(torch.float8_e4m3fn), requires_grad = False
+                )
+                experts.register_parameter(
+                    f"{name}_scale_inv", torch.nn.Parameter(scale, requires_grad = False)
+                )
+            else:
+                bnb = pytest.importorskip("bitsandbytes")
+                new = bnb.nn.Params4bit(
+                    weight,
+                    requires_grad = False,
+                    quant_type = "nf4",
+                    quant_storage = getattr(torch, kind),
+                ).to("cpu")
+                new._original_shape = weight.shape
+            setattr(experts, name, new)
+    return model
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
+@pytest.mark.parametrize("kind", ["fp8", "uint8", "bfloat16"])
+def test_quantized_expert_stacks_are_decoded_before_they_train(kind, dtype):
+    model = _moe(dtype)
+    model.config.dtype = dtype
+    dense = _stacked(model).down_proj.detach().float().clone()
+    model = _train_experts(_quantize(model, kind))
+    saved = {n: p for n, p in model.named_parameters() if ".modules_to_save." in n}
+    assert len(saved) == 4 and not any("_scale_inv" in n for n in saved)
+    # state.dtype of a CPU-quantized stack is float32
+    allowed = {torch.float32} if dtype == torch.float16 else {torch.float32, torch.bfloat16}
+    assert all(type(p) is torch.nn.Parameter and p.dtype in allowed for p in saved.values())
+    copy = next(p for n, p in saved.items() if "layers.0" in n and n.endswith("down_proj"))
+    assert copy.shape == dense.shape
+    assert (copy.detach().float() - dense).norm() < 0.15 * dense.norm()
+
+    before = {n: p.detach().clone() for n, p in saved.items()}
+    optimizer = torch.optim.AdamW([p for p in model.parameters() if p.requires_grad], lr = 1e-2)
+    ids = torch.arange(12)[None]
+    with torch.autocast("cpu", dtype = torch.bfloat16):
+        model(input_ids = ids, labels = ids).loss.backward()
+    optimizer.step()
+    assert not any(torch.equal(before[n], p) for n, p in saved.items())
+
+
+@pytest.mark.parametrize("where", ["evicted", "placeholder", "sharded"])
+def test_a_stack_kept_elsewhere_is_refused(where):
+    model = _moe()
+    _stacked(model)
+    param = _quantize(model, "fp8").model.layers[0].mlp.experts.down_proj
+    if where == "evicted":
+        param.data = param.data.new_empty(0)
+    elif where == "placeholder":
+        param.data = param.data.new_zeros(()).expand(param.shape)
+    else:
+        param._unsloth_fsdp2_preload = {}
+    with pytest.raises(ValueError, match = "needs the whole `down_proj`"):
+        _train_experts(model)
+
+
+def test_a_merged_save_never_drops_trained_experts():
+    from unsloth.save import _assert_merge_has_adapter_layers
+
+    model = _moe()
+    _stacked(model)
+    model = _train_experts(model)
+    _assert_merge_has_adapter_layers(model)  # not trained yet: the merge loses nothing
+    with torch.no_grad():
+        next(p for n, p in model.named_parameters() if n.endswith("default.down_proj")).add_(1)
+    with pytest.raises(NotImplementedError, match = "merge_and_unload"):
+        _assert_merge_has_adapter_layers(model)
+
+
+def test_a_merged_save_still_takes_a_trained_head():
+    from unsloth.save import _assert_merge_has_adapter_layers
+
+    config = peft.LoraConfig(r = 2, target_modules = ["q_proj"], modules_to_save = ["lm_head"])
+    model = peft.get_peft_model(_moe(), config)
+    with torch.no_grad():
+        next(p for n, p in model.named_parameters() if n.endswith("default.weight")).add_(1)
+    _assert_merge_has_adapter_layers(model)
