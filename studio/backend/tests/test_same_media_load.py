@@ -606,6 +606,17 @@ def test_the_copy_of_the_other_name_is_no_changed_file(client, engine, monkeypat
     assert _named(client, engine, MIRROR)[0] == 2
 
 
+def test_a_new_download_of_either_copy_loads_again(client, engine, monkeypatch):  # noqa: F811
+    here = {OFFICIAL: ("official",), MIRROR: ("mirror",)}
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda name, *_rest: here.get(name))
+    assert _named(client, engine, MIRROR)[0] == 1
+    assert _named(client, engine, OFFICIAL)[0] == 1
+    here[MIRROR] = ("new mirror",)
+    assert _named(client, engine, MIRROR)[0] == 2
+    here[OFFICIAL] = ("new official",)
+    assert _named(client, engine, FP8)[0] == 3
+
+
 def test_two_names_of_one_folder_stay_two_loads(tmp_path):
     def key(shown):
         request = DiffusionLoadRequest(model_path = str(tmp_path), display_repo_id = shown)

@@ -65,18 +65,20 @@ def _asked_settings(request: Any, model: str, video: bool) -> str:
     return f"{model} {request.model_dump_json(exclude = left_out, exclude_none = True)}"
 
 
-def _model_files(request: Any, model: str, family: Any) -> Optional[tuple]:
+def _model_files(request: Any, model: str, family: Any) -> dict[str, Optional[tuple]]:
     names = [request.model_path]
     if model != request.model_path:
-        # In one order for every name, or the copy under the other name looks like changed files.
+        # Every copy by itself: the load may have read any of them, whatever name was picked.
         from core.inference.diffusion_families import canonical_base, mirror_repo
         official = canonical_base(request.model_path)
         names = [official, mirror_repo(official), *names]
     more = () if family is None else (family,)
-    found = (
-        _on_disk(name, request.gguf_filename, *more) for name in dict.fromkeys(filter(None, names))
-    )
-    return next((files for files in found if files is not None), None)
+    found: dict[str, Optional[tuple]] = {}
+    for name in filter(None, names):
+        key = name if model == request.model_path else name.lower()
+        if found.get(key) is None:
+            found[key] = _on_disk(name, request.gguf_filename, *more)
+    return found
 
 
 def encoder_stamps(paths: Iterable[str]) -> Optional[dict]:
@@ -233,7 +235,7 @@ def load_key(
             env = {k: v for k, v in os.environ.items() if k.startswith("UNSLOTH_")},
             files = {
                 **{asked: _on_disk(*ref) for asked, ref in refs.items()},
-                model: _model_files(request, model, video_family),
+                **_model_files(request, model, video_family),
             },
             ordinal = ordinal,
             others_mib = _others_mib(ordinal),
