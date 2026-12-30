@@ -330,6 +330,11 @@ test("an amount the passage gives to something else is not cited", () => {
     cited("The $lookup stage reads 45 documents.", "The $lookup stage reads 25 documents initially. It reads 45 documents after initialization."),
     " [1]",
   );
+  assert.equal(cited("The Basic plan costs about $45 per month.", "The Basic plan costs $44.99 per month. The Family plan costs $45 per month."), " [1]");
+  assert.equal(
+    cited("The Basic instance's per-minute equivalent cost is $1.", "The Basic instance's hourly cost is $60. The Family instance's per-minute equivalent cost is $1."),
+    " [1]",
+  );
   assert.equal(
     cited("The crate weighs 45 pounds with its pallet.", "The crate weighs 25 pounds empty. The crate weighs 45 lb with its pallet."),
     " [1]",
