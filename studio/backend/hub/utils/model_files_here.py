@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Iterable
+import functools
 import os
 from pathlib import Path
 import re
@@ -75,6 +76,18 @@ def _current_files(
                 found[name] = (key, int(file.size_on_disk or 0))
             seen |= weights
     return found
+
+
+@functools.lru_cache(maxsize = 64)
+def _ltx23_parts_lacking(path: str, blob: str, size: int, name: str) -> tuple[str, ...]:
+    """``blob`` and ``size`` only key the cache: a header is 0.9 MB, and the list is asked often."""
+    from core.inference.diffusion_component_sizes import read_safetensors_header, tensor_entries
+    from core.inference.video_ltx2 import ltx23_extras_files
+
+    header = read_safetensors_header(path)
+    if header is None:
+        raise OSError(path)
+    return ltx23_extras_files(name, [tensor for tensor, _meta in tensor_entries(header)])
 
 
 def _denoiser_only_files(own: _Files) -> list[str]:
@@ -374,5 +387,28 @@ class ModelFilesHere:
             for name, blob in self.files(LTX23_EXTRAS_REPO).items()
             if "/" in name and name.endswith(".safetensors")
         }
-        variant = "dev" if "dev" in " ".join(names).lower() else "distilled"
-        return dict(blob for name, blob in extras.items() if variant in name)
+        if not extras:
+            return {}
+        hosted = {assets._normalise(str(row[2])) for row in fam.prequant_variant_repos}
+        if assets._normalise(repo_id) in hosted:
+            return {}  # Its 16-bit files are full, and its FP8 file is read beside one of them.
+        needed = {part for name in names for part in self._ltx23_parts(repo_id, name)}
+        return dict(blob for name, blob in extras.items() if name in needed)
+
+    def _ltx23_parts(self, repo_id: str, name: str) -> tuple[str, ...]:
+        from core.inference.video_ltx2 import ltx23_extras_files
+        from hub.services.models.cache_inventory import _blob_key, _cached_repo_file_name
+
+        blob, size = self.files(repo_id).get(name, ("", 0))
+        for repo in self._repos.get(assets._normalise(repo_id), ()):
+            for file in (file for revision in repo.revisions for file in revision.files):
+                if (
+                    name.endswith(".safetensors")
+                    and _cached_repo_file_name(file).lower() == name
+                    and _blob_key(file, "") == blob
+                ):
+                    try:
+                        return _ltx23_parts_lacking(str(file.file_path), blob, size, name)
+                    except OSError:
+                        break
+        return ltx23_extras_files(name, ())

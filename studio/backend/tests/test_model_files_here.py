@@ -321,3 +321,56 @@ def test_a_model_with_only_its_vae_here_is_no_second_entry(monkeypatch, tmp_path
         )
         (row,) = local_inventory._scan_hf_cache(tmp_path, active_cache = False)
         assert row.partial and row.model_format == "unknown"
+
+
+LTX_PARTS = (
+    "text_embedding_projection.video_aggregate_embed.weight",
+    "vae.decoder.conv_in.conv.weight",
+    "audio_vae.decoder.conv_in.conv.weight",
+    "vocoder.vocoder.conv_pre.weight",
+)
+
+
+@pytest.mark.parametrize(
+    "held, extra", [(LTX_PARTS, 0), ((), 111), (LTX_PARTS[1:], 100), (None, 111)]
+)
+def test_an_ltx23_file_counts_only_the_parts_it_lacks(tmp_path, monkeypatch, held, extra):
+    from core.inference import diffusion_component_sizes as sizes
+
+    single, base, more = "Lightricks/LTX-2.3", "Lightricks/LTX-2", "unsloth/LTX-2.3-GGUF"
+    name, start = "ltx-2.3-22b-distilled.safetensors", "ltx-2.3-22b-distilled"
+    model = repository(single, {name: 46_000}, tmp_path)
+    path = model.revisions[0].files[0].file_path
+    path.parent.mkdir(parents = True)
+    row = {"dtype": "BF16", "shape": [1], "data_offsets": [0, 2]}
+    header = json.dumps({n: row for n in ("model.diffusion_model.x", *(held or ()))}).encode()
+    path.write_bytes(b"" if held is None else len(header).to_bytes(8, "little") + header + b"00")
+    parts = {
+        f"text_encoders/{start}_embeddings_connectors.safetensors": 100,
+        f"vae/{start}_video_vae.safetensors": 10,
+        f"vae/{start}_audio_vae.safetensors": 1,
+    }
+    repos = [model, repository(base, {"text_encoder/m.safetensors": 27_000})]
+
+    def size(*others):
+        return sum(
+            ModelFilesHere([SimpleNamespace(repos = [*repos, *others])]).sizes(
+                single, model, gguf = False
+            )
+        )
+
+    reads, read = [], sizes.read_safetensors_header
+    monkeypatch.setattr(sizes, "read_safetensors_header", lambda p: reads.append(p) or read(p))
+    assert size() == 73_000 and not reads
+    dev = {n.replace("distilled", "dev"): 5 for n in parts}
+    assert size(repository(more, {**parts, **dev})) == 73_000 + extra
+    size(repository(more, parts))
+    assert len(reads) == (2 if held is None else 1)
+
+
+def test_the_ltx23_fp8_repository_needs_no_separate_parts():
+    repo, name = "unsloth/LTX-2.3-FP8", "vae/ltx-2.3-22b-distilled_video_vae.safetensors"
+    files = {"ltx-2.3-22b-distilled.safetensors": 46_000, "LTX-2.3-FP8.safetensors": 19_000}
+    assert (
+        total({repo: files, "unsloth/LTX-2.3-GGUF": {name: 1_450}}, repo) == 0
+    )  # nothing beside its own files
