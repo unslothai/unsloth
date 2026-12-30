@@ -3327,7 +3327,7 @@ def _get_text_only_key_mapping(parent_config, text_config):
 
 
 _TEXT_ONLY_PARENT_MODEL_TYPES = {}
-# Per-thread, set only during one text-only `get_model_conversion_mapping` call.
+# Per-thread, set only during one text-only `get_model_conversion_mapping` call or one split-expert load.
 _TEXT_ONLY_LOOKUP_OVERRIDES = threading.local()
 _TEXT_ONLY_PREFIX_RENAME = r"^language_model\.model\."
 
@@ -3350,6 +3350,23 @@ def _parent_conversions_for_text_only(parent_model_type):
     return kept
 
 
+def _install_conversion_lookup_overrides(conversion_mapping):
+    # Installed once, never swapped per call: concurrent loads would race on the module global.
+    lookup = conversion_mapping.get_checkpoint_conversion_mapping
+    if getattr(lookup, "_unsloth_text_only_carry", False):
+        return
+
+    @functools.wraps(lookup)
+    def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
+        overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+        if overrides and model_type in overrides:
+            return copy.deepcopy(overrides[model_type])
+        return lookup(model_type, *args, **kwargs)
+
+    get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
+    conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+
+
 def _install_text_only_conversion_carry():
     """Give text-only VLM loads (Unsloth key_mapping, no own conversions) the VLM's conversions."""
     try:
@@ -3362,18 +3379,7 @@ def _install_text_only_conversion_carry():
     if original is None or getattr(original, "_unsloth_text_only_carry", False):
         return
 
-    # Installed once, never swapped per call: concurrent loads would race on the module global.
-    if not getattr(lookup, "_unsloth_text_only_carry", False):
-
-        @functools.wraps(lookup)
-        def get_checkpoint_conversion_mapping(model_type, *args, **kwargs):
-            overrides = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
-            if overrides and model_type in overrides:
-                return copy.deepcopy(overrides[model_type])
-            return lookup(model_type, *args, **kwargs)
-
-        get_checkpoint_conversion_mapping._unsloth_text_only_carry = True
-        conversion_mapping.get_checkpoint_conversion_mapping = get_checkpoint_conversion_mapping
+    _install_conversion_lookup_overrides(conversion_mapping)
 
     @functools.wraps(original)
     def get_model_conversion_mapping(
@@ -3941,53 +3947,39 @@ def _nested_qwen3_5_key_mapping(
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
 
 
-_QWEN3_5_EXPERT_LOADS = [0, None]
-_QWEN3_5_EXPERT_LOCK = threading.Lock()
-
-
 @contextlib.contextmanager
 def _qwen3_5_split_experts(config, model_name, **where):
     """Transformers 5.5.2 to 5.6.0 cannot read Qwen3.5 / 3.6 MoE files with one tensor per expert: lend them the rule.
 
-    Only while such a file loads: the rule also turns saves around, and stacked models must keep their names.
+    Only this thread, while such a file loads: the rule also turns saves around, and stacked models must keep their names.
     """
-    key, lent = "qwen3_5_moe_text", False
+    key, rules = "qwen3_5_moe_text", None
     try:
-        if getattr(config, "model_type", None) == "qwen3_5_moe":
+        if getattr(config, "model_type", None) in ("qwen3_5_moe", key):
             from transformers import conversion_mapping as cm
 
             known = cm.get_checkpoint_conversion_mapping
-            rule = known("qwen2_moe") or []
-            needed = not any(
+            rule = known("qwen2_moe")
+            if rule and not any(
                 type(c).__name__ == "WeightConverter"
                 for name in ("qwen3_5_moe", key)
                 for c in known(name) or []
-            )
-            # A second load may start while the rule is lent: it must count too.
-            if rule and (needed or _QWEN3_5_EXPERT_LOADS[0]):
+            ):
                 names = _checkpoint_weight_names(model_name, **where) or ()
-                lent = any(".mlp.experts.0.gate_proj.weight" in name for name in names)
-            if lent:
-                with _QWEN3_5_EXPERT_LOCK:
-                    if not _QWEN3_5_EXPERT_LOADS[0]:
-                        _QWEN3_5_EXPERT_LOADS[1] = known(key) or []
-                        cm.register_checkpoint_conversion_mapping(
-                            key, _QWEN3_5_EXPERT_LOADS[1] + rule, overwrite = True
-                        )
-                    _QWEN3_5_EXPERT_LOADS[0] += 1
+                if any(".mlp.experts.0.gate_proj.weight" in name for name in names):
+                    _install_conversion_lookup_overrides(cm)
+                    rules = (known(key) or []) + rule
     except Exception as error:
         logger.info(f"Unsloth: Could not lend Transformers the Qwen3.5 MoE expert rule ({error})")
-        lent = False
+    if rules is None:
+        yield
+        return
+    previous = getattr(_TEXT_ONLY_LOOKUP_OVERRIDES, "value", None)
+    _TEXT_ONLY_LOOKUP_OVERRIDES.value = {**(previous or {}), key: rules}
     try:
         yield
     finally:
-        if lent:
-            with _QWEN3_5_EXPERT_LOCK:
-                _QWEN3_5_EXPERT_LOADS[0] -= 1
-                if not _QWEN3_5_EXPERT_LOADS[0]:
-                    cm.register_checkpoint_conversion_mapping(
-                        key, _QWEN3_5_EXPERT_LOADS[1], overwrite = True
-                    )
+        _TEXT_ONLY_LOOKUP_OVERRIDES.value = previous
 
 
 def _merge_key_mapping(kwargs, mapping):
