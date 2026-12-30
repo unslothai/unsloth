@@ -116,7 +116,9 @@ def _choice_sample(target, logprobs, **metrics):
 
 
 def _one(sample):
-    (row,) = extract_samples({"results": {"copa": {"acc,none": 1.0}}, "samples": {"copa": [sample]}}, "copa")
+    (row,) = extract_samples(
+        {"results": {"copa": {"acc,none": 1.0}}, "samples": {"copa": [sample]}}, "copa"
+    )
     return row
 
 

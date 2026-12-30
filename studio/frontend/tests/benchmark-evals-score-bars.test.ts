@@ -12,6 +12,7 @@ import {
   fmtScore,
   latestScores,
   metricValue,
+  metricName,
   modelLabels,
   modelName,
   modelsOf,
@@ -149,4 +150,9 @@ test("a run without the picked metric has no bar, not a similar metric's score",
   assert.equal(metricValue(only, "acc_norm")?.value, 40);
   // Another filter of one metric is another score.
   assert.equal(metricValue(only, "acc_norm,custom"), null);
+});
+
+test("a metric drops lm-eval's empty filter and keeps a named one", () => {
+  assert.equal(metricName("acc,none"), "acc");
+  assert.equal(metricName("exact_match,strict-match"), "exact_match,strict-match");
 });

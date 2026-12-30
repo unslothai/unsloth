@@ -62,7 +62,7 @@ import {
 import { GraphDialog } from "./benchmark-graph-dialog";
 import { deleteEach } from "../lib/delete-runs";
 import { getDefaultScore, runHeadline } from "../lib/run-headline";
-import { modelName } from "../lib/score-bars";
+import { metricName, modelName } from "../lib/score-bars";
 import { useBenchmarkRuntimeStore } from "../stores/benchmark-runtime-store";
 
 const NON_METRIC_PATTERNS = new Set([
@@ -102,9 +102,6 @@ function formatStderr(m: BenchmarkRunMetric): string | null {
   if (!Number.isFinite(err)) return null;
   return m.score >= 0 && m.score <= 1 ? (err * 100).toFixed(1) : String(Number(err.toPrecision(4)));
 }
-
-/** lm-eval's "acc,none" is the metric with no filter; a named filter is worth keeping. */
-const metricName = (name: string) => name.replace(/,none$/, "");
 
 function formatDate(iso: string): string {
   try {

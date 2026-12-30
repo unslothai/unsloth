@@ -40,6 +40,9 @@ export function barLabel(label: string, max = 40): string {
   return `${short}${sep}${quant}`;
 }
 
+/** lm-eval's "acc,none" is the metric with no filter; a named filter is worth keeping. */
+export const metricName = (name: string): string => name.replace(/,none$/, "");
+
 function parseStderr(s: string | null | undefined): number | null {
   const err = s != null ? Number.parseFloat(s) : Number.NaN;
   return Number.isFinite(err) && err > 0 ? err : null;

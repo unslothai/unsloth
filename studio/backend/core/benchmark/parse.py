@@ -202,7 +202,9 @@ def _choice_view(s: dict) -> Optional[dict]:
     pairs = s.get("filtered_resps") or []
     if len(pairs) < 2 or len(args) != len(pairs):
         return None
-    if not all(isinstance(p, (list, tuple)) and p and isinstance(p[0], (int, float)) for p in pairs):
+    if not all(
+        isinstance(p, (list, tuple)) and p and isinstance(p[0], (int, float)) for p in pairs
+    ):
         return None
     if not all(isinstance(a, (list, tuple)) and len(a) > 1 and isinstance(a[1], str) for a in args):
         return None

@@ -46,6 +46,8 @@ import {
   ACCURACY,
   comparisonGroups,
   fmtScore,
+  metricName,
+  modelLabels,
   modelsOf,
 } from "../lib/score-bars";
 import { ChartSaveMenu } from "./chart-save-menu";
@@ -84,12 +86,6 @@ function formatMetricValue(m: BenchmarkRunMetric): string {
 
 const fmtRaw = (v: number) =>
   Number.isInteger(v) ? String(v) : v.toFixed(Math.abs(v) < 1 ? 4 : 1);
-
-function runLabel(run: BenchmarkRunSummary): string {
-  const model = run.model.split("/").pop() ?? run.model;
-  const short = model.length > 20 ? `${model.slice(0, 18)}…` : model;
-  return `${run.task} · ${short}`;
-}
 
 interface GraphDialogProps {
   open: boolean;
@@ -137,16 +133,20 @@ export function GraphDialog({
     const [shared] = headlines;
     const metrics: { label: string; value: string }[] = [
       {
-        label: headlines.size === 1 && shared ? shared : t("benchmark.graph.score"),
+        label:
+          headlines.size === 1 && shared
+            ? metricName(shared)
+            : t("benchmark.graph.score"),
         value: ACCURACY,
       },
     ];
-    const seen = new Set<string>();
+    // A shared headline is already the first entry.
+    const seen = new Set(headlines.size === 1 && shared ? [shared] : []);
     for (const run of selectedRuns) {
       for (const m of run.metrics) {
         if (isDisplayMetric(m) && !seen.has(m.name)) {
           seen.add(m.name);
-          metrics.push({ label: m.name, value: m.name });
+          metrics.push({ label: metricName(m.name), value: m.name });
         }
       }
     }
@@ -234,6 +234,7 @@ export function GraphDialog({
       ? probe
       : comparisonGroups(orderedRuns, selectedMetric, color, format);
     return {
+      labels: modelLabels(models),
       groups,
       max: percent ? 100 : niceMax(peak),
       format,
@@ -275,8 +276,11 @@ export function GraphDialog({
                       }}
                       aria-hidden={true}
                     />
-                    <span className="min-w-0 flex-1 truncate text-foreground">
-                      {runLabel(run)}
+                    <span
+                      className="min-w-0 flex-1 truncate text-foreground"
+                      title={run.model}
+                    >
+                      {run.task} · {chart.labels.get(run.model) ?? run.model}
                     </span>
                     <span className="shrink-0 tabular-nums text-muted-foreground">
                       {formatMetricValue(
