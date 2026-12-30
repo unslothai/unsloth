@@ -46,9 +46,7 @@ def mupdf_serialized(fn):
 
 
 def open_document(path: str):
-    """A file that cannot be read is closed again at once.
-
-    PyMuPDF 1.28 keeps it open as long as the error lives, and Windows then lets nobody replace or delete it."""
+    """Clear a failed open's frames: PyMuPDF 1.28 holds the file while the error lives; Windows blocks replacing it."""
     import pymupdf
     try:
         return pymupdf.open(path)

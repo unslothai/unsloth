@@ -124,7 +124,6 @@ run(
         repo / "tests/studio/rag_upload_pytest.py",
         *tests,
         "-q",
-        # Failed tests last: run() prints only the end of the log.
         "-rsEf",
         "--basetemp",
         root / "pytest",

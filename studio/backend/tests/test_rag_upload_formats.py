@@ -187,7 +187,6 @@ def test_corrupt_documents_fail_then_valid_upload_succeeds(
 
 @pytest.mark.parametrize("read", [parsers.parse, parsers.mupdf_document_text])
 def test_a_broken_pdf_is_closed_while_its_error_is_kept(tmp_path, read):
-    """A log that keeps the error kept the file open, and Windows refused the corrected upload."""
     path = tmp_path / "broken.pdf"
     path.write_bytes(b"not a document archive")
     with pytest.raises(Exception, match = "Failed to open file") as kept:
