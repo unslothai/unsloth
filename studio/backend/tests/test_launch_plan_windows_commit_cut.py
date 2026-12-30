@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""An automatic launch on Windows leaves part of the card unused where RAM plus page file cannot back it."""
-
 from __future__ import annotations
 
 import sys
@@ -57,7 +55,6 @@ TYPED = {
     "target": {"extra_args": ("--fit-target", "2048")},
     "layers": {"extra_args": ("-ngl", "20")},
 }
-# Auto's own launch is planned beside these and must not win with more than Windows can back.
 KEPT = {"cache type": {"extra_args": ("-ctk", "q8_0", "-ctv", "q8_0")}, "slots": {"n_parallel": 2}}
 
 
@@ -198,7 +195,6 @@ def test_the_plans_of_a_search_read_the_card_once(monkeypatch):
         return True
 
     assert _search(load) is True
-    # Five plans; the last came after the reading had aged.
     assert reads == [100.0, 106.5]
     read("server")
     assert len(reads) == 3
@@ -229,7 +225,6 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
         profiles[name + "+room"] = {**card, "commit_mib": (100000, 140000)}
     for name, typed in TYPED.items():
         cells[name], profiles[name] = SHORT["qwen4-rocm"][0], {**profiles["qwen4-rocm"], **typed}
-    # The user picked one of two cards: no smaller card is tried, and the load is not refused.
     second = {"second_gpu": "NVIDIA GeForce RTX 3060|12288|12020|8.6", "gpu_ids": [0]}
     cells["picked"], profiles["picked"] = (
         SHORT["qwen4-cuda"][0],
@@ -239,11 +234,9 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
         cells[name], profiles[name] = SHORT["qwen4-rocm"][0], {**profiles["qwen4-rocm"], **typed}
     cells["none"] = "rocm-win|muse_glimmer_q4kxl|v24|g4|r64|"
     profiles["none"] = {**_RX_7900_XTX, "commit_mib": (6000, 68990)}
-    # The commit reading fails during the search: today's launch, not the size tried last.
     for name in ("qwen4-rocm", "dense-rocm"):
         cells[name + "+unread"] = cells[name]
         profiles[name + "+unread"] = {**profiles[name], "commit_unread_in_cut": True}
-    # An expert lock that goes has a notice with a size of its own.
     cells["two notices"] = "cuda-win|gemma4_26b_a4b_q4kxl|v16|g4|r64|"
     profiles["two notices"] = {**_RTX_5060_TI, "commit_mib": (16000, 68990)}
     cells["none+unread"] = cells["none"]
@@ -256,7 +249,6 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
             H.flag(old["argv"], "--fit-target") or 1024
         ), name
         assert "RAM plus page file" in new["warning"], name
-        # The smaller card leaves at most 512 MiB, and saved chats get no more than that.
         assert int(H.flag(new["argv"], "--cache-ram")) <= 512, name
         assert "RAM plus page file" not in (old.get("warning") or ""), name
     both = cut["two notices"]["warning"]
@@ -268,7 +260,6 @@ def test_only_an_automatic_launch_that_needs_too_much_changes(tmp_path):
     ):
         assert cut[name].get("argv"), (name, cut[name].get("error"))
         same = [H.normalize(row[name]["argv"], str(tmp_path / "models")) for row in (cut, today)]
-        # Saved chats have a rule of their own, which only makes their limit smaller.
         chats = []
         for argv in same:
             at = argv.index("--cache-ram") if "--cache-ram" in argv else len(argv)

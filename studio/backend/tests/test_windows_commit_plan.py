@@ -209,7 +209,6 @@ def test_a_dense_model_beside_little_commit_only_loses_prompt_cache(plans):
     argv = {"on": list(on[cell][2]), "off": list(off[cell][2])}
     values = {side: [a.pop(a.index(f) + 1) for f in SIZES] for side, a in argv.items()}
     assert argv["on"] == argv["off"]
-    # Less prompt cache first, then a little less of the card (the server itself needs commit too).
     assert int(values["on"][0]) < int(values["off"][0])
     assert 0 <= int(values["on"][1]) - int(values["off"][1]) <= 1024
 
@@ -352,7 +351,6 @@ def test_a_radeon_card_keeps_a_launch_that_fits(tmp_path):
     off, on = H.plan_variants(tmp_path, [(cells, OFF), (cells, {})], profiles)
     for cell in cells:
         if "gemma4" in cell:
-            # Planned 1.1 GB over the commit limit: the same chats and drafter, with no shorter context.
             new, old = (_flags(row[cell], *KEPT) for row in (on, off))
             assert new[1:3] == old[1:3] and int(new[0]) >= int(old[0]), cell
             continue
@@ -451,7 +449,6 @@ def test_the_context_stays_when_the_lock_goes(tmp_path):
         new, old = (_flags(row[cell], *kept) for row in (on, off))
         # Qwen3.6 fills the card and is 0.7 to 1 GB over the commit limit.
         assert int(new[0]) >= int(old[0]) * (0.9 if "qwen36" in cell else 1), cell
-        # Automatic chats and KV type may change with the second plan; what the user typed may not.
         assert new[1:] == old[1:] or cell.endswith("|auto"), cell
     for cell in cells[:3]:
         assert _flags(off[cell], "--load-mode") == ["none"]

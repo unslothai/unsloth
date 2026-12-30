@@ -7602,9 +7602,7 @@ def _plan_again_as_auto(load: Callable):
 
 
 class _CommitPlan(Exception):
-    """Plan again within the Windows commit limit: the context, slots and drafter chosen without it stay.
-
-    With a cut the whole launch is planned as if the card had that much less memory."""
+    """Plan again within the Windows commit limit: the context, slots and drafter chosen without it stay."""
 
     def __init__(
         self,
@@ -7617,19 +7615,16 @@ class _CommitPlan(Exception):
 
 _COMMIT_CUT_STEP_MIB = 512
 _COMMIT_CUT_TRIES = 6
-# The plans of one search share a reading of the cards: nvidia-smi can take long.
 _COMMIT_CUT_CARDS_FOR_S = 3.0
 
 
 @dataclass(frozen = True)
 class _CommitCut:
-    """Card memory (MiB) an automatic launch leaves unused because RAM plus page file cannot back it."""
-
     mib: int
-    first_over: int  # what the launch planned without a cut needs too much
-    least: tuple[int, int]  # (needs too much, cut) of the launch that came closest
-    low: int = 0  # largest cut whose launch still needs too much
-    fits: Optional[int] = None  # smallest cut whose launch fits
+    first_over: int
+    least: tuple[int, int]
+    low: int = 0
+    fits: Optional[int] = None
     tries: int = 1
     settled: bool = False
     unread: bool = False  # the commit reading failed on the way: today's launch, without a refusal
@@ -7638,7 +7633,6 @@ class _CommitCut:
     def after(
         cut: Optional["_CommitCut"], over_mib: int, card_mib: int, free_mib: int
     ) -> Optional["_CommitCut"]:
-        """The next cut to plan with, or None to start this launch, which holds card_mib of the card."""
         if cut is None:
             # On NVIDIA the plan has kept within commit already (#28209).
             least = (
@@ -7659,7 +7653,6 @@ class _CommitCut:
                 return None
         if cut.tries >= _COMMIT_CUT_TRIES or (fits is None and cut.mib >= free_mib):
             if fits is None:
-                # Nothing fits: the closest launch if it may load, else today's.
                 fits = least[1] if least[0] <= _WINDOWS_COMMIT_CLEARLY_OVER_MIB else 0
             return None if fits == cut.mib else replace(cut, mib = fits, settled = True)
         if fits is None:
@@ -24287,7 +24280,6 @@ def _windows_manages_pagefile() -> bool:
 
 
 def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None, any_gpu: bool = False) -> bool:
-    """NVIDIA, other cards with any_gpu or once a launch needs too much; not while the page file's growth is unknown."""
     if (
         sys.platform != "win32"
         or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV, env = env) == "off"
@@ -24301,7 +24293,6 @@ def _windows_commit_plan_on(env: Optional[Mapping[str, str]] = None, any_gpu: bo
 
 
 def _commit_cut_allowed(extra_args: Optional[Iterable[str]]) -> bool:
-    """Not where the user sized the context, the fit or the placement: a cut could not change such a launch."""
     if (
         sys.platform != "win32"
         or _moe_switch(_WINDOWS_COMMIT_PLAN_ENV) == "off"
@@ -37295,11 +37286,6 @@ class LlamaCppBackend:
         beside_others: bool = True,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> tuple[Optional[list[str]], str]:
-        """(argv that fits, notice) or (None, advice); commit_gap_mib: free card memory the rows lack.
-
-        map_over: the user's load mode gives way where the launch needs too much, not only where it is refused.
-        With cut_card a launch that needs too much raises _CommitPlan, or GpuMemoryShortError where another
-        model can be unloaded for it (not beside_others)."""
         room = self._windows_commit_room_mib()
         raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
         if room is None or not str(raw or "").isdigit():
@@ -38638,7 +38624,6 @@ class LlamaCppBackend:
         need_mib: int,
         cancelled: Callable[[], bool] = lambda: False,
     ) -> int:
-        """The room once Windows has taken back the memory of a llama-server that was stopped just now."""
         stopped = max(getattr(self, "_last_kill_monotonic", 0.0) or 0.0, self._any_server_stopped)
         deadline = stopped + _WINDOWS_AMD_RELEASE_WAIT_S if stopped else 0.0
         steady = 0
@@ -68722,7 +68707,6 @@ class LlamaCppBackend:
                     _typed_ctx == 0
                     and gpu_memory_mode != "manual"
                     and len(_reachable_gpus) == 1
-                    # Another card beside the picked one: the plan would leave the cut out.
                     and self._commit_cut_card
                     and _commit_cut_allowed(intent.extra_args)
                 )
