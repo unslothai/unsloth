@@ -31,6 +31,7 @@ export type GitState = {
   identity: boolean;
   worktree: boolean;
   last: { sha: string; subject: string; undoable: boolean } | null;
+  stamps?: Record<string, string>;
 };
 
 export type GitRef = {

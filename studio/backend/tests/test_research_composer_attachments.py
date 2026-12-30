@@ -109,6 +109,7 @@ def _run(
     instructions: str = "",
     report: str = "## Findings\n\nBIRCH-114 had the highest yield.",
     finish: str = "stop",
+    inline_pastes: list[str] | None = None,
 ):
     from core import research_runs as worker
 
@@ -128,6 +129,7 @@ def _run(
             "ragScope": None,
             "instructions": instructions,
             "question": question,
+            **({"inlinePastes": inline_pastes, "pastedText": True} if inline_pastes else {}),
             "budgets": {
                 "maxSteps": 2,
                 "maxSources": 5,
@@ -779,3 +781,33 @@ def test_an_attachment_with_no_room_in_the_prompt_is_not_evidence(research_home,
 
     assert "synthesis" not in prompts
     assert "No research step gathered any evidence" in research_db.get_run("run-1")["error"]
+
+
+def test_inline_paste_is_verified_and_only_reaches_local_synthesis(research_home, monkeypatch):
+    prompts, tools = _run(
+        monkeypatch,
+        [_message("user-1", "user", USER_TEXT + "\n" + HIGH, None)],
+        inline_pastes = [HIGH, HIGH, LOW],
+    )
+    assert HIGH not in _query_phases(prompts) and HIGH not in json.dumps(tools)
+    for phase in ("synthesis_audit", "synthesis"):
+        prompt = _text(prompts, phase)
+        assert LOW not in prompt
+        assert prompt.count(HIGH) == 1
+        assert HIGH in prompt.rsplit("<user_attachments>", 1)[1].split("</user_attachments>")[0]
+
+
+@pytest.mark.parametrize("included", ["question", "attachment"])
+def test_inline_paste_already_provided_to_research_is_not_duplicated(
+    research_home, monkeypatch, included
+):
+    files = [_document(HIGH)] if included == "attachment" else []
+    prompts, _ = _run(
+        monkeypatch,
+        [_message("user-1", "user", f"{USER_TEXT}\n{HIGH}\n{LOW}", None, files)],
+        inline_pastes = [HIGH, LOW],
+        question = HANDOFF + HIGH if included == "question" else HANDOFF,
+    )
+    for phase in ("synthesis_audit", "synthesis"):
+        assert _text(prompts, phase).count(HIGH) == 1
+        assert _text(prompts, phase).count(LOW) == 1

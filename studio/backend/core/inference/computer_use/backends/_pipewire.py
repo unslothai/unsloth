@@ -52,6 +52,12 @@ class GrabError(RuntimeError):
     """The message says why in a few words."""
 
 
+def _readable(fd: int, deadline: float) -> bool:
+    poller = select.poll()  # select() refuses descriptors from 1024 on
+    poller.register(fd, select.POLLIN)
+    return bool(poller.poll(max(0.0, deadline - time.monotonic()) * 1000))
+
+
 def available() -> Optional[str]:
     try:
         ctypes.CDLL(ctypes.util.find_library("pipewire-0.3") or _LIBRARY)
@@ -456,7 +462,7 @@ class Grabber:
         fd = helper.stdout.fileno()
         chunks, left = [], size
         while left:
-            if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            if not _readable(fd, deadline):
                 raise GrabError("the screen capture helper stopped answering")
             chunk = os.read(fd, min(left, 1 << 20))
             if not chunk:
@@ -469,7 +475,7 @@ class Grabber:
         fd = self._helper.stdout.fileno()
         line = b""
         while not line.endswith(b"\n"):
-            if not select.select([fd], [], [], max(0.0, deadline - time.monotonic()))[0]:
+            if not _readable(fd, deadline):
                 raise GrabError("the screen capture helper stopped answering")
             byte = os.read(fd, 1)
             if not byte:

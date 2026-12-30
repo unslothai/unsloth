@@ -381,9 +381,11 @@ def _case_refusals(rank, world, tmp):
         catch("formula", lambda: ppn.apply_pipeline_parallel(build(), mesh))
     finally:
         module.load_balancing_loss_func = original
+    both = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))
     pp = ppn.apply_pipeline_parallel(build(), mesh)
-    dp = init_device_mesh("cpu", (world, 1), mesh_dim_names = ("pp", "dp"))["dp"]
-    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, dp))
+    catch("pp_dp_other_mesh", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
+    pp = ppn.apply_pipeline_parallel(build(), both["pp"])
+    catch("pp_dp", lambda: ppn.check_pp_dp_composition(pp.model, both["dp"]))
     return out
 
 
@@ -619,7 +621,8 @@ def test_pp2_moe_refusals_for_unproven_cases():
         assert "Qwen3MoeForCausalLM" in out[key], (key, out[key])
     for key in ("interleaved1f1b", "loopedbfs", "zbvzerobubble"):
         assert "'gpipe' / '1f1b'" in (out[key] or ""), (key, out[key])
-    assert "pp x dp" in (out["pp_dp"] or ""), out["pp_dp"]
+    assert "one init_device_mesh" in (out["pp_dp_other_mesh"] or ""), out["pp_dp_other_mesh"]
+    assert out["pp_dp"] is None, out["pp_dp"]
 
 
 def test_router_statistics_sum_over_stages_to_transformers_loss():
@@ -640,7 +643,9 @@ def test_router_statistics_sum_over_stages_to_transformers_loss():
             assert torch.allclose(a, b, rtol = 1e-5, atol = 1e-8)
 
 
-def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
+@pytest.mark.parametrize("swapped", [False, True])
+def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant(swapped):
+    """`swapped`: offload_layers wrapped the checkpoint function of the layers it moves."""
     import functools
 
     import torch.utils.checkpoint as torch_checkpoint
@@ -657,6 +662,13 @@ def test_unsloth_non_reentrant_checkpoint_counts_as_non_reentrant():
         for m in model.modules():
             if getattr(m, "gradient_checkpointing", False) is True:
                 m._gradient_checkpointing_func = func
+                if swapped:
+                    swapper = BlockSwap.__new__(BlockSwap)
+                    assert swapper._wrap_checkpoint(m, 0)
+                    assert m._gradient_checkpointing_func is not func
+
+    if swapped:
+        from unsloth_zoo.block_swap import BlockSwap
 
     model = build(aux = True)
     model.gradient_checkpointing_enable(gradient_checkpointing_kwargs = {"use_reentrant": False})

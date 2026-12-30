@@ -204,6 +204,7 @@ class ToolLaunchPlan:
     # Approved by the user for this launch only, vetted by tools.py; a backend never infers them.
     approved_read_paths: tuple[str, ...] = ()
     approved_write_paths: tuple[str, ...] = ()
+    host_fallback: bool = True
     # Owned by tools.py: a backend never deletes it.
     private_temp_dir: str | None = None
 
@@ -1403,6 +1404,15 @@ def note_tool_isolation(
             return
         _tool_isolation_noted[tool] = generation
         _tool_isolation[tool] = (bool(available), backend, reason, key)
+
+
+def lost_promised_sandbox(tool: str | None, reason: str) -> SandboxBuildError:
+    # Noted, so the next card no longer promises the sandbox and that call can run.
+    note_tool_isolation(tool, False, backend = "none", reason = reason)
+    return SandboxBuildError(
+        "The OS sandbox stopped working after this call was approved, so it did not run. "
+        "Call the tool again to ask for approval without the sandbox."
+    )
 
 
 def tool_isolation_generation() -> int:

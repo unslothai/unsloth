@@ -15,6 +15,7 @@ from core.inference import diffusion_speed as ds
 from core.inference import video_vae_seamfree_tiles as seamfree
 from core.inference.video_families import _FAMILIES
 
+from ._whole_model_files import write_whole
 from .test_video_backend import VideoBackend, fake_runtime  # noqa: F401
 
 F16, F32 = torch.float16, torch.float32
@@ -183,7 +184,7 @@ def test_a_gguf_load_on_a_mac_reaches_it(real, fake_runtime, monkeypatch, tmp_pa
             return ds.apply_speed_optims(real, _target(), **kwargs)
 
     monkeypatch.setattr(video, "apply_speed_optims", on_a_mac)
-    (tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf").write_bytes(b"weights")
+    write_whole(tmp_path / "Wan2.2-TI2V-5B-Q4_K_M.gguf")
     status = VideoBackend().load_pipeline(
         str(tmp_path),
         gguf_filename = "Wan2.2-TI2V-5B-Q4_K_M.gguf",

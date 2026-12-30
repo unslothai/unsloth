@@ -58,6 +58,7 @@ import {
   fileKind,
   formatSize,
 } from "@/features/library";
+import { useBuilt } from "@/lib/build-later";
 import { ChevronLeftStandardIcon } from "@/lib/chevron-icons";
 import { type TranslationKey, translate, useLocale, useT } from "@/i18n";
 import {
@@ -84,7 +85,10 @@ import {
   type ReactNode,
   type RefObject,
   Suspense,
+  createContext,
   lazy,
+  memo,
+  use,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -710,7 +714,11 @@ function FileActions({
 }
 
 
-function FileName({ file, query }: { file: ChatFile; query: string }) {
+/** Not a prop: a new letter would draw every far row again. */
+const RowQuery = createContext("");
+
+function FileName({ file, marked = false }: { file: ChatFile; marked?: boolean }) {
+  const query = marked ? use(RowQuery) : "";
   const path = file.sandbox?.name ?? "";
   const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/") + 1) : "";
   const dot = file.name.lastIndexOf(".");
@@ -740,22 +748,37 @@ const skipWhenFar = (height: string): CSSProperties | undefined =>
     ? { contentVisibility: "auto", containIntrinsicBlockSize: `auto calc(${height})` }
     : undefined;
 
-function ChatFileRow({
+const SKIP_FAR_ROW = skipWhenFar(ROW_HEIGHT);
+const FIRST_ROWS = 40;
+const LATER_ROWS = { first: FIRST_ROWS, turn: "text" } as const;
+
+function RowSize({ file }: { file: ChatFile }) {
+  return (
+    <span className="me-[calc(30px*var(--ui-space-scale,1))] hidden shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-within/row:inline [@media(hover:hover)]:group-hover/row:inline">
+      {useFileSize()(file)}
+    </span>
+  );
+}
+
+/** Far rows keep their name for find in page and screen readers; once built, the name must stay the same element or a found match loses its mark. */
+const ChatFileRow = memo(function ChatFileRow({
   file,
-  query,
+  order,
   onJump,
   onOpened,
   style,
 }: {
   file: ChatFile;
-  query: string;
+  order: number;
   onJump: JumpToMessage;
   onOpened: () => void;
   style?: CSSProperties;
 }) {
   const t = useT();
   const { save, jump } = useFileActions(file, onJump);
-  const size = useFileSize()(file);
+  const row = useRef<HTMLLIElement>(null);
+  const stage = useBuilt(row, order, LATER_ROWS);
+  const near = stage === "built";
   const edited = Boolean(file.edits?.length);
   const open = () => {
     openChatFile(file)
@@ -768,6 +791,7 @@ function ChatFileRow({
   };
   return (
     <li
+      ref={row}
       style={style}
       className="group/row relative flex items-center rounded-full transition-colors hover:bg-accent"
     >
@@ -783,31 +807,33 @@ function ChatFileRow({
         }}
         className="flex min-h-menu-row min-w-0 flex-1 items-center gap-2.5 rounded-full px-3 py-2 text-start focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-ring focus-visible:outline-none"
       >
-        {file.kind === "image" && chatFilePreviewSource(file) !== null ? (
+        {!near ? (
+          <span className="size-4 shrink-0" />
+        ) : file.kind === "image" && chatFilePreviewSource(file) !== null ? (
           <RowThumb key={file.messageId} file={file} />
         ) : (
           <ChatFileIcon file={file} />
         )}
         <span dir="auto" className="min-w-0 flex-1 truncate text-sm">
-          <FileName file={file} query={query} />
+          {stage === "empty" ? "\u00a0" : <FileName file={file} marked={near} />}
         </span>
         {edited && (
           <span className="shrink-0 text-xs text-muted-foreground [@media(hover:hover)]:group-focus-within/row:hidden [@media(hover:hover)]:group-hover/row:hidden">
             {t("chatFiles.edited")}
           </span>
         )}
-        <span className="me-[calc(30px*var(--ui-space-scale,1))] hidden shrink-0 text-xs tabular-nums text-muted-foreground [@media(hover:hover)]:group-focus-within/row:inline [@media(hover:hover)]:group-hover/row:inline">
-          {size}
-        </span>
+        {near && <RowSize file={file} />}
       </button>
-      <FileActions
-        file={file}
-        onJump={onJump}
-        className="absolute inset-y-0 end-1.5 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:opacity-100"
-      />
+      {near && (
+        <FileActions
+          file={file}
+          onJump={onJump}
+          className="absolute inset-y-0 end-1.5 opacity-0 transition-opacity group-focus-within/row:opacity-100 group-hover/row:opacity-100 [@media(any-pointer:coarse)]:static [@media(any-pointer:coarse)]:opacity-100"
+        />
+      )}
     </li>
   );
-}
+});
 
 function listItems(list: HTMLElement | null): HTMLElement[] {
   return Array.from(
@@ -850,10 +876,12 @@ function ChatFilesContents({
       ),
     [files, query, view],
   );
-  const shownCount = useMemo(
-    () => groups.reduce((sum, group) => sum + group.files.length, 0),
-    [groups],
-  );
+  const firstOrder = useMemo(() => {
+    const first = [0];
+    for (const { files } of groups) first.push((first.at(-1) ?? 0) + files.length);
+    return first;
+  }, [groups]);
+  const shownCount = firstOrder.at(-1) ?? 0;
   const narrowed =
     query.trim() !== "" || view.type !== "all" || view.editedOnly;
   const fades = useScrollFades();
@@ -1012,7 +1040,8 @@ function ChatFilesContents({
             </Button>
           </div>
         )}
-        {groups.map(({ promptId, promptText, files: groupFiles, flat: isFlat }) => {
+        <RowQuery value={query}>
+        {groups.map(({ promptId, promptText, files: groupFiles, flat: isFlat }, at) => {
           const label =
             promptId === null
               ? t("chatFiles.otherFiles")
@@ -1055,20 +1084,22 @@ function ChatFilesContents({
                 </h3>
               )}
               <ul>
-                {groupFiles.map((file) => (
+                {groupFiles.map((file, index) => (
                   <ChatFileRow
                     key={file.id}
                     file={file}
-                    query={query}
+                    // One order for all far rows: a shorter list would register each of them again.
+                    order={Math.min((firstOrder[at] ?? 0) + index, FIRST_ROWS)}
                     onJump={onJump}
                     onOpened={onOpened}
-                    style={long ? skipWhenFar(ROW_HEIGHT) : undefined}
+                    style={long ? SKIP_FAR_ROW : undefined}
                   />
                 ))}
               </ul>
             </section>
           );
         })}
+        </RowQuery>
       </div>
       <ListScrollbar
         target={list}
@@ -1340,7 +1371,7 @@ function SummaryFileRow({ file, onJump, onOpened }: { file: ChatFile; onJump: Ju
           <ChatFileIcon file={file} className={SUMMARY_ICON} />
         )
       }
-      label={<FileName file={file} query="" />}
+      label={<FileName file={file} />}
       onClick={open}
     />
   );

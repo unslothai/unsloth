@@ -7,6 +7,7 @@ import inspect
 import json
 import os
 import shutil
+import sys
 
 import pytest
 
@@ -544,6 +545,16 @@ def test_torchao_ptq_routes_to_given_config(monkeypatch, tmp_path, torchao_count
     assert seen.get("given") and not seen.get("attached")
 
 
+def test_a_config_that_needs_no_change_is_saved_without_loading_torchao(monkeypatch):
+    from unsloth.models import _fp8_int4_export
+
+    monkeypatch.setitem(sys.modules, "torchao", None)
+    monkeypatch.setitem(sys.modules, "torchao.quantization", None)
+    monkeypatch.setattr(_fp8_int4_export, "_preshuffled_is_savable", lambda: False)
+    config = object()
+    assert _fp8_int4_export.savable_torchao_config(config) is config
+
+
 def test_torchao_qat_routes_to_attached_config(monkeypatch, tmp_path, torchao_counts_as_installed):
     seen = {}
     monkeypatch.setattr(
@@ -997,7 +1008,7 @@ def test_a_failed_staging_restores_the_callers_chat_template(monkeypatch, tmp_pa
         tok.chat_template = "x"
         return True, None
 
-    def _no_room(*_args):
+    def _no_room(*_args, **_kwargs):
         raise OSError("cannot create the GGUF folder")
 
     monkeypatch.setattr(save_mod, "_is_vlm", lambda _model: False)

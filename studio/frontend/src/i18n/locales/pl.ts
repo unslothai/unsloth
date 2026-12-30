@@ -169,7 +169,7 @@ export const pl = {
     sizeUnknown: "Nie udało się sprawdzić pobierania. Sprawdź połączenie i otwórz to ponownie.",
     downloaded: "Już pobrano",
     fits: "Mieści się na tym komputerze",
-    fitsWithMemory: "Działa tutaj, korzystając też z pamięci systemowej",
+    fitsWithMemory: "Mieści się, ale działa nieco wolniej",
     download: "Pobierz",
     load: "Wczytaj",
     downloading: "Pobieranie {model}",
@@ -891,6 +891,7 @@ export const pl = {
     ask: "{tool} chce połączyć się z {host}.",
     upload: "{tool} wysłał {size} do {host} i chce wysłać więcej.",
     page: "Model chce otworzyć {host}.",
+    pickSites: "Zezwól dla tej wiadomości:",
     allow: "Zezwól w tym czacie",
     always: "Zawsze zezwalaj",
     deny: "Odmów",
@@ -1247,6 +1248,10 @@ export const pl = {
     title: "Model działa wolniej",
     description:
       "Inny program używa pamięci karty graficznej. Zamknij go, aby przywrócić pełną szybkość.",
+    ownDescription:
+      "Inny model Unsloth, na przykład model głosowy, używa pamięci karty graficznej. Usuń go z pamięci lub uruchom na procesorze, a potem wczytaj model czatu ponownie.",
+    reloadDescription:
+      "Pamięć karty graficznej jest znowu wolna, ale część modelu nadal znajduje się w pamięci RAM. Wczytaj model ponownie, aby odzyskać pełną szybkość.",
   },
   chatMenu: {
     more: "Opcje czatu",
@@ -1507,6 +1512,8 @@ export const pl = {
       translate: "Tłumacz",
       characters: "Postacie",
       monitor: "Monitor",
+      usage: "Użycie",
+      usageDetails: "Zobacz szczegóły użycia",
       assistants: "Asystenci",
       imagesDescription: "Generuj obrazy",
       videoDescription: "Generuj wideo",
@@ -2464,6 +2471,10 @@ export const pl = {
           label: "Szukaj czatów",
           description: "Otwórz okno wyszukiwania czatów",
         },
+        openAudioTools: {
+          label: "Narzędzia audio",
+          description: "Otwórz listę wszystkich narzędzi audio",
+        },
         openMcpServers: {
           label: "Serwery MCP",
           description: "Skonfiguruj serwery MCP dla tego czatu",
@@ -2978,9 +2989,16 @@ export const pl = {
           "Mniejsze limity zużywają mniej pamięci. Nagrania, które się nie mieszczą, wymagają wyższego limitu lub trybu Automatycznie. Dotyczy Qwen3-ASR w sekcjach Głos i Transkrypcja.",
         sttContextTokens: "tokeny: {count}",
         sttDeviceAuto: "GPU, gdy jest dostępny",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "RAM procesora CPU",
         sttDeviceAutoDescription:
-          "Używaj GPU, jeśli jest dostępny, a w przeciwnym razie CPU.",
+          "Używaj GPU, jeśli obok modelu czatu jest miejsce, a w przeciwnym razie CPU.",
+        sttDeviceGpuDescription:
+          "Zawsze używaj GPU. Jeśli model czatu już je wypełnia, czat będzie znacznie wolniejszy.",
+        sttDeviceBesideChat:
+          "Na razie działa na CPU, ponieważ model czatu zajmuje pamięć GPU. Wybierz GPU, aby to zmienić.",
+        sttDeviceSlowOnCpu:
+          "Ten model działa wolno na CPU i może potrzebować kilka razy więcej czasu, niż trwa nagranie. Mniejszy jest znacznie szybszy.",
         sttDeviceCpuDescription:
           "Przechowuj model w systemowej pamięci RAM. Transkrypcja jest wolniejsza, ale nie używa pamięci GPU.",
         sttModelSearchPlaceholder: "Szukaj dowolnego modelu w HF",
@@ -3212,6 +3230,7 @@ export const pl = {
         datasetsDescription: "Przygotuj Datasets i jego zależności do podglądu i przetwarzania.",
         mediaLabel: "Modele obrazu i wideo",
         mediaDescription: "Przygotuj Diffusers i współdzielone zależności modeli.",
+        mediaAutomatic: "Włączone automatycznie, ponieważ w ciągu ostatnich 14 dni wczytano model obrazów lub wideo.",
         advanced: "Zaawansowane",
         quantizationLabel: "Wstępne kontrole kwantyzacji obrazów",
         quantizationDescription: "Sprawdź obsługę przed pierwszym wczytaniem skwantyzowanego modelu obrazu. Może to na krótko zwiększyć zużycie RAM.",
@@ -3633,15 +3652,19 @@ export const pl = {
         descriptionCpu:
           "Lekka instalacja (GGUF). Nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje trenowanie na CPU.",
         action: "Uaktualnij do pełnej instalacji",
-        confirmTitle: "Uaktualnić do pełnej instalacji?",
+        confirmTitle: "Trzeba zainstalować PyTorch",
         confirmDescription:
-          "Ta lekka instalacja uruchamia modele GGUF. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
-        confirmDescriptionMlx:
-          "Ta lekka instalacja uruchamia modele GGUF/MLX. Pełna instalacja dodaje PyTorch dla GPU tego komputera, co umożliwia trenowanie, eksport, wideo, modele safetensors i dodatkowe funkcje generowania obrazów. Pobiera kilka gigabajtów (co najmniej 5 GB miejsca na dysku) i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie, eksport, wideo i szybkie generowanie obrazów wymagają PyTorch, który zajmuje 5 GB miejsca na dysku.",
         confirmDescriptionCpu:
-          "Ta lekka instalacja uruchamia modele GGUF. Na tym komputerze nie znaleziono obsługiwanego GPU, więc pełna instalacja dodaje PyTorch dla CPU, co umożliwia trenowanie na CPU. Trenowanie na CPU jest znacznie wolniejsze niż na GPU. Wymaga co najmniej 5 GB miejsca na dysku i uruchamia ponownie serwer. Czaty, modele i ustawienia zostaną zachowane. Może to potrwać kilka minut.",
+          "Trenowanie na procesorze tego komputera wymaga PyTorch, który zajmuje 5 GB miejsca na dysku. Jest znacznie wolniejsze niż na karcie graficznej.",
         runCommand: "Zamknij Unsloth, a następnie uruchom to polecenie na komputerze, na którym jest zainstalowany:",
-        confirmAction: "Uaktualnij",
+        modelTitle: "Ten model wymaga PyTorch",
+        modelDescription:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Wersja GGUF działa bez niego.",
+        modelDescriptionNoGguf:
+          "PyTorch zajmuje 5 GB miejsca na dysku. Ten model nie ma wersji GGUF.",
+        useGguf: "Użyj GGUF",
+        installPyTorch: "Zainstaluj PyTorch",
         keywords:
           "full install upgrade install type chat only gguf add training train training fine-tune pytorch torch export video image generation safetensors pełna instalacja uaktualnij tylko czat trenowanie dostrajanie eksport wideo generowanie obrazów",
       },
@@ -4089,6 +4112,15 @@ export const pl = {
       monitorWindowOff: "Wył.",
       monitorRefresh: "Częstotliwość odświeżania",
       monitorRefreshDescription: "Wolniejsze odświeżanie zużywa mniej CPU i transferu przy połączeniu zdalnym.",
+      monitorHistoryShort: "Zapisuj historię",
+      monitorHistory: "Zapisuj historię w tle",
+      monitorHistoryDescription: "Wykonuje pomiar co {seconds} sekund, gdy działa Unsloth, nawet bez otwartego monitora, i przechowuje go przez {days} dni. Zużywa trochę CPU i może utrzymywać GPU niektórych laptopów w stanie aktywności.",
+      monitorHistorySaved: "Zapisana historia",
+      monitorHistorySavedDescription: "{size} od {date}",
+      monitorHistoryClear: "Wyczyść",
+      monitorHistoryClearTitle: "Wyczyścić zapisaną historię?",
+      monitorHistoryClearDescription: "Wszystkie zapisane pomiary zostaną usunięte. Tej operacji nie można cofnąć.",
+      monitorHistoryError: "Nie udało się zaktualizować historii monitora",
       monitorWindowUnit: "min",
       showFloatingWindow: "Pokazuj okno pływające",
       showFloatingWindowDescription:
@@ -4153,6 +4185,8 @@ export const pl = {
         title: "Urządzenia GPU",
         memory: "Pamięć GPU",
         sharedWithSystemRam: "Współdzielona z systemową pamięcią RAM",
+        noGgufKernels:
+          "Modele GGUF nie używają tej karty: zainstalowany silnik llama.cpp nie ma dla niej kodu.",
         estimatedAvailable: "Szacunkowo dostępne: {value}",
         alsoSystemRam: "Może dodatkowo pożyczyć do {value} systemowej pamięci RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, kompilacja {backend}",
@@ -7763,6 +7797,7 @@ export const pl = {
     selectItem: "Zaznacz {name}",
     selection: {
       startChat: "Rozpocznij czat",
+      joinClips: "Połącz klipy",
       move: "Przenieś",
       selectAll: "Zaznacz wszystko",
       countOfTotal: "Zaznaczono {count} z {total}",
@@ -7774,6 +7809,7 @@ export const pl = {
       chatWithModel: "Rozmawiaj z tym modelem",
       editImage: "Edytuj obraz",
       makeVideo: "Utwórz wideo",
+      joinBefore: "Połącz z poprzednim klipem",
       addToFavorites: "Dodaj do ulubionych",
       regenerateTitle: "Wygeneruj tytuł ponownie",
       removeFromFavorites: "Usuń z ulubionych",
@@ -8311,6 +8347,11 @@ export const pl = {
     notOnModelScopeBody: "{model} nie jest dostępny w ModelScope, więc nie można było uruchomić kontroli bezpieczeństwa ani załadować go z tego źródła. Zmień źródło modeli na Hugging Face w Ustawieniach, aby go użyć.",
     checksFailedTitle: "Nie można uruchomić kontroli bezpieczeństwa",
     checksFailedBody: "Nie można odczytać {model} z {source}, więc nie udało się ukończyć kontroli bezpieczeństwa i nie można go załadować. Sprawdź połączenie i token, a następnie spróbuj ponownie. {note}",
+    ggufTitle: "Ten plik modelu został oznaczony",
+    ggufBlockedTitle: "Plik modelu zablokowany",
+    ggufBody: "{model} zawiera coś, czego nie ma w zwykłym pliku modelu. {note}",
+    ggufBlockedNote: "Może sprawić, że model poda polecenia, które pobierają lub uruchamiają szkodliwe programy, więc nie można go wczytać. Aby użyć tego modelu, ustaw dla niego własny szablon czatu.",
+    loadAnyway: "Wczytaj mimo to",
     enableAndContinue: "Włącz i kontynuuj",
   },
   tour: {
@@ -8810,6 +8851,8 @@ export const pl = {
         "Jeden z kroków porównania się nie powiódł; pozostałe prompty nie zostały wysłane.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "Nie udało się wysłać następnego promptu. Wznów kolejkę, aby spróbować ponownie.",
+      messageNotSent: "Wiadomość nie została wysłana",
+      documentFailedDescription: "Nie udało się przetworzyć pliku {name}. Nadal możesz wysłać wiadomość bez niego.",
       messageNotQueued: "Wiadomość nie została dodana do kolejki",
       messageNotQueuedDescription: "Czat lub ustawienia uległy zmianie. Wyślij ją ponownie.",
       queueStartFailed: "Nie udało się uruchomić kolejki promptów",
@@ -10036,7 +10079,7 @@ export const pl = {
     },
     announcement: {
       title: "Poznaj nowy panel boczny",
-      createTitle: "Obrazy, dźwięk i wideo w nowej odsłonie",
+      createTitle: "Poznaj Unsloth Creative Studio",
       learnMore: "Więcej informacji",
       description: "Przeglądaj internet, otwieraj pliki i śledź każdy krok tuż obok czatu.",
       editsTitle: "Sprawdź, zatwierdź i wypchnij",
@@ -10073,6 +10116,13 @@ export const pl = {
       updating: "Aktualizowanie…",
     },
     deleteImpact: {
+      localCounting: "Sprawdzanie, które pliki należą do tego modelu…",
+      localFiles: "Pliki do usunięcia: {count} ({size})",
+      localKept: "Nie należy do tego modelu, zostaje w folderze: {names}",
+      foreign: "Ten folder zawiera też pliki, które nie pochodzą z Unsloth: {names}. One też zostaną usunięte.",
+      foreignMore: "{names} i jeszcze {count}",
+      foreignFolder: "{name} (folder, liczba plików: {count})",
+      foreignFolderOne: "{name} (folder, 1 plik)",
       namesPair: "{first} i {second}",
       namesMore: "{first}, {second} i {count} więcej",
       blocked: "To zasoby współdzielone, których nadal potrzebuje {models}, więc nie można ich jeszcze usunąć. Najpierw usuń te modele.",
@@ -10081,6 +10131,7 @@ export const pl = {
       deleteAll: "Usuń wszystkie ({count})",
       folder: "Folder: {path}",
       reclaimed: "Zwalnia {size} miejsca na dysku.",
+      ownParts: "Obejmuje to pliki tego modelu w {assets} ({size}).",
       retained: "{size} zasobów współdzielonych pozostaje na dysku: {assets} jest nadal potrzebne dla {models}.",
       freeable: "Pozostawia to również {size} zasobów współdzielonych ({assets}), których nic innego nie potrzebuje. Usuń je za pomocą opcji Zwolnij miejsce na karcie Na urządzeniu.",
     },
@@ -10705,6 +10756,8 @@ export const pl = {
       memoryOffHint: "Włączenie dotyczy wszystkich Twoich czatów.",
       apps: "Aplikacje i serwery MCP",
       appsHint: "Wybierz, czego mogą używać czaty w tym projekcie.",
+      appsOwn: "Używaj własnych aplikacji projektu",
+      appsOwnHint: "Nowe czaty zaczynają się tu z aplikacjami wybranymi poniżej. Inne czaty się nie zmieniają.",
       appsNone: "Nie włączono jeszcze żadnych aplikacji ani serwerów MCP.",
       useMemory: "Używaj pamięci",
       useMemoryHint: "Czaty zapamiętują tu przydatne szczegóły na przyszłość.",

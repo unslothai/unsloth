@@ -6,7 +6,13 @@
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 from typing import Any, Optional
+
+from loggers import get_logger
+
+logger = get_logger(__name__)
 
 __all__ = [
     "AUDIO_DEVICE_CHOICES",
@@ -15,6 +21,7 @@ __all__ = [
     "audio_device_forces_cpu",
     "mask_accelerators_for_cpu_audio",
     "normalize_audio_device",
+    "stt_auto_yields_gpu",
     "stt_device_default",
     "stt_device_forces_cpu",
 ]
@@ -63,6 +70,69 @@ def stt_device_forces_cpu(value: Optional[str]) -> bool:
     if value is None:
         return stt_device_default() == "cpu"
     return normalize_audio_device(value) == "cpu"
+
+
+def stt_device_asks_for_gpu(value: Optional[str]) -> bool:
+    return (stt_device_default() if value is None else normalize_audio_device(value)) == "gpu"
+
+
+_STT_WORK_MIB = 1024
+
+
+def _loaded_weights_mib(paths: tuple) -> int:
+    files = (f for p in map(Path, paths) for f in (p.rglob("*") if p.is_dir() else (p,)))
+    return sum(f.stat().st_size for f in files if f.is_file()) >> 20
+
+
+def _chat_servers_reserve_mib(gpu: int) -> Optional[float]:
+    from core.inference import llama_cpp
+
+    reserve = 0.0
+    for server in llama_cpp._serving_backends_snapshot():
+        if not server.is_active or getattr(server, "_gpu_offload_active", None) is False:
+            continue
+        if gpu not in (getattr(server, "_child_gpu_physical_ids", None) or (gpu,)):
+            continue
+        argv = server._launched_argv or ()
+        # Fitted with weights left over: every free MiB went to layers or to the expert cache.
+        if server._weights_left_the_gpu() and llama_cpp.fit_is_effectively_on(argv):
+            return None
+        reserve = max(reserve, llama_cpp._single_device_fit_margin(argv, None) or 0)
+    return reserve
+
+
+def stt_auto_yields_gpu(value: Optional[str], *paths: Any) -> bool:
+    """Call it once the previous voice model is gone, or its memory counts as taken."""
+    if sys.platform == "darwin" or (
+        (stt_device_default() if value is None else normalize_audio_device(value)) != "auto"
+    ):
+        return False
+    try:
+        from core.inference import gpu_residency
+        from routes.training_vram import summarize_resident_chat
+        from utils.hardware.hardware import get_parent_visible_gpu_ids
+
+        chat = summarize_resident_chat()
+        if not chat["any"]:
+            return False
+        # A voice engine takes the first GPU this process may use.
+        gpu = next(iter(get_parent_visible_gpu_ids() or ()), 0)
+        row = (gpu_residency._free_mib_by_gpu()[0] or {}).get(gpu, {})
+        # The CPU would use the same RAM.
+        if row.get("unified") or row.get("apu_pool"):
+            return False
+        if not chat["loading"]:
+            kept = _chat_servers_reserve_mib(gpu)
+            free = row.get("free_mib")
+            if kept is not None and (
+                free is None or free - kept >= _loaded_weights_mib(paths) + _STT_WORK_MIB
+            ):
+                return False
+    except Exception as exc:  # noqa: BLE001 - a failed look must not stop dictation
+        logger.debug("Could not check the GPU for the voice model: %s", exc)
+        return False
+    logger.info("The voice model runs on the CPU: the chat model needs the GPU memory")
+    return True
 
 
 def audio_device_forces_cpu(value: Optional[str]) -> bool:

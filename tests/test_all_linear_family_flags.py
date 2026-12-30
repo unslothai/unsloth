@@ -94,12 +94,19 @@ def test_seq2seq_lora_generates_and_reloads(vision, kind, tmp_path):
 
 @pytest.mark.parametrize("kind", ["t5", "bart"])
 def test_seq2seq_prefix_tuning_reaches_generate(vision, kind):
+    import peft
+    import transformers
+    from packaging.version import Version
     from peft import PrefixTuningConfig, get_peft_model
 
     config = PrefixTuningConfig(task_type = "SEQ_2_SEQ_LM", num_virtual_tokens = 4, num_layers = 2)
     model = get_peft_model(_seq2seq(kind)[0], config).eval()
     ask = dict(input_ids = torch.randint(4, 128, (1, 6)), max_new_tokens = 2, do_sample = False)
     ask.update(decoder_start_token_id = 2, output_logits = True, return_dict_in_generate = True)
+    if Version(peft.__version__) < Version("0.19") and Version(transformers.__version__).major >= 5:
+        pytest.skip(
+            "PEFT 0.18 ignores a prefix in generate on transformers 5, also without Unsloth"
+        )
     plain = model.get_base_model().generate(**ask).logits[0]
     assert not torch.allclose(model.generate(**ask).logits[0], plain)
 

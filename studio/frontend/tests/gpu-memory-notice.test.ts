@@ -8,6 +8,7 @@ import { en } from "../src/i18n/locales/en.ts";
 import {
   FIRST_CHECK_MS,
   NEXT_CHECK_MS,
+  type SqueezeCause,
   type SqueezeStatus,
   watchGpuMemory,
 } from "../src/features/chat/lib/gpu-memory-notice.ts";
@@ -19,6 +20,7 @@ function setup(t: test.TestContext, answer: () => SqueezeStatus) {
   let state = { runningByThreadId: {} as Record<string, boolean> };
   const listeners = new Set<Listener>();
   const seen = { asked: 0, told: 0 };
+  const causes: SqueezeCause[] = [];
   const stop = watchGpuMemory(
     {
       getState: () => state,
@@ -31,8 +33,9 @@ function setup(t: test.TestContext, answer: () => SqueezeStatus) {
       seen.asked += 1;
       return answer();
     },
-    () => {
+    (cause) => {
       seen.told += 1;
+      causes.push(cause);
     },
   );
   const settle = async () => {
@@ -40,6 +43,7 @@ function setup(t: test.TestContext, answer: () => SqueezeStatus) {
   };
   return {
     seen,
+    causes,
     stop,
     async run(on: boolean) {
       state = { runningByThreadId: { a: on } };
@@ -137,6 +141,33 @@ test("no check is left after a reply or after the page is gone", async (t) => {
   assert.equal(chat.seen.asked, 1);
 });
 
+async function replies(t: test.TestContext, order: SqueezeCause[]) {
+  let cause: SqueezeCause = "other";
+  const chat = setup(t, () => ({
+    active_model: "m",
+    gpu_memory_squeezed: true,
+    gpu_memory_squeeze_cause: cause,
+  }));
+  for (cause of order) {
+    await chat.run(true);
+    await chat.run(false);
+  }
+  return chat.causes;
+}
+
+test("when the other program is gone, the reload is told once", async (t) => {
+  assert.deepEqual(await replies(t, ["other", "other", "left_over", "left_over"]), [
+    "other",
+    "left_over",
+  ]);
+});
+
+test("the notice about the voice model is the only one", async (t) => {
+  assert.deepEqual(await replies(t, ["own", "other", "left_over"]), ["own"]);
+});
+
 test("the text says what to do", () => {
+  assert.match(en.gpuMemoryNotice.ownDescription, /then load the chat model again/);
+  assert.match(en.gpuMemoryNotice.reloadDescription, /Load the model again/);
   assert.match(en.gpuMemoryNotice.description, /Close it to get the full speed back/);
 });

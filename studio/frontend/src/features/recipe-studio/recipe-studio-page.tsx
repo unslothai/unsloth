@@ -81,6 +81,7 @@ const EDGE_TYPES: EdgeTypes = {
   canvas: DataEdge,
   semantic: RecipeGraphSemanticEdge,
 };
+const DEFAULT_EDGE_OPTIONS = { type: "canvas", data: { path: "smoothstep" } };
 const COMPLETE_ISLAND_VISIBLE_MS = 7_000;
 const TAB_SWITCH_FIT_DELAY_MS = 110;
 /** Max RAF frames (~333 ms) to wait for ResizeObserver to fill `node.measured` before fitView. */
@@ -333,6 +334,7 @@ export function RecipeStudioPage({
   );
   const {
     initialRecipeReady,
+    loadError,
     workflowName,
     setWorkflowName,
     saveLoading,
@@ -666,10 +668,7 @@ export function RecipeStudioPage({
         proOptions={{ hideAttribution: true }}
         nodeTypes={NODE_TYPES}
         edgeTypes={EDGE_TYPES}
-        defaultEdgeOptions={{
-          type: "canvas",
-          data: { path: "smoothstep" },
-        }}
+        defaultEdgeOptions={DEFAULT_EDGE_OPTIONS}
         onNodesChange={handleNodesChange}
         onEdgesChange={handleEdgesChange}
         onConnect={onConnect}
@@ -807,11 +806,13 @@ export function RecipeStudioPage({
     );
   } else {
     editorContent = (
-      <div className="flex h-full items-center justify-center px-6">
+      <div className="flex h-full w-full items-center justify-center px-6">
         <div className="rounded-2xl border border-border/70 bg-background/80 px-5 py-4 text-center shadow-border backdrop-blur-[1px]">
-          <p className="text-sm font-medium text-foreground">Loading recipe</p>
+          <p className="text-sm font-medium text-foreground">
+            {loadError ? "Could not open recipe" : "Loading recipe"}
+          </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Restoring the studio graph and saved settings.
+            {loadError ?? "Restoring the studio graph and saved settings."}
           </p>
         </div>
       </div>
@@ -859,7 +860,7 @@ export function RecipeStudioPage({
             className="flex min-h-0 w-full flex-1 rounded-t-none"
             ref={flowContainerRef}
           >
-            {activeView === "easy" ? (
+            {activeView === "easy" && !loadError ? (
               <GithubCrawlerEasyView
                 configs={configs}
                 rows={fullRows}
@@ -872,7 +873,7 @@ export function RecipeStudioPage({
                 runErrors={runErrors}
                 onSwitchToAdvanced={() => setActiveView("editor")}
               />
-            ) : activeView === "editor" ? (
+            ) : activeView !== "executions" ? (
               editorContent
             ) : (
               <ExecutionsView

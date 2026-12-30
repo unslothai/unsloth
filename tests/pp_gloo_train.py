@@ -379,9 +379,9 @@ def train(
     env = None,
     timeout = 900,
     gpus = "",
+    start = None,
     **cfg,
 ):
-    """`layout` is UNSLOTH_PARALLEL (empty: one process)."""
     drop = (
         "UNSLOTH_ALLOW_CPU",
         "UNSLOTH_FORCE_CPU",
@@ -441,6 +441,9 @@ def train(
         if share:
             ranked["CUDA_VISIBLE_DEVICES"] = cards[rank * len(cards) // world]
         logs.append(open(f"{out}.{rank}.log", "w+"))
+        if start is not None:
+            procs.append(start(script, [cfg], ranked, tmp, logs[-1].name))
+            continue
         procs.append(
             subprocess.Popen(
                 [sys.executable, script, cfg],

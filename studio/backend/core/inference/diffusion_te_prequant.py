@@ -2171,6 +2171,19 @@ def _local_te_path(
     return None
 
 
+def hosted_text_encoder_cached(fam: Any, base: str, component: str) -> bool:
+    view = te_variant_family_view(fam, base)
+    if not te_base_equivalent(str(getattr(view, "base_repo", "") or ""), base):
+        return False
+    sources = (resolve_te_prequant_source(view, component, s) for s in ("fp8", "int8"))
+    return any(
+        te_candidate_is_readable(name) and _local_te_path(source.location, name) is not None
+        for source in sources
+        if source is not None
+        for name in te_candidate_filenames(source)
+    )
+
+
 def _dense_component_cached(
     source: str,
     component: str,

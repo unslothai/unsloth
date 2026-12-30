@@ -2158,9 +2158,10 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
         from .diffusion_families import detect_family, family_prequant_repo
 
         fam = detect_family(repo_id)
-        if fam is None:
-            return False
         live = next((root for root in _twin_cache_roots(None) if root), None)
+        if fam is None:
+            from .video_denoiser_prequant import cached_denoisers_stand_in
+            return cached_denoisers_stand_in(repo_id, cache_dir = live)
         schemes = dict.fromkeys(
             [scheme for scheme, _repo in getattr(fam, "prequant_repos", ())]
             + [scheme for _base, scheme, _repo in getattr(fam, "prequant_variant_repos", ())]
@@ -2188,6 +2189,70 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     finally:
         _LOCAL_FILES_ONLY.reset(local_only)
     return False
+
+
+def cached_hosted_files_are_the_model(repo_id: str, snapshot: Any) -> bool:
+    """Whether a load by this name finds every weight on disk: the denoiser in its FP8 / INT8 repo, the rest there or
+    in ``snapshot``."""
+    if not cached_prequant_stands_in(repo_id):
+        return False
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        return _other_weights_cached(repo_id, snapshot)
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
+
+
+_DENOISER_COMPONENTS = ("transformer", "transformer_2", "unet")
+
+
+def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
+    import json
+    from pathlib import Path
+
+    from .diffusion_families import detect_family
+    from .diffusion_hidream import HIDREAM_LLAMA_REPO
+    from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
+    from .diffusion_te_prequant import (
+        _dense_component_cached,
+        _local_te_path,
+        hosted_text_encoder_cached,
+    )
+    from .media_locality import _component_present
+    from .video_families import detect_video_family
+
+    index = Path(snapshot) / "model_index.json"
+    if not index.is_file():
+        # Modular manifests name components in other repos: only the denoiser is judged.
+        return True
+    fam = detect_family(repo_id) or detect_video_family(repo_id)
+    for name, entry in json.loads(index.read_text(encoding = "utf-8-sig")).items():
+        if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
+            continue
+        if name in _DENOISER_COMPONENTS or not ("encoder" in name or "vae" in name):
+            continue
+        if _component_present(Path(snapshot) / name):
+            continue
+        if name == "vae":
+            source = hosted_vae_source(fam, repo_id) if hosted_vae_enabled() else None
+            if source is not None and _local_te_path(*source) is not None:
+                continue
+        elif hosted_text_encoder_cached(fam, repo_id, name):
+            continue
+        elif name == "text_encoder" and getattr(fam, "name", None) == "ltx-2.5":
+            from .video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
+            if _local_te_path(LTX25_TE_HOSTED_REPO, LTX25_TE_HOSTED_FILE) is not None:
+                continue
+        if name == "text_encoder_4":
+            # HiDream names it but takes it from the Llama repository.
+            if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):
+                return False
+            continue
+        if not _dense_component_cached(repo_id, name, twins = True):
+            return False
+    return True
 
 
 def cached_checkpoint_path(
