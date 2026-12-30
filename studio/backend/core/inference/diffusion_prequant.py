@@ -1280,7 +1280,8 @@ def _artifacts_declare_nvfp4(folder: str) -> bool:
     return False
 
 
-def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
+def declares_nvfp4_checkpoint(model_path: Optional[str], filename: Optional[str] = None) -> bool:
+    """Unsloth's own NVFP4 format only; another maker's NVFP4 file loads with the switch off."""
     import os
 
     raw = str(model_path or "").strip()
@@ -1288,6 +1289,8 @@ def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
         return False
     try:
         local = os.path.expanduser(raw)
+        if filename and os.path.isdir(local):
+            local = os.path.join(local, filename)
         if os.path.isfile(local):
             if not local.lower().endswith(_PREQUANT_PROBE_SUFFIXES):
                 return False
@@ -1305,11 +1308,14 @@ def declares_nvfp4_checkpoint(model_path: Optional[str]) -> bool:
             key = raw.strip("/").lower()
             if key in hosted_nvfp4_repo_ids():
                 return True
-            if any(_artifacts_declare_nvfp4(snap) for snap in _cached_snapshot_dirs(raw)):
+            if any(
+                declares_nvfp4_checkpoint(snap, filename) for snap in _cached_snapshot_dirs(raw)
+            ):
                 return True
     except Exception:  # noqa: BLE001 - a probe that fails is "not known to be NVFP4"
         pass
-    return raw.rstrip("/\\").lower().endswith("-nvfp4")
+    name = raw.rstrip("/\\").lower()
+    return name.startswith("unsloth/") and name.endswith("-nvfp4")
 
 
 # Legacy, read-only: matches only the torchao generation that wrote it.

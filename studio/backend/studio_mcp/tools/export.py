@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""``export_model``: a trained checkpoint, by name, to GGUF, merged weights, a LoRA adapter or the base model."""
-
 from __future__ import annotations
 
 import os
@@ -24,7 +22,7 @@ RUNNING = (
 
 
 def checked_save_directory(value: str) -> str:
-    """A folder under Unsloth Studio's exports folder; the route alone would also take any path on the host."""
+    """Only a folder under the exports folder; the route alone takes any host path."""
     text = value.strip()
     if not text:
         raise ToolError("save_directory must name a folder.")
@@ -64,7 +62,7 @@ async def export_model(
     load_in_4bit: Optional[bool] = None,
     imatrix: bool = False,
 ) -> ExportJobRef:
-    """Export a trained checkpoint and return a job id at once; follow it with get_job(kind="export"). ``checkpoint`` is a name from list_training_runs(include_checkpoints=true): "<run folder>" or "<run folder>/checkpoint-N". ``format``: "gguf" (``quantization_method`` one or a list, e.g. Q4_K_M, Q8_0; ``imatrix`` true uses Unsloth's importance matrix, which the IQ quants such as IQ2_XXS need), "merged" (LoRA merged into 16-bit weights), "lora" (the adapter only) or "base". ``save_directory`` is a folder name under Unsloth Studio's exports folder. ``push_to_hub`` uploads to ``repo_id``, as a private repo unless ``private`` is false, and needs ``hf_token``. Leave ``load_in_4bit`` unset to let Unsloth Studio choose. Unsloth Studio exports one at a time, so this is refused while another export runs."""
+    """Export a checkpoint named by list_training_runs(include_checkpoints=true); follow it with get_job(kind="export"). ``format``: "gguf" (``quantization_method``: one or a list; IQ quants need ``imatrix`` true), "merged" (16-bit), "lora" (adapter) or "base". ``save_directory``: a folder name. ``push_to_hub`` needs ``repo_id`` and ``hf_token``. One export at a time."""
     caller = current_caller()
     save_directory = checked_save_directory(save_directory)
     running = await route_json("GET", EXPORT_STATUS, caller = caller)

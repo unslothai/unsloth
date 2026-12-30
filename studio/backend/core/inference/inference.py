@@ -20,7 +20,7 @@ import threading
 import torch
 from pathlib import Path
 from typing import Optional, Union, Generator, Tuple
-from utils.models import ModelConfig, get_base_model_from_lora
+from utils.models import ModelConfig, get_base_model_from_lora, is_voxtral_model
 from utils.paths import is_model_cached
 from utils.torch_thread import generation_thread
 from utils.transformers_dtype import dtype_kwargs
@@ -69,6 +69,7 @@ from core.inference.chat_template_helpers import (
     tts_voice_options,
 )
 from core.inference.presence_penalty import _make_presence_penalty_processor
+from core.inference.prompt_count import PromptCounter
 from core.inference.generation_timing import (
     GenerationTimer,
     build_generation_timings,
@@ -188,7 +189,8 @@ def _offload_kwargs_for_fit(
     try:
         if torch.cuda.device_count() != 1:
             return {}
-        free = torch.cuda.mem_get_info(0)[0]
+        from .diffusion_memory import cuda_mem_get_info
+        free = cuda_mem_get_info(0)[0]
     except Exception:
         return {}
     # mapped = False: use_exact_model_name reads `name` verbatim.
@@ -1307,6 +1309,14 @@ class InferenceBackend:
                 logger.info(f"Model {model_name} is already being loaded")
                 return False
 
+            if config.audio_type == "audio_vlm" and is_voxtral_model(
+                config.base_model if config.is_lora and config.base_model else config.path,
+                _hf_token_for_loader(hf_token),
+            ):
+                from utils.datasets.audio_chat import voxtral_problem
+                if problem := voxtral_problem():
+                    raise RuntimeError(problem)
+
             self.loading_models.add(model_name)
             device_map = get_device_map(gpu_ids)
             logger.info(
@@ -2041,6 +2051,7 @@ class InferenceBackend:
 
         # Same profile as the renderer; catalog must be safe under every template this turn may use.
         from core.inference.chat_template_helpers import (
+            calls_are_plain_json,
             mapped_chat_template,
             markup_for_tokenizer,
             renderable_tool_catalog,
@@ -2063,6 +2074,8 @@ class InferenceBackend:
                 active_model_name = self.active_model_name,
                 template = _mapped_tpl,
             ),
+            # After the catalog, which resolves the native template.
+            calls_in_plain_json = calls_are_plain_json(_model_info, tools, _mapped_tpl),
             single_turn = _single_turn,
             messages = initial,
             tools = tools,
@@ -2281,16 +2294,25 @@ class InferenceBackend:
             raise RuntimeError("The loaded model's prompts cannot be counted.")
         if images or audios:
             raise RuntimeError("Pictures and audio of this model cannot be counted.")
-        tokenizer, prompt, _markers, bos_probe = self._render_text_prompt(
+        tokenizer, prompt, _markers, _bos_probe = self._render_text_prompt(
             messages,
             system_prompt,
             tools = tools,
             enable_thinking = enable_thinking,
             reasoning_effort = reasoning_effort,
             preserve_thinking = preserve_thinking,
+            probe_bos = False,
         )
-        inputs = _tokenize_prompt(tokenizer, prompt, bos_probe is None, bos_probe)
-        return int(inputs["input_ids"].shape[1])
+
+        def _whole(text: str) -> int:
+            probe = _probe_prompt_bos(tokenizer, text)
+            inputs = _tokenize_prompt(tokenizer, text, probe is None, probe)
+            return int(inputs["input_ids"].shape[1])
+
+        counter = getattr(self, "_prompt_counter", None)
+        if counter is None or counter.tokenizer is not tokenizer:
+            counter = self._prompt_counter = PromptCounter(tokenizer)
+        return counter.count(prompt, _whole)
 
     def _render_text_prompt(
         self,
@@ -2302,6 +2324,7 @@ class InferenceBackend:
         reasoning_effort: Optional[str] = None,
         preserve_thinking: Optional[bool] = None,
         continue_final_message: bool = False,
+        probe_bos: bool = True,
     ) -> tuple:
         """(tokenizer, prompt, (reasoning markers, resolved), BOS probe)."""
         model_info = self.models[self.active_model_name]
@@ -2418,7 +2441,7 @@ class InferenceBackend:
             reasoning_channel_markers_resolved = True
 
         # suppress the tokenizer's BOS only when the rendered prompt already starts with one.
-        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt)
+        bos_probe = _probe_prompt_bos(tokenizer, formatted_prompt) if probe_bos else None
         return (
             tokenizer,
             formatted_prompt,
@@ -2938,6 +2961,11 @@ class InferenceBackend:
         if not system_prompt:
             system_prompt = "You are an assistant that transcribes speech accurately."
 
+        from utils.datasets.audio_chat import audio_prompt_inputs, is_voxtral, takes_plain_turns
+
+        if is_voxtral(processor):
+            tools = None  # Its chat call takes no tools, and no tool turn without the call's id.
+
         # Gemma 3n format: audio goes INTO apply_chat_template, one item per clip in order.
         audio_messages = messages_with_attached_image(
             alternating_turns(messages) if tools is None else messages,
@@ -2954,15 +2982,21 @@ class InferenceBackend:
 
         audio_messages, tools, _ = neutralize_for_render(processor, audio_messages, tools)
 
-        inputs = processor.apply_chat_template(
-            audio_messages,
-            add_generation_prompt = True,
-            tokenize = True,
-            return_dict = True,
-            return_tensors = "pt",
-            truncation = False,
-            **({"tools": tools} if tools else {}),
-        ).to(model.device)
+        template_kwargs = {"tools": tools} if tools else {}
+        if is_voxtral(processor) or takes_plain_turns(processor):
+            clips = [audio_array, *(extra_audio_arrays or ())]
+            inputs = audio_prompt_inputs(processor, [audio_messages], [clips], **template_kwargs)
+        else:
+            inputs = processor.apply_chat_template(
+                audio_messages,
+                add_generation_prompt = True,
+                tokenize = True,
+                return_dict = True,
+                return_tensors = "pt",
+                truncation = False,
+                **template_kwargs,
+            )
+        inputs = inputs.to(model.device)
 
         try:
             from queue import Empty

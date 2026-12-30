@@ -18,7 +18,7 @@ _NEUTRAL = {
     "cache_ram": ["--cache-ram", "0"],
     "flash": ["--flash-attn", "on"],
 }
-_CAUTIOUS = {"threads": ["--threads", "8"], "unknown": ["--not-known-yet"]}
+_CAUTIOUS = {"threads": ["--threads", "6"], "unknown": ["--not-known-yet"]}
 
 
 @pytest.mark.parametrize(
@@ -77,16 +77,16 @@ def test_a_neutral_argument_costs_no_context(plans):
 
 @pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
 def test_nemochonk_on_16_gb_keeps_its_expert_cache(plans):
-    # The cache writes 1.7 to 2.6x as fast there as the drafter that keeps it out.
+    # The cache writes 1.7 to 2.6x as fast there as the drafter.
     for card in (_NEMO % 16, _NEMO_WIN, _NEMO % 24):
         assert plans[card + "metrics"][2][1:].count("--moe-cache-mib") == 1
         assert _facts(plans[card + "metrics"]) == _facts(plans[card + "auto"])
-    # An argument that Studio cannot judge still plans carefully.
+    # Studio cannot judge this: plan carefully.
     assert _facts(plans[_NEMO % 16 + "threads"])[2] == "draft-mtp"
 
 
 def test_the_planner_asks_only_for_arguments_that_plan():
-    # A bare extra_args test would also switch an improvement off for --metrics.
+    # A bare test would switch an improvement off for --metrics.
     import ast
     from pathlib import Path
 
@@ -107,5 +107,5 @@ def test_the_planner_asks_only_for_arguments_that_plan():
         else:
             continue
         bare += [n.lineno for n in asked if isinstance(n, ast.Name) and n.id == "extra_args"]
-    # The paravirtual placement check means any argument.
+    # The paravirtual check means any argument.
     assert len(bare) == 1, f"use args_that_plan(extra_args): lines {bare}"

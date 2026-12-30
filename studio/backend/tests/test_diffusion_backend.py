@@ -771,7 +771,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
     torch.no_grad = lambda: contextlib.nullcontext()
     # Adapter loads snapshot nn.Module requires_grad flags (#18081); fakes are not modules.
     torch.nn = types.SimpleNamespace(Module = type("Module", (), {}))
@@ -1136,46 +1136,102 @@ def test_warmup_render_marks_only_the_render_that_compiled(fake_runtime, tmp_pat
     assert renders(3, speed_mode = "off") == [False, False, False]
 
 
-def test_speed_auto_compile_reports_that_a_reload_brings_lora_back(
-    fake_runtime, tmp_path, monkeypatch
+@pytest.mark.parametrize("speed_mode", [None, "default", "max"])
+def test_a_model_speed_compiled_takes_a_lora_without_a_reload(
+    speed_mode, fake_runtime, tmp_path, monkeypatch
 ):
-    # Issue #14114: compile turns LoRA off, so status must say a reload restores it.
+    # Issue #14114: from the third image on every LoRA was refused until a reload.
     from core.inference import diffusion as dmod
-    from models.inference import DiffusionStatusResponse
+    from core.inference.diffusion_bg_compile import eager_forced
 
     monkeypatch.setattr(dmod, "compile_eligible", lambda *a, **k: True)
     monkeypatch.setattr(
         dmod,
         "apply_speed_optims",
-        lambda pipe, target, **k: {"compiled": k.get("speed_mode") in ("default", "max")},
+        lambda pipe, target, **k: {
+            "compiled": k.get("speed_mode") in ("default", "max"),
+            "tf32": True,
+        },
     )
     monkeypatch.setattr(dmod.compile_cache, "begin", lambda **k: None)
-    (tmp_path / "model.safetensors").write_bytes(b"weights")
-    load = dict(gguf_filename = "model.safetensors", family_override = "qwen-image")
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_resolve_lora_set",
+        lambda self, specs, **kw: tuple((n, f"/loras/{n}.safetensors", w) for n, w in specs),
+    )
+    calls: list = []
+    render = _FakePipe.__call__
 
+    def call(self, **kw):
+        calls.append("eager" if eager_forced() else "free")
+        return render(self, **kw)
+
+    monkeypatch.setattr(_FakePipe, "__call__", call)
+    for name in ("load_lora_weights", "set_adapters", "unload_lora_weights"):
+        monkeypatch.setattr(
+            _FakePipe,
+            name,
+            lambda self, *a, _name = name, **k: calls.append(_name),
+            raising = False,
+        )
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
     backend = DiffusionBackend()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
-    assert status["lora_unavailable_reason"] is None
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = speed_mode,
+    )
     for p in ("one", "two", "three"):
         backend.generate(prompt = p)
+    before = backend.status()
+    assert "compiled" in before["speed_optims"]
+    assert before["supports_lora"] is True and before["lora_unavailable_reason"] is None
+
+    calls.clear()
+    backend.generate(prompt = "four", loras = [("style", 0.7)])
+    assert calls == ["load_lora_weights", "set_adapters", "eager"]
     status = backend.status()
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, True)
-    assert DiffusionStatusResponse(**status).lora_after_reload is True
+    assert "compiled" not in status["speed_optims"] and "tf32" in status["speed_optims"]
+    assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
+    assert not eager_forced()
 
-    backend.unload()
-    status = _load_into(backend, tmp_path, **load)
-    assert (status["supports_lora"], status["lora_after_reload"]) == (True, False)
+    calls.clear()
+    backend.generate(prompt = "five", loras = [("other", 1.0)])
+    assert calls == ["unload_lora_weights", "load_lora_weights", "set_adapters", "eager"]
 
-    # Explicit compiled tiers compile at load, so a reload hint would not help.
+    calls.clear()
+    backend.generate(prompt = "six")
+    assert calls == ["unload_lora_weights", "free"]
+    after = backend.status()
+    assert set(after["speed_optims"]) == set(before["speed_optims"])
+    assert after["resolved"]["speed_mode"] == before["resolved"]["speed_mode"]
     backend.unload()
-    status = _load_into(backend, tmp_path, speed_mode = "default", **load)
-    assert "compiled" in status["speed_optims"]
-    assert (status["supports_lora"], status["lora_after_reload"]) == (False, False)
-    assert "Speed" in DiffusionStatusResponse(**status).lora_unavailable_reason
+
+
+def test_a_refused_lora_leaves_the_compiled_model_as_it_is(fake_runtime, tmp_path, monkeypatch):
+    from core.inference import diffusion as dmod
+
+    monkeypatch.setattr(
+        dmod,
+        "apply_speed_optims",
+        lambda pipe, target, **k: {"compiled": k.get("speed_mode") == "default"},
+    )
+    monkeypatch.setattr(dmod, "_lora_load_block_reason", lambda pipe: "too little RAM")
+    (tmp_path / "model.safetensors").write_bytes(b"weights")
+    backend = DiffusionBackend()
+    _load_into(
+        backend,
+        tmp_path,
+        gguf_filename = "model.safetensors",
+        family_override = "qwen-image",
+        speed_mode = "default",
+    )
+    with pytest.raises(ValueError, match = "too little RAM"):
+        backend.generate(prompt = "a", loras = [("style", 0.7)])
+    assert "compiled" in backend.status()["speed_optims"]
     backend.unload()
-    assert backend.status()["lora_after_reload"] is False
 
 
 @pytest.mark.parametrize("precision", [None, "off"])
@@ -1196,7 +1252,7 @@ def test_speed_max_leaves_a_gguf_open_for_the_lora_it_was_loaded_with(
     assert status["resolved"]["speed_mode"]["value"] == "default"
     assert "LoRA" in status["resolved"]["speed_mode"]["reason"]
     status = _load_m(backend, tmp_path, **load)
-    assert status["supports_lora"] is False and "compiled" in status["speed_optims"]
+    assert status["supports_lora"] is True and "compiled" in status["speed_optims"]
 
 
 def test_a_gguf_on_diffusers_applies_loras_unfused(fake_runtime, tmp_path, monkeypatch):
@@ -10246,7 +10302,7 @@ def test_cancel_spares_a_serialized_request_through_the_active_epilogue(
     queued = threading.Event()
     stop_answered: list[bool] = []
     fired: list[int] = []
-    real_baked = diffusion_module._baked_lora_names
+    real_baked = diffusion_module._recorded_baked_loras
 
     def _baked(pipe):
         if not fired:
@@ -10255,7 +10311,7 @@ def test_cancel_spares_a_serialized_request_through_the_active_epilogue(
                 stop_answered.append(backend.cancel_generate())
         return real_baked(pipe)
 
-    monkeypatch.setattr(diffusion_module, "_baked_lora_names", _baked)
+    monkeypatch.setattr(diffusion_module, "_recorded_baked_loras", _baked)
 
     outcomes: dict = {}
 
@@ -11877,8 +11933,11 @@ def test_generate_upscale_that_was_refused_runs_with_the_vae_tiled(
     fake_runtime, tmp_path, monkeypatch
 ):
     backend = _loaded_backend_on_a_16g_card(tmp_path, monkeypatch)
-    with pytest.raises(ValueError, match = "2048x2048"):
+    with pytest.raises(ValueError, match = "2048x2048") as refusal:
         backend.generate(prompt = "a sloth", steps = 4, seed = 1, init_image = _png_b64(1024), upscale = 2.0)
+    upload = int(re.search(r"source image, such as (\d+)x", str(refusal.value)).group(1))
+    assert upload < 1024
+    backend.generate(prompt = "a sloth", steps = 4, seed = 1, init_image = _png_b64(upload), upscale = 2.0)
     out, vae, seen = _upscale_with_tiling_vae(backend, monkeypatch)
     assert len(out["images"]) == 1
     assert _FakeImg2ImgPipe.last_kwargs["image"].size == (2048, 2048)
@@ -12490,13 +12549,13 @@ def test_a_completed_generation_stops_advertising_itself_as_cancellable(
     from core.inference import diffusion as diffusion_module
 
     seen: list[bool] = []
-    real_baked = diffusion_module._baked_lora_names
+    real_baked = diffusion_module._recorded_baked_loras
 
     def _baked(pipe):
         seen.append(backend.cancel_generate())
         return real_baked(pipe)
 
-    monkeypatch.setattr(diffusion_module, "_baked_lora_names", _baked)
+    monkeypatch.setattr(diffusion_module, "_recorded_baked_loras", _baked)
 
     out = backend.generate(prompt = "x", steps = 2)
     assert out["images"]

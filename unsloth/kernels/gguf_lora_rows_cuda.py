@@ -17,6 +17,7 @@ import torch
 from . import cuda_runtime as C
 from . import nf4_lora_rows_cuda as NF4
 from ..rocm_build import is_rocm_torch
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["gguf_lora_rows", "gguf_lora_linear", "takes", "MAX_ROWS", "STATS", "TYPES"]
 
@@ -87,13 +88,14 @@ TYPES = {
     23: (256, 136),  # IQ4_XS
 }
 
-_BODY = r"""
+_DECODE = r"""
 #define Q8_0 (TYPE == 8)
 #define Q4_K (TYPE == 12)
 #define Q5_K (TYPE == 13)
 #define Q6_K (TYPE == 14)
 #define IQ4_XS (TYPE == 23)
 #define OFFSETS (Q4_K || Q5_K)
+#define MINS (OFFSETS || TYPE == 3 || TYPE == 7)  // Q4_1 and Q5_1, too, add a value of their own to 32 values
 
 __device__ __forceinline__ float half(u16 v) {
   float f;
@@ -108,9 +110,20 @@ __device__ __forceinline__ u32 bytes4(const u8* p) {
   return *(const u32*)p;
 #endif
 }
+#if FLOATS
+typedef float2 Codes;
+// A conversion runs at a quarter of the speed of these two steps, exact for |v| < 2^22.
+__device__ __forceinline__ float small(int v) { return as_float(0x4b400000u + (u32)v) - 12582912.0f; }
+#else
+typedef u32 Codes;
+#endif
 // Integers of up to 8 bits are exact in both 16-bit formats.
-__device__ __forceinline__ u32 pair(int a, int b) {
-#if BF16
+__device__ __forceinline__ Codes pair(int a, int b) {
+#if FLOATS
+  float2 v;
+  v.x = small(a), v.y = small(b);
+  return v;
+#elif BF16
   return (as_bits((float)a) >> 16) | (as_bits((float)b) & 0xffff0000u);
 #else
   u16 x, y;
@@ -125,9 +138,9 @@ __constant__ signed char level[16] = {-127, -104, -83, -65, -49, -35, -22, -10, 
 #endif
 
 // 64 of K of one row of the weight for one lane: four groups of 16, of which the lane has 4 values each.
-struct Unit { u32 q[4][2]; float s[4]; float o[OFFSETS ? 2 : 1]; };
+struct Unit { Codes q[4][2]; float s[4]; float o[MINS ? 2 : 1]; };
 
-__device__ __forceinline__ void decode(const u8* row, int u, int t, const u32* lut, Unit& v) {
+__device__ __forceinline__ void decode(const u8* row, int u, int t, const Codes* lut, Unit& v) {
 #if Q8_0
 #pragma unroll
   for (int h = 0; h < 2; h++) {
@@ -193,7 +206,11 @@ __device__ __forceinline__ void decode(const u8* row, int u, int t, const u32* l
 #endif
 #endif
 }
+"""
 
+_BODY = (
+    _DECODE
+    + r"""
 // A warp owns 16 rows of N per tile and one share of K in blocks of 64: lane 4 g + t takes rows g and g + 8 of the
 // weight and rows g, g + 8, ... (MT of them) of X, and of every 16 of K the four from 4 t. blockIdx.y counts blocks of
 // 8 MT rows. The order of K within a product does not matter to its sum.
@@ -374,6 +391,7 @@ extern "C" __global__ void __launch_bounds__(SPLIT * 32) gguf_lora_low(
 }
 #endif
 """
+)
 
 
 def _defines(ggml_type, bf16, config, rank_tiles):
@@ -620,7 +638,7 @@ def packed_lora_linear(X, W, ggml_type, N, A, B, scale, bias, out, kept):
             torch.autograd.graph.increment_version(out)  # autograd does not see the kernel's write
         with torch.cuda.device(device.index):
             launch(X.data_ptr(), out.data_ptr(), out.stride(0), X.stride(0), M, blocks)
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED[device.index] = error

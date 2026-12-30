@@ -199,6 +199,7 @@ import { type TranslationKey, translate, useT } from "@/i18n";
 import { isTauri } from "@/lib/api-base";
 import { Copy01Icon } from "@/lib/copy-icon";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { upgradeAction } from "@/lib/full-install-prompt";
 import { richText } from "@/lib/rich-text";
 import { diffusionRouteSearch } from "@/lib/diffusion-route-search";
 import { Folder02Icon, FolderExportIcon } from "@/lib/folder-icons";
@@ -310,6 +311,7 @@ import {
   readBounded,
   repoSection,
   sectionsHaveRows,
+  soleOnDiskVariant,
   sortConnectedRows,
   sortDeviceRows,
 } from "./picker-model";
@@ -526,6 +528,10 @@ function residentMeta(row: Row): ModelSelectorChangeMeta {
 function quantBytes(variant: GgufVariantDetail): number {
   const bytes = variant.download_size_bytes;
   return typeof bytes === "number" && bytes > 0 ? bytes : variant.size_bytes;
+}
+
+function isExportedGguf(row: Row): boolean {
+  return row.lora?.source === "exported" && row.lora.exportType === "gguf";
 }
 
 function rowSource(row: Row): ModelSelectorChangeMeta["source"] {
@@ -2005,7 +2011,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const navigate = useNavigate();
   const pane = source?.selection;
   const reasoning = useComposerReasoning(
-    pane?.reasoningPane ? { key: pane.reasoningPane, id: pane.id } : null,
+    pane?.reasoningPane && pane.pairId ? { key: pane.reasoningPane, pairId: pane.pairId, id: pane.id } : null,
   );
   const browseOnly = source?.browseOnly === true;
   const hiddenIds = source?.hiddenIds;
@@ -2426,6 +2432,9 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   // A CPU training host has torch, so it loads checkpoints without MLX.
   const hidesCheckpoints = usePlatformStore(
     (s) => chatOnlyKnown && !servesMlx && !s.isCpuTrainingHost(),
+  );
+  const needsFullInstall = usePlatformStore(
+    (s) => hidesCheckpoints && s.chatOnlyReason === "no_torch",
   );
   const checkpointEngine = useCheckpointEngineInstalled(open);
   const loadsCpuCheckpoints = usePlatformStore((s) => s.isCpuTrainingHost());
@@ -3331,6 +3340,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       [hubResults, recommended],
     ),
     open && viewed === RECOMMENDED_TAB,
+    hubResults,
   );
   // MLX sizes need the file listing, not the Hub listing's estimate.
   const hubListedSizes = useMemo(() => {
@@ -4513,6 +4523,28 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         hint: t("composerModelPicker.empty.noFavoritesHint"),
       };
     }
+    if (
+      needsFullInstall &&
+      ((viewed === DEVICE_TAB && inventory.cachedModels.length > 0) ||
+        (viewed === RECOMMENDED_TAB && formatFilter === "safetensors"))
+    ) {
+      const upgrade = upgradeAction();
+      return {
+        title: t("composerModelPicker.empty.noModels"),
+        hint: t("composerModelPicker.empty.needsFullInstall"),
+        actions: upgrade && [
+          {
+            label: t("settings.general.fullInstall.action"),
+            primary: true,
+            row: 0,
+            run: () => {
+              setOpen(false);
+              upgrade.onClick();
+            },
+          },
+        ],
+      };
+    }
     if (viewed === DEVICE_TAB) {
       return {
         title: t("composerModelPicker.empty.noDevice"),
@@ -4819,13 +4851,16 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     : undefined;
 
   const deleteQuantFor = (row: Row, variant: GgufVariantDetail) => {
+    const loadedQuant =
+      row.loadedQuant ?? (row.id === chosen?.id ? activeVariant : null);
     const inMemory =
       Boolean(row.loaded) &&
-      variant.quant.toLowerCase() ===
-        (
-          row.loadedQuant ?? (row.id === chosen?.id ? activeVariant : null)
-        )?.toLowerCase();
-    if (row.lora?.source === "exported" && row.lora.exportType === "gguf") {
+      (!loadedQuant ||
+        variant.quant.toLowerCase() === loadedQuant.toLowerCase() ||
+        row.loadedCopies?.some(
+          (copy) => copy.quant.toLowerCase() === variant.quant.toLowerCase(),
+        ));
+    if (isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteExportedGgufTitle"),
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
@@ -4846,7 +4881,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
             exportType: "gguf",
             ggufVariant: variant.quant,
           });
-          await repinExportedGgufAfterDelete(row.id);
+          await repinExportedGgufAfterDelete(row.id, variant.quant);
         },
         onDeleted: () =>
           source?.onModelsChange({ id: row.id, ggufVariant: variant.quant }),
@@ -4933,11 +4968,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
   const deleteFor = (row: Row) => {
     const lora = row.lora;
     const trained = fineTunedSource(row);
-    if (
-      lora &&
-      trained &&
-      !(trained === "exported" && lora.exportType === "gguf")
-    ) {
+    if (lora && trained && !isExportedGguf(row)) {
       return {
         title: t("composerModelPicker.dialogs.deleteFineTunedTitle"),
         description: richText(t("composerModelPicker.dialogs.removeUndoable"), {
@@ -4966,7 +4997,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
         }),
         successMessage: t("composerModelPicker.dialogs.deleted", { model: row.label }),
         disabled: row.loaded || source?.deleteDisabled,
-        onConfirm: () => deleteLocalModel(local.path, local.id),
+        local: { path: local.path, id: local.inventory_id ?? local.id },
+        onConfirm: () => deleteLocalModel(local.path, local.inventory_id ?? local.id),
         onDeleted: () => {
           void inventory.refreshInventory();
           source?.onFoldersChange();
@@ -5076,16 +5108,8 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     const manyQuants = onDisk.length + partials.length > 1;
     const wholeQuant = onDisk.length === 1 ? onDisk[0].quant : null;
     const soleQuant = row.favoriteQuant ?? (manyQuants ? null : wholeQuant);
-    const savedVariant =
-      row.kind !== "gguf"
-        ? undefined
-        : row.favoriteQuant
-          ? onDisk.find(
-              (v) => v.quant.toLowerCase() === row.favoriteQuant?.toLowerCase(),
-            )
-          : onDisk.length === 1
-            ? onDisk[0]
-            : undefined;
+    const sole = soleOnDiskVariant(onDisk, row.favoriteQuant);
+    const savedVariant = row.kind === "gguf" ? sole : undefined;
     const favoriteFolder = onDeviceMlx(row)
       ? updateCandidates.find(
           (v) => v.quant === row.favoriteQuant?.toLowerCase(),
@@ -5434,7 +5458,12 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
                           ]
                         : []),
                     ]}
-                    del={deleteFor(row)}
+                    del={
+                      deleteFor(row) ??
+                      (isExportedGguf(row) && sole
+                        ? deleteQuantFor(row, sole)
+                        : undefined)
+                    }
                     runSettings={savedTarget}
                     buttonClassName={cn(ACTION_DOTS, actionClass, TOUCH_DOTS)}
                     iconClassName="composer-row-dots"
@@ -5680,8 +5709,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     onDisk: boolean,
     isGguf = true,
   ) => {
-    const exportedGguf =
-      row.lora?.source === "exported" && row.lora.exportType === "gguf";
+    const exportedGguf = isExportedGguf(row);
     return (
       (onDisk && (row.gguf || exportedGguf)) ||
       (variant.partial === true && row.gguf && row.tab === DEVICE_TAB) ||

@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import functools
 import hashlib as _hashlib
 import inspect
 import itertools
@@ -36,7 +37,7 @@ from typing import Annotated, Any, Literal, Optional
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import UploadFile
 
 from auth.authentication import (
@@ -45,11 +46,12 @@ from auth.authentication import (
     request_admitted_without_credential,
 )
 from core.inference import hub_replay
-from core.inference.model_ids import public_model_id
+from core.inference.model_ids import model_changed_msg, public_model_id
 from hub.dependencies import get_hf_token
 from hub.services.models import account_access
 from hub.services.models.account_access import media_link_account, media_link_target
 from utils.account_context import AccountContext, arun_as, current_account, run_as
+from utils.lazy_model import BaseModel
 from utils.temporary_file_response import TemporaryFileResponse
 from loggers import get_logger
 from loggers.media_progress import (
@@ -61,14 +63,18 @@ from loggers.media_progress import (
 )
 from models.inference import (
     AudioInputRecord,
+    ConnectedVideoModel,
+    ConnectedVideoModelsResponse,
     DiffusionDownloadPlanResponse,
     GalleryFlagsPatch,
     GalleryMoveRequest,
     GalleryProjectRequest,
     GalleryProjectResponse,
     GalleryVideo,
+    HostedVideoRunning,
     MediaUnloadOutcome,
     MediaUnloadRequest,
+    VideoFileSettings,
     VideoGalleryListResponse,
     VideoGenerateProgressResponse,
     VideoGenerateRequest,
@@ -88,7 +94,7 @@ from models.inference import (
 )
 from utils.account_context import current_account_id, is_owner_context
 from utils.api_errors import openai_error_body, problem_headers
-from utils.upload_limits import VIDEO_INPUT_REFERENCE_MAX_BYTES
+from utils.upload_limits import LIBRARY_UPLOAD_MAX_BYTES, VIDEO_INPUT_REFERENCE_MAX_BYTES
 
 logger = get_logger(__name__)
 
@@ -213,6 +219,7 @@ async def video_download_plan(
         get_video_backend,
         resolve_video_model_kind,
     )
+    from core.inference.torch_free import TorchRequiredError, incompatible_plan
     from utils.native_path_leases import redact_native_paths
 
     backend = get_video_backend()
@@ -244,6 +251,7 @@ async def video_download_plan(
             text_encoder_quant = request.text_encoder_quant,
             # Some quant refusals are task-keyed: hosted H3 pre-quants are fl2va, so quantized ref2va is rejected.
             h3_task = request.h3_task,
+            planning = True,
         )
         # Precision preflight before staging; skipped while training holds the GPU, as the probe initialises CUDA.
         gpu_ordinal = None
@@ -354,6 +362,8 @@ async def video_download_plan(
                 ),
             }
         return DiffusionDownloadPlanResponse(**plan)
+    except TorchRequiredError as exc:
+        return DiffusionDownloadPlanResponse(**incompatible_plan(exc))
     except (ValueError, FileNotFoundError) as exc:
         raise HTTPException(status_code = 400, detail = redact_native_paths(str(exc)))
     except RuntimeError as exc:
@@ -385,6 +395,9 @@ async def load_video_model(
         # Raising loads skip the wrappers; the inner loader redacts native paths, not inventory handles.
         exc.detail = raised_inventory_detail(exc.detail, via_api_key = via_api_key)
         raise
+    hidden = account_access.hidden_load_response(loaded)
+    if hidden is not None:
+        return hidden
     return redact_host_paths(
         restore_inventory_handles(loaded),
         via_api_key = via_api_key,
@@ -415,7 +428,7 @@ async def load_video_model_gated(
         request = request.model_copy(
             update = {"hf_token": account_access.account_hf_token(request.hf_token)}
         )
-    await _refuse_disabled_nvfp4_checkpoint(request)
+    await _refuse_disabled_nvfp4_checkpoint(request, user_initiated)
     asked = request.model_copy()
     request, nvfp4_route = await _route_nvfp4_request(
         request, "video", user_initiated = user_initiated
@@ -462,6 +475,7 @@ async def load_video_model_gated(
         refuse_without_guardrail_access,
         resolve_video_model_kind,
     )
+    from core.inference import video_sd_cpp
     from core.inference.video_minimax_h3 import is_h3_native
     from utils.native_path_leases import redact_native_paths
 
@@ -563,12 +577,23 @@ async def load_video_model_gated(
             not user_initiated,
         )
         # CPU loads take no GPU from chat; they only release stale VIDEO ownership, owner-guarded.
-        device = await asyncio.to_thread(lambda: resolve_diffusion_device_target().device)
+        device = await asyncio.to_thread(
+            lambda: video_sd_cpp.host_device()
+            if video_sd_cpp.runs_natively(fam, kind)
+            else (video_sd_cpp.h3_target if is_h3_native(fam, kind) else lambda target: target)(
+                resolve_diffusion_device_target()
+            ).device
+        )
+
+        if device == "cpu" and video_sd_cpp.runs_natively(fam, kind):
+            from core.inference.diffusion_engine_router import native_engine_on_gpu_beside_cpu_torch
+            if await asyncio.to_thread(native_engine_on_gpu_beside_cpu_torch):
+                device = "gpu"
 
         from core.inference.same_media_load import load_key, same_load
 
         same_key = (
-            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend)
+            await asyncio.to_thread(load_key, asked, gpu_ordinal, backend, fam)
             if user_initiated
             else None
         )
@@ -590,7 +615,7 @@ async def load_video_model_gated(
                 request.model_path,
                 display_repo_id = request.display_repo_id,
                 # A load nobody asked for may not reach the hub.
-                local_files_only = not user_initiated,
+                local_files_only = not user_initiated or request.local_files_only,
                 gguf_filename = request.gguf_filename,
                 base_repo = request.base_repo,
                 family_override = request.family_override,
@@ -614,6 +639,8 @@ async def load_video_model_gated(
                 **_nvfp4_route_kwarg(backend.begin_load, nvfp4_route),
             )
             media_load_ids.admitted("video", backend, request.load_token, prior, same_key)
+            if media_load_ids.replaces_anothers_model("video", backend):
+                return dict(account_access.HIDDEN_RESIDENT)
             return started
 
         from core.inference.chat_swap_kv import (
@@ -907,12 +934,274 @@ def _refuse_page_request_for(request: VideoGenerateRequest, fam, h3_task, engine
     )
 
 
+def _connected_video_models() -> list[ConnectedVideoModel]:
+    from core.inference import hosted_videos
+    from core.inference.providers import get_base_url
+    from storage import credential_secrets, providers_db
+
+    out = []
+    for row in providers_db.list_providers():
+        if not row.get("is_enabled") or not credential_secrets.provider_api_key_saved(row["id"]):
+            continue
+        base_url = row.get("base_url") or get_base_url(row["provider_type"])
+        for spec in hosted_videos.provider_models(row["provider_type"], base_url):
+            if row.get("shared_by_owner") and spec.id not in (row.get("models") or []):
+                continue
+            out.append(
+                ConnectedVideoModel(
+                    provider_id = row["id"],
+                    provider_name = row.get("display_name") or row["provider_type"],
+                    provider_type = row["provider_type"],
+                    **spec.describe(),
+                )
+            )
+    return out
+
+
+@router.get("/video/connected-models", response_model = ConnectedVideoModelsResponse)
+async def connected_video_models(
+    current_subject: str = Depends(get_current_subject),
+    via_api_key: bool = Depends(authenticated_via_api_key),
+):
+    """Video models the saved connections can run, each with the settings it takes."""
+    from core.inference import hosted_videos
+
+    if via_api_key:
+        return ConnectedVideoModelsResponse()
+    # An account that was turned on again left its paid clips on record.
+    _follow_cloud_videos(current_account())
+    models = await asyncio.to_thread(_connected_video_models)
+    if any(model.provider_type == "openrouter" for model in models):
+        await hosted_videos.refresh_prices()
+        for model in models:
+            spec = hosted_videos.known_model(model.provider_type, model.id)
+            model.second_prices = hosted_videos.second_prices(spec) if spec else {}
+    return ConnectedVideoModelsResponse(models = models)
+
+
+async def _video_connection(provider_id: str, model: str) -> tuple[Any, str, Any]:
+    from core.inference import hosted_videos
+    from core.inference.external_provider import ExternalProviderClient
+    from core.inference.providers import get_base_url, validate_provider_base_url
+    from routes.provider_credentials import provider_config_guard, resolve_provider_api_key_or_400
+    from storage import providers_db
+
+    config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+    if config is None:
+        raise HTTPException(
+            status_code = 404, detail = "This provider is no longer connected. Choose another model."
+        )
+    async with provider_config_guard(
+        provider_id, shared_by_owner = bool(config.get("shared_by_owner"))
+    ):
+        # Re-read under the guard: an edit must not pair a new address with the old key.
+        config = await asyncio.to_thread(providers_db.get_provider, provider_id)
+        if config is None or not config["is_enabled"]:
+            raise HTTPException(status_code = 400, detail = "This provider is turned off.")
+        account_access.require_connection_model_allowed(config, model)
+        try:
+            base_url = validate_provider_base_url(
+                config["base_url"] or get_base_url(config["provider_type"]) or ""
+            )
+        except ValueError as exc:
+            raise HTTPException(status_code = 400, detail = str(exc)) from None
+        spec = hosted_videos.find(config["provider_type"], base_url, model)
+        if spec is None:
+            raise HTTPException(
+                status_code = 400, detail = f"'{model}' cannot make videos on this connection."
+            )
+        account_access.require_connection_model_allowed(config, spec.id)
+        api_key = await asyncio.to_thread(resolve_provider_api_key_or_400, provider_id, None)
+    if not api_key:
+        raise HTTPException(status_code = 400, detail = "This provider has no saved API key.")
+    client = ExternalProviderClient(
+        provider_type = config["provider_type"],
+        base_url = base_url,
+        api_key = api_key,
+        **({"extra_headers": config["extra_headers"]} if config.get("extra_headers") else {}),
+    )
+    return spec, config.get("display_name") or config["provider_type"], client
+
+
+def _cloud_connect(account: AccountContext, generator: str):
+    from core.inference import hosted_videos
+    from core.inference.hosted_images import parse_generator
+
+    picked = parse_generator(generator)
+
+    async def connect():
+        if picked is None:
+            raise hosted_videos.HostedVideoError("This clip's provider is not known any more.")
+        if not await asyncio.to_thread(_queued_account_active, account):
+            raise hosted_videos.HostedVideoError("This account is no longer active.")
+        try:
+            return (await _video_connection(*picked))[2]
+        except HTTPException as exc:
+            raise hosted_videos.HostedVideoError(_refusal_error(exc)["message"]) from None
+
+    return connect
+
+
+def _follow_cloud_videos(account: AccountContext, again: bool = False) -> None:
+    from core.inference import hosted_video_jobs
+    from utils.paths import storage_roots
+
+    if not again and account.account_id in hosted_video_jobs._read:
+        return
+    try:
+        hosted_video_jobs.resume(
+            account.account_id,
+            storage_roots.workspace_root(),
+            functools.partial(_cloud_connect, account),
+        )
+    except Exception as exc:  # noqa: BLE001 -- one account's clips must not hold up another's
+        logger.warning("video.cloud_resume_failed: %s", type(exc).__name__)
+
+
+async def resume_cloud_videos() -> None:
+    from auth import storage
+    from utils.account_context import OWNER, bind_account, reset_account
+
+    def accounts() -> list:
+        listed = [storage.get_account_by_id(row["account_id"]) for row in storage.list_accounts()]
+        return [OWNER, *(a for a in listed if a is not None and not a.is_owner)]
+
+    for account in await asyncio.to_thread(accounts):
+        token = bind_account(account)
+        try:
+            _follow_cloud_videos(account, again = True)
+        finally:
+            reset_account(token)
+
+
+def _cloud_answer(job) -> VideoGenerateResponse:
+    from core.inference import hosted_video_jobs
+
+    waiting = hosted_video_jobs.waiting(job.account_id)
+    if job in waiting:
+        return VideoGenerateResponse(
+            status = "queued", video_id = job.id, queue_position = waiting.index(job) + 1
+        )
+    return VideoGenerateResponse(video_id = job.id)
+
+
+_named_answers: dict[tuple[str, str], asyncio.Future] = {}
+_NAMED_ANSWERS_KEPT = 256
+
+
+async def _answered_once(
+    request_id: str,
+    start,
+    *,
+    hosted: bool = False,
+) -> VideoGenerateResponse:
+    from core.inference import hosted_video_jobs
+
+    key = (current_account_id(), request_id)
+    if (earlier := _named_answers.get(key)) is not None:
+        return await asyncio.shield(earlier)
+    if hosted:
+        _follow_cloud_videos(current_account())
+        if (job := hosted_video_jobs.by_request(*key)) is not None:
+            return _cloud_answer(job)
+    answer = _named_answers[key] = asyncio.get_running_loop().create_future()
+    done = [k for k, future in _named_answers.items() if future.done()]
+    for old in done[: max(0, len(_named_answers) - _NAMED_ANSWERS_KEPT)]:
+        _named_answers.pop(old, None)
+    try:
+        result = await start()
+    except BaseException as exc:
+        # A refusal ordered nothing, so the same request may be tried again.
+        _named_answers.pop(key, None)
+        refusal = exc if isinstance(exc, HTTPException) else HTTPException(status_code = 500)
+        answer.set_exception(refusal)
+        answer.exception()
+        raise
+    answer.set_result(result)
+    return result
+
+
+async def _generate_with_connection(
+    request: VideoGenerateRequest, video_id: str
+) -> VideoGenerateResponse:
+    from core.inference import hosted_video_jobs, hosted_videos
+    from core.inference.hosted_images import parse_generator
+    from utils.paths import storage_roots
+
+    picked = parse_generator(request.generator)
+    if picked is None:
+        raise HTTPException(status_code = 400, detail = "Choose a video model of a connected provider.")
+    if (
+        request.reference_images
+        or request.reference_videos
+        or request.reference_audios
+        or request.continuation_video
+    ):
+        raise HTTPException(
+            status_code = 400,
+            detail = "A provider's video model takes a prompt and start or end frames, not references "
+            "or a clip to continue.",
+        )
+    try:
+        # Reads the finished clip; found missing after the provider was paid, it would cost the clip.
+        await asyncio.to_thread(__import__, "av")
+    except ImportError:
+        raise HTTPException(
+            status_code = 501, detail = "Cloud video needs the 'av' package (PyAV)."
+        ) from None
+    spec, provider, _ = await _video_connection(*picked)
+    seed = request.seed
+    if seed is None and spec.supports_seed:
+        seed = _secrets.randbelow(hosted_videos.SEED_MAX)
+    try:
+        order = await asyncio.to_thread(
+            hosted_videos.checked_order,
+            spec,
+            prompt = request.prompt,
+            duration = request.duration_s,
+            ratio = request.aspect_ratio,
+            choices = request.connection_options,
+            negative_prompt = request.negative_prompt,
+            seed = seed,
+            first_frame = request.first_frame,
+            last_frame = request.last_frame,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    account = current_account()
+    job = hosted_video_jobs.HostedVideoJob(
+        id = video_id,
+        account_id = account.account_id,
+        spec = spec,
+        order = order,
+        provider = provider,
+        generator = request.generator,
+        connect = _cloud_connect(account, request.generator),
+        folder = storage_roots.workspace_root(),
+        request_id = request.request_id,
+    )
+    if request.request_id:
+        from core.inference import video_gallery
+        if (saved := await asyncio.to_thread(video_gallery.get_record, video_id)) is not None:
+            hosted_video_jobs.add_saved(job, saved)
+            return _cloud_answer(job)
+    try:
+        hosted_video_jobs.add(job)
+    except hosted_video_jobs.TrackFull as exc:
+        raise HTTPException(status_code = 429, detail = str(exc)) from None
+    return _cloud_answer(job)
+
+
 @router.post("/video/generate", response_model = VideoGenerateResponse)
 @account_access.gpu_busy_route
 async def generate_video(
     request: VideoGenerateRequest,
     current_subject: str = Depends(get_current_subject),
     hf_token: Optional[str] = Depends(get_hf_token),
+    *,
+    http_request: Request = None,
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
     """Start a generation job and return at once (the begin_load pattern): a clip
     takes minutes, and secure mode's tunnel caps the origin response window near
@@ -925,16 +1214,88 @@ async def generate_video(
     follows it until it starts.
 
     With media auto-switch on, ``model`` names the video model to generate on and is loaded
-    when it is not the resident one."""
-    video_id = uuid.uuid4().hex
+    when it is not the resident one.
+
+    ``generator`` names a saved connection's model instead: its provider makes the clip beside any
+    local render, and the same routes follow and stop it by its ``video_id``.
+
+    ``expect_model`` (``model_ref`` of GET /video/status) refuses the clip when another model is loaded."""
+    from core.inference import hosted_video_jobs
+
+    if request.generator:
+        from auth.authentication import security
+        from core.inference.llama_keepwarm import (
+            untrack_current_media_request,
+            untrack_current_request,
+        )
+
+        if http_request is not None:
+            untrack_current_request(http_request.scope)
+            untrack_current_media_request(http_request.scope)
+        if http_request is None or await authenticated_via_api_key(await security(http_request)):
+            raise HTTPException(
+                status_code = 403,
+                detail = "A connected provider's video models can only be used from the Unsloth UI.",
+            )
+
+    async def start() -> VideoGenerateResponse:
+        if request.generator:
+            video_id = (
+                hosted_video_jobs.clip_id(current_account_id(), request.request_id)
+                if request.request_id
+                else uuid.uuid4().hex
+            )
+            return await _generate_with_connection(request, video_id)
+        pinned = None
+        if expect_model is not None:
+            pinned = await asyncio.to_thread(_require_expected_video_model, expect_model)
+        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex, pinned)
+
+    if request.request_id:
+        return await _answered_once(request.request_id, start, hosted = bool(request.generator))
+    return await start()
+
+
+def _model_ref(status: dict) -> str:
+    """One MiniMax-H3 repo holds a model for start and end pictures and one for references."""
+    from core.inference.remote_unsloth_images import model_id
+    return ":".join(filter(None, (model_id(status), status.get("h3_task"))))
+
+
+def _require_expected_video_model(expect_model: str) -> Optional[tuple]:
+    """The checked model, for the start or the queue to pin; None when nothing is loaded."""
+    backend = _video_backend()
+    snapshot, state = backend.generation_snapshot()
+    status = backend.status()
+    # While another model loads nothing is resident, and the clip would wait for that one.
+    changed = (
+        _model_ref(status) != expect_model if status.get("loaded") else backend.loading_repo_ids()
+    )
+    if changed:
+        raise HTTPException(status_code = 409, detail = model_changed_msg("video"))
+    return _resident_identity(snapshot, state) if state is not None else None
+
+
+async def _generate_here(
+    request: VideoGenerateRequest,
+    current_subject: str,
+    hf_token: Optional[str],
+    video_id: str,
+    pinned_model: Optional[tuple] = None,
+) -> VideoGenerateResponse:
     arrival = next(_arrivals)
     started, _ = await _start_now(
-        lambda: _start_page_video(request, current_subject, hf_token, video_id), arrival
+        lambda: _start_page_video(
+            request, current_subject, hf_token, video_id, pinned_model = pinned_model
+        ),
+        arrival,
     )
     if started:
         return VideoGenerateResponse(video_id = video_id)
     try:
-        return await _queue_page_video(request, current_subject, hf_token, video_id, arrival)
+        return await _queue_page_video(
+            request, current_subject, hf_token, video_id, arrival, pinned_model
+        )
     finally:
         _end_admission(arrival)
 
@@ -945,6 +1306,7 @@ async def _queue_page_video(
     hf_token: Optional[str],
     video_id: str,
     arrival: int,
+    pinned_model: Optional[tuple] = None,
 ) -> VideoGenerateResponse:
     display = await asyncio.to_thread(_page_queue_display, request)
     entry = _QueuedVideo(
@@ -968,7 +1330,7 @@ async def _queue_page_video(
         batch_guidance = display.batch_guidance,
         batch_fps = display.batch_fps,
         arrival = arrival,
-        pinned_model = display.pinned_model,
+        pinned_model = pinned_model or display.pinned_model,
         batch_shifts = display.batch_shifts,
         payload_bytes = _payload_bytes(request.model_dump()),
     )
@@ -1184,8 +1546,23 @@ async def video_generate_progress(
     preview: bool = Query(False),
 ):
     """``video_id`` names the caller's clip: once it has ended its own outcome answers, even after
-    a successor's progress replaced it (the queue starts the next clip at once). ``preview``: a
-    visible page shows the running render's live preview, so the denoise loop keeps producing it."""
+    a successor's progress replaced it (the queue starts the next clip at once). Without it, a clip a
+    connection is making answers while nothing renders here. ``preview``: a visible page keeps the
+    denoise loop producing live previews."""
+    from core.inference import hosted_video_jobs
+
+    account_id = current_account_id()
+    if video_id and (cloud := hosted_video_jobs.get(account_id, video_id)) is not None:
+        cloud.told = cloud.told or cloud.ended
+        return VideoGenerateProgressResponse(**cloud.progress())
+    answer = await _local_generate_progress(video_id, preview)
+    if video_id or getattr(answer, "active", False):
+        return answer
+    cloud = hosted_video_jobs.followed(account_id)
+    return VideoGenerateProgressResponse(**cloud.progress()) if cloud else answer
+
+
+async def _local_generate_progress(video_id: Optional[str], preview: bool):
     # Keep off the loop: this is usually the first import of the video stack.
     backend = await asyncio.to_thread(_video_backend)
     outcome_of = getattr(backend, "generate_outcome", None)
@@ -1222,8 +1599,7 @@ async def video_generate_progress(
 
 @router.get("/video/queue", response_model = VideoQueueResponse)
 async def video_queue_jobs(current_subject: str = Depends(get_current_subject)):
-    """The caller's own waiting videos (every entry point), each with its place and ETA, and its
-    queued Video page clips that ended before they started."""
+    """The caller's waiting videos, each with its place and ETA, and the connection clips running for the caller."""
     return await asyncio.to_thread(_own_video_queue)
 
 
@@ -1257,12 +1633,38 @@ async def _cancel_video_id(request: Request) -> Optional[str]:
 async def cancel_video_generation(
     request: Request, current_subject: str = Depends(get_current_subject)
 ):
+    from core.inference import hosted_video_jobs
+
     video_id = await _cancel_video_id(request)
-    cancelled = await _cancel_queued_or_running(video_id)
+    account_id = current_account_id()
+    cancelled = hosted_video_jobs.cancel(account_id, video_id) if video_id is not None else None
+    if cancelled is None:
+        cancelled = await _cancel_queued_or_running(video_id)
+        if video_id is None and not cancelled:
+            cancelled = bool(hosted_video_jobs.cancel(account_id))
     if video_id is not None and not cancelled:
         # Hidden and foreign renders answer the same, so this reveals nothing about them.
         raise HTTPException(status_code = 409, detail = "That video is not rendering.")
     return {"cancelled": cancelled}
+
+
+class VideoFetchAgainRequest(BaseModel):
+    video_id: str = Field(..., max_length = 128)
+
+
+@router.post("/video/generate/fetch-again")
+async def fetch_paid_video_again(
+    body: VideoFetchAgainRequest, current_subject: str = Depends(get_current_subject)
+):
+    """Follows a connection's clip again that was made but could not be fetched. It orders nothing."""
+    from core.inference import hosted_video_jobs
+
+    if not hosted_video_jobs.fetch_again(current_account_id(), body.video_id):
+        raise HTTPException(
+            status_code = 409,
+            detail = "Studio cannot ask for this clip now. Restart Studio, then look again.",
+        )
+    return {"video_id": body.video_id}
 
 
 class VideoFusedGuidanceRaceRequest(BaseModel):
@@ -1281,8 +1683,6 @@ async def video_fused_guidance_race(
 ):
     """Owner only: race LTX-2.5 dev unfused vs fused guidance on an idle engine and persist the verdict Auto reads.
     409 when the load cannot be raced or the engine is busy."""
-    import functools
-
     from core.inference.diffusion_batch_race import RaceRefused
 
     if account_access.managed_account():
@@ -1328,14 +1728,20 @@ async def video_status(
 
     # A never-used backend is not imported; off the loop, as a first import can block.
     backend = await asyncio.to_thread(engine_if_imported, VIDEO)
+    hidden = media_load_ids.holds_anothers_model("video", backend)
     status_dict, load_id, resident_load_id = await asyncio.to_thread(
         media_load_ids.snapshot_ids,
         "video",
         backend,
         unloaded_video_status if backend is None else backend.status,
     )
-    if account_access.resident_hidden("video", status_dict.get("repo_id")):
-        return account_access.hidden_resident_response()
+    # Asked before and after the read: a load can begin or end in between.
+    if (
+        hidden
+        or media_load_ids.holds_anothers_model("video", backend)
+        or account_access.resident_hidden("video", status_dict.get("repo_id"))
+    ):
+        return account_access.hidden_resident_response(media_load_ids.own_load_id("video", backend))
     # Step-skip counters are shown only to the clip's own account.
     if (
         status_dict.get("transformer_cache_stats") is not None
@@ -1348,7 +1754,12 @@ async def video_status(
     if status_dict.get("loaded") and status_dict.get("resident_mib") is None:
         from core.inference.gpu_residency import media_owner_held_mib
         status_dict = {**status_dict, "resident_mib": media_owner_held_mib("video")}
-    status_dict = {**status_dict, "load_id": load_id, "resident_load_id": resident_load_id}
+    status_dict = {
+        **status_dict,
+        "load_id": load_id,
+        "resident_load_id": resident_load_id,
+        "model_ref": _model_ref(status_dict) if status_dict.get("loaded") else None,
+    }
     # This route answers after the resolving request ended, so there is no handle to restore.
     return redact_host_paths(VideoStatusResponse(**status_dict), via_api_key = via_api_key)
 
@@ -1666,8 +2077,38 @@ async def export_gallery_video(
     )
 
 
+@router.post("/video/read-settings", response_model = VideoFileSettings)
+async def read_video_settings(
+    request: Request, current_subject: str = Depends(get_current_subject)
+):
+    """The Unsloth or ComfyUI settings in an MP4, MOV or WebM; null if there are none or it is unreadable. Nothing is kept."""
+    from core.inference.video_metadata import read_settings
+
+    try:
+        form = await request.form(max_files = 1, max_fields = 4)
+    except Exception:  # noqa: BLE001 -- starlette's own error names its parser
+        raise HTTPException(
+            status_code = 400, detail = "Send one video file as multipart/form-data."
+        ) from None
+    try:
+        upload = form.get("file")
+        if not isinstance(upload, UploadFile):
+            raise HTTPException(
+                status_code = 400, detail = "Send one video file as multipart/form-data."
+            )
+        if (upload.size or 0) > LIBRARY_UPLOAD_MAX_BYTES:
+            raise HTTPException(status_code = 413, detail = "The video file is too large.")
+        settings, source = await asyncio.to_thread(read_settings, upload.file)
+    finally:
+        await form.close()
+    return VideoFileSettings(settings = settings, source = source)
+
+
 def _forget_terminal_video(video_id: Optional[str]) -> None:
     """Stops a reload showing a card for a deleted file; best-effort."""
+    from core.inference import hosted_video_jobs
+
+    hosted_video_jobs.forget(current_account_id(), video_id)
     try:
         from core.inference.video import get_video_backend
         get_video_backend().forget_terminal_video(video_id)
@@ -1681,7 +2122,7 @@ async def move_gallery_video(
     body: GalleryMoveRequest,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Move one video to just after ``after_id``. Dropping among pins pins it, elsewhere unpins it."""
+    """Move one video to just after ``after_id``."""
     from core.inference import video_gallery
 
     try:
@@ -1728,13 +2169,11 @@ async def update_gallery_video_flags(
     patch: GalleryFlagsPatch,
     current_subject: str = Depends(get_current_subject),
 ):
-    """Pin/unpin or archive/restore one clip. Omitted fields are left alone."""
+    """Archive or restore one clip. Omitted fields are left alone."""
     from core.inference import video_gallery
 
     try:
-        record = await asyncio.to_thread(
-            video_gallery.set_flags, video_id, pinned = patch.pinned, archived = patch.archived
-        )
+        record = await asyncio.to_thread(video_gallery.set_flags, video_id, archived = patch.archived)
     except OSError as exc:
         logger.warning("video_gallery.set_flags_failed: %s", exc)
         raise HTTPException(status_code = 500, detail = "Could not save the change to this video.")
@@ -1770,7 +2209,7 @@ async def clear_gallery_videos(current_subject: str = Depends(get_current_subjec
         logger.warning("video_gallery.clear_blocked: %s", exc)
         raise HTTPException(
             status_code = 503,
-            detail = "Could not read the gallery's pin/archive data, so clearing was stopped to "
+            detail = "Could not read the gallery's archive data, so clearing was stopped to "
             "avoid deleting archived videos.",
         )
     _forget_terminal_video(None)
@@ -1798,6 +2237,7 @@ _VIDEO_CREATE_FIELDS = (
     "guidance",
     "num_frames",
     "fps",
+    "input_reference_is_first_frame",
     "last_frame",
 )
 _VIDEO_CREATE_LISTS = ("reference_images", "reference_audios")
@@ -2366,6 +2806,7 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
     if not audios:
         return None
     from core.inference.video import _decode_b64_media
+    from utils.media_tracks import UnreadableTrack
 
     try:
         from core.inference.video_minimax_h3 import (
@@ -2380,6 +2821,10 @@ def _refuse_unreadable_audio(audios: Optional[list[str]]):
             decoded.append(decode_h3_reference_audio(_decode_b64_media(item)))
         except ImportError:
             return None
+        except UnreadableTrack as exc:
+            raise _openai_video_error(
+                400, f"reference_audios[{index}]: {exc}", param = "reference_audios"
+            )
         except Exception:  # noqa: BLE001 -- any decode failure is client input feedback
             raise _openai_video_error(
                 400, f"reference_audios[{index}] is not readable audio.", param = "reference_audios"
@@ -2640,7 +3085,8 @@ def _refuse_family_inputs(
         else None
     )
     validate_video_request_shape(fam, width, height, want_frames, fps = body.fps)
-    ref2va = h3_task == H3_TASK_REFERENCES
+    # A picture the clip must start on stays a keyframe, which this load refuses.
+    ref2va = h3_task == H3_TASK_REFERENCES and not body.input_reference_is_first_frame
     validate_video_keyframe_conditioning(
         fam,
         h3_task,
@@ -2836,7 +3282,11 @@ async def _start_openai_video(
                 width = width,
                 height = height,
                 duration_s = seconds,
-                input_reference = reference,
+                **{
+                    "first_frame"
+                    if body.input_reference_is_first_frame
+                    else "input_reference": reference
+                },
                 video_id = video_id,
                 seed = seed,
                 # Headless (API, chat tool, MCP): nothing shows the preview.
@@ -3130,6 +3580,33 @@ def _own_queued_videos() -> list[VideoJob]:
     ]
 
 
+def _queued_h3_prompts() -> list[str]:
+    """Prompts of the waiting text-only clips for the loaded MiniMax-H3, next first; called on the render's thread."""
+    from core.inference.video import get_video_backend
+
+    status, state = get_video_backend().generation_snapshot()
+    if getattr(getattr(state, "family", None), "name", None) != "minimax-h3":
+        return []
+    resident = _resident_identity(status, state)
+    prompts = []
+    for entry in _ordered_queue():
+        request = entry.page or entry.body
+        pictures = entry.reference or any(
+            getattr(request, name, None)
+            for name in (
+                "first_frame",
+                "last_frame",
+                "reference_images",
+                "reference_videos",
+                "reference_audios",
+                "continuation_video",
+            )
+        )
+        if not pictures and resident in (entry.pinned_model, entry.batch_target):
+            prompts.append(entry.shown_prompt)
+    return prompts
+
+
 def queued_video_count() -> int:
     return len(_VIDEO_QUEUE)
 
@@ -3146,7 +3623,7 @@ def _payload_bytes(value) -> int:
 
 def _enqueue_video(entry: _QueuedVideo) -> None:
     """No await inside, so two requests on the loop cannot pass a cap together."""
-    from core.inference import video_queue
+    from core.inference import video_minimax_h3_shared_encode, video_queue
 
     account_id = entry.account.account_id
     mine = [queued for queued in _VIDEO_QUEUE if queued.account.account_id == account_id]
@@ -3179,6 +3656,7 @@ def _enqueue_video(entry: _QueuedVideo) -> None:
         _VIDEO_QUEUE.append(entry)
     else:
         _VIDEO_QUEUE.insert(later, entry)
+    video_minimax_h3_shared_encode.read_queue(_queued_h3_prompts)
     video_queue.wake_event().set()
     _ensure_video_drainer()
 
@@ -3276,8 +3754,8 @@ def _page_queue_display(request: VideoGenerateRequest) -> _PageQueueDisplay:
     resident = status.get("repo_id") if fam is not None else None
     model = public_model_id(str(resident or request.model or "video"))
     width, height = request.width, request.height
-    if fam is not None and request.first_frame and not (width and height):
-        # Use the start frame's resolved canvas, so queued size and batch key match the clip's own.
+    if fam is not None and (request.first_frame or request.last_frame) and not (width and height):
+        # Use the picture's resolved canvas, so queued size and batch key match the clip's own.
         try:
             canvas = _keyframe_canvas(
                 fam, h3_task, request.first_frame, request.last_frame, (width, height)
@@ -3404,7 +3882,43 @@ def _own_video_queue() -> VideoQueueResponse:
     for outcome in _page_outcomes.get(account_id, []):
         if outcome["ended_at"] >= horizon:
             jobs.append(VideoQueueJob(**{k: v for k, v in outcome.items() if k != "ended_at"}))
-    return VideoQueueResponse(jobs = jobs)
+    from core.inference import hosted_video_jobs
+
+    jobs += [
+        VideoQueueJob(
+            video_id = job.id,
+            status = "queued",
+            queue_position = place,
+            prompt = job.order.prompt,
+            created_at = int(job.created_at),
+            provider = job.provider,
+        )
+        for place, job in enumerate(hosted_video_jobs.waiting(account_id), start = 1)
+    ]
+    return VideoQueueResponse(
+        jobs = jobs,
+        running = [
+            HostedVideoRunning(
+                video_id = job.id,
+                prompt = job.order.prompt,
+                created_at = int(job.created_at),
+                provider = job.provider,
+                generator = job.generator,
+                stopped_late = job.late,
+            )
+            for job in hosted_video_jobs.running(account_id)
+        ],
+        failed_unseen = [
+            HostedVideoRunning(
+                video_id = job.id,
+                prompt = job.order.prompt,
+                created_at = int(job.created_at),
+                provider = job.provider,
+                generator = job.generator,
+            )
+            for job in hosted_video_jobs.failed_unseen(account_id)
+        ],
+    )
 
 
 async def _cancel_queued_or_running(video_id: Optional[str]) -> bool:
@@ -3478,12 +3992,8 @@ def _queued_job_display(
     body: VideoJobCreateRequest, reference: Optional[str], inputs: _VideoCreateInputs
 ) -> tuple[str, str, str]:
     from core.inference.gpu_arbiter import VIDEO
-    from core.inference.media_auto_switch import resident_answers_media_request
-    from core.inference.media_model_index import (
-        VIDEO_TASK,
-        expected_partition,
-        resolve_local_media_model,
-    )
+    from core.inference.media_auto_switch import _resolve_pick, resident_answers_media_request
+    from core.inference.media_model_index import VIDEO_TASK, expected_partition
     from core.inference.video import (
         _detect_load_family,
         _family_shape_defaults,
@@ -3509,7 +4019,7 @@ def _queued_job_display(
         if state is not None:
             target = _resident_identity(snapshot, state)
     else:
-        pick = resolve_local_media_model(body.model.strip(), task = VIDEO_TASK)
+        pick = _resolve_pick(VIDEO, body.model.strip(), VIDEO_TASK)
         fam = pick and _detect_load_family(pick.model_path, pick.gguf_filename, None)
         h3_task = expected_partition(pick) if fam else None
         if fam:

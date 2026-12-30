@@ -144,11 +144,11 @@ test("residency remains a cache mutation safety input", () => {
 
   assert.match(
     ggufCard,
-    /mutationBlocked=\{\s*runPending \|\|\s*isLoadingThisModel \|\|\s*\(isActive && item\.key === activeVariantKey\)/,
+    /inUse=\{isActive && item\.key === activeVariantKey\}\s*loading=\{runPending \|\| isLoadingThisModel\}/,
   );
   assert.match(
     ggufCard,
-    /canDelete=\{[\s\S]*?!selectedIsActive[\s\S]*?!isLoadingThisModel[\s\S]*?\}/,
+    /deleteBlocked=\{deleteBlocker\(\{\s*inUse: Boolean\(selectedIsActive\),\s*loading: isLoadingThisModel \|\| runPending,/,
   );
   assert.match(
     ggufCard,
@@ -164,7 +164,7 @@ test("residency remains a cache mutation safety input", () => {
   );
   assert.match(
     safetensorsCard,
-    /const canDelete =[\s\S]*?!isActive &&[\s\S]*?!isLoadingThisModel &&[\s\S]*?!runPending;/,
+    /const deleteBlocked = deleteBlocker\(\{\s*inUse: isActive,\s*loading: isLoadingThisModel \|\| runPending,/,
   );
 });
 
@@ -197,7 +197,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(hubPage, /to: "\/chat", search: \{ new: requestId \}/);
   assert.match(
     modelInspector,
-    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);\s*const mediaPage = studioPageForTask\(mediaTask \?\? undefined\);/,
+    /const mediaTask = taskForMediaPick\(model\.pipelineTag, model\.task\);[\s\S]{0,120}?const mediaPage =\s*runsAudio \|\| audioUnsupported\s*\? undefined\s*: studioPageForTask\(mediaTask \?\? undefined\);/,
   );
   assert.match(
     hubPage,
@@ -260,7 +260,7 @@ test("the Hub routes Run to its owning workflow without owning runtime actions",
   assert.match(modelInspector, /const runEligible = isHubModelRunEligible\(/);
   assert.match(
     modelInspector,
-    /\? \(selection: HubModelRunSelection\) =>\s*onRun\(selection, audioPage \? "audio" : mediaPage\)/,
+    /\? \(selection: HubModelRunSelection\) =>\s*onRun\(\s*selection,\s*audioPage && !hubSelectionRunsInChat\(model, selection\) \? "audio" : mediaPage,\s*\)/,
   );
   assert.match(
     ggufCard,

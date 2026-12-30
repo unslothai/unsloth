@@ -4,8 +4,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { readSrc } from "./helpers/kit.ts";
+import * as droppedFolders from "../src/lib/dropped-folders.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 import * as sourceFolderCopy from "../src/features/rag/components/source-folder-copy.ts";
+import * as documentFailures from "../src/features/rag/lib/document-failures.ts";
 import { isLinkedFolderManaged, terminalJobStatus } from "../src/features/rag/types/rag.ts";
 import type {
   IndexJob,
@@ -25,6 +27,7 @@ type Hook = {
   uploading: boolean;
   hasIndexing: boolean;
   upload: (files: File[], scope?: ScopeOverride) => Promise<void>;
+  remove: (documentId: string) => Promise<boolean>;
   retry: (documentId: string) => Promise<void>;
   canRetry: (documentId: string) => boolean;
   refresh: (opts?: { quiet?: boolean }) => Promise<boolean>;
@@ -60,6 +63,7 @@ function harness(
   const effects: Array<() => void> = [];
   let cursor = 0;
   const errors: string[] = [];
+  const failed: string[] = [];
   const infos: string[] = [];
   const uploads: string[] = [];
   const uploaded = {
@@ -107,7 +111,7 @@ function harness(
     useRagDocuments: (
       scope: RagDocumentScope | null,
       lister: () => Promise<RagDocument[]>,
-      options?: { keepFailed?: boolean },
+      options?: { keepFailed?: boolean; onFailed?: (filename: string) => void },
     ) => Hook;
   }>(
     new URL(
@@ -116,6 +120,7 @@ function harness(
     ),
     {
       react,
+      "@/lib/dropped-folders": droppedFolders,
       "@/features/auth": { getAuthSessionEpoch: options.session ?? (() => 0) },
       "@/features/native-intents": {},
       // No desktop update is running in these: every failure here is a real one and must report.
@@ -131,6 +136,7 @@ function harness(
         },
       },
       "../types/rag": { isLinkedFolderManaged, terminalJobStatus },
+      "../lib/document-failures": documentFailures,
       "./source-folder-copy": sourceFolderCopy,
       "../api/rag-availability": {
         useRagAvailabilityStore: {
@@ -168,6 +174,7 @@ function harness(
   );
   return {
     errors,
+    failed,
     infos,
     uploads,
     setScope(next: RagDocumentScope | null) {
@@ -175,7 +182,10 @@ function harness(
     },
     render() {
       cursor = 0;
-      const result = runHook(scope, lister, { keepFailed: options.keepFailed });
+      const result = runHook(scope, lister, {
+        keepFailed: options.keepFailed,
+        onFailed: (filename) => failed.push(filename),
+      });
       for (const effect of effects.splice(0)) effect();
       return result;
     },
@@ -249,6 +259,7 @@ test("failed scope resolution cannot upload into the previous chat", async () =>
     await flush();
     await hook.upload([report()], Promise.resolve(null));
     assert.deepEqual(app.uploads, []);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't attach documents"]);
   } finally {
     app.dispose();
@@ -315,51 +326,90 @@ test("an original job failure is preserved after its event stream ends", async (
       [{ id: "doc", status: "failed", error: "Invalid PDF" }],
     );
     assert.equal(after.canRetry("doc"), true);
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.deepEqual(app.errors, ["Couldn't index report.pdf"]);
   } finally {
     app.dispose();
   }
 });
 
-test("a refresh that lists the failure first keeps the row retryable", async () => {
-  let listed = false;
-  let release = () => {};
-  const polled = new Promise<void>((resolve) => {
-    release = resolve;
-  });
+test("a slow running snapshot cannot undo a job failure or cancel a second send", async () => {
+  const failed = deferred<void>();
+  const stale = deferred<RagDocument[]>();
+  let reads = 0;
+  const doc = { id: "doc", filename: "report.pdf" };
   const app = harness({
-    events: async function* () {},
-    // The job poll answers only after the list has already reported the failure.
-    getJob: async () => {
-      await polled;
-      return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
+    events: async function* () {
+      await failed.promise;
+      yield { type: "error", error: "Invalid PDF" };
     },
-    list: async () =>
-      listed
-        ? ([{ id: "doc", filename: "report.pdf", status: "failed", error: "Invalid PDF" }] as unknown as RagDocument[])
-        : [],
+    list: async () => {
+      if (++reads === 1) return [];
+      if (reads === 2) return stale.promise;
+      return [row({ ...doc, status: "failed" })];
+    },
   });
   try {
-    let hook = app.render();
+    const hook = app.render();
     await flush();
-    const uploading = hook.upload([report()]);
+    await hook.upload([report()]);
+    const pending = hook.refresh({ quiet: true });
+    failed.resolve();
     await flush();
-    listed = true;
-    await app.render().refresh({ quiet: true });
-    await flush();
-    release();
-    await uploading;
-    await flush();
-    hook = app.render();
-    assert.deepEqual(
-      hook.documents.map(({ id, status }) => ({ id, status })),
-      [{ id: "doc", status: "failed" }],
-    );
-    assert.equal(hook.canRetry("doc"), true);
+    stale.resolve([row({ ...doc, status: "running" })]);
+    await pending;
+    const after = app.render();
+    await after.refresh();
+    assert.deepEqual(app.failed, ["report.pdf"]);
+    assert.equal(after.hasIndexing, false);
   } finally {
     app.dispose();
   }
 });
+
+for (const late of ["upload", "job poll"]) {
+  test(`a failure listed before the ${late} response reports once and stays retryable`, async () => {
+    const release = deferred<void>();
+    let listed = false;
+    const app = harness({
+      api: {
+        uploadThreadDocument: async () => {
+          if (late === "upload") await release.promise;
+          return { documentId: "doc", jobId: "job", filename: "report.pdf" };
+        },
+      },
+      events: async function* () {
+        if (late === "upload") yield { type: "error", error: "Invalid PDF" };
+      },
+      getJob: async () => {
+        await release.promise;
+        return { id: "job", documentId: "doc", status: "failed", error: "Invalid PDF" };
+      },
+      list: async () => listed ? [row({ id: "doc", filename: "report.pdf", status: "failed" })] : [],
+    });
+    try {
+      const hook = app.render();
+      await flush();
+      const uploading = hook.upload([report()]);
+      await flush();
+      listed = true;
+      await app.render().refresh({ quiet: true });
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      release.resolve();
+      await uploading;
+      await flush();
+      const after = app.render();
+      assert.deepEqual(app.failed, ["report.pdf"]);
+      assert.deepEqual(
+        after.documents.map(({ id, status }) => ({ id, status })),
+        [{ id: "doc", status: "failed" }],
+      );
+      assert.equal(after.canRetry("doc"), true);
+    } finally {
+      app.dispose();
+    }
+  });
+}
 
 test("a refused upload stays as a failed chip and Retry sends the same file again", async () => {
   const app = harness({ failUploads: 1 });
@@ -372,6 +422,7 @@ test("a refused upload stays as a failed chip and Retry sends the same file agai
     const failed = hook.documents[0];
     assert.equal(failed?.status, "failed");
     assert.equal(failed?.error, "Server busy");
+    assert.deepEqual(app.failed, ["report.pdf"]);
     assert.equal(hook.canRetry(failed!.id), true);
     assert.deepEqual(app.errors, ["Couldn't upload report.pdf"]);
 
@@ -839,6 +890,35 @@ test("a chat reopened during its upload waits for the files still to come", asyn
     assert.equal(hook.hasIndexing, false);
   } finally {
     reopened.dispose();
+  }
+});
+
+test("a file removed in a chat leaves the side chat's list too", async () => {
+  let listed = [{ id: "doc", filename: "report.pdf", status: "completed" }] as RagDocument[];
+  let removing = 0;
+  const options = {
+    list: async () => listed,
+    api: {
+      deleteDocument: async () => void (listed = []),
+      knowledgeBaseUploadCount: () => removing,
+      noteKnowledgeBaseUpload(kbId: string, delta: number) {
+        removing += delta;
+        window.dispatchEvent(new CustomEvent("kb-uploads", { detail: { kbId } }));
+      },
+    },
+  };
+  const chat = harness(options);
+  const side = harness(options);
+  try {
+    for (const app of [chat, side]) app.render();
+    await flush();
+    assert.equal(side.render().documents.length, 1);
+    await chat.render().remove("doc");
+    await flush();
+    const { documents, hasIndexing } = side.render();
+    assert.deepEqual([documents, hasIndexing], [[], false]);
+  } finally {
+    for (const app of [chat, side]) app.dispose();
   }
 });
 

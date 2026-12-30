@@ -677,7 +677,7 @@ def test_a_failed_replica_build_flushes_with_captures_held_off(monkeypatch):
     router.replica_factory = boom
     router._build_replica()
     assert "replica unavailable" in router.disabled_reason
-    assert flushes == [1] and cg._OUTSIDE_JOBS == 0
+    assert flushes == [1, 1] and cg._OUTSIDE_JOBS == 0
 
 
 def _step(dit, latents, t, cond, uncond):

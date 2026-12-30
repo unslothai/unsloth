@@ -47,7 +47,7 @@ def cached_gguf_source_partial(repo_id: str, quant: str, snapshot: Path) -> bool
         repo_signal_applies = inventory_scan.repo_signal_applies_to_snapshot(
             repo_cache_dir, snapshot
         ),
-    )
+    ) and not inventory_scan.whole_recorded_copy(repo_id, quant, repo_cache_dir, snapshot)
 
 
 def _prefer_duplicate(

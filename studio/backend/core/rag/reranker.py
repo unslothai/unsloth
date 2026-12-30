@@ -9,6 +9,7 @@ import hashlib
 import logging
 import math
 import os
+import re
 import threading
 import time
 from collections import OrderedDict
@@ -20,7 +21,7 @@ from utils.account_context import account_thread
 from utils.reranker_settings import get_reranker_enabled
 
 from . import config
-from .embed_llama_server import _TRANSPORT_ERRORS, LlamaServerBackend, _embed_host
+from .embed_llama_server import _TRANSPORT_ERRORS, LlamaServerBackend
 
 logger = logging.getLogger(__name__)
 
@@ -36,16 +37,14 @@ _PAUSE_S = 300.0
 _SCORING_BUDGET_S = 10.0
 
 _SLOTS = 4
-# Query, passage and separators must fit one slot, and one physical batch, or llama-server refuses them.
+# Query, passage and separators must fit one slot and one physical batch.
 _SLOT_TOKENS = 1024
 _QUERY_TOKENS = 256
 _TEXT_TOKENS = 640
 
 
 def model_file() -> str:
-    name = RERANK_REPO.rsplit("/", 1)[-1]
-    if name.lower().endswith("-gguf"):
-        name = name[: -len("-gguf")]
+    name = re.sub("-gguf$", "", RERANK_REPO.rsplit("/", 1)[-1], flags = re.IGNORECASE)
     return f"{name}-{RERANK_VARIANT}.gguf"
 
 
@@ -95,39 +94,12 @@ class _RerankServer(LlamaServerBackend):
         # RAG_EMBED_PORT belongs to the embedder, which runs at the same time.
         return self._find_free_port()
 
-    def _build_cmd(
-        self,
-        binary: str,
-        model_path: str,
-        port: int,
-        *,
-        use_gpu: bool,
-        pooling: str | None = None,
-        mmproj: str | None = None,
-    ) -> list[str]:
+    def _build_cmd(self, *args, **kwargs) -> list[str]:
+        cmd = super()._build_cmd(*args, **{**kwargs, "pooling": "rank"})
         batch = str(2 * _SLOT_TOKENS)
-        return [
-            binary,
-            "-m",
-            model_path,
-            "--host",
-            _embed_host(config.EMBED_HOST),
-            "--port",
-            str(port),
-            "--reranking",
-            "--fit",
-            "off",
-            "-c",
-            str(_SLOTS * _SLOT_TOKENS),
-            "-np",
-            str(_SLOTS),
-            "-b",
-            batch,
-            "-ub",
-            batch,
-            "-ngl",
-            "-1" if use_gpu else "0",
-        ]
+        cmd[cmd.index("-ub") + 1] = batch
+        slots = ["-c", str(_SLOTS * _SLOT_TOKENS), "-np", str(_SLOTS)]
+        return [*cmd, "--reranking", *slots, "-b", batch]
 
     def _spawn_once(
         self,
@@ -179,7 +151,7 @@ class _RerankServer(LlamaServerBackend):
         *,
         keep_end: bool = False,
     ) -> str:
-        # Never more tokens than bytes, so short texts need no count.
+        # Never more tokens than bytes.
         if len(text) < limit and len(text.encode("utf-8", "replace")) < limit:
             return text
         text = text[-8 * limit :] if keep_end else text[: 8 * limit]
@@ -283,11 +255,6 @@ def enabled() -> bool:
     return get_reranker_enabled() and downloaded()
 
 
-def loaded() -> bool:
-    server = _server
-    return server is not None and server._process_alive()
-
-
 def release() -> None:
     global _server, _paused_until
     with _lock:
@@ -334,8 +301,7 @@ def rerank(
     *,
     share: float = 1.0,
 ) -> list[float] | None:
-    """A score per text, or None to keep the search order. Pass texts best first: a slow machine scores only
-    the first ones."""
+    """None keeps the search order. Pass texts best first: a slow machine scores only the first ones."""
     if not texts:
         return []
     try:

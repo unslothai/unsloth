@@ -286,3 +286,18 @@ def test_why_a_joined_lokr_is_kept_away_from_int8(tmp_path):
     _to_int8(hosted)
     with pytest.raises(Exception, match = "LoKr"):
         _attach(hosted, path)
+
+
+@pytest.mark.parametrize(
+    "repo", ["black-forest-labs/FLUX.1-dev", "black-forest-labs/FLUX.1-schnell"]
+)
+def test_a_flux1_lora_reads_the_hosted_int8_file(monkeypatch, repo):
+    monkeypatch.setattr(D, "native_quant_scheme", lambda *_a, **_k: None)
+    backend = plans._settle_backend(monkeypatch, scheme = "int8")
+    asked = dict(base = repo, repo_id = repo, kind = "pipeline", transformer_quant = None)
+    plan = lambda **k: backend._pipeline_planned_denoiser_scheme(  # noqa: E731
+        detect_family(repo), speed_mode = None, **asked, **k
+    )
+    assert plan() == plan(loras = [("someone/style", 0.8)]) == "int8"
+    monkeypatch.setenv(DP.HOSTED_INT8_LORA_ENV, "0")
+    assert plan(loras = [("someone/style", 0.8)]) is None

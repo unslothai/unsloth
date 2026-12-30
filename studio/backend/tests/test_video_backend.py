@@ -677,7 +677,7 @@ def fake_runtime(monkeypatch, safe_torch_swap):
     torch.Generator = _FakeGenerator
     torch.cuda = types.SimpleNamespace(is_available = lambda: False)
     torch.backends = types.SimpleNamespace(mps = None)
-    torch.inference_mode = lambda: contextlib.nullcontext()
+    torch.inference_mode = lambda mode = True: contextlib.nullcontext()
 
     diffusers = types.ModuleType("diffusers")
     diffusers.GGUFQuantizationConfig = lambda compute_dtype = None: ("quant", compute_dtype)
@@ -997,6 +997,12 @@ def test_validate_rejects_gguf_repo_as_pipeline():
         backend.validate_load_request("unsloth/LTX-2.3-GGUF")
     with pytest.raises(ValueError, match = "pick one of its .gguf files"):
         backend.validate_load_request("unsloth/Wan2.2-TI2V-5B-GGUF/")
+
+
+def test_validate_cosmos3_gguf_repo_says_gguf_cannot_load():
+    with pytest.raises(ValueError, match = "no single-file loader") as exc:
+        VideoBackend().validate_load_request("Hob-forge/Cosmos3-Nano-GGUF")
+    assert "pick one of its .gguf files" not in str(exc.value)
 
 
 def test_detect_load_family_filename_fallback():
@@ -2382,7 +2388,7 @@ def test_video_gguf_status_reports_selected_quant_instead_of_only_compute_dtype(
         family_override = "ltx-2",
     )
 
-    assert status["gguf_variant"] == "Q4_K_M"
+    assert (status["gguf_variant"], status["gguf_filename"]) == ("Q4_K_M", filename)
     quant = status["resolved"]["transformer_quant"]
     assert (quant["value"], quant["source"]) == ("off", "auto")
     assert (
@@ -3534,6 +3540,8 @@ def test_the_checkpoint_entry_is_labelled_when_its_file_is_staged(monkeypatch):
 
 
 def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
+    # Host fit is tested in test_h3_gguf_host_check_before_download.py.
+    monkeypatch.setattr(video_module, "h3_gguf_host_fit", lambda *args, **kwargs: None)
     _plan_api(
         monkeypatch,
         {
@@ -7548,6 +7556,25 @@ def _data_url(width, height):
     return "data:image/png;base64," + base64.b64encode(buf.getvalue()).decode()
 
 
+@pytest.mark.parametrize(
+    "frames, canvas",
+    [
+        (((1200, 1600), None), (768, 1024)),
+        (((1200, 1600), (1920, 1080)), (768, 1024)),
+        ((None, (1200, 1600)), (768, 1024)),
+    ],
+)
+def test_h3_native_clip_without_a_size_takes_the_pictures_shape(monkeypatch, frames, canvas):
+    calls: list = []
+    backend = _h3_native_backend(monkeypatch, calls)
+    first, last = (_data_url(*size) if size else None for size in frames)
+    backend.generate(prompt = "a statue in the rain", first_frame = first, last_frame = last)
+    params = calls[0]["params"]
+    assert (params.width, params.height) == canvas
+    assert calls[0]["init_size"] == (canvas if first else None)
+    assert calls[0]["end_size"] == (canvas if last else None)
+
+
 def test_h3_native_generate_stages_both_keyframes_on_the_canvas(monkeypatch):
     pytest.importorskip("PIL.Image")
     calls: list = []
@@ -7638,15 +7665,15 @@ def test_h3_native_generate_names_each_keyframe_combination(monkeypatch):
     assert calls[-1]["params"].init_img is None
 
 
-def test_h3_omitted_size_keeps_the_reference_canvas(monkeypatch):
+def test_h3_omitted_size_keeps_the_reference_canvas_when_switched_off(monkeypatch):
     pytest.importorskip("PIL.Image")
+    monkeypatch.setenv("UNSLOTH_H3_START_SHAPE", "0")
     calls: list = []
     backend = _h3_native_backend(monkeypatch, calls)
 
     backend.generate(prompt = "p", first_frame = _data_url(1920, 1080))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
 
-    # The reference keyframe node keeps 1344x768 whatever the keyframe's aspect.
     backend.generate(prompt = "p", last_frame = _data_url(1080, 1920))
     assert (calls[-1]["params"].width, calls[-1]["params"].height) == (1344, 768)
     assert calls[-1]["end_size"] == (1344, 768)
@@ -9654,11 +9681,11 @@ def test_h3_reference_audio_refuses_a_clip_past_the_window_while_decoding():
 
 def test_h3_partitions_refuse_each_others_conditioning(monkeypatch):
     keyframe_backend = _h3_native_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_ref2va checkpoint"):
+    with pytest.raises(ValueError, match = "takes no references"):
         keyframe_backend.generate(prompt = "p", reference_images = [_data_url(64, 64)])
 
     reference_backend = _h3_ref_backend(monkeypatch, [])
-    with pytest.raises(ValueError, match = "Load a minimax_h3_fl2va checkpoint"):
+    with pytest.raises(ValueError, match = "is loaded for references"):
         reference_backend.generate(prompt = "p", first_frame = _data_url(64, 64))
 
 
@@ -15729,3 +15756,46 @@ def test_an_ltx23_gguf_load_offers_its_denoiser_the_int8_multiply(
     assert seen == early == (["ltx-2"] if offered else [])
     assert ("gguf_int8_matmul" in status["speed_optims"]) is offered
     assert diffusion_gguf_w8a8.FAMILIES >= {"ltx-2", "ltx-2.5"}
+
+
+@pytest.mark.parametrize(
+    "family, name, base, denoisers",
+    [
+        ("wan2.2-ti2v-5b", "Wan2.2-TI2V-5B-Q4_K_M.gguf", "Wan-AI/Wan2.2-TI2V-5B-Diffusers", 1),
+        (
+            "wan2.2-t2v-a14b",
+            "LowNoise/Wan2.2-T2V-A14B-LowNoise-Q4_K_M.gguf",
+            "Wan-AI/Wan2.2-T2V-A14B-Diffusers",
+            2,
+        ),
+    ],
+)
+def test_a_wan_gguf_load_offers_every_denoiser_the_int8_multiply(
+    fake_runtime, tmp_path, monkeypatch, family, name, base, denoisers
+):
+    from core.inference import diffusion_autoopt as autoopt
+    from core.inference import diffusion_gguf_w8a8
+
+    seen: list = []
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SDPA_PIN", "0")
+    monkeypatch.setattr(
+        diffusion_gguf_w8a8, "install", lambda dit, fam, *_a, **_kw: seen.append((dit, fam)) or 300
+    )
+    monkeypatch.setattr(autoopt, "run_speed_layer", lambda *_a, **_kw: {"compiled_dequant": True})
+    files = [name, name.replace("LowNoise", "HighNoise")] if "LowNoise" in name else [name]
+    for file in files:
+        (tmp_path / file).parent.mkdir(exist_ok = True)
+        (tmp_path / file).write_bytes(b"weights")
+    backend = VideoBackend()
+    status = backend.load_pipeline(
+        str(tmp_path),
+        gguf_filename = name,
+        base_repo = base,
+        family_override = family,
+        _load_token = backend._load_token,
+    )
+    pipe = backend._state.pipe
+    both = [pipe.transformer, getattr(pipe, "transformer_2", None)]
+    assert status["loaded"] is True
+    assert [id(dit) for dit, _fam in seen] == [id(dit) for dit in both[:denoisers]]
+    assert "gguf_int8_matmul" in status["speed_optims"]

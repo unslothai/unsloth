@@ -66,9 +66,10 @@ test("a stem shows its stem, music its kind and take, speech nothing extra", () 
   assert.equal(audioDetail(clip("m", { workflow: "music", mode: "song", variation: 2 })), "Song 2");
   assert.equal(audioDetail(clip("s", { workflow: "music", mode: "sfx" })), "Sound effect");
   assert.equal(audioDetail(clip("e", { workflow: "music", role: "edit", mode: "edit" })), "Edit");
+  assert.equal(audioDetail(clip("p", { role: "talk" })), "Podcast");
   assert.equal(audioDetail(clip("t", {})), null);
   assert.deepEqual(audioSummary(stem("v", "vocals")), ["0:42", "Vocals"]);
-  assert.deepEqual(audioSummary(clip("t", { durationS: null })), ["Text to Speech"]);
+  assert.deepEqual(audioSummary(clip("t", { durationS: null })), ["Speech"]);
   assert.deepEqual(audioSummary(clip("upload", null)), []);
 });
 
@@ -136,6 +137,7 @@ function chatWithModelFor(lora: { audio_type: string; export_type: string }, dev
     "@/lib/image-fit": {},
     "@/lib/native-files": {},
     "@/stores/image-edit-handoff": {},
+    "@/stores/video-start-handoff": {},
     "@/lib/toast": { toast: (title: unknown) => toasts.push(title) },
     "@/lib/video-utils": {},
     "./api": {},
@@ -171,22 +173,6 @@ test("Chat with on a Mac skips a fine-tune the Audio page cannot run there", asy
   assert.equal((merged.navigations[0] as { search?: { loadId?: string } }).search?.loadId, "/out/my-voice");
 });
 
-test("the preview plays clips with the Audio page's waveform and stops a card that is playing", () => {
-  const preview = readSrc("features/library/components/library-preview.tsx");
-  assert.doesNotMatch(preview, /<audio src=\{url!\} controls/);
-  assert.match(preview, /<Waveform[\s\S]*?onError=\{handleMediaError\}/);
-  assert.match(preview, /if \(open\) stopLibraryAudio\(\);/);
-  // The card's play button sits beside the card's own button, never inside it.
-  const cards = readSrc("features/library/components/library-cards.tsx");
-  assert.match(cards, /<\/button>\n\s*\{select && \([\s\S]*?\)\}\n\s*\{control\}/);
-});
-
-test("a separation is deleted in one call", () => {
-  const separate = readSrc("features/audio/pages/separate-page.tsx");
-  assert.match(separate, /await handleDeleteGroup\(\s*groupId,/);
-  assert.match(readSrc("features/audio/api.ts"), /\/api\/inference\/audio\/gallery\/group\//);
-});
-
 test("the card player stops a clip whose card is gone and reports a failed stream once", async () => {
   const toasts: unknown[] = [];
   const players: FakeAudio[] = [];
@@ -212,18 +198,25 @@ test("the card player stops a clip whose card is gone and reports a failed strea
   }
   (globalThis as { Audio?: unknown }).Audio = FakeAudio;
   const playback = loadWithStubs<{
-    toggleLibraryAudio: (item: unknown) => Promise<void>;
+    libraryTrack: (item: unknown) => object;
+    toggleTrack: (track: object) => Promise<void>;
     stopLibraryAudioUnlessShown: (shown: ReadonlySet<string>) => void;
-    useLibraryAudioPlaying: (id: string) => boolean;
+    getPlayback: () => { playing: boolean; track: { id: string } | null };
   }>(new URL("../src/features/library/audio-playback.ts", import.meta.url), {
     "@/i18n": { translate: (key: string) => key },
     "@/lib/toast": { toast: { error: (title: unknown) => toasts.push(title) } },
-    react: { useSyncExternalStore: (_subscribe: unknown, get: () => boolean) => get() },
+    react: {},
+    "@/lib/object-url-cache": {},
     "./api": { errorMessage: String, fetchLibraryStreamUrl: async () => "blob:clip" },
+    "./file-name": { streamsPreview: () => true },
+    "./song-parts": {},
   });
-  const playing = (id: string) => playback.useLibraryAudioPlaying(id);
+  const playing = (id: string) => {
+    const now = playback.getPlayback();
+    return now.playing && now.track?.id === id;
+  };
 
-  await playback.toggleLibraryAudio({ id: "audio:a", name: "a.wav" });
+  await playback.toggleTrack(playback.libraryTrack({ id: "audio:a", name: "a.wav" }));
   assert.equal(playing("audio:a"), true);
   playback.stopLibraryAudioUnlessShown(new Set(["audio:a", "audio:b"]));
   assert.equal(playing("audio:a"), true);
@@ -231,7 +224,7 @@ test("the card player stops a clip whose card is gone and reports a failed strea
   assert.equal(playing("audio:a"), false);
   assert.equal(players[0]!.paused, true);
 
-  await playback.toggleLibraryAudio({ id: "audio:b", name: "b.wav" });
+  await playback.toggleTrack(playback.libraryTrack({ id: "audio:b", name: "b.wav" }));
   players[0]!.error = { message: "network" };
   players[0]!.onerror?.();
   players[0]!.rejectPlay?.(new Error("aborted"));

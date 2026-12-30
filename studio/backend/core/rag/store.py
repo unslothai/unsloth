@@ -16,6 +16,7 @@ import sys
 import threading
 import unicodedata
 import uuid
+from array import array
 from collections import OrderedDict
 from datetime import datetime, timezone
 
@@ -185,14 +186,20 @@ def _is_identifier(token: str, raw_tokens: frozenset[str]) -> bool:
     return len(token) >= 3 and token.upper() != token and token.upper() in raw_tokens
 
 
+def conversation_identifiers(query: str, tokens = None) -> list[str]:
+    # All-caps queries disable the capitals rule: every word would pass it.
+    raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
+    if tokens is None:
+        tokens = dict.fromkeys(_TOKEN.findall(query.lower()))
+    return [t for t in tokens if _is_identifier(t, raw_tokens)]
+
+
 def conversation_match_queries(query: str) -> list[str]:
     """Identifiers are required first because BM25 rewards incidental words."""
     tokens = list(dict.fromkeys(_TOKEN.findall(query.lower())))
     if not tokens:
         return []
-    # All-caps queries disable the capitals rule: every word would pass it.
-    raw_tokens = frozenset() if query == query.upper() else frozenset(_TOKEN.findall(query))
-    identifiers = [t for t in tokens if _is_identifier(t, raw_tokens)]
+    identifiers = conversation_identifiers(query, tokens)
     # Quoted stopwords stay content; quoting does not make a token an identifier.
     quoted = frozenset(
         token
@@ -442,12 +449,18 @@ def get_visible_document(conn: sqlite3.Connection, document_id: str) -> dict | N
     return dict(row) if row else None
 
 
-def document_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> str | None:
+def document_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str = "",
+) -> str | None:
+    """A file in a folder matches only its own path, so removing the folder leaves a loose copy."""
     row = conn.execute(
         "SELECT id FROM documents WHERE scope=? AND sha256=? AND status!='failed' "
-        "AND linked_folder_id IS NULL "
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', '')) "
         "ORDER BY created_at DESC, rowid DESC LIMIT 1",
-        (scope, sha256),
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchone()
     return row["id"] if row else None
 
@@ -487,11 +500,16 @@ def set_archive_ordinal(conn: sqlite3.Connection, document_id: str, ordinal: int
     conn.execute("UPDATE documents SET archive_ordinal=? WHERE id=?", (int(ordinal), document_id))
 
 
-def failed_documents_by_hash(conn: sqlite3.Connection, scope: str, sha256: str) -> list[dict]:
+def failed_documents_by_hash(
+    conn: sqlite3.Connection,
+    scope: str,
+    sha256: str,
+    filename: str = "",
+) -> list[dict]:
     rows = conn.execute(
         "SELECT id, stored_path FROM documents WHERE scope=? AND sha256=? AND status='failed' "
-        "AND linked_folder_id IS NULL",
-        (scope, sha256),
+        "AND linked_folder_id IS NULL AND filename=COALESCE(?, REPLACE(filename, '/', ''))",
+        (scope, sha256, filename if "/" in filename else None),
     ).fetchall()
     return [dict(r) for r in rows]
 
@@ -894,6 +912,27 @@ def _donor_vectors_by_rowid(conn: sqlite3.Connection, source: dict, chunk_ids) -
         ).fetchall()
     found = {r["chunk_id"] for r in rows if r["scope"] == source["scope"]}
     return rows if len(rows) == len(found) and found == set(chunk_ids) else None
+
+
+def embedding_models(conn: sqlite3.Connection, scope: str) -> list[str | None]:
+    return [
+        row[0]
+        for row in conn.execute(
+            "SELECT DISTINCT embedding_model FROM documents WHERE scope=?", (scope,)
+        )
+    ]
+
+
+def chunk_vector(conn: sqlite3.Connection, scope: str, chunk_id: str):
+    dim = rag_db.vec_table_dim(conn)
+    if not dim:
+        return None
+    # Without MATCH vec0 reads every row of every scope; any vector will do.
+    row = conn.execute(
+        "SELECT embedding FROM chunks_vec WHERE scope=? AND chunk_id=? AND embedding MATCH ? AND k=1",
+        (scope, chunk_id, _f32([1.0] * dim)),
+    ).fetchone()
+    return array("f", row["embedding"]) if row else None
 
 
 def _donor_vectors(conn: sqlite3.Connection, source: dict, chunk_ids) -> list:

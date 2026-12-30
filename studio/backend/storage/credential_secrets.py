@@ -14,10 +14,8 @@ from pathlib import Path
 from datetime import datetime, timezone
 from typing import Optional
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
-
 from auth.storage import get_or_create_credential_encryption_key
-from storage.studio_db import connect_studio_db
+from utils.encryption_support import EncryptionUnavailable, require_encryption
 from utils.paths import ensure_dir, studio_db_path
 
 logger = logging.getLogger(__name__)
@@ -66,6 +64,9 @@ def reset_schema_state_for_tests() -> None:
 
 
 def get_connection() -> sqlite3.Connection:
+    # Not at import: unsealing at startup must not make hub_settings open and migrate studio.db.
+    from storage.studio_db import connect_studio_db
+
     db_path = studio_db_path()
     ensure_dir(db_path.parent)
     conn = connect_studio_db(db_path, timeout = 5.0)
@@ -93,6 +94,12 @@ def ensure_schema() -> None:
     conn.close()
 
 
+def _cipher():
+    require_encryption()
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    return AESGCM(get_or_create_credential_encryption_key())
+
+
 def _encrypted_secret(
     credential_kind: str, scope_id: str, plaintext: str
 ) -> tuple[bytes, bytes, str]:
@@ -100,9 +107,9 @@ def _encrypted_secret(
         raise ValueError("Credential kind and scope are required")
     if not plaintext:
         raise ValueError("Credential value cannot be empty")
-    key = get_or_create_credential_encryption_key()
+    cipher = _cipher()
     nonce = os.urandom(_NONCE_BYTES)
-    ciphertext = AESGCM(key).encrypt(
+    ciphertext = cipher.encrypt(
         nonce,
         plaintext.encode("utf-8"),
         _associated_data(credential_kind, scope_id),
@@ -123,12 +130,15 @@ def seal(credential_kind: str, scope_id: str, plaintext: str) -> str:
 
 
 def unseal(credential_kind: str, scope_id: str, value: str) -> Optional[str]:
+    """Raises EncryptionUnavailable: None means lost, and callers replace or drop a lost value."""
     try:
         raw = base64.b64decode(value[len(_SEALED) :], validate = True)
-        plaintext = AESGCM(get_or_create_credential_encryption_key()).decrypt(
+        plaintext = _cipher().decrypt(
             raw[:_NONCE_BYTES], raw[_NONCE_BYTES:], _associated_data(credential_kind, scope_id)
         )
         return plaintext.decode("utf-8")
+    except EncryptionUnavailable:
+        raise
     except Exception:
         logger.warning(
             "Saved credential is unreadable; re-entry is required (kind=%s)", credential_kind
@@ -187,7 +197,12 @@ def insert_secret_if_absent(credential_kind: str, scope_id: str, plaintext: str)
         conn.close()
 
 
-def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Optional[str], bool]":
+def get_secret_with_presence(
+    credential_kind: str,
+    scope_id: str,
+    *,
+    strict: bool = False,
+) -> "tuple[Optional[str], bool]":
     """One read gives the secret and presence together; absent authorizes, but unreadable must not."""
     conn = get_connection()
     try:
@@ -206,12 +221,16 @@ def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Opti
     if row["format_version"] != _FORMAT_VERSION:
         return (None, True)
     try:
-        plaintext = AESGCM(get_or_create_credential_encryption_key()).decrypt(
+        plaintext = _cipher().decrypt(
             bytes(row["nonce"]),
             bytes(row["ciphertext"]),
             _associated_data(credential_kind, scope_id),
         )
         return (plaintext.decode("utf-8"), True)
+    except EncryptionUnavailable:
+        if strict:
+            raise
+        return (None, True)
     except Exception:
         logger.warning(
             "Saved credential is unreadable; re-entry is required (kind=%s)",
@@ -220,12 +239,20 @@ def get_secret_with_presence(credential_kind: str, scope_id: str) -> "tuple[Opti
         return (None, True)
 
 
-def get_secret(credential_kind: str, scope_id: str) -> Optional[str]:
-    return get_secret_with_presence(credential_kind, scope_id)[0]
+def get_secret(
+    credential_kind: str,
+    scope_id: str,
+    *,
+    strict: bool = False,
+) -> Optional[str]:
+    return get_secret_with_presence(credential_kind, scope_id, strict = strict)[0]
 
 
 def has_secret(credential_kind: str, scope_id: str) -> bool:
-    return get_secret(credential_kind, scope_id) is not None
+    try:
+        return get_secret(credential_kind, scope_id, strict = True) is not None
+    except EncryptionUnavailable:
+        return True
 
 
 def secret_row_exists(credential_kind: str, scope_id: str) -> bool:
@@ -304,13 +331,13 @@ def delete_hf_token() -> bool:
     return delete_secret(HF_TOKEN_KIND, HF_TOKEN_SCOPE)
 
 
-def get_provider_api_key(provider_id: str) -> Optional[str]:
-    key = get_secret(PROVIDER_API_KEY_KIND, provider_id)
+def get_provider_api_key(provider_id: str, *, strict: bool = False) -> Optional[str]:
+    key = get_secret(PROVIDER_API_KEY_KIND, provider_id, strict = strict)
     if key is None and _owner_shared_provider(provider_id):
         from utils.account_context import OWNER, run_as
 
         # Server-side only: no route returns a saved key.
-        key = run_as(OWNER, get_secret, PROVIDER_API_KEY_KIND, provider_id)
+        key = run_as(OWNER, get_secret, PROVIDER_API_KEY_KIND, provider_id, strict = strict)
     return key
 
 
@@ -358,5 +385,5 @@ def resolve_provider_api_key(provider_id: Optional[str], encrypted_api_key: Opti
         from core.inference.key_exchange import decrypt_api_key
         return decrypt_api_key(encrypted_api_key)
     if provider_id:
-        return get_provider_api_key(provider_id) or ""
+        return get_provider_api_key(provider_id, strict = True) or ""
     return ""

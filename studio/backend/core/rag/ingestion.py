@@ -436,12 +436,8 @@ def _embed_all(
     return vectors, identity
 
 
-def _mostly_unread(unread: int, pages: list) -> bool:
-    return unread > 0 and 2 * unread > len(pages)
-
-
 def _scan_readers(ocr: bool | None, caption: bool | None) -> set[str]:
-    """What can read scanned pages right now; captioning a scanned page also reads its text."""
+    """Captioning a scanned page also reads its text."""
     ocr_on = config.OCR_SCANNED if ocr is None else ocr
     caption_on = config.CAPTION_IMAGES if caption is None else caption
     readers = {"tesseract"} if ocr_on and pdf_ocr.local_ocr_configured() else set()
@@ -455,7 +451,6 @@ def can_reread(
     ocr: bool | None = None,
     caption: bool | None = None,
 ) -> bool:
-    """Whether pages were left unread and something can read scans that has not tried this file."""
     unread = json.loads(doc.get("unread_pages") or "null")
     return bool(unread) and not _scan_readers(ocr, caption) <= set(unread.get("tried", ()))
 
@@ -671,7 +666,9 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
     if not embeddings.media_embedding_possible(model_name):
         endpoint = captioner.vision_endpoint()
         if endpoint is None:
-            raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE)
+            raise media.MediaEmbeddingUnsupported(
+                captioner.out_of_tokens() or media.NO_MEDIA_PATH_MESSAGE
+            )
     items = media.items(stored_path, label)
     _progress(conn, job_id, "embedding", 0.3)
 
@@ -686,7 +683,9 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
             if endpoint is None:
                 if str(exc) != media.UNSUPPORTED_MESSAGE:
                     raise
-                raise media.MediaEmbeddingUnsupported(media.NO_MEDIA_PATH_MESSAGE) from None
+                raise media.MediaEmbeddingUnsupported(
+                    captioner.out_of_tokens() or media.NO_MEDIA_PATH_MESSAGE
+                ) from None
     if endpoint is not None:
         with _vision_turns.turn(scope):
             # The model can have been switched during the wait.
@@ -694,7 +693,7 @@ def _ingest_media(conn, job_id, scope, document_id, stored_path, model_name, rep
             described = [_described(item, endpoint) for item in items]
         # The description is the only content indexed here, so none at all fails the job for a retry.
         if items and described == [item.text for item in items]:
-            raise RuntimeError(media.DESCRIBE_FAILED_MESSAGE)
+            raise RuntimeError(captioner.out_of_tokens() or media.DESCRIBE_FAILED_MESSAGE)
         items = [
             media.MediaItem(item.kind, text, item.jpeg) for item, text in zip(items, described)
         ]
@@ -750,7 +749,7 @@ def _run(
                 _progress(conn, job_id, "ocr", 0.25)
             elif can_caption:
                 _progress(conn, job_id, "captioning", 0.4)
-            if _mostly_unread(len(scanned_pages) - limit - caption_limit, pages):
+            if 2 * (len(scanned_pages) - limit - caption_limit) > len(pages):
                 covered = set(sorted(scanned_pages)[:limit])
                 if can_caption:
                     try:
@@ -766,7 +765,9 @@ def _run(
                 if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                     conn.rollback()
                     raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-                raise pdf_ocr.unreadable_pages_error(scanned_pages - covered)
+                raise pdf_ocr.unreadable_pages_error(
+                    scanned_pages - covered, captioner.out_of_tokens()
+                )
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             conn.rollback()
@@ -828,15 +829,18 @@ def _run(
                 ocred.update(complete_captions)
 
         unread = scanned_pages - ocred
-        if _mostly_unread(len(unread), pages):
+        if 2 * len(unread) > len(pages):
             if _abort_if_document_deleted(conn, job_id, document_id):
                 return
             if not job_leases.renew_owned(conn, job_leases.INGESTION, job_id):
                 conn.rollback()
                 raise job_leases.JobLeaseLost("Ingestion job lease was reclaimed")
-            raise pdf_ocr.unreadable_pages_error(unread)
+            raise pdf_ocr.unreadable_pages_error(unread, captioner.out_of_tokens())
         store.set_document_unread_pages(
-            conn, document_id, unread, tried = _scan_readers(ocr_on, caption_on)
+            conn,
+            document_id,
+            unread,
+            tried = _scan_readers(ocr_on, caption_on) if unread else (),
         )
 
         _progress(conn, job_id, "chunking", 0.6)
@@ -960,6 +964,7 @@ def start_ingestion(
     if content_hash is not None and not _SHA256_HEX_RE.match(content_hash):
         raise ValueError("content_hash must be a lowercase hex sha256 digest")
     sha = content_hash or _sha256_file(stored_path)
+    reuse_identical = reuse_identical or (dedupe and "/" in filename)
     conn = rag_db.get_connection()
     try:
         # Resolve before BEGIN IMMEDIATE: it may run nvidia-smi or import torch, too slow to hold RESERVED.
@@ -967,9 +972,11 @@ def start_ingestion(
         effective_identity = embeddings.embedding_identity(effective_model)
         # Prefetch before BEGIN IMMEDIATE: a cold read scans the vec0 partition and would starve other writers.
         prefetched = None
-        if reuse_identical and not dedupe:
+        if reuse_identical:
             candidate = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
-            if candidate is not None:
+            if candidate is not None and (
+                not dedupe or store.document_by_hash(conn, scope, sha, filename) is None
+            ):
                 prefetched = (candidate["id"], store.prefetch_donor_vectors(conn, candidate))
         # Lease and document commit in one transaction, so cleanup never sees an unowned document.
         conn.execute("BEGIN IMMEDIATE")
@@ -980,7 +987,7 @@ def start_ingestion(
             raise RuntimeError("Owning scope is being deleted")
         # Old doc deleted only after the replacement completes, so a failed re-index keeps it.
         replaces: tuple[str, str | None] | None = None
-        existing = store.document_by_hash(conn, scope, sha) if dedupe else None
+        existing = store.document_by_hash(conn, scope, sha, filename) if dedupe else None
         if existing is not None:
             doc = store.get_document(conn, existing)
             in_progress = doc.get("status") in {"pending", "running"}
@@ -1025,11 +1032,11 @@ def start_ingestion(
                 _emit(job_id, None)
                 return existing, job_id
         if dedupe:
-            for failed in store.failed_documents_by_hash(conn, scope, sha):
+            for failed in store.failed_documents_by_hash(conn, scope, sha, filename):
                 store.delete_document(conn, failed["id"], commit = False)
                 _remove_upload(failed.get("stored_path"), keep_path = stored_path)
 
-        if reuse_identical and not dedupe:
+        if reuse_identical and existing is None:
             donor = store.reusable_document_by_hash(conn, scope, sha, ext, effective_identity)
             if donor is not None and not can_reread(donor, ocr, caption):
                 conn.execute("SAVEPOINT reuse_identical")
@@ -1061,7 +1068,7 @@ def start_ingestion(
                     conn.execute("ROLLBACK TO reuse_identical")
                     conn.execute("RELEASE reuse_identical")
                     logger.info(
-                        "linked-folder reuse donor %s in scope %s is missing vectors; "
+                        "folder reuse donor %s in scope %s is missing vectors; "
                         "falling back to a normal ingest",
                         donor["id"],
                         scope,

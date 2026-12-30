@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
-"""Gemma 4 keeps its longer context where MTP, a draft length or a micro-batch is chosen by hand. A longer chat needs more
-RAM to be parked: chats that are parked today stay parked."""
+"""Gemma 4 keeps its longer context when MTP or draft is chosen."""
 
 import sys
 
@@ -17,7 +16,7 @@ def _facts(plan):
 
 
 def check(tmp_path, cases, switch, **profile):
-    """cases: (model, card, PC, slots, MiB of RAM available) -> (context, --preempt-ram) with the switch off and on."""
+    """cases: (model, card, PC, slots, RAM MiB) -> (context, --preempt-ram), switch off and on."""
     profiles = {
         f"park{i}": {"n_parallel": slots, "avail_mib": ram, **profile}
         for i, (_, _, _, slots, ram) in enumerate(cases)
@@ -95,3 +94,14 @@ def test_a_draft_length_set_by_hand_keeps_the_context(tmp_path):
         at = before.index("-c") + 1
         assert int(after[at]) > int(before[at]) * 1.08
         assert before[:at] + before[at + 1 :] == after[:at] + after[at + 1 :]
+
+
+@linux
+def test_the_12b_model_on_a_12_gb_card_keeps_its_parked_chats_too(tmp_path):
+    cases = {
+        ("gemma4_12b_q4kxl", 12, 32, 2, 18432): ((155648, 1964), (179712, 2109)),
+        ("gemma4_12b_q4kxl", 12, 64, 4, 38912): ((146944, 6702), (169472, 7092)),
+        ("gemma4_12b_q4kxl", 12, 32, 2, 17408): ((155648, 0), (179712, 0)),
+        ("gemma4_12b_q4kxl", 12, 64, 4, 58368): ((146944, 11566), (169472, 11324)),
+    }
+    check(tmp_path, cases, "UNSLOTH_GEMMA12_SHARED_MTP_CTX")

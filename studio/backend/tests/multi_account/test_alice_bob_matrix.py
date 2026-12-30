@@ -39,6 +39,12 @@ def _accounts_may_run_git(monkeypatch):
     monkeypatch.setenv("UNSLOTH_STUDIO_ALLOW_UNCONFINED_TOOLS", "1")
 
 
+@pytest.fixture(autouse = True)
+def _own_image_queue(monkeypatch):
+    """The seeded jobs never run, and a later test in this process would find them."""
+    monkeypatch.setattr("routes.inference._image_queue", None)
+
+
 def matrix_parameters():
     for case in OBJECT_ROUTES:
         if case.key in FACTORIES:

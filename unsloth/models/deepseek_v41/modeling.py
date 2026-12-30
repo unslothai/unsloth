@@ -23,6 +23,7 @@ from .packed_experts import (
     converted_experts_format,
     packed_experts_load_pre_hook,
     packed_experts_state_dict_hook,
+    stack_put_on_disk,
     zoo_saves_mxfp4_dense,
 )
 
@@ -53,6 +54,7 @@ except Exception:
 from .._cache_kwarg import output_cache, pop_cache_kwarg
 from .._host_inputs import _inputs_to_model_card
 from .configuration import DeepseekV41Config, DeepseekV41TextConfig
+from ...out_of_memory import out_of_memory_errors
 
 __all__ = [
     "DeepseekV41PreTrainedModel",
@@ -140,8 +142,14 @@ def lora_linear(proj, x):
     """Plain single LoRA uses LoRA_W if UNSLOTH_DSV41_FAST_LORA=1; not for o_a_proj, compressor, routed experts"""
     if not _FAST_LORA or _LoRA_W is None or not hasattr(proj, "lora_A"):
         return proj(x)
+    from unsloth.kernels.input_rounding import shared_input_rounding
+
     # Several active adapters or QAT activation / forward-only fake quantization: PEFT's forward handles them.
-    if _has_multiple_active_adapters(proj) or _has_activation_fake_quantizer(proj):
+    if (
+        _has_multiple_active_adapters(proj)
+        or _has_activation_fake_quantizer(proj)
+        or shared_input_rounding((proj,)) is not None
+    ):
         return proj(x)
     extras = _fast_lora_extras((proj,), x)
     if extras is None or extras[0] is not None or extras[1][0] is not None:
@@ -490,7 +498,7 @@ def _token_mixing(hc, x):
             _MIXING_ROUNDS["kernel"] = mixing_rounds
         with torch.cuda.device(x.device):
             return _mixing_in_one_kernel(hc, x, _MIXING_ROUNDS["kernel"])
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception:
         _MIXING_ROUNDS["failed"] = True
@@ -1017,15 +1025,22 @@ class _DeepseekV41Experts(nn.Module):
             return self
         from unsloth_zoo.mxfp4_dequant import Mxfp4ExpertParam
 
+        stacks = []
         for name in ("gate_up", "down"):
-            blocks = self._parameters.pop(f"{name}_blocks")
-            scales = self._parameters.pop(f"{name}_scales")
+            blocks, scales = (self._parameters[f"{name}_{kind}"] for kind in ("blocks", "scales"))
+            stacks.append((name, blocks, *stack_put_on_disk(blocks, scales)))
+        # Nothing above changed the module, so a failed disk read leaves it whole.
+        for name, blocks, disk_ref, scales in stacks:
+            for kind in ("blocks", "scales"):
+                del self._parameters[f"{name}_{kind}"]
             param = Mxfp4ExpertParam(
                 blocks.data,
-                mxfp4_scales = scales.data,
+                mxfp4_scales = scales,
                 mxfp4_transposed = False,
                 mxfp4_dtype = torch.bfloat16,
             )
+            if disk_ref is not None:
+                param._unsloth_disk = disk_ref
             # PEFT sizes expert LoRAs from ds_shape, not the packed bytes.
             param.ds_shape = param._original_shape
             # built mid-load by the EP cut: transformers must not re-initialize it
@@ -2213,6 +2228,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
     def _init_weights(self, module):
         std = getattr(self.config.get_text_config(), "initializer_range", 0.02)
         if isinstance(module, nn.Linear):
+            if getattr(module, "weight", None) is None:  # packed: an FP4 export
+                return
             nn.init.normal_(module.weight, mean = 0.0, std = std)
             if module.bias is not None:
                 nn.init.zeros_(module.bias)
@@ -2466,7 +2483,7 @@ class DeepseekV41TextModel(DeepseekV41PreTrainedModel):
                 try:
                     with uncompiled():
                         h = through_the_layers(inputs_embeds, engram_rows)
-                except torch.OutOfMemoryError:
+                except out_of_memory_errors():
                     # Compiled, a large prompt needs less memory (16 x 1,024 tokens: 19.7 instead of 23.9 GB).
                     if not compile_prompts_from_now_on(self, bsz, seqlen):
                         raise

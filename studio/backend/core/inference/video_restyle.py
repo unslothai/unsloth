@@ -381,6 +381,37 @@ def binary_supports_cosmos3(binary: str) -> bool:
     return _binary_has_marker(binary, _COSMOS3_MARKER)
 
 
+def engine_problem(binary: str) -> Optional[str]:
+    from core.inference.sd_cpp_backend import (
+        _device_listing_identity,
+        _server_binary_runnable,
+        sd_cpp_accelerator_device_verdict,
+    )
+    from core.inference.sd_cpp_engine import sd_cpp_binary_identifies
+    from utils import binary_scan
+
+    # A loader error can name the stable-diffusion.cpp folder; old builds print help and exit 1.
+    if not _server_binary_runnable(binary) or not sd_cpp_binary_identifies(binary):
+        return (
+            "The stable-diffusion.cpp server does not start on this machine. "
+            "Set up Restyle again, or point SD_SERVER_PATH at a compatible build."
+        )
+    gpu = binary_scan.probe(
+        binary,
+        "restyle_gpu",
+        lambda: sd_cpp_accelerator_device_verdict(binary),
+        extra = _device_listing_identity(binary),
+        ttl = 60,
+        keep = lambda verdict: verdict is not None,
+    )
+    if gpu is False:
+        return (
+            "The stable-diffusion.cpp server sees only the CPU. Restyle needs a GPU. "
+            "Check GPU visibility, set up Restyle again, or point SD_SERVER_PATH at a GPU build."
+        )
+    return None
+
+
 def server_args(binary: Optional[str], platform: Optional[str] = None) -> list[str]:
     """Metal without IM2COL_3D runs the Wan2.2 VAE conv3d on a slow naive kernel, so the VAE goes to CPU."""
     platform = sys.platform if platform is None else platform
@@ -418,6 +449,9 @@ def availability(env: Optional[dict[str, str]] = None) -> dict[str, Any]:
     if not binary or not binary_supports_cosmos3(binary):
         missing.append("engine")
         reason = reason or "No stable-diffusion.cpp server with Cosmos3 support is installed."
+    elif problem := engine_problem(binary):
+        missing.append("engine")
+        reason = reason or problem
     out: dict[str, Any] = {
         "available": not missing,
         "reason": reason,

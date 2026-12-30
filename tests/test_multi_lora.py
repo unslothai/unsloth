@@ -20,6 +20,7 @@ from real_accelerator import has_real_cuda
 from unsloth.kernels import multi_lora as ml
 
 REPO = pathlib.Path(__file__).resolve().parents[1]
+DEVICES = ["cpu"] + (["cuda"] if has_real_cuda() else [])
 
 
 def _case(
@@ -73,6 +74,32 @@ def test_reference_delta_matches_the_per_token_definition():
     batch = ml.MultiLoraBatch.from_adapter_ids(ids, A.shape[0])
     Y = X @ W.t() + ml.multi_lora_delta(X, A, B, scales, batch)
     torch.testing.assert_close(Y, _dense(X, W, A, B, scales, ids), rtol = 1e-12, atol = 1e-12)
+
+
+@pytest.mark.parametrize("base", ["bf16", "nf4"])
+@pytest.mark.parametrize("device", DEVICES)
+def test_a_small_adapter_survives_the_rounding(device, base):
+    """An adapter of 0.02% of the weight, half a bf16 rounding step or less. The last one has no tokens."""
+    if device == "cuda" and not torch.cuda.is_bf16_supported(including_emulation = False):
+        pytest.skip("no bf16")
+    X, W, A, B, scales, ids = _case(M = 1025, K = 128, N = 128, dtype = torch.bfloat16, device = device)
+    W_quant = None
+    if base == "nf4":
+        bnb = pytest.importorskip("bitsandbytes")
+        W = bnb.nn.Params4bit(W.contiguous(), requires_grad = False, quant_type = "nf4").to(device)
+        W_quant = W.quant_state
+        W_quant.dtype = torch.bfloat16
+    X, A = X / 8, A / 8
+    batch = ml.MultiLoraBatch.from_adapter_ids(ids, A.shape[0])
+    empty = ml.multi_lora_linear(X, W, W_quant, None, A, B * 0, scales, batch).float()
+    size = ml.multi_lora_delta(X, A, B, scales, batch).float().square().mean().sqrt()
+    B = B * (2e-4 * empty.square().mean().sqrt() / size)
+    want = ml.multi_lora_delta(X, A, B, scales, batch).float()
+    got = ml.multi_lora_linear(X, W, W_quant, None, A, B, scales, batch).float() - empty
+    assert not got[ids == -1].any()
+    for u in (0, 1):
+        kept = (got * want)[ids == u].sum() / want[ids == u].square().sum()
+        assert kept.item() == pytest.approx(1, abs = 0.1)
 
 
 def _tiny_model(U, ranks = 4):
@@ -164,6 +191,17 @@ def test_a_target_that_matches_nothing_leaves_the_model_trainable():
     with pytest.raises(ValueError):
         ml.inject_multi_lora(model, ["q_proj"], 2)
     assert all(p.requires_grad for p in model.parameters())
+
+
+def test_the_automatic_int8_base_leaves_adapters_that_train_together_alone():
+    from unsloth.models import float8_training as f8t
+
+    model = torch.nn.Sequential(torch.nn.Linear(256, 256, bias = False, dtype = torch.bfloat16))
+    model._unsloth_fp8_lora_recipe = f8t.INT8_LORA_RECIPE
+    model._unsloth_int8_lora_auto = True
+    ml.inject_multi_lora(model, "0", 2, r = 4)
+    assert f8t.enable_fp8_lora(model, allow_cpu = True) == []
+    assert "_unsloth_fp8_lora" not in model[0].base_layer.__dict__
 
 
 def test_a_single_string_target_is_one_name():

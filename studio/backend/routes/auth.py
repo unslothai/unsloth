@@ -31,19 +31,27 @@ from models.auth import (
     CreateApiKeyResponse,
     DesktopInitialPasswordRequest,
     DesktopLoginRequest,
+    ProxyLoginRequest,
     RefreshTokenRequest,
+    SessionListResponse,
+    SessionResponse,
+    SignOutOthersResponse,
     UpdateApiKeyRequest,
 )
 from models.users import Token
 from auth import storage, hashing, policy
+from auth.proxy_header import proxy_account
 from loggers import get_logger
 from storage import sqlite_gate
 from utils.account_context import OWNER_ACCOUNT_ID
+from utils.user_agent import describe_user_agent
 from auth.authentication import (
+    authenticated_via_api_key,
     authenticated_via_desktop_jwt,
     authenticated_without_credential,
     create_access_token,
     create_refresh_token,
+    current_session_id,
     get_current_credential,
     get_current_subject,
     get_current_subject_allow_password_change,
@@ -70,15 +78,32 @@ def _issue_tokens(
     secret: str,
     desktop: bool = False,
     must_change_password: bool = False,
+    user_agent: Optional[str] = None,
 ) -> Token:
     """Touches auth.db: async routes must use a worker thread."""
+    session_id = storage.new_session_id()
+    device = describe_user_agent(user_agent)
     return Token(
-        access_token = create_access_token(subject = subject, desktop = desktop, secret = secret),
-        refresh_token = create_refresh_token(subject = subject, desktop = desktop, secret = secret),
+        access_token = create_access_token(
+            subject = subject, desktop = desktop, secret = secret, session_id = session_id
+        ),
+        refresh_token = create_refresh_token(
+            subject = subject,
+            desktop = desktop,
+            secret = secret,
+            session_id = session_id,
+            browser = device.browser,
+            system = device.system,
+        ),
         token_type = "bearer",
         must_change_password = must_change_password,
         account_id = _account_id_of(subject),
     )
+
+
+def _user_agent(request: Optional[Request]) -> Optional[str]:
+    headers = getattr(request, "headers", None)
+    return headers.get("user-agent") if headers is not None else None
 
 
 async def _issue_tokens_off_loop(subject: str, **kwargs) -> Token:
@@ -418,8 +443,8 @@ async def allowed_model_references(
 
 
 # Mutating routes stay on the event loop to keep their sequences atomic.
-@router.get("/status", response_model = AuthStatusResponse)
-def auth_status() -> AuthStatusResponse:
+@router.get("/status", response_model = AuthStatusResponse, response_model_exclude_unset = True)
+def auth_status(request: Request = None, response: Response = None) -> AuthStatusResponse:
     """Auth initialization state; ``default_username`` is exposed for first-boot UI prefill only."""
     from auth.bootstrap_timeout import bootstrap_deadline_remaining_seconds
 
@@ -430,7 +455,7 @@ def auth_status() -> AuthStatusResponse:
     )
     from auth.policy import installation_has_managed_accounts, login_mode
 
-    return AuthStatusResponse(
+    result = AuthStatusResponse(
         initialized = storage.is_initialized(),
         default_username = storage.DEFAULT_ADMIN_USERNAME,
         login_mode = login_mode(),
@@ -440,6 +465,10 @@ def auth_status() -> AuthStatusResponse:
             bootstrap_deadline_remaining_seconds() if requires_change else None
         ),
     )
+    if request is not None and (account := proxy_account(request)):
+        response.headers["Cache-Control"] = "no-store"
+        result.proxy_username = account["username"]
+    return result
 
 
 def _login_failure_detail() -> str:
@@ -502,7 +531,10 @@ async def login(payload: AuthLoginRequest, request: Request) -> Token:
     _clear_login_bucket(key)
     _clear_login_bucket(unknown_key)
     return await _issue_tokens_off_loop(
-        username, secret = jwt_secret, must_change_password = must_change_password
+        username,
+        secret = jwt_secret,
+        must_change_password = must_change_password,
+        user_agent = _user_agent(request),
     )
 
 
@@ -511,22 +543,103 @@ async def logout(
     request: Request,
     current_subject: str = Depends(get_current_subject_allow_password_change),
     _own_credential: None = Depends(_require_a_credential_of_its_own("Signing out")),
+    session_id: Optional[str] = Depends(current_session_id),
 ) -> Response:
-    """Revoke refresh tokens for the subject; the access token is stateless and expires on its own."""
+    """Sign out this device. A token from before devices were tracked signs out all of them."""
+    from starlette.concurrency import run_in_threadpool
+
+    def sign_out() -> bool:
+        if session_id is None:
+            storage.revoke_user_refresh_tokens(current_subject, account_id = _key_account_scope())
+            return False
+        storage.revoke_sessions(current_subject, [session_id], account_id = _key_account_scope())
+        return bool(storage.list_sessions(current_subject))
+
     try:
-        storage.revoke_user_refresh_tokens(current_subject, account_id = _key_account_scope())
+        others = await run_in_threadpool(sign_out)
     except Exception:
-        pass
+        others = False
     from state import resumable_streams
     from utils.account_context import current_account_id
 
-    resumable_streams.cancel_owner((current_account_id(), current_subject))
+    if not others:
+        resumable_streams.cancel_owner((current_account_id(), current_subject))
     if current_subject == storage.DEFAULT_ADMIN_USERNAME:
         try:
             request.app.state.bootstrap_password = None
         except AttributeError:
             pass
     return Response(status_code = status.HTTP_204_NO_CONTENT)
+
+
+def _require_ui_session(via_api_key: bool = Depends(authenticated_via_api_key)) -> None:
+    if via_api_key:
+        raise HTTPException(
+            status_code = status.HTTP_403_FORBIDDEN,
+            detail = "Signed-in devices can only be managed from the Unsloth UI.",
+        )
+
+
+@router.get("/sessions", response_model = SessionListResponse)
+def list_signed_in_devices(
+    current_subject: str = Depends(get_current_subject),
+    session_id: Optional[str] = Depends(current_session_id),
+    _ui: None = Depends(_require_ui_session),
+) -> SessionListResponse:
+    return SessionListResponse(
+        sessions = [
+            SessionResponse(
+                id = row["session_id"],
+                desktop = bool(row["is_desktop"]),
+                browser = row["browser"],
+                system = row["system"],
+                signed_in_at = row["signed_in_at"],
+                last_used_at = row["last_used_at"],
+                current = row["session_id"] == session_id,
+            )
+            for row in storage.list_sessions(current_subject)
+        ]
+    )
+
+
+@router.delete("/sessions/{target}", status_code = status.HTTP_204_NO_CONTENT)
+def sign_out_device(
+    target: str,
+    current_subject: str = Depends(get_current_subject),
+    _ui: None = Depends(_require_ui_session),
+) -> Response:
+    if target == storage.DESKTOP_SESSION_ID:
+        raise HTTPException(
+            status_code = status.HTTP_409_CONFLICT,
+            detail = "The desktop app on this computer signs itself in, so it stays signed in.",
+        )
+    if not storage.revoke_sessions(current_subject, [target], account_id = _key_account_scope()):
+        raise HTTPException(
+            status_code = status.HTTP_404_NOT_FOUND, detail = "That device is already signed out."
+        )
+    return Response(status_code = status.HTTP_204_NO_CONTENT)
+
+
+@router.post("/sessions/sign-out-others", response_model = SignOutOthersResponse)
+def sign_out_other_devices(
+    current_subject: str = Depends(get_current_subject),
+    session_id: Optional[str] = Depends(current_session_id),
+    _ui: None = Depends(_require_ui_session),
+) -> SignOutOthersResponse:
+    if session_id is None:
+        raise HTTPException(
+            status_code = status.HTTP_409_CONFLICT,
+            detail = "Sign out and in again on this device first, so it is not signed out too.",
+        )
+    keep = {session_id, storage.DESKTOP_SESSION_ID}
+    others = [
+        row["session_id"]
+        for row in storage.list_sessions(current_subject)
+        if row["session_id"] not in keep
+    ]
+    return SignOutOthersResponse(
+        signed_out = storage.revoke_sessions(current_subject, others, account_id = _key_account_scope())
+    )
 
 
 @router.post("/desktop-login", response_model = Token)
@@ -582,6 +695,20 @@ def desktop_login(payload: DesktopLoginRequest, request: Request) -> Token | Res
     )
 
 
+@router.post("/proxy-login", response_model = Token)
+def proxy_login(payload: ProxyLoginRequest, request: Request) -> Token:
+    """Sign in only if the proxy still names the account shown on the login page."""
+    account = proxy_account(request)
+    if not account or payload.username != account["username"]:
+        raise HTTPException(
+            status_code = status.HTTP_401_UNAUTHORIZED,
+            detail = "Proxy sign-in is unavailable. Reload the page or sign in with a password.",
+        )
+    return _issue_tokens(
+        account["username"], secret = account["jwt_secret"], user_agent = _user_agent(request)
+    )
+
+
 # Sync def: waiting on a busy auth.db must not freeze the event loop.
 @router.post("/refresh", response_model = Token)
 def refresh(payload: RefreshTokenRequest) -> Token:
@@ -607,7 +734,10 @@ def refresh(payload: RefreshTokenRequest) -> Token:
         )
     return Token(
         access_token = create_access_token(
-            subject = rotated.username, desktop = rotated.is_desktop, secret = rotated.jwt_secret
+            subject = rotated.username,
+            desktop = rotated.is_desktop,
+            secret = rotated.jwt_secret,
+            session_id = rotated.session_id,
         ),
         refresh_token = new_refresh_token,
         token_type = "bearer",
@@ -741,7 +871,12 @@ async def change_password(
             request.app.state.bootstrap_password = None
         except AttributeError:
             pass
-    return await _issue_tokens_off_loop(current_subject, secret = new_secret, desktop = is_desktop)
+    return await _issue_tokens_off_loop(
+        current_subject,
+        secret = new_secret,
+        desktop = is_desktop,
+        user_agent = _user_agent(request),
+    )
 
 
 def _row_to_api_key_response(row: dict) -> ApiKeyResponse:

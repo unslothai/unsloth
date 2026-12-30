@@ -11,7 +11,7 @@ import threading
 import types
 from typing import Any, Optional
 from .rocm_bf16 import is_rocm_torch
-from .diffusion_compiling import is_compiling as _thread_compiling
+from .diffusion_compiling import is_compiling as _thread_compiling, one_wrapper
 
 Q21_CONVROT_FUSED_ENV = "UNSLOTH_DIFFUSION_Q21_CONVROT_FUSED"
 _PREPARE = "_qwenimage21_prepare_qkv"
@@ -216,7 +216,7 @@ def _patch_prepare(logger: Any = None, owner: str = "fused") -> bool:
             return False
         _STATE["stock"] = (mod, current)
         _STATE["owners"] = {owner}
-        _STATE["installed"] = _make_prepare(current, mod)
+        _STATE["installed"] = one_wrapper(_make_prepare, current, mod)
         setattr(mod, _PREPARE, _STATE["installed"])
     return True
 

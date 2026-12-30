@@ -494,6 +494,7 @@ def _mmproj_gate(
         **vars(llama_cpp),
         "extra_args": None,
         "extra_args_disable_mmproj": lambda _a: False,
+        "_as_auto_no_projector": False,
         "self": types.SimpleNamespace(
             _resolve_launch_mmproj_path = lambda **_kw: mmproj,
         ),

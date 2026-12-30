@@ -560,7 +560,13 @@ class HostSwap:
         else:
             _evict(self._host, self._tmp, HOSTSWAP_SIZES - 1)
             # Publish only after all four allocate: a scratch OOM must not leave a host-only key.
-            host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            try:
+                host = [torch.empty(n, dtype = dtype, pin_memory = self.pin) for _ in self.devices]
+            except RuntimeError as exc:
+                from .diffusion_memory import pin_refused
+                if not pin_refused(exc):
+                    raise
+                host = [torch.empty(n, dtype = dtype) for _ in self.devices]
             tmp = [torch.empty(n, dtype = dtype, device = d) for d in self.devices]
             self._host[key], self._tmp[key] = host, tmp
         return self._host[key], self._tmp[key]
@@ -1782,6 +1788,8 @@ def adapter_file_refusal(path: Any, unreadable_ok: bool = False) -> Optional[str
             return "it is a DoRA adapter"
         if key.endswith((".lora_B.bias", ".lora_up.bias")):
             return "it carries a LoRA bias"
+        if key.endswith((".diff", ".diff_b")):
+            return "it also changes norms or biases"
     return None
 
 

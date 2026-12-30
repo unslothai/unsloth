@@ -15,7 +15,7 @@ import pytest
 sys.path.insert(0, os.path.dirname(__file__))
 
 import core.inference.video as v  # noqa: E402
-from core.inference import diffusion_memory  # noqa: E402
+from core.inference import diffusion_memory, rocm_bf16  # noqa: E402
 from core.inference import video_minimax_h3 as vmh3  # noqa: E402
 from core.inference import video_minimax_h3_residency as residency_mod  # noqa: E402
 from core.inference import video_minimax_h3_te as te_mod  # noqa: E402
@@ -67,6 +67,48 @@ def test_a_32_gb_pc_with_a_24_or_32_gb_card_may_load(host, card, total_mib):
     _gate()
 
 
+@pytest.mark.parametrize(
+    "others_gib, free_gb, loads",
+    [(0, 27.1, True), (1.5, 27.1, True), (13, 27.1, False), (13, 29.0, True)],
+)
+def test_memory_another_program_keeps_on_the_card_counts_before_the_chat_model_is_unloaded(
+    host, card, monkeypatch, others_gib, free_gb, loads
+):
+    """RTX 3090: with 13 GiB held by another program the placement check finds 11 GiB and asks for 29 GB of RAM."""
+    host(total_gb = 33.4, available_gb = free_gb, held_gb = 0.0)
+    card(24564)
+    monkeypatch.setattr(
+        diffusion_memory, "staying_programs_mib", lambda: int(others_gib * 1024), raising = False
+    )
+    if loads:
+        _gate()
+        return
+    with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM"):
+        _gate()
+
+
+def test_a_64_gb_pc_beside_another_program_may_still_load(host, card, monkeypatch):
+    """The load itself does not refuse a PC with this much RAM."""
+    host(total_gb = 64.0, available_gb = 27.1, held_gb = 0.0)
+    card(24564)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 13 * 1024)
+    _gate()
+
+
+@pytest.mark.parametrize("free_gb, loads", [(28.0, False), (28.6, True)])
+def test_a_16_gb_card_beside_another_program_is_not_asked_for_more_than_the_load_asks(
+    host, card, monkeypatch, free_gb, loads
+):
+    host(total_gb = 33.4, available_gb = free_gb, held_gb = 0.0)
+    card(16303)
+    monkeypatch.setattr(diffusion_memory, "staying_programs_mib", lambda: 3000)
+    if loads:
+        _gate()
+        return
+    with pytest.raises(RuntimeError, match = "about 29 GB of free system RAM"):
+        _gate()
+
+
 @pytest.mark.parametrize("total_mib", [15849, 16303, 16376])  # RTX 5060 Ti, 5080, 4060 Ti / 4080
 def test_a_32_gb_pc_with_a_16_gb_card_may_load(host, card, total_mib):
     host(total_gb = 33.4, available_gb = 29.0)
@@ -80,6 +122,67 @@ def test_a_32_gb_pc_with_an_8_to_12_gb_card_may_load(host, card, total_mib, free
     host(total_gb = 32.1, available_gb = free_gb)
     card(total_mib)
     _gate()
+
+
+def _radeon(
+    monkeypatch,
+    arch,
+    total_mib = 16304,
+):
+    import torch
+
+    props = types.SimpleNamespace(total_memory = total_mib << 20)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0, raising = False)
+    monkeypatch.setattr(torch.cuda, "get_device_properties", lambda ordinal: props, raising = False)
+    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: True)
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch, ordinal: arch)
+
+
+@pytest.mark.parametrize("arch", ["gfx1200", "gfx1201"])
+def test_a_32_gb_pc_with_an_rx_9000_card_may_load(host, card, monkeypatch, arch):
+    host(total_gb = 32.9, available_gb = 29.0)
+    card(16304)
+    _radeon(monkeypatch, arch)
+    _gate()
+    # the load streams every block first, so what the card keeps later does not change what it needs
+    host(total_gb = 32.9, available_gb = 28.6)
+    _gate()
+    host(total_gb = 32.9, available_gb = 29.0)
+    with monkeypatch.context() as m:
+        m.setattr(path_utils, "_is_wsl", lambda: True)
+        with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
+            _gate()
+    host(total_gb = 32.9, available_gb = 24.0, held_gb = 0.0)
+    with pytest.raises(RuntimeError, match = "GB of free system RAM"):
+        _gate()
+
+
+@pytest.mark.parametrize(
+    "arch, total_mib",
+    [
+        ("gfx1100", 16368),
+        ("gfx1151", 98304),
+        ("gfx1030", 16368),
+        ("", 16304),
+        ("gfx1201", 32624),
+        ("gfx1200", 8176),
+    ],
+)
+def test_other_radeons_keep_the_whole_floor(host, card, monkeypatch, arch, total_mib):
+    host(total_gb = 32.9, available_gb = 29.0)
+    card(total_mib)
+    _radeon(monkeypatch, arch, total_mib)
+    with pytest.raises(RuntimeError, match = "about 40 GB of system RAM"):
+        _gate()
+
+
+def test_the_radeon_of_the_load_is_asked(host, monkeypatch):
+    archs = {None: "gfx1100", 0: "gfx1100", 1: "gfx1200"}
+    _radeon(monkeypatch, "")
+    monkeypatch.setattr(rocm_bf16, "_device_gfx_arch", lambda torch, ordinal: archs[ordinal])
+    assert v._h3_released_floor_applies("cuda:1")
+    assert not v._h3_released_floor_applies("cuda:0")
+    assert not v._h3_released_floor_applies("cuda")
 
 
 @pytest.mark.parametrize("total_mib", [8188, 12282, 14336, 15849])
@@ -133,7 +236,7 @@ def test_a_lora_on_the_modulation_is_refused_before_the_download(
 
     monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
     monkeypatch.setattr(v.VideoBackend, "_te_prequant_sources", plan)
-    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(v.video_lora, "resolve", lambda *a, **k: (("one", "one.safetensors", 1.0),))
     monkeypatch.setattr(
         v.video_lora,
@@ -174,7 +277,7 @@ def test_the_plan_the_page_downloads_first_says_so_too(
     host(total_gb = ram_gb, available_gb = ram_gb - 4)
     card(24576)
     monkeypatch.setattr(v, "_assert_pick_is_not_speech", lambda *a, **k: None)
-    monkeypatch.setattr(v.video_lora, "refuse_other_model", lambda *a, **k: None)
+    monkeypatch.setattr(v.video_lora, "refuse_unusable_loras", lambda *a, **k: None)
     monkeypatch.setattr(v.video_lora, "_hub_curve_replaced_target", lambda *a, **k: target)
     plan = v.VideoBackend().download_plan(
         H3.base_repo, model_kind = "pipeline", loras = [{"id": "me/one", "weight": 1.0}], **kwargs
@@ -665,7 +768,8 @@ def test_without_released_copies_the_whole_floor_stays(host, fake_runtime, monke
     _small_host(host)
     if case == "switch":
         monkeypatch.setenv(ENV, "0")
-    monkeypatch.setattr(diffusion_memory, "_torch_is_rocm", lambda torch: case == "AMD")
+    if case == "AMD":
+        _radeon(monkeypatch, "gfx1100")
     monkeypatch.setattr(
         vmh3.platform, "system", lambda: "Windows" if case == "Windows" else "Linux"
     )
@@ -707,7 +811,7 @@ def test_the_picker_offers_it_on_nvidia_only(host, monkeypatch):
         m.setenv(vmh3.H3_HOST_RELEASED_SET_ENV, "0")
         assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
     host(total_gb = 67.4, available_gb = 29.0)
-    assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, rows[0]]
+    assert vmh3.h3_diffusers_fit_tiers(nvidia = True) == [*usual_nvidia, *rows]
     host(total_gb = 33.4, available_gb = 29.0)
     for name in (vmh3.H3_12GB_TIER_ENV, "UNSLOTH_DIFFUSION_PREQUANT_MMAP"):
         with monkeypatch.context() as m:

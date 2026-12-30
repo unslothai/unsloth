@@ -14,8 +14,9 @@ import queue
 import re
 import sys
 import threading
+import time
 import weakref
-from concurrent.futures import Future
+from concurrent.futures import Future, wait
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar, copy_context
 from functools import lru_cache, wraps
@@ -52,16 +53,28 @@ _served_by = threading.local()
 _torch_thread: threading.Thread | None = None
 _torch_thread_lock = threading.Lock()
 _torch_jobs: queue.SimpleQueue = queue.SimpleQueue()
+# Last sign of life of a running encode; inf when idle or loading, as a load may take minutes.
+_alive_at = float("inf")
+
+
+def _note_alive() -> None:
+    global _alive_at
+    _alive_at = time.monotonic()
 
 
 def _run_torch_job(jobs: queue.SimpleQueue) -> None:
     # Own frame per job: locals kept across the blocking get would pin an unloaded model.
+    global _alive_at
     done, context, fn, args = jobs.get()
+    if not done.set_running_or_notify_cancel():
+        return
+    _alive_at = time.monotonic() if fn is _encode_with else float("inf")
     try:
         done.set_result(context.run(fn, *args))
-    except BaseException as exc:  # noqa: BLE001 - re-raised in the caller
+    except BaseException as exc:  # re-raised in the caller
         done.set_exception(exc)
     finally:
+        _alive_at = float("inf")
         del done
 
 
@@ -85,6 +98,14 @@ def _on_torch_thread(fn: Callable, *args):
             _torch_thread.start()
         _torch_jobs.put((done, copy_context(), fn, args))
     try:
+        while not wait([done], timeout = 1.0).done:
+            silent = time.monotonic() - _alive_at
+            if silent >= config.EMBED_REQUEST_TIMEOUT_S:
+                # The thread is kept: a second one could use the model while the first still does.
+                done.cancel()
+                raise EmbedderTimeoutError(
+                    f"the embedding model has not answered for {silent:.0f}s", stopped = True
+                )
         return done.result()
     finally:
         del done
@@ -199,13 +220,13 @@ def download_required(model_name: str | None = None) -> bool:
         from utils.embedding_model_settings import get_stored_download_pending
         if not get_stored_download_pending(name):
             return False
-    except Exception:  # noqa: BLE001 - old/unavailable settings store
+    except Exception:  # old/unavailable settings store
         return False
     try:
         warm(name)
     except EmbeddingModelDownloadRequiredError:
         return True
-    except Exception:  # noqa: BLE001 - any other load failure stays the per-document error it was
+    except Exception:  # any other load failure stays the per-document error it was
         logger.debug("embedding model %s failed to warm", name, exc_info = True)
     return False
 
@@ -322,7 +343,7 @@ class _CaptureLoadReport(logging.Filter):
             return True
         try:
             msg = record.getMessage()
-        except Exception:  # noqa: BLE001 - a broken record must not break loading
+        except Exception:  # a broken record must not break loading
             return True
         if "LOAD REPORT" not in msg:
             return True
@@ -366,7 +387,7 @@ def _quiet_transformers_load():
     try:
         from huggingface_hub.utils import are_progress_bars_disabled
         hub_bars_off = bool(are_progress_bars_disabled())
-    except Exception:  # noqa: BLE001 - no Hub, or a version without the probe
+    except Exception:  # no Hub, or a version without the probe
         hub_bars_off = None
 
     reenable = False
@@ -382,7 +403,7 @@ def _quiet_transformers_load():
         if was_on:
             hf_logging.disable_progress_bar()
             reenable = True
-    except Exception:  # noqa: BLE001 - older/absent transformers: nothing to disable
+    except Exception:  # older/absent transformers: nothing to disable
         hf_logging = None
 
     try:
@@ -393,13 +414,13 @@ def _quiet_transformers_load():
         if reenable and hf_logging is not None:
             try:
                 hf_logging.enable_progress_bar()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 pass
             if hub_bars_off:
                 try:
                     from huggingface_hub.utils import disable_progress_bars
                     disable_progress_bars()
-                except Exception:  # noqa: BLE001
+                except Exception:
                     pass
 
 
@@ -577,7 +598,7 @@ def _route_linears_through_onednn(model) -> int:
             got = OneDnnLinear.forward(probe, x)
         if got.shape != expected.shape or not torch.allclose(got, expected, rtol = 1e-4, atol = 1e-5):
             return 0
-    except Exception:  # noqa: BLE001 -- the stock path is always correct
+    except Exception:  # the stock path is always correct
         return 0
     for module in linears:
         module.__class__ = OneDnnLinear
@@ -588,7 +609,16 @@ def _route_linears_through_onednn(model) -> int:
     return len(linears)
 
 
+def _before_layer(*_) -> None:
+    let_waiting_forks_in()
+    _note_alive()
+
+
 def _let_forks_wait(model) -> None:
+    for module in model.modules() if hasattr(model, "modules") else ():
+        if type(module).__name__ == "ModuleList":
+            for layer in module:
+                layer.register_forward_pre_hook(_before_layer)
     forward = getattr(model, "forward", None)
     if forward is None or getattr(getattr(model, "device", None), "type", "cpu") != "cpu":
         return
@@ -599,10 +629,6 @@ def _let_forks_wait(model) -> None:
             return forward(*args, **kwargs)
 
     model.forward = gated
-    for module in model.modules() if hasattr(model, "modules") else ():
-        if type(module).__name__ == "ModuleList":
-            for layer in module:
-                layer.register_forward_pre_hook(lambda *_: let_waiting_forks_in())
 
 
 def _get(model_name: str | None = None):
@@ -619,7 +645,7 @@ def _load(name: str):
     try:
         from utils.embedding_model_settings import get_stored_download_pending
         download_pending = get_stored_download_pending(name)
-    except Exception:  # noqa: BLE001 - old/unavailable settings store
+    except Exception:  # old/unavailable settings store
         download_pending = False
     offline = hf_env_offline()
     # Security gate gets offline, not local_only, else it rejects .bin-only repos online.
@@ -628,6 +654,7 @@ def _load(name: str):
         if _model is None or _name != name:
             device = _load_device()
             _install_torchao_stub_once()
+            import torch  # noqa: F401  without it, stop before transformers loads its native files
             from sentence_transformers import SentenceTransformer
             from utils.hf_cache_settings import active_hf_hub_cache
             from utils.torch_native_fallback import install as _keep_torch_bmm_working
@@ -675,7 +702,7 @@ def _load(name: str):
                 try:
                     try:
                         _model = SentenceTransformer(load_target, **st_kwargs)
-                    except Exception as exc:  # noqa: BLE001 - e.g. CUDA OOM beside a resident chat model
+                    except Exception as exc:  # e.g. CUDA OOM beside a resident chat model
                         # Retry on CPU first: llama-server fallback changes the embedding space.
                         if device == "cpu" or config.embed_device_requires_gpu():
                             raise
@@ -699,7 +726,7 @@ def _load(name: str):
                 try:
                     from utils.embedding_model_settings import clear_stored_download_pending
                     clear_stored_download_pending(name)
-                except Exception:  # noqa: BLE001 - a settings write must not fail a load
+                except Exception:  # a settings write must not fail a load
                     pass
         return _model
 
@@ -709,7 +736,7 @@ def _inference_ctx_factory():
     try:
         import torch
         return torch.inference_mode
-    except Exception:  # noqa: BLE001 - torch may be missing or broken
+    except Exception:  # torch may be missing or broken
         from contextlib import nullcontext
         return nullcontext
 
@@ -862,7 +889,7 @@ def _release_st_model() -> bool:
             from utils import hardware
             if hardware.hardware.DEVICE is not None:
                 hardware.clear_gpu_cache()
-        except Exception as e:  # noqa: BLE001 - freeing is best effort
+        except Exception as e:  # freeing is best effort
             logger.debug("GPU cache clear after embedder release failed: %s", e)
     return released
 
@@ -877,9 +904,13 @@ class _SentenceTransformersBackend:
     ):
         try:
             return _st_encode(texts, model_name = model_name, normalize = normalize)
-        except (UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
+        except (
+            UnsafeEmbeddingModelError,
+            EmbeddingModelDownloadRequiredError,
+            EmbedderTimeoutError,
+        ):
             raise
-        except Exception as st_err:  # noqa: BLE001 - runtime ST/CUDA encode failure
+        except Exception as st_err:  # runtime ST/CUDA encode failure
             fallback = _switch_to_llama_fallback(st_err, model_name)
             if fallback is None:
                 raise
@@ -976,7 +1007,7 @@ def _model_is_local_gguf(model: str | None) -> bool:
         from core.rag.embed_llama_server import LlamaServerBackend
 
         return LlamaServerBackend._resolve_local_gguf(model) is not None
-    except Exception:  # noqa: BLE001 - filesystem oddity is not a llama signal
+    except Exception:  # filesystem oddity is not a llama signal
         return False
 
 
@@ -987,7 +1018,7 @@ def _model_names_gguf_repo(model: str | None) -> bool:
         from utils.paths import is_local_path
         if is_local_path(model):
             return False
-    except Exception:  # noqa: BLE001 - unparseable path is not a repo id either
+    except Exception:  # unparseable path is not a repo id either
         return False
     # Must match config's predicate used by gguf_repo_candidates.
     return config._names_gguf(model.strip().rstrip("/").rsplit("/", 1)[-1])
@@ -1010,7 +1041,7 @@ def _plan_prefers_llama_server(model: str) -> bool:
     try:
         from utils.embedding_model_settings import get_stored_backend
         return not get_stored_backend(model)
-    except Exception:  # noqa: BLE001 - store unavailable: keep the hardware plan
+    except Exception:  # store unavailable: keep the hardware plan
         return False
 
 
@@ -1021,7 +1052,7 @@ def _resolve_auto_for_model(model_name: str | None = None) -> str:
     try:
         from utils.embedding_model_settings import get_stored_backend
         stored = get_stored_backend(model)
-    except Exception:  # noqa: BLE001 - store unavailable: fall back to hardware
+    except Exception:  # store unavailable: fall back to hardware
         stored = None
     if stored:
         key = stored.strip().lower()
@@ -1037,10 +1068,11 @@ def sentence_transformers_runtime_available() -> bool:
         _load_device()
         # Not under _lock: _get holds it across a whole model download.
         _install_torchao_stub_once()
+        import torch  # noqa: F401
         from sentence_transformers import SentenceTransformer
 
         return callable(SentenceTransformer)
-    except Exception as exc:  # noqa: BLE001 - any failed runtime import selects the fallback
+    except Exception as exc:  # any failed runtime import selects the fallback
         logger.debug("sentence-transformers runtime preflight failed: %s", exc)
         return False
 
@@ -1049,7 +1081,7 @@ def _llama_server_runtime_available() -> bool:
     try:
         from core.inference.llama_cpp import LlamaCppBackend
         return bool(LlamaCppBackend._find_llama_server_binary())
-    except Exception:  # noqa: BLE001 - an unavailable fallback cannot be planned
+    except Exception:  # an unavailable fallback cannot be planned
         return False
 
 
@@ -1125,7 +1157,7 @@ def _st_load_preflight(model_name: str, token: str | bool | None = None) -> bool
                 from transformers import CONFIG_MAPPING
                 if model_type not in CONFIG_MAPPING:
                     return False
-    except Exception as exc:  # noqa: BLE001 - offline, gated, missing or malformed: no proof either way
+    except Exception as exc:  # offline, gated, missing or malformed: no proof either way
         logger.debug("sentence-transformers load preflight for %s failed: %s", model_name, exc)
     return True
 
@@ -1172,7 +1204,7 @@ def _build_st_backend_or_fallback(model_name: str | None = None):
         return backend
     except (UnsafeEmbeddingModelError, EmbeddingModelDownloadRequiredError):
         raise
-    except Exception as st_err:  # noqa: BLE001 - any ST/torch import or load failure
+    except Exception as st_err:  # any ST/torch import or load failure
         fallback = _try_make_llama_backend()
         if fallback is None:
             raise
@@ -1241,7 +1273,7 @@ def _dispose_replaced_backend(old, new = None) -> None:
     if callable(shutdown):
         try:
             shutdown()
-        except Exception:  # noqa: BLE001 - replacement is already selected
+        except Exception:  # replacement is already selected
             logger.warning("replaced embedding backend shutdown failed", exc_info = True)
 
 
@@ -1258,7 +1290,7 @@ def _backend_choice(
 def _is_connection_backend(backend) -> bool:
     try:
         from .embed_connection import ConnectionEmbeddingBackend
-    except Exception:  # noqa: BLE001 - connection plumbing import must never block
+    except Exception:  # connection plumbing import must never block
         return False
     return isinstance(backend, ConnectionEmbeddingBackend)
 
@@ -1324,7 +1356,7 @@ def backend_is_loaded(model_name: str | None = None) -> bool:
         if _is_llama_backend(backend):
             try:
                 return bool(backend._process_alive())
-            except Exception:  # noqa: BLE001 - a status probe must never block settings
+            except Exception:  # a status probe must never block settings
                 return False
         return True
     if isinstance(backend, _SentenceTransformersBackend):
@@ -1336,7 +1368,7 @@ def backend_is_loaded(model_name: str | None = None) -> bool:
             if not backend._process_alive():
                 return False
             return backend._model_repo == config.effective_gguf_repo_for_embedding_model(model_name)
-        except Exception:  # noqa: BLE001 - a status probe must never block settings
+        except Exception:  # a status probe must never block settings
             return False
     return False
 
@@ -1361,13 +1393,13 @@ def active_backend_is_llama(model_name: str | None = None) -> bool:
         if backend is not None:
             try:
                 from .embed_llama_server import LlamaServerBackend
-            except Exception:  # noqa: BLE001 - llama plumbing import must never block
+            except Exception:  # llama plumbing import must never block
                 return False
             return isinstance(backend, LlamaServerBackend)
         raw = (config.EMBED_BACKEND or "auto").strip().lower()
         key = _backend_choice(raw, model_name or config.effective_embedding_model())
         return key in _LLAMA_ALIASES
-    except Exception:  # noqa: BLE001 - a backend probe must never block saving
+    except Exception:  # a backend probe must never block saving
         return False
 
 
@@ -1385,7 +1417,7 @@ def batches_across_documents(model_name: str | None = None) -> bool:
 def _llama_pooling(name: str, served = None) -> str | None:
     try:
         from .embed_llama_server import LlamaServerBackend, _gguf_pooling
-    except Exception:  # noqa: BLE001 - llama plumbing import must never block
+    except Exception:  # llama plumbing import must never block
         return None
     # The running server's file wins: a moved HF cache leaves it serving the old path.
     backend = served if served is not None else _backend
@@ -1447,7 +1479,7 @@ def _identity_backend_is_llama(name: str) -> bool:
         if backend is None or cached_key == expected_key:
             return active_backend_is_llama(name)
         return resolved in _LLAMA_ALIASES
-    except Exception:  # noqa: BLE001 - identity prediction must not block ingestion
+    except Exception:  # identity prediction must not block ingestion
         return active_backend_is_llama(name)
 
 
@@ -1459,7 +1491,7 @@ def embedding_identity(model_name: str | None = None) -> str:
 def _is_llama_backend(backend) -> bool:
     try:
         from .embed_llama_server import LlamaServerBackend
-    except Exception:  # noqa: BLE001 - llama plumbing import must never block
+    except Exception:  # llama plumbing import must never block
         return False
     return isinstance(backend, LlamaServerBackend)
 
@@ -1469,14 +1501,22 @@ def encode_with_identity(
     *,
     model_name: str | None = None,
     normalize: bool = True,
+    prompt_tokens: int | None = None,
 ):
     """Take identity from the vectors' own encode: a concurrent swap could mislabel them."""
+    from core.inference import usage_cap
+
     _served_by.backend = None
     _served_by.llama_identity = None
-    vectors = encode(texts, model_name = model_name, normalize = normalize)
+    name = model_name or config.effective_embedding_model()
+    local = len(texts) and usage_cap.enabled() and not config.is_connection_model(name)
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": texts}) if local else nullcontext()
+    with meter as call:
+        vectors = encode(texts, model_name = model_name, normalize = normalize)
+        if call and prompt_tokens:
+            call.read({"usage": {"prompt_tokens": prompt_tokens}})
     served = getattr(_served_by, "backend", None)
     served_identity = getattr(_served_by, "llama_identity", None)
-    name = model_name or config.effective_embedding_model()
     if served is None:
         return vectors, embedding_identity(name)
     return vectors, _identity(_is_llama_backend(served), name, served, served_identity)
@@ -1488,31 +1528,38 @@ def media_embedding_possible(model_name: str | None = None) -> bool:
 
 
 def encode_media_with_identity(images: list[bytes], *, model_name: str | None = None):
+    from core.inference import usage_cap
     from .media import MediaEmbeddingUnsupported
 
     name = model_name or config.effective_embedding_model()
     if _backend_choice(_raw_backend(), name, _forced_backends.get(name)) not in _LLAMA_ALIASES:
         raise MediaEmbeddingUnsupported()
-    backend = _get_backend(model_name)
-    if not _is_llama_backend(backend):
-        raise MediaEmbeddingUnsupported()
-    try:
-        vectors = backend.encode_media(images, model_name = model_name)
-    except RuntimeError:
-        if not getattr(backend, "_closed", False):
-            raise
-        replacement = _get_backend(model_name)
-        if replacement is backend or not _is_llama_backend(replacement):
-            raise
-        backend = replacement
-        vectors = backend.encode_media(images, model_name = model_name)
-    return vectors, _identity(True, name, backend, backend.served_embedding_identity())
+    meter = usage_cap.ModelCall(usage_cap.LOCAL, {"prompt": images}) if images else nullcontext()
+    with meter:
+        backend = _get_backend(model_name)
+        if not _is_llama_backend(backend):
+            raise MediaEmbeddingUnsupported()
+        try:
+            vectors = backend.encode_media(images, model_name = model_name)
+        except RuntimeError:
+            if not getattr(backend, "_closed", False):
+                raise
+            replacement = _get_backend(model_name)
+            if replacement is backend or not _is_llama_backend(replacement):
+                raise
+            backend = replacement
+            vectors = backend.encode_media(images, model_name = model_name)
+        return vectors, _identity(True, name, backend, backend.served_embedding_identity())
 
 
 _CHEAP_LOAD_FREE_MIB = 4096
 
 
-def _cheap_to_load(name: str, in_process: bool) -> bool:
+def _cheap_to_load(
+    name: str,
+    in_process: bool,
+    any_memory: bool = False,
+) -> bool:
     from utils import host_memory
 
     device = config.embed_device_preference()
@@ -1545,6 +1592,8 @@ def _cheap_to_load(name: str, in_process: bool) -> bool:
         files = [path for path in folder.rglob("*") if is_st_weight_name(path.name)]
         if not files:
             return False
+    if any_memory:
+        return True
     # Twice the files: CPU widens a half-precision checkpoint to float32.
     needed = _CHEAP_LOAD_FREE_MIB + 2 * (sum(path.stat().st_size for path in files) >> 20)
     readings = [host_memory.system_available_mib(), host_memory.usable_host_ram_mib()]
@@ -1569,11 +1618,12 @@ def _import_st_in_background(cancelled: Callable[[], bool]) -> bool:
             _install_torchao_stub_once()
             if cancelled():
                 return False
+            import_module("torch")
             import_module("transformers.modeling_utils")
             if cancelled():
                 return False
             import_module("sentence_transformers")
-        except Exception as exc:  # noqa: BLE001 - the embedder's own load reports it
+        except Exception as exc:  # the embedder's own load reports it
             logger.debug("sentence-transformers warm-up import failed: %r", exc)
             return False
     return not cancelled()
@@ -1584,7 +1634,9 @@ def warm(model_name: str | None = None) -> None:
 
 
 def warm_if_cheap(
-    model_name: str | None = None, cancelled: Callable[[], bool] = lambda: False
+    model_name: str | None = None,
+    cancelled: Callable[[], bool] = lambda: False,
+    any_memory: bool = False,
 ) -> bool:
     """Never a remote embedder: it is billed and is sent the text."""
     name = model_name or config.effective_embedding_model()
@@ -1597,7 +1649,7 @@ def warm_if_cheap(
         in_process = (
             not _identity_backend_is_llama(name) and find_spec("sentence_transformers") is not None
         )
-        if not _cheap_to_load(name, in_process):
+        if not _cheap_to_load(name, in_process, any_memory):
             return False
         if in_process and not _import_st_in_background(cancelled):
             return False
@@ -1610,7 +1662,7 @@ def warm_if_cheap(
             warm(name)
     except EmbedderTimeoutError:
         raise
-    except Exception:  # noqa: BLE001 - unknown is not cheap
+    except Exception:  # unknown is not cheap
         logger.debug("early embedder load failed for %s", name, exc_info = True)
         return False
     return True

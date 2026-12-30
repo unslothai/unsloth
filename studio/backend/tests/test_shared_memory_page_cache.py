@@ -57,6 +57,12 @@ def test_other_devices_keep_the_driver_reading(monkeypatch, case):
     assert dm.cuda_mem_get_info() == (DRIVER_FREE, TOTAL)
 
 
+def test_wsl2_keeps_the_driver_reading(monkeypatch):
+    _card(monkeypatch, integrated = True)
+    monkeypatch.setattr(dm, "_is_wsl2", lambda: True)
+    assert dm.cuda_mem_get_info() == (DRIVER_FREE, TOTAL)
+
+
 def test_windows_keeps_the_driver_reading(monkeypatch):
     _card(monkeypatch, integrated = True)
     monkeypatch.setattr(dm.sys, "platform", "win32")
@@ -96,11 +102,39 @@ def test_minimax_h3_image_stays_on_the_chip(monkeypatch):
     assert placement() == h3.PLACE_RESIDENT
 
 
+def test_unpacked_gguf_weights_and_the_reload_check_count_the_page_cache(monkeypatch):
+    from core.inference import diffusion_gguf_dense_cache as dense
+    from core.inference import same_media_load
+
+    _card(monkeypatch, integrated = True)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "memory_reserved", lambda *_a: 0)
+    free, _total = dm.cuda_mem_get_info()
+    assert free > DRIVER_FREE
+    assert dense.device_memory("cuda") == (free, TOTAL)
+    assert same_media_load._others_mib(0) == (TOTAL - free) >> 20
+
+
+@pytest.mark.parametrize("integrated", [True, False])
+def test_a_chat_model_that_fits_is_not_planned_off_the_chip(monkeypatch, integrated):
+    from core.inference import inference
+
+    _card(monkeypatch, integrated = integrated)
+    monkeypatch.setattr(inference, "_checkpoint_bytes", lambda *_a: 40 * GIB)
+    monkeypatch.setattr(inference, "_loader_repo", lambda name, _four_bit: name)
+    want = {} if integrated else {"offload_layers": "auto"}
+    assert inference._offload_kwargs_for_fit("a/model", "sequential", False) == want
+
+
 # Raw driver readings that never decide what fits on a shared-memory chip.
 RAW_READINGS = {
     "diffusion_attention.py": 1,
     "diffusion_device.py": 1,
+    "diffusion_gc_budget.py": 1,
     "diffusion_int8_cutlass.py": 1,
+    # These two do decide, but every stored kernel choice is keyed on their code (_RACE_SOURCES, _STEP_SOURCES).
+    "diffusion_int8_gemm.py": 2,
+    "diffusion_lora_fast.py": 1,
     "diffusion_memory.py": 2,
     "diffusion_minimax_h3_image.py": 1,
     "diffusion_rdna_int8_tile_race.py": 1,
@@ -115,18 +149,23 @@ RAW_READINGS = {
 }
 
 
-def test_no_loader_reads_the_driver_directly():
+def test_no_loader_or_trainer_reads_the_driver_directly():
     folder = Path(dm.__file__).parent
     found = {}
-    for path in sorted(folder.glob("*.py")):
-        if not path.name.startswith(("diffusion", "video", "rocm_card_room")):
-            continue
+    media = ("diffusion", "video", "rocm_card_room", "same_media")
+    for path in sorted(
+        [
+            *(p for p in folder.glob("*.py") if p.name.startswith(media)),
+            *(folder.parent / "training").glob("diffusion*.py"),
+            *(folder.parent / "systemone").glob("*.py"),
+        ]
+    ):
         for node in ast.walk(ast.parse(path.read_text(encoding = "utf-8"))):
             if (
                 isinstance(node, ast.Call)
                 and isinstance(node.func, ast.Attribute)
                 and node.func.attr == "mem_get_info"
-                and ast.unparse(node.func.value).endswith("torch.cuda")
+                and not ast.unparse(node.func.value).endswith("torch.xpu")
             ):
                 found[path.name] = found.get(path.name, 0) + 1
     assert found == RAW_READINGS

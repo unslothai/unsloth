@@ -82,6 +82,7 @@ function harness(
         ) =>
           published.push([threadId, [...(messageIds ?? [])], sourceThreadId]),
       },
+      "./incognito-threads": { isThreadIncognito: () => false },
       "./thread-record-write-coordinator": {
         ThreadRecordWriteCoordinator: class {
           async settleCurrent() {}

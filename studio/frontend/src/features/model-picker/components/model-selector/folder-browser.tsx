@@ -395,7 +395,7 @@ export function FolderBrowser({
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent
-        className="corner-squircle dialog-soft-surface gap-0 p-0 sm:max-w-2xl [&_[data-slot=dialog-close]]:top-4"
+        className="corner-squircle dialog-soft-surface gap-0 p-0 max-sm:grid-rows-[auto_minmax(0,1fr)] sm:max-w-2xl [&_[data-slot=dialog-close]]:top-4"
         overlayClassName="bg-black/20 backdrop-blur-none"
         data-testid="folder-browser-dialog"
         onOpenAutoFocus={(event) => {
@@ -416,7 +416,7 @@ export function FolderBrowser({
           </DialogDescription>
         </DialogHeader>
 
-        <div className="flex h-[calc(27rem*var(--ui-space-scale,1))] min-h-0 border-t border-border">
+        <div className="flex h-[calc(27rem*var(--ui-space-scale,1))] min-h-0 border-t border-border max-sm:h-full">
           <nav
             aria-label={t("folderBrowser.places")}
             className="hidden w-44 shrink-0 flex-col gap-3 overflow-y-auto border-r border-border p-2 sm:flex"

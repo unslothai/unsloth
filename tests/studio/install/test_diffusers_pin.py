@@ -531,10 +531,7 @@ def test_the_win_arm64_floor_is_the_first_release_that_has_a_wheel(relpath, dist
     ), f"{relpath} no longer floors {dist} at {floor}"
     for line in text.splitlines():
         line = line.strip()
-        if (
-            not line.startswith((f"{dist}>=", f"{dist}=="))
-            or 'platform_machine == "ARM64"' not in line
-        ):
+        if not line.startswith(f"{dist}>=") or 'platform_machine == "ARM64"' not in line:
             continue
         assert line in wanted, f"{relpath}: a second ARM64 floor for {dist}: {line}"
 

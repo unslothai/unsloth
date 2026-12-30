@@ -138,6 +138,18 @@ def tool_call_may_prompt(
     return True
 
 
+def can_ask_the_user(
+    *, confirm_tool_calls: bool, bypass_permissions: bool, permission_mode: Optional[str]
+) -> bool:
+    from core.inference.llama_keepwarm import is_unattended
+    return (
+        bool(confirm_tool_calls)
+        and not bypass_permissions
+        and permission_mode != "off"
+        and not is_unattended()
+    )
+
+
 def needs_tool_confirmation(
     *,
     confirm_tool_calls: bool,
@@ -173,10 +185,10 @@ def needs_tool_confirmation(
         )
     if permission_mode == "off":
         return off_mode_still_gates(name, sandbox_level, session_id) and _classify(
-            is_high_risk, name, arguments, sandbox_level, python_analyses
+            is_high_risk, name, arguments, sandbox_level, python_analyses, session_id
         )
     if permission_mode == "auto":
-        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+        return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses, session_id)
     return True
 
 
@@ -186,10 +198,11 @@ def _classify(
     arguments,
     sandbox_level: Optional[str],
     python_analyses = None,
+    session_id: Optional[str] = None,
 ) -> bool:
     """The risk check, told the level: under Low the Terminal's shell is the host's."""
     from core.inference.tools import classifying_under, using_python_call_analyses
-    with classifying_under(sandbox_level), using_python_call_analyses(python_analyses):
+    with classifying_under(sandbox_level, session_id), using_python_call_analyses(python_analyses):
         try:
             return bool(is_high_risk(name, arguments))
         except RecursionError:
@@ -206,6 +219,7 @@ def requires_os_isolation(
     prompted: bool,
     is_high_risk = None,
     sandbox_level: Optional[str] = None,
+    session_id: Optional[str] = None,
     python_analyses = None,
 ) -> bool:
     """True means tool_execution_mode must be required; prompted is passed in to avoid a cache race."""
@@ -215,7 +229,11 @@ def requires_os_isolation(
         return False
     if is_high_risk is None:
         from core.inference.tools import is_high_risk_tool_call as is_high_risk
-    return _classify(is_high_risk, name, arguments, sandbox_level, python_analyses)
+    # Without isolation the call was gated by the session-aware answer; "required" would refuse it.
+    gated = off_mode_still_gates(name, sandbox_level, session_id)
+    return _classify(
+        is_high_risk, name, arguments, sandbox_level, python_analyses, session_id if gated else None
+    )
 
 
 def account_tool_stream(stream):

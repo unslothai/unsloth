@@ -354,7 +354,7 @@ def _nvidia_adapter_present() -> bool:
     return False
 
 
-_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64")})
+_CUDA_SD_CPP_PLATFORMS = frozenset({("linux", "x86_64"), ("win32", "amd64"), ("linux", "aarch64")})
 
 
 def _cuda_gpu_for_cpu_torch() -> bool:
@@ -367,8 +367,20 @@ def _cuda_gpu_for_cpu_torch() -> bool:
         return False
     from core.inference.sd_cpp_engine import llama_cpp_cuda_major
 
-    if not llama_cpp_cuda_major():
+    cuda_major = llama_cpp_cuda_major()
+    if not cuda_major:
         return False
+    if platform.machine().lower() == "aarch64":
+        # The arm64 build needs a newer CUDA and glibc than the others.
+        try:
+            from core.inference.sd_cpp_backend import _installer_module
+            ships = _installer_module().pinned_release_ships(
+                system = "Linux", machine = "aarch64", accelerator = "cuda", cuda_major = cuda_major
+            )
+        except Exception:  # noqa: BLE001
+            ships = None
+        if ships is not True:
+            return False
     inventory = _physical_inventory()
     return any(
         isinstance(device, dict) and device.get("vendor") == "nvidia"
@@ -422,6 +434,23 @@ def image_install_accelerator(backend: str) -> str:
     if backend == "cpu" and _cuda_gpu_for_cpu_torch():
         return "cuda"
     return _install_accelerator_for(backend)
+
+
+def native_engine_on_gpu_beside_cpu_torch(*, settled: bool = False) -> bool:
+    """``settled``: the sd.cpp build is installed, so read its binaries."""
+    from core.inference import sd_cpp_backend
+    from core.inference.sd_cpp_args import metal_without_torch
+
+    # The Mac build is recorded as "cpu" and runs on Metal.
+    if metal_without_torch():
+        return True
+    if settled:
+        return not sd_cpp_backend.sd_cpp_binaries_all_cpu()
+    builds = ("vulkan", "cuda", "rocm")
+    return (
+        sd_cpp_backend.preferred_accelerator(image_install_accelerator("cpu"), None) in builds
+        or sd_cpp_backend.managed_sd_cpp_accelerator() in builds
+    )
 
 
 def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
@@ -1120,6 +1149,10 @@ def native_package_refusal(
         f"This {label} GGUF cannot run on this PC: it needs stable-diffusion.cpp, which has no package for "
         f"{native_host_label(accelerator)}."
     )
+    from .torch_free import torch_absent
+
+    if torch_absent():
+        return f"{head} Every other version needs PyTorch, which this install does not have: upgrade to the full install."
     runs_in_torch = family_pipeline_available(fam) and not pipeline_device_refused(
         fam, getattr(target, "device", None)
     )
@@ -1281,6 +1314,19 @@ def refuse_engine_pick(
                 f"Diffusers cannot build the {fam.name} model family with the installed version; "
                 "use the Auto or native engine."
             )
+
+
+def refuse_diffusers_without_torch(
+    fam: Optional[DiffusionFamily],
+    model_kind: Optional[str],
+    engine_name: Optional[str] = None,
+) -> None:
+    from .torch_free import torch_absent, torch_required
+    if (fam is None or model_kind != "gguf" or engine_name == ENGINE_DIFFUSERS) and torch_absent():
+        missing = native_package_refusal(fam, model_kind = model_kind)
+        if missing is not None:
+            raise NativePackageMissing(missing)
+        raise torch_required(fam is not None and family_sd_cpp_supported(fam))
 
 
 def native_binary_installed(

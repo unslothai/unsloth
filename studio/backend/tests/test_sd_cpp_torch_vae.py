@@ -543,6 +543,7 @@ def test_a_host_without_room_for_the_decode_keeps_the_server_decode(tmp_path, mo
     need = tv.decode_bytes(16, 16) + tv._DECODE_RESERVE_BYTES
     # Windows also reads its own commit headroom, which would answer for the unknown case below.
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: (need >> 20) - 1)
     server = _Server([_as_wire(torch.zeros(1, 32, 2, 2))])
     b, state = _backend(tmp_path, server)
@@ -598,6 +599,7 @@ def test_windows_commit_headroom_caps_the_host_ram_reading(monkeypatch):
     from core.inference import diffusion_memory
 
     need_mib = (tv.decode_bytes(64, 64) + tv._DECODE_RESERVE_BYTES) >> 20
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: need_mib + 64)
     monkeypatch.setattr(diffusion_memory, "_windows_commit_headroom_mib", lambda: None)
     assert tv.fits_host_ram(64, 64)

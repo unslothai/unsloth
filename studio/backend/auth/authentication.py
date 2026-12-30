@@ -8,16 +8,17 @@ from typing import Any, Optional, Tuple
 from fastapi import Depends, HTTPException, Request, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from fastapi.security.utils import get_authorization_scheme_param
-import jwt
 from starlette.concurrency import run_in_threadpool
 
 from utils.account_context import OWNER, AccountContext, as_api_caller, bind_account
+from utils.encryption_support import import_jwt
 
 from .storage import (
     get_account,
     get_user_record,
     API_KEY_PREFIX,
     DEFAULT_ADMIN_USERNAME,
+    DESKTOP_SESSION_ID,
     credential_generation,
     get_jwt_secret,
     get_user_and_secret,
@@ -28,6 +29,8 @@ from .storage import (
     validate_api_key_account,
     validate_api_key_with_credential,
 )
+
+jwt = import_jwt()
 
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60
@@ -53,6 +56,9 @@ INFERENCE_ONLY_KEY_DETAIL = (
     "load, unload or download models or change settings. Use a full access key from "
     "Settings > API for this."
 )
+
+# "token" alone reads as model tokens on an inference server
+INVALID_BEARER_DETAIL = "Invalid Bearer token in Authorization header"
 
 
 def _inference_key_may_call(credentials: HTTPAuthorizationCredentials) -> bool:
@@ -200,17 +206,34 @@ def _get_secret_for_subject(subject: str) -> str:
     return secret
 
 
-def _decode_subject_without_verification(token: str) -> Optional[str]:
+def _decode_claims_without_verification(token: str) -> dict:
     try:
         payload = jwt.decode(
             token,
             options = {"verify_signature": False, "verify_exp": False},
         )
     except jwt.InvalidTokenError:
-        return None
+        return {}
+    return payload
 
-    subject = payload.get("sub")
+
+def _decode_subject_without_verification(token: str) -> Optional[str]:
+    subject = _decode_claims_without_verification(token).get("sub")
     return subject if isinstance(subject, str) else None
+
+
+def _session_claim(claims: dict) -> Optional[str]:
+    session_id = claims.get("sid")
+    return session_id if isinstance(session_id, str) else None
+
+
+async def current_session_id(request: Request) -> Optional[str]:
+    """Only for routes that also authenticate the caller: the claim is not verified here."""
+    _scheme, token = get_authorization_scheme_param(request.headers.get("authorization"))
+    claims = _decode_claims_without_verification(token)
+    if claims.get("desktop") is True:
+        return DESKTOP_SESSION_ID
+    return _session_claim(claims)
 
 
 def create_access_token(
@@ -219,11 +242,14 @@ def create_access_token(
     *,
     desktop: bool = False,
     secret: Optional[str] = None,
+    session_id: Optional[str] = None,
 ) -> str:
     """Pass the verified secret so a mid-request rotation cannot sign the JWT."""
     to_encode = {"sub": subject}
     if desktop:
         to_encode["desktop"] = True
+    elif session_id is not None:
+        to_encode["sid"] = session_id
     expire = datetime.now(timezone.utc) + (
         expires_delta or timedelta(minutes = ACCESS_TOKEN_EXPIRE_MINUTES)
     )
@@ -270,6 +296,9 @@ def create_refresh_token(
     *,
     desktop: bool = False,
     secret: Optional[str] = None,
+    session_id: Optional[str] = None,
+    browser: Optional[str] = None,
+    system: Optional[str] = None,
 ) -> str:
     token, expires_at = new_refresh_token_value()
     save_refresh_token(
@@ -278,6 +307,9 @@ def create_refresh_token(
         expires_at,
         is_desktop = desktop,
         secret_gen = credential_generation(secret) if secret is not None else None,
+        session_id = session_id,
+        browser = browser,
+        system = system,
     )
     return token
 
@@ -470,15 +502,16 @@ async def _get_current_credential(
         )
         return record["username"], generation
 
-    subject = _decode_subject_without_verification(token)
-    if subject is None:
+    claims = _decode_claims_without_verification(token)
+    subject = claims.get("sub")
+    if not isinstance(subject, str):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Invalid token payload",
+            detail = INVALID_BEARER_DETAIL,
         )
 
-    record = await run_in_threadpool(get_user_record, subject)
-    if record is None or not record.get("is_active", 1):
+    record = await run_in_threadpool(get_user_record, subject, _session_claim(claims))
+    if record is None or not record.get("is_active", 1) or record.get("session_revoked"):
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
             detail = "Invalid or expired token",
@@ -496,7 +529,7 @@ async def _get_current_credential(
     if payload.get("sub") != subject:
         raise HTTPException(
             status_code = status.HTTP_401_UNAUTHORIZED,
-            detail = "Invalid token payload",
+            detail = INVALID_BEARER_DETAIL,
         )
     bind_account(
         AccountContext(

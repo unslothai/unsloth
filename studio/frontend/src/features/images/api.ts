@@ -39,6 +39,7 @@ import type { MultiGpuStatus } from "@/lib/multi-gpu-placement";
 export interface DiffusionStatus {
   load_id?: string | null;
   resident_load_id?: string | null;
+  model_ref?: string | null;
   chat_swap_available?: boolean;
   chat_swap_model?: string | null;
   loaded: boolean;
@@ -76,6 +77,7 @@ export interface DiffusionStatus {
   transformer_cache?: string | null;
   baked_loras?: string[] | null;
   baked_lora_specs?: LoraSpecInput[] | null;
+  lora_slots?: number;
   tp_lora?: boolean;
   lora_fuse?: string | null;
   multi_gpu?: MultiGpuStatus | null;
@@ -90,7 +92,6 @@ export interface DiffusionStatus {
   native_engine_eligible?: boolean;
   gguf_diffusers_allowed?: boolean;
   lora_via_native?: boolean;
-  lora_after_reload?: boolean;
   supports_lora?: boolean;
   parses_prompt_attention?: boolean | null;
   lora_unavailable_reason?: string | null;
@@ -109,7 +110,10 @@ export interface DiffusionStatus {
   textual_inversion?: string | null;
   resolved?: Record<string, DiffusionResolvedControl> | null;
   load_notice?: string | null;
+  processor_notice?: string | null;
   generation_defaults?: { steps?: number; guidance?: number } | null;
+  /** The file says which model it is, so its name does not decide the recipe. */
+  generation_defaults_from_header?: boolean;
   supports_prompt_upsampler?: boolean;
   prompt_upsampler_default?: boolean;
   hires?: HiresCapability | null;
@@ -130,6 +134,7 @@ export interface DiffusionConditioning {
   dimension_multiple: number;
   max_output_side: number;
   max_output_pixels: number;
+  min_output_pixels?: number;
   reference_resolutions: number[];
   edit_output_resolution?: number | null;
   unified_edit: boolean;
@@ -146,12 +151,13 @@ export interface DiffusionGenerateProgress {
   total_steps: number;
   fraction: number;
   eta_seconds: number | null;
-  // Absent (sd.cpp) means denoise.
-  phase?: "enhance" | "encode" | "denoise" | "decode" | null;
+  phase?: "waiting" | "enhance" | "encode" | "denoise" | "decode" | null;
   message?: string | null;
   preview?: string | null;
   preview_seq?: number;
   target?: "connection" | null;
+  run?: string | null;
+  arriving?: number;
   finished?: string[];
 }
 
@@ -219,8 +225,18 @@ export interface DiffusionLoadRequest {
   allow_oversized_load?: boolean;
 }
 
+export interface DraftSpec {
+  width: number;
+  height: number;
+  steps: number;
+}
+
 export interface DiffusionGenerateRequest {
   prompt: string;
+  saved_prompt?: string;
+  source_image?: string;
+  temporary_chat?: string;
+  unfinished?: string;
   live_preview?: boolean;
   negative_prompt?: string;
   width?: number;
@@ -262,6 +278,12 @@ export interface DiffusionGenerateRequest {
   enhance_prompt?: boolean | null;
   hires?: HiresRequest;
   upscale_model?: string | null;
+  draft?: DraftSpec;
+  snapback?: boolean;
+  source_image_id?: string;
+  provider_id?: string;
+  model?: string;
+  connection_options?: Record<string, string>;
   xy?: { x: XYAxisSpec; y?: XYAxisSpec };
 }
 
@@ -313,9 +335,15 @@ export interface DiffusionLoraInfo {
   expert_pair?: boolean;
 }
 
+export interface ImageSourceRef {
+  id?: string;
+  key?: string;
+}
+
 export interface GalleryImage {
   id: string;
   url: string;
+  unfinished?: string | null;
   prompt: string;
   negative_prompt: string | null;
   width: number;
@@ -372,6 +400,7 @@ export interface GalleryImage {
   inpaint_padding?: number | null;
   detailer?: DetailerRecord | null;
   upscale_model?: string | null;
+  draft?: DraftSpec | null;
   hires_scale?: number | null;
   hires_denoise?: number | null;
   hires_steps?: number | null;
@@ -379,6 +408,18 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  snapback?: boolean | null;
+  sources?: {
+    init?: ImageSourceRef;
+    mask?: ImageSourceRef;
+    marks?: ImageSourceRef;
+    references?: ImageSourceRef[];
+  } | null;
+  parent_id?: string | null;
+  connection_options?: Record<string, string> | null;
+  provider_name?: string | null;
+  provider_type?: string | null;
+  provider_id?: string | null;
   created_at: number;
   xy_grid?: {
     x: { field: string; index: number | null; values: Array<number | string>; labels: string[] };
@@ -387,7 +428,6 @@ export interface GalleryImage {
     cell_width?: number;
     cell_height?: number;
   } | null;
-  pinned?: boolean;
   archived?: boolean;
   order_at?: number | null;
 }
@@ -437,8 +477,8 @@ export interface ChatImageModel {
   loaded: boolean;
 }
 
-export async function listChatImageModels(): Promise<ChatImageModel[]> {
-  const response = await authFetch("/api/inference/images/chat-models");
+export async function listChatImageModels(edits = false): Promise<ChatImageModel[]> {
+  const response = await authFetch(`/api/inference/images/chat-models${edits ? "?edits=true" : ""}`);
   return (await parseJson<{ models: ChatImageModel[] }>(response)).models;
 }
 
@@ -460,8 +500,9 @@ function withPreviewWatch(url: string): string {
   return `${url}${url.includes("?") ? "&" : "?"}preview=1`;
 }
 
-export async function getGenerateProgress(): Promise<DiffusionGenerateProgress> {
-  return parseJson(await authFetch(withPreviewWatch("/api/inference/images/generate-progress")));
+export async function getGenerateProgress(run?: string): Promise<DiffusionGenerateProgress> {
+  const query = run ? `?run=${encodeURIComponent(run)}` : "";
+  return parseJson(await authFetch(withPreviewWatch(`/api/inference/images/generate-progress${query}`)));
 }
 
 export class VramBudgetSaveError extends Error {
@@ -567,16 +608,21 @@ export function endSequenceWithPage(id: string): (complete: boolean) => void {
   };
 }
 
+/** The server then refuses the request when another window or device has loaded another model. */
+const expectModelQuery = (model?: string | null): string =>
+  model ? `?expect_model=${encodeURIComponent(model)}` : "";
+
 /** On GenerateResponseLostError settle the run, don't retry. `more`: server holds next job for next run. */
 export async function generateDiffusionImage(
   body: DiffusionGenerateRequest,
   sequence?: { id: string; more: boolean },
+  expectModel?: string | null,
 ): Promise<DiffusionGenerateResponse> {
   let response: Response;
   try {
     // No retry: a re-sent POST re-runs the generation.
     const reply = await authFetch(
-      "/api/inference/images/generate",
+      `/api/inference/images/generate${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: {
@@ -657,11 +703,14 @@ function queueJobs(body: unknown): ImageQueueJob[] {
   return Array.isArray(jobs) ? (jobs as ImageQueueJob[]) : [];
 }
 
-export async function enqueueDiffusionImage(body: DiffusionGenerateRequest): Promise<ImageQueueJob> {
+export async function enqueueDiffusionImage(
+  body: DiffusionGenerateRequest,
+  expectModel?: string | null,
+): Promise<ImageQueueJob> {
   // No retry: a re-sent POST queues the run twice.
   return parseJson(
     await authFetch(
-      "/api/inference/images/queue",
+      `/api/inference/images/queue${expectModelQuery(expectModel)}`,
       {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -721,9 +770,15 @@ export async function getGallery(offset = 0, limit = 50, archived = false): Prom
   );
 }
 
+export async function getUnfinishedImages(key: string): Promise<GalleryImage[]> {
+  return (
+    await parseJson<GalleryPage>(await authFetch(`/api/inference/images/gallery?unfinished=${encodeURIComponent(key)}`))
+  ).images;
+}
+
 export async function setGalleryImageFlags(
   id: string,
-  flags: { pinned?: boolean; archived?: boolean },
+  flags: { archived?: boolean },
 ): Promise<GalleryImage> {
   return parseJson(
     await authFetch(`/api/inference/images/gallery/${id}`, {
@@ -734,8 +789,8 @@ export async function setGalleryImageFlags(
   );
 }
 
-export async function deleteGalleryImage(id: string): Promise<void> {
-  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE" });
+export async function deleteGalleryImage(id: string, keepalive = false): Promise<void> {
+  const res = await authFetch(`/api/inference/images/gallery/${id}`, { method: "DELETE", keepalive });
   if (!res.ok && res.status !== 404) throw new Error(await readFastApiError(res));
 }
 

@@ -10,7 +10,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { usePlatformStore } from "@/config/env";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
 import { useSystemInfo } from "@/hooks/use-system";
 import { useT } from "@/i18n";
@@ -22,10 +21,6 @@ import { SettingsRow } from "./settings-row";
 export function DesktopRepairControl(): ReactElement | null {
   const t = useT();
   const repair = useTauriRepairController();
-  // A Mac the MLX wheels skip still gets PyTorch, only not Train.
-  const upgradesToFull = usePlatformStore(
-    (s) => s.chatOnlyReason === "no_torch" && s.isChatOnly() && !s.capabilitiesUnknown(),
-  );
   const [confirmOpen, setConfirmOpen] = useState(false);
   const canRepair = repair !== null && !repair.isExternalServer;
   const system = useSystemInfo({ enabled: canRepair });
@@ -65,11 +60,7 @@ export function DesktopRepairControl(): ReactElement | null {
               {t("settings.general.repairInstall.confirmTitle")}
             </DialogTitle>
             <DialogDescription>
-              {t(
-                upgradesToFull
-                  ? "settings.general.repairInstall.confirmDescriptionChatOnly"
-                  : "settings.general.repairInstall.confirmDescription",
-              )}
+              {t("settings.general.repairInstall.confirmDescription")}
             </DialogDescription>
           </DialogHeader>
           <DialogFooter>

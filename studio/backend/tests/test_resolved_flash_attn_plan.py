@@ -232,6 +232,7 @@ class TestTheSizingCallsSeeTheResolvedState:
             f"while emitting --flash-attn on"
         )
 
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_an_explicit_off_in_the_extras_is_priced_off(self, tmp_path):
         seen = self._seen_flash_attn(
             tmp_path,

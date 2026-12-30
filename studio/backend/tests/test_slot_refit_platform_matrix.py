@@ -150,7 +150,12 @@ def _plan(
             "supports_fit_ctx": True,
         }
 
-        kwargs = {"speculative_type": "off", "n_ctx": n_ctx, "n_parallel": n_parallel}
+        kwargs = {
+            "speculative_type": "off",
+            "n_ctx": n_ctx,
+            "n_parallel": n_parallel,
+            "n_parallel_from_default": True,
+        }
         if tensor_parallel:
             kwargs["tensor_parallel"] = True
         if gpu_memory_mode is not None:

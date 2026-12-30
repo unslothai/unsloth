@@ -466,21 +466,43 @@ class TextEncoderReleaser:
             )
             return released
 
+    def _reload(self, items: list[tuple[str, Any, str]]) -> None:
+        from .diffusion_fast_load import mapped_tensors_to_device
+
+        by_device: dict[Any, list[tuple[str, Any, str]]] = {}
+        for item in items:
+            by_device.setdefault(self._tensor(item[0]).device, []).append(item)
+        for device, group in by_device.items():
+            copies = None
+            if _on_cuda(device):
+                views = [handle.get_tensor(name) for _, handle, name in group]
+                copies = mapped_tensors_to_device(views, device)
+            for index, (key, handle, name) in enumerate(group):
+                value = handle.get_tensor(name).to(device) if copies is None else copies[index]
+                self._swap(key, value)
+
     def ensure_loaded(self) -> None:
         import torch
         from safetensors import safe_open
+
+        from .safetensors_pread import shared_memory_backend
+
         with self._lock:
             if not self._released:
                 return
             started = time.monotonic()
             with torch.no_grad():
-                for key, (index, name) in self._from_source.items():
-                    device = self._tensor(key).device
-                    self._swap(key, self._source_handles[index].get_tensor(name).to(device))
+                self._reload(
+                    [
+                        (key, self._source_handles[i], name)
+                        for key, (i, name) in self._from_source.items()
+                    ]
+                )
                 for shard in self._shards:
-                    with safe_open(str(shard), framework = "pt", device = "cpu") as handle:
-                        for key in handle.keys():
-                            self._swap(key, handle.get_tensor(key).to(self._tensor(key).device))
+                    with safe_open(
+                        str(shard), framework = "pt", device = "cpu", **shared_memory_backend()
+                    ) as handle:
+                        self._reload([(key, handle, key) for key in handle.keys()])
             self._released = False
             self.reloads += 1
             self._note(
@@ -506,6 +528,10 @@ class TextEncoderReleaser:
     def _note(self, level: str, msg: str, *args: Any) -> None:
         if self._logger is not None:
             getattr(self._logger, level)(msg, *args)
+
+
+def _on_cuda(device: Any) -> bool:
+    return device.type == "cuda"
 
 
 def _remove_dir(path: Optional[str]) -> None:

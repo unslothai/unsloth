@@ -68,6 +68,7 @@ function SandboxFileRow({
         name: shortName,
         contentType,
         key: `sandbox:${sessionId}:${file.name}`,
+        sandbox: { sessionId, file: file.name },
       });
     } catch {
       toast.error(`Could not open ${file.name}.`);

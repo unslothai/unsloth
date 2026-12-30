@@ -35,6 +35,14 @@
       "reason": "Loads unsloth/_linux_cc.py of the same tree, by a path relative to this file."
     },
     {
+      "file": "studio/backend/core/_lora_gguf_converter.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "0e4eee5c8e0eaab0",
+      "count": 1,
+      "reason": "Loads unsloth/_lora_gguf_converter.py of the same tree, by a path relative to this file."
+    },
+    {
       "file": "studio/backend/core/_torchao_stub.py",
       "rule": "dynamic-import",
       "sink": "spec_from_file_location",
@@ -129,6 +137,14 @@
       "digest": "8a43c55c018acccf",
       "count": 1,
       "reason": "Imports a name from the constant _TORCHAO_INTMM_MODULES tuple (torchao's safe_int_mm homes); never a model, request or download name."
+    },
+    {
+      "file": "studio/backend/core/inference/diffusion_load_stop.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "59e72c01edb14c86",
+      "count": 1,
+      "reason": "Module name comes from _LIBRARY_STEPS, a fixed tuple in this file, not from a model, request or download."
     },
     {
       "file": "studio/backend/core/inference/diffusion_minimax_h3_image.py",
@@ -587,6 +603,14 @@
       "reason": "Loads dataset_num_proc.py from the installed unsloth package, located via find_spec."
     },
     {
+      "file": "studio/backend/utils/hardware/torch_facts.py",
+      "rule": "dynamic-import",
+      "sink": "import_module",
+      "digest": "7b373ee3bc437d67",
+      "count": 1,
+      "reason": "Imports torch, torch.cuda or torch.xpu: the only three names, written out in unloaded_torch() of the same file."
+    },
+    {
       "file": "studio/backend/utils/hf_xet_fallback.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -641,6 +665,14 @@
       "digest": "01b003571a7b15a2",
       "count": 1,
       "reason": "Loads mapper.py from the installed unsloth package, located via find_spec."
+    },
+    {
+      "file": "studio/backend/utils/native_parts.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f4a2664d0a7688a2",
+      "count": 1,
+      "reason": "Loads constants.py (plain tables) of the installed gguf package, located via find_spec, because importing the package loads NumPy."
     },
     {
       "file": "studio/backend/utils/native_path_leases.py",
@@ -763,6 +795,14 @@
       "reason": "Loads import_fixes.py from the installed unsloth package's own directory (find_spec('unsloth')), never a model or download path."
     },
     {
+      "file": "studio/backend/utils/upright.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "f228ab874c30df06",
+      "count": 1,
+      "reason": "Loads image_orientation.py from the installed unsloth_zoo package's own directory (find_spec('unsloth_zoo')), never a model or download path."
+    },
+    {
       "file": "studio/backend/utils/utils.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -867,6 +907,14 @@
       "reason": "Loads unsloth/models/lora_rounding.py from a fixed path next to this file, so the quantizing process does not import unsloth; never a downloaded or user-supplied path."
     },
     {
+      "file": "unsloth/_compressed_shards.py",
+      "rule": "unsafe-deserialize",
+      "sink": "torch.load",
+      "digest": "5b8674d40007ecb4",
+      "count": 1,
+      "reason": "Reads only the tensor names of the 16-bit merge that this export has just written, inside its folder, with weights_only=True: no pickled code runs."
+    },
+    {
       "file": "unsloth/_cpu_init.py",
       "rule": "dynamic-import",
       "sink": "import_module",
@@ -929,6 +977,22 @@
       "digest": "445f54e7d77abe6c",
       "count": 1,
       "reason": "Loads cuda_utils / hip_utils from the installed unsloth_triton_helper package (our signed wheel); the file name is a hash of Triton's own source."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "94861e54317b54a5",
+      "count": 1,
+      "reason": "Loads our own unsloth/_plain_rpds.py from this package's folder by a constant name, in place of rpds while Smart App Control is on."
+    },
+    {
+      "file": "unsloth/_windows_refused_libraries.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "c23613b43589811b",
+      "count": 1,
+      "reason": "Loads our own unsloth/_windows_signed_files.py from this package's folder by a constant name, before any other library loads."
     },
     {
       "file": "unsloth/_windows_without_scipy.py",
@@ -1025,6 +1089,14 @@
       "digest": "e79cc5aade79e54d",
       "count": 1,
       "reason": "Imports the fixed literal peft.utils.transformers_weight_conversion held in a local."
+    },
+    {
+      "file": "unsloth/kernels/dequant_cache.py",
+      "rule": "dynamic-import",
+      "sink": "spec_from_file_location",
+      "digest": "4f2935f5fc1da26f",
+      "count": 1,
+      "reason": "Fallback when the module is loaded standalone by path (tests): loads Unsloth's own sibling rocm_build.py (no imports), path built from __file__."
     },
     {
       "file": "unsloth/kernels/dora.py",

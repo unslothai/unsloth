@@ -1569,6 +1569,7 @@ class TestGatedNarrowingRechecksTheApuRamGuard:
         assert launches, "the oversized APU load never reached the child"
         assert "only about 8 GB" in (capture["backend"].last_load_warning or "")
 
+    @pytest.mark.usefixtures("one_plan_per_load")
     def test_the_forced_cpu_host_still_warns(self, tmp_path, monkeypatch, probe_env):
         torch = self._apu_and_dgpu(monkeypatch)
         calls: list = []

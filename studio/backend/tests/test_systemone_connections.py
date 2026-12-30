@@ -2,6 +2,7 @@
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import asyncio
+import base64
 import json
 from types import SimpleNamespace
 
@@ -619,7 +620,7 @@ def test_a_decision_provider_with_no_usable_model_list_names_no_model(
 def test_studio_lists_its_decision_models_only_when_asked(monkeypatch, studio):
     from routes import inference
 
-    async def chat_catalog(quant_pins = False):
+    async def chat_catalog(quant_pins = False, stale_ok = False):
         return [{"id": "unsloth/Qwen3-0.6B", "object": "model"}]
 
     monkeypatch.setattr(inference, "_openai_catalog_objects", chat_catalog)
@@ -762,6 +763,25 @@ def test_a_connection_declared_to_read_images_is_sent_them(upstream):
     assert body["images"] == [IMAGE]
     assert body["model"] == "jev-latest"
     assert body["questions"]["urgent"]["type"] == "noul"
+
+
+def test_a_connection_is_not_told_where_a_photo_was_taken(upstream):
+    from test_photo_details_stay_here import _file, _url
+
+    client = _client()
+    _declare(client, _connection(), ["text", "image"])
+    photo = _url(_file(comment = b"SECRET"))
+    state = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": photo}}]}]
+    response = client.post(
+        "/v1/systemone",
+        json = {"model": "default", "state": state, "questions": QUESTIONS, "images": [photo]},
+    )
+    assert response.status_code == 200, response.text
+    body = json.loads(upstream.calls[-1].content)
+    sent = [*body["images"], body["state"][0]["content"][0]["image_url"]["url"]]
+    assert len(sent) == 2
+    for url in sent:
+        assert b"SECRET" not in base64.b64decode(url.partition(",")[2])
 
 
 def test_a_connection_without_the_image_capability_refuses_images(upstream):

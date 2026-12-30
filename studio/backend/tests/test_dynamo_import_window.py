@@ -328,3 +328,25 @@ def test_trainer_reads_dynamo_config_defensively():
         f"trainer.py reads torch._dynamo.config directly at line(s) "
         f"{[n.lineno for n in bare]}; use the getattr form"
     )
+
+
+def test_the_torchao_probes_wait_for_the_dynamo_import(monkeypatch):
+    from core.inference import diffusion_precision as precision
+    from core.inference import diffusion_transformer_quant as quant
+    from utils import torch_warmup
+
+    probes = (
+        quant.torchao_unavailable_reason,
+        lambda: quant._run_smoke_probe("int8", "cpu"),
+        precision.torchao_quantize_importable.__wrapped__,
+        precision.nvfp4_weight_only_importable.__wrapped__,
+    )
+    monkeypatch.setattr(quant, "_TORCHAO_UNAVAILABLE", None)
+    monkeypatch.setitem(sys.modules, "torchao", None)
+    for name in ("torchao.quantization", "torchao.prototype.mx_formats"):
+        monkeypatch.setitem(sys.modules, name, None)
+    gated = []
+    monkeypatch.setattr(torch_warmup, "gate_torch_stack_import", lambda *a: gated.append(a[0]))
+    for count, probe in enumerate(probes, 1):
+        probe()
+        assert len(gated) == count

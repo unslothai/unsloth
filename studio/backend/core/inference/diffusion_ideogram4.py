@@ -126,10 +126,13 @@ def _open_shards(
 ):
     import safetensors
 
+    from .safetensors_pread import shared_memory_backend
+
+    backend = shared_memory_backend()
     handles = []
     for path in paths:
         check_cancelled()
-        handles.append(stack.enter_context(safetensors.safe_open(path, "pt")))
+        handles.append(stack.enter_context(safetensors.safe_open(path, "pt", **backend)))
     return _LazyTensors(handles)
 
 

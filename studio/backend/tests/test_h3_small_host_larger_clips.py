@@ -273,3 +273,11 @@ def test_the_price_of_a_larger_clip_covers_the_peaks_measured_on_a_12_gb_card():
     for size, peak_mib in {(1344, 768, 124): 7552, (864, 480, 345): 7472}.items():
         need = h3_phase_need_gb(*size, te_streamed_gb = 3.0, sink_vae_gb = VAES_GB)
         assert need > peak_mib * 2**20 / 1e9 + 1.0
+
+
+@pytest.mark.parametrize("size", [(864, 480, 124), (1344, 768, 124)])
+def test_other_programs_on_a_windows_card_never_refuse_a_clip(host, monkeypatch, size):
+    _pc(host)
+    assert isinstance(_render(monkeypatch, size, card_gb = 5.0, on_card = 0), str)
+    monkeypatch.setattr(hardware, "other_programs_bytes", lambda *_a: int((CARD_GB - 5.0) * GB))
+    assert isinstance(_render(monkeypatch, size, card_gb = 5.0, on_card = 0), list)

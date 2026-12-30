@@ -50,7 +50,7 @@ server.serve_forever()
 """
 
 PRELUDE = """
-import logging, os, signal, sys, threading, time, types
+import logging, os, signal, socket, sys, threading, time, types
 for name, path in {packages!r}.items():
     module = sys.modules[name] = types.ModuleType(name)
     module.__path__ = [path]
@@ -63,7 +63,11 @@ sys.modules["unsloth.device_type"].clean_gpu_cache = lambda: None
 import unsloth.dataprep.synthetic as synthetic
 deleted = []
 synthetic._load_vllm_utils = lambda: (lambda **k: {{}}, lambda **k: None, lambda **k: deleted.append(1))
-def make(): return synthetic.SyntheticDataKit(model_name = "some/model")
+# Not the default 8000: tests that run at the same time would both find it free.
+with socket.socket() as probe:
+    probe.bind(("", 0))
+    port = probe.getsockname()[1]
+def make(): return synthetic.SyntheticDataKit(model_name = "some/model", port = port)
 """
 
 

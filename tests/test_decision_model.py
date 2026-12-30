@@ -1597,6 +1597,51 @@ def test_normalizers_count_score_rows_and_questions_on_every_rank(
     assert [set(batch) for batch in batches] == [{"target", "ordinal"}] * 2
 
 
+@pytest.mark.parametrize("should_save", [True, False])
+def test_only_the_saving_process_writes_a_clef_checkpoint(monkeypatch, tmp_path, should_save):
+    trainer = DecisionTrainer.__new__(DecisionTrainer)
+    trainer.args = types.SimpleNamespace(output_dir = str(tmp_path), should_save = should_save)
+    trainer.model = types.SimpleNamespace(is_clef = True, encoder = types.SimpleNamespace())
+    trainer.processing_class = object()
+    saves = []
+    monkeypatch.setattr(decision, "_save_clef", lambda *args, **kwargs: saves.append(args[1]))
+    trainer._save(str(tmp_path))
+    assert saves == [tmp_path] * should_save
+    assert (tmp_path / "training_args.bin").is_file() == should_save
+
+
+def test_every_process_that_saves_a_full_finetuned_clef_writes_its_weights(monkeypatch, tmp_path):
+    transformers = pytest.importorskip("transformers")
+    config = transformers.LlamaConfig(
+        vocab_size = 8,
+        hidden_size = 8,
+        intermediate_size = 8,
+        num_hidden_layers = 1,
+        num_attention_heads = 1,
+        num_key_value_heads = 1,
+    )
+    encoder = transformers.LlamaForCausalLM(config)
+    if hasattr(encoder, "should_save_on_this_rank"):
+        # What transformers 5 answers on rank 1.
+        monkeypatch.setattr(type(encoder), "should_save_on_this_rank", lambda self, main: False)
+    model = types.SimpleNamespace(encoder = encoder, _backbone = lambda: encoder)
+
+    class Tokenizer(list):
+        def save_pretrained(self, folder):
+            pass
+
+    monkeypatch.setattr(decision, "_clef_head_weights", lambda *a: ({}, {}))
+    monkeypatch.setattr(decision, "_write_clef_head", lambda *a: None)
+    monkeypatch.setattr(torch.distributed, "is_initialized", lambda: True)
+    monkeypatch.setattr(torch.distributed, "get_rank", lambda *a: 1)
+    # Rank 0 was here first.
+    (tmp_path / "model.safetensors").write_bytes(b"rank 0")
+    decision._save_clef(model, tmp_path, Tokenizer(), exact = True)
+    assert (tmp_path / "config.json").is_file()
+    assert (tmp_path / "model.safetensors").stat().st_size > 6
+    assert "should_save_on_this_rank" not in encoder.__dict__
+
+
 def test_decision_loss_recipe_terms():
     torch.manual_seed(0)
     logits = torch.randn(5, 4)
@@ -2245,3 +2290,77 @@ def test_short_data_compiles_static_buckets_and_long_data_dynamic(
     assert all(layer._compiled_call_impl is None for layer in layers)
     assert model._unsloth_pad_multiple == 0
     assert torch._dynamo.config.recompile_limit == limit
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_push_to_hub_uploads_a_model_that_loads(
+    checkpoint, tmp_path, monkeypatch, full_finetuning, hub_strategy
+):
+    import shutil
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", upload_folder)
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), full_finetuning = full_finetuning
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+
+    def trainer(steps):
+        return DecisionTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = items,
+            args = _args(
+                tmp_path,
+                max_steps = steps,
+                save_strategy = "steps",
+                save_steps = 1,
+                push_to_hub = True,
+                hub_model_id = "user/decisions",
+                hub_strategy = hub_strategy,
+            ),
+        )
+
+    first = trainer(2)
+    first.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    first.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+    want = decision._logits(model, items, tokenizer.pad_token_id)
+    reloaded, _ = FastDecisionModel.from_pretrained(str(uploads[-1][1]))
+    for a, b in zip(decision._logits(reloaded, items, tokenizer.pad_token_id), want):
+        torch.testing.assert_close(a, b, atol = 5e-3, rtol = 5e-3)
+    if hub_strategy == "checkpoint":
+        saved = tmp_path / "run" / "checkpoint-2" / "model.safetensors"
+        assert (uploads[3][1] / saved.name).read_bytes() == saved.read_bytes()
+        trainer(3).train(resume_from_checkpoint = str(uploads[3][1]))

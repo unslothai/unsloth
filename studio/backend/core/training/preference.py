@@ -33,7 +33,7 @@ METHOD_LABELS = {"dpo": "DPO", "orpo": "ORPO", "kto": "KTO"}
 DPO_LOSS_TYPES = ("sigmoid", "ipo", "hinge")
 KTO_LOSS_TYPES = ("kto", "apo_zero_unpaired")
 PROMPT_COLUMN_CANDIDATES = ("prompt", "question", "instruction", "query", "input")
-CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen")
+CHOSEN_COLUMN_CANDIDATES = ("chosen", "chosen_response", "response_chosen", "accepted")
 REJECTED_COLUMN_CANDIDATES = ("rejected", "rejected_response", "dispreferred", "response_rejected")
 COMPLETION_COLUMN_CANDIDATES = ("completion", "response", "output", "answer")
 LABEL_COLUMN_CANDIDATES = ("label", "desirable", "is_desirable", "preferred")
@@ -67,16 +67,35 @@ def _pick(columns: list[str], explicit: Optional[str], candidates: Iterable[str]
     return None
 
 
-def resolve_columns(method: str, column_names: Iterable[str], settings: dict) -> dict:
+def _holds_replies(feature: Any) -> bool:
+    """`accepted` can also be a flag, a vote count or a date; an unknown type goes by its name."""
+    turn = (
+        feature[0] if isinstance(feature, list) and feature else getattr(feature, "feature", None)
+    )
+    if turn is not None:
+        return isinstance(turn, dict) or type(turn).__name__ == "Json"
+    dtype = getattr(feature, "dtype", None)
+    return dtype is None or "string" in str(dtype)
+
+
+def resolve_columns(
+    method: str,
+    column_names: Iterable[str],
+    settings: dict,
+    features: Optional[dict] = None,
+) -> dict:
     """KTO reads {prompt, completion, label}, or paired chosen / rejected columns split into two rows."""
     columns = list(column_names or [])
     settings = settings or {}
     prompt = _pick(columns, settings.get("prompt_column"), PROMPT_COLUMN_CANDIDATES, "prompt")
-    chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
-    rejected = _pick(
-        columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
-    )
-    if method == "kto":
+    paired = settings.get("chosen_column") or settings.get("rejected_column")
+    labelled = settings.get("completion_column") or settings.get("label_column")
+    if method == "kto" and paired and labelled:
+        raise PreferenceConfigError(
+            "KTO accepts only one response format. Clear either chosen_column and rejected_column "
+            "or completion_column and label_column."
+        )
+    if method == "kto" and not paired:
         completion = _pick(
             columns,
             settings.get("completion_column"),
@@ -86,21 +105,37 @@ def resolve_columns(method: str, column_names: Iterable[str], settings: dict) ->
         label = _pick(columns, settings.get("label_column"), LABEL_COLUMN_CANDIDATES, "label")
         if completion is not None and label is not None:
             return {"prompt": prompt, "completion": completion, "label": label}
-        if chosen is not None and rejected is not None:
-            return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+        if labelled:
+            missing = "completion" if completion is None else "label"
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
+
+    chosen = _pick(columns, settings.get("chosen_column"), CHOSEN_COLUMN_CANDIDATES, "chosen")
+    if not settings.get("chosen_column") and str(chosen).lower() == "accepted":
+        chosen = chosen if _holds_replies((features or {}).get(chosen)) else None
+    rejected = _pick(
+        columns, settings.get("rejected_column"), REJECTED_COLUMN_CANDIDATES, "rejected"
+    )
+    if chosen is not None and rejected is not None:
+        if chosen == rejected:
+            raise PreferenceConfigError("The chosen and rejected columns must differ.")
+        return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    if method == "kto":
+        if paired:
+            missing = "chosen" if chosen is None else "rejected"
+            raise PreferenceConfigError(
+                f"KTO needs a {missing} column. Set preference.{missing}_column."
+            )
         raise PreferenceConfigError(
             "KTO needs a completion column and a true / false label column (set preference.completion_column "
             "and preference.label_column), or paired chosen / rejected columns. Columns: "
             + ", ".join(columns)
         )
-    if chosen is None or rejected is None:
-        raise PreferenceConfigError(
-            f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
-            "preference.rejected_column. Columns: " + ", ".join(columns)
-        )
-    if chosen == rejected:
-        raise PreferenceConfigError("The chosen and rejected columns must differ.")
-    return {"prompt": prompt, "chosen": chosen, "rejected": rejected}
+    raise PreferenceConfigError(
+        f"{method_label(method)} needs a chosen and a rejected column; set preference.chosen_column and "
+        "preference.rejected_column. Columns: " + ", ".join(columns)
+    )
 
 
 def _same_turn(left: dict, right: dict) -> bool:
@@ -594,7 +629,7 @@ def build_preference_dataset(
     if method not in METHODS:
         raise PreferenceConfigError(f"Unknown preference method {method!r}.")
     columns = list(getattr(dataset, "column_names", None) or [])
-    cols = resolve_columns(method, columns, settings)
+    cols = resolve_columns(method, columns, settings, getattr(dataset, "features", None))
     if not settings.get("prompt_column") and str(cols["prompt"]).lower() == "instruction":
         # Alpaca rows keep the text an instruction refers to in `input`; SFT and GRPO join them too.
         context = next((c for c in columns if c.lower() == "input"), None)

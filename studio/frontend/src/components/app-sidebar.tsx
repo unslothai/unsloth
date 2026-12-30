@@ -72,7 +72,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Badge } from "@/components/ui/badge";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Spinner } from "@/components/ui/spinner";
@@ -91,20 +90,21 @@ import {
   useImageWorkflowStore,
 } from "@/features/images/stores/image-workflow-store";
 import { WORKFLOW_TABS, type WorkflowId } from "@/features/images/workflows";
-import { useAudioWorkspaceStore } from "@/features/audio/stores/audio-workspace-store";
-import {
-  AUDIO_WORKFLOWS,
-  type AudioWorkflowId,
-} from "@/features/audio/workflows";
 /* eslint-enable no-restricted-imports */
 import { SIDEBAR_SURFACE } from "@/lib/surface-registry";
+import { useCreateView, useOnlyFavorites } from "@/features/create/create-store";
 import { cn } from "@/lib/utils";
 import { createNavigationNonce } from "@/lib/navigation-nonce";
 import { copyToClipboardFrom } from "@/lib/copy-to-clipboard";
 import { isTauri } from "@/lib/api-base";
 import { useTauriRepairController } from "@/hooks/tauri-repair-context";
-import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallOffered, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { closeFullInstall, openFullInstall, useFullInstallPrompt } from "@/lib/full-install-prompt";
 import { SidebarUpdateButton } from "@/components/sidebar-update-button";
+import {
+  SidebarLimit,
+  useSidebarLimitShown,
+} from "@/features/token-limit/sidebar-limit";
 import { useTauriUpdateController } from "@/hooks/tauri-update-context";
 import { useWebUpdateOffer } from "@/hooks/use-web-update-check";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
@@ -336,7 +336,6 @@ import { useEffectiveProfile, UserAvatar } from "@/features/profile";
 import { placeNavRows, resolveNavRowState } from "@/components/nav-row-state";
 import { createNavigationCoalescer } from "@/components/sidebar-navigation";
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
-import { videoNavHint } from "@/config/hardware-verdict";
 import {
   AUTH_SESSION_ENDING_EVENT,
   clearAuthTokens,
@@ -452,8 +451,6 @@ type NavRowDef = {
   pending?: boolean;
   pendingTooltip?: string;
   description?: string;
-  // Greyed out but still clickable.
-  dimmed?: boolean;
   tooltipAction?: { label: string; onClick: () => void };
   badge?: string;
   dot?: boolean;
@@ -716,7 +713,6 @@ function NavItem({
   onIntent,
   badge,
   trailing,
-  overlay,
   flyout,
   testId,
 }: {
@@ -737,7 +733,6 @@ function NavItem({
   alwaysTooltip?: boolean;
   badge?: string;
   trailing?: ReactNode;
-  overlay?: ReactNode;
   flyout?: (row: ReactNode) => ReactNode;
 }) {
   const rowTooltip =
@@ -798,7 +793,6 @@ function NavItem({
           <Spinner className="pointer-events-none absolute right-1 top-1 hidden size-2.5 text-muted-foreground group-data-[collapsible=icon]:block" />
         )
       )}
-      {overlay}
     </div>
   );
   return (
@@ -852,189 +846,6 @@ const INVENTORY_SENSITIVE_REASONS = new Set([
   "detection_failed",
 ]);
 
-function WorkflowChoice({
-  tab,
-  active,
-  enabled,
-  onSelect,
-}: {
-  tab: { icon: IconSvgElement; label: string };
-  active: boolean;
-  enabled: boolean;
-  onSelect: () => void;
-}) {
-  return (
-    <button
-      type="button"
-      disabled={!enabled}
-      title={enabled ? undefined : WORKFLOW_UNAVAILABLE}
-      onClick={onSelect}
-      className={cn(
-        "flex h-[calc(29px*var(--ui-space-scale,1))] w-full items-center gap-2 rounded-full pl-3 pr-2.5 text-left font-medium text-nav-fg transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-        active ? "bg-sidebar-accent" : "hover:bg-sidebar-accent/60",
-        !enabled && "opacity-40 hover:bg-transparent",
-      )}
-    >
-      <HugeiconsIcon
-        icon={tab.icon}
-        strokeWidth={1.75}
-        className="size-4 shrink-0"
-      />
-      <span className="min-w-0 flex-1 truncate text-ui-13 tracking-nav">
-        {tab.label}
-      </span>
-    </button>
-  );
-}
-
-// Spelled out per media so Tailwind sees each group name.
-const IMAGES_DISCLOSURE_REVEAL =
-  "group-hover/images-item:opacity-100 group-hover/images-item:pointer-events-auto";
-const AUDIO_DISCLOSURE_REVEAL =
-  "group-hover/audio-item:opacity-100 group-hover/audio-item:pointer-events-auto";
-
-function MediaNavDisclosure({
-  expanded,
-  setExpanded,
-  revealClassName,
-}: {
-  expanded: boolean;
-  setExpanded: (expanded: boolean) => void;
-  revealClassName: string;
-}) {
-  return (
-    <button
-      type="button"
-      aria-label={expanded ? "Hide workflows" : "Show workflows"}
-      aria-expanded={expanded}
-      onClick={(e) => {
-        e.stopPropagation();
-        setExpanded(!expanded);
-      }}
-      className={cn(
-        "sidebar-row-action",
-        revealClassName,
-        "focus-visible:opacity-100 focus-visible:pointer-events-auto",
-        expanded && "is-disclosure-open",
-      )}
-    >
-      <span className="sidebar-row-action-glyph">
-        <HugeiconsIcon
-          icon={ChevronDownStandardIcon}
-          className={cn(
-            "size-3.5 transition-transform duration-200",
-            !expanded && "-rotate-90",
-          )}
-        />
-      </span>
-    </button>
-  );
-}
-
-function MediaWorkflowList<Id extends string>({
-  tabs,
-  current,
-  enabled,
-  listed,
-  onPick,
-}: {
-  tabs: ReadonlyArray<{ id: Id; icon: IconSvgElement; label: string }>;
-  current: Id | null;
-  enabled: (id: Id) => boolean;
-  listed: boolean;
-  onPick: (id: Id) => void;
-}) {
-  if (!listed) return null;
-  return (
-    <div className="mt-0.5 flex flex-col gap-px pl-5">
-      {tabs.map((tab) => (
-        <WorkflowChoice
-          key={tab.id}
-          tab={tab}
-          active={current === tab.id}
-          enabled={enabled(tab.id)}
-          onSelect={() => onPick(tab.id)}
-        />
-      ))}
-    </div>
-  );
-}
-
-function ImagesNavDisclosure() {
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const setExpanded = useImageWorkflowStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={IMAGES_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-function ImagesWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: WorkflowId) => void;
-}) {
-  const workflow = useImageWorkflowStore((s) => s.workflow);
-  const supported = useImageWorkflowStore((s) => s.supported);
-  const pageMode = useImageWorkflowStore((s) => s.pageMode);
-  const expanded = useImageWorkflowStore((s) => s.navExpanded);
-  const current = active && pageMode === "create" ? workflow : null;
-  return (
-    <MediaWorkflowList
-      tabs={WORKFLOW_TABS}
-      current={current}
-      enabled={(id) => isWorkflowEnabled(id, supported)}
-      listed={!collapsed && (active ? pageMode !== "train" : expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
-function AudioNavDisclosure() {
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const setExpanded = useAudioWorkspaceStore((s) => s.setNavExpanded);
-  return (
-    <MediaNavDisclosure
-      expanded={expanded}
-      setExpanded={setExpanded}
-      revealClassName={AUDIO_DISCLOSURE_REVEAL}
-    />
-  );
-}
-
-const audioWorkflowAlwaysEnabled = () => true;
-
-function AudioWorkflowList({
-  active,
-  collapsed,
-  onPick,
-}: {
-  active: boolean;
-  collapsed: boolean;
-  onPick: (id: AudioWorkflowId) => void;
-}) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const expanded = useAudioWorkspaceStore((s) => s.navExpanded);
-  const current = active ? (requested ?? workflow) : null;
-  return (
-    <MediaWorkflowList
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-      listed={!collapsed && (active || expanded)}
-      onPick={onPick}
-    />
-  );
-}
-
 // Hugeicons' three dots, spread 1.5 units and centred vertically (its own sit half a unit low).
 const MORE_DOTS_ICON: IconSvgElement = [
   ["circle", { cx: "4.5", cy: "12", r: "1", stroke: "currentColor", strokeWidth: "1.5", key: "0" }],
@@ -1070,7 +881,6 @@ function MoreMenuItem({
   label,
   active,
   disabled,
-  dimmed,
   tooltip,
   description,
   badge,
@@ -1083,7 +893,6 @@ function MoreMenuItem({
   label: string;
   active: boolean;
   disabled?: boolean;
-  dimmed?: boolean;
   tooltip?: string;
   description?: string;
   badge?: string;
@@ -1100,7 +909,7 @@ function MoreMenuItem({
       onSelect={onSelect}
       onPointerEnter={disabled ? undefined : onIntent}
       onFocus={disabled ? undefined : onIntent}
-      className={cn("group/more-item", active && "bg-accent/60", dimmed && "opacity-50")}
+      className={cn("group/more-item", active && "bg-accent/60")}
     >
       <HugeiconsIcon icon={icon} strokeWidth={1.75} />
       <span className={cn("min-w-0 truncate", !badge && "flex-1")}>{label}</span>
@@ -1218,20 +1027,6 @@ function ImagesMoreSubmenu(props: MediaMoreSubmenuProps<WorkflowId>) {
       tabs={WORKFLOW_TABS}
       current={current}
       enabled={(id) => isWorkflowEnabled(id, supported)}
-    />
-  );
-}
-
-function AudioMoreSubmenu(props: MediaMoreSubmenuProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaMoreSubmenu
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
     />
   );
 }
@@ -1368,20 +1163,6 @@ function ImagesRailFlyout(props: RailFlyoutProps<WorkflowId>) {
   );
 }
 
-function AudioRailFlyout(props: RailFlyoutProps<AudioWorkflowId>) {
-  const workflow = useAudioWorkspaceStore((s) => s.workflow);
-  const requested = useAudioWorkspaceStore((s) => s.requestedWorkflow);
-  const current = props.active ? (requested ?? workflow) : null;
-  return (
-    <MediaRailFlyout
-      {...props}
-      tabs={AUDIO_WORKFLOWS}
-      current={current}
-      enabled={audioWorkflowAlwaysEnabled}
-    />
-  );
-}
-
 const HolidayDialog = lazy(() =>
   import("@/features/holiday/holiday-dialog").then((m) => ({
     default: m.HolidayDialog,
@@ -1420,6 +1201,7 @@ export function AppSidebar() {
     structuralSharing: true,
   });
   // A page can gate its tour, so the route alone is not enough.
+  const onlyFavorites = useOnlyFavorites();
   const routeTourId = getTourId(pathname);
   const scheduledNotice =
     useUnseenScheduledRuns((state) => state.page) && pathname !== "/tasks";
@@ -1456,7 +1238,6 @@ export function AppSidebar() {
       router.subscribe("onResolved", () => rowNavigation.resolved()),
     [router, rowNavigation],
   );
-  const imagesPageMode = useImageWorkflowStore((s) => s.pageMode);
 
   const webUpdate = useWebUpdateOffer((s) => s.offer);
   const desktopUpdate = useTauriUpdateController();
@@ -1465,6 +1246,7 @@ export function AppSidebar() {
     if (isMobile) setOpenMobile(false);
   };
   const updateVersion = webUpdate?.latestVersion ?? desktopUpdate?.info?.version;
+  const limitShown = useSidebarLimitShown();
   const updateButton = desktopUpdate?.updating
     ? { label: t("desktopUpdate.installing"), updating: true, onClick: () => undefined }
     : updateVersion
@@ -1491,8 +1273,6 @@ export function AppSidebar() {
   const chatOnly = usePlatformStore((s) => s.isChatOnly());
   const trainUnavailable = usePlatformStore((s) => s.isTrainUnavailable());
   const chatOnlyReason = usePlatformStore((s) => s.chatOnlyReason);
-  const videoCpuOptIn = usePlatformStore((s) => s.videoCpuOptIn);
-  const cpuTraining = usePlatformStore((s) => s.cpuTraining);
   const chatOnlyDetail = usePlatformStore((s) => s.chatOnlyDetail);
   const chatOnlyHint = usePlatformStore((s) => s.chatOnlyHint);
   const detectionDeferred = usePlatformStore((s) => s.detectionDeferred);
@@ -1500,9 +1280,19 @@ export function AppSidebar() {
   const repair = useTauriRepairController();
   const canRepair = repair !== null && !repair.isExternalServer;
   const fullInstall = useFullInstallUpgrade();
-  const [fullInstallOpen, setFullInstallOpen] = useState(false);
   // chatOnly is a platform guess until /api/health answers; gate rows on a measured verdict.
   const capabilitiesUnknown = usePlatformStore((s) => s.capabilitiesUnknown());
+  const fullInstallOffered = useFullInstallOffered();
+  const { open: fullInstallOpen, openAfter: openAfterFullInstall } = useFullInstallPrompt();
+  useEffect(() => {
+    useFullInstallPrompt.setState({ offerable: fullInstallOffered });
+  }, [fullInstallOffered]);
+  // Asked for before the hardware was looked at: find out first, then ask or drop it.
+  useEffect(() => {
+    if (!fullInstallOpen || fullInstall) return;
+    if (capabilitiesUnknown) void fetchDeviceType({ detectHardware: true }).catch(() => undefined);
+    else closeFullInstall();
+  }, [fullInstallOpen, fullInstall, capabilitiesUnknown]);
   const chatOnlyMeasured = chatOnly && !capabilitiesUnknown;
   const trainBlocked = trainUnavailable && !capabilitiesUnknown;
   const trainDisabledHint: string | undefined = !trainBlocked
@@ -1517,7 +1307,7 @@ export function AppSidebar() {
           chatOnlyHint
           ? chatOnlyHint
           : canRepair
-            ? "Training was left out of this install (Chat only). Use Upgrade to full install in Settings to add it."
+            ? "Training was left out of this install. Use Upgrade to full install in Settings to add it."
             : "Training was left out of this install (--no-torch). Reinstall without --no-torch to enable Train."
         : chatOnlyReason === "rosetta"
         ? "Unsloth is running under Rosetta (x86_64 Python). Re-run the installer from a native arm64 terminal to enable training."
@@ -1536,8 +1326,6 @@ export function AppSidebar() {
             ?
               "Training needs PyTorch, which is not installed. Reinstall without --no-torch to enable Train."
             : undefined;
-  const videoDisabledHint = videoNavHint(chatOnlyMeasured, chatOnlyReason, videoCpuOptIn, cpuTraining);
-  const videoDisabled = videoDisabledHint !== undefined;
 
   useEffect(() => {
     if (detectionDeferred) return;
@@ -3443,6 +3231,9 @@ export function AppSidebar() {
     ? "sidebar-sticky-label-desktop"
     : null;
 
+  const allFavorites = onlyFavorites && /^\/(images|video|audio)(\/|$)/.test(pathname);
+  const onPage = (id: "images" | "video" | "audio") =>
+    pathname === `/${id}` || pathname.startsWith(`/${id}/`);
   const navRows: Record<SidebarNavItemId, NavRowDef> = {
     projects: {
       icon: ProjectIcon,
@@ -3488,7 +3279,7 @@ export function AppSidebar() {
     library: {
       icon: LibrariesIcon,
       label: t("shell.navigation.library"),
-      active: pathname === "/library",
+      active: pathname === "/library" || allFavorites,
       onClick: () => {
         navigateFromRow({ to: "/library" });
         closeMobileIfOpen();
@@ -3512,9 +3303,11 @@ export function AppSidebar() {
     images: {
       icon: ImageIcon,
       label: t("shell.navigation.images"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.imagesDescription"),
-      active: pathname === "/images" || pathname.startsWith("/images/"),
+      active: onPage("images") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/images" });
         closeMobileIfOpen();
       },
@@ -3527,12 +3320,11 @@ export function AppSidebar() {
       label: t("shell.navigation.train"),
       active: pathname === "/studio" || pathname.startsWith("/studio/"),
       disabled: trainBlocked && !fullInstall,
-      dimmed: trainBlocked && fullInstall !== null,
       tooltip: fullInstall
         ? "Training is not installed. It needs at least 5 GB of disk space."
         : trainDisabledHint,
       tooltipAction: fullInstall
-        ? { label: "Install Training", onClick: () => setFullInstallOpen(true) }
+        ? { label: "Install Training", onClick: () => openFullInstall("/studio") }
         : undefined,
       spinner: trainingInProgress,
       pending: capabilitiesUnknown && !detectionDeferred,
@@ -3540,7 +3332,7 @@ export function AppSidebar() {
       onClick: () => {
         if (trainBlocked) {
           if (fullInstall) {
-            setFullInstallOpen(true);
+            openFullInstall("/studio");
             closeMobileIfOpen();
           }
           return;
@@ -3556,13 +3348,11 @@ export function AppSidebar() {
     video: {
       icon: FlimSlateIcon,
       label: t("shell.navigation.video"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.videoDescription"),
-      active: pathname === "/video" || pathname.startsWith("/video/"),
-      disabled: videoDisabled,
-      tooltip: videoDisabledHint,
-      pending: capabilitiesUnknown && !detectionDeferred,
-      pendingTooltip: t("shell.navigation.videoChecking"),
+      active: onPage("video") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/video" });
         closeMobileIfOpen();
       },
@@ -3573,9 +3363,11 @@ export function AppSidebar() {
     audio: {
       icon: AiSpeechIcon,
       label: t("shell.navigation.audio"),
+      badge: t("shell.navigation.newBadge"),
       description: t("shell.navigation.audioDescription"),
-      active: pathname === "/audio" || pathname.startsWith("/audio/"),
+      active: onPage("audio") && !allFavorites,
       onClick: () => {
+        useCreateView.getState().setFavorites(false);
         navigateFromRow({ to: "/audio" });
         closeMobileIfOpen();
       },
@@ -3770,25 +3562,15 @@ export function AppSidebar() {
   };
   const navRowPinned = (item: SidebarNavItemPref) =>
     sidebarNavRowPinned(item, sidebarNavAuto, { projectsSectionShowing });
-  // audio and images are temporarily pinned while active without saving the preference.
   const { inline: inlineNavIds, overflow: overflowNavIds } = placeNavRows(
     sidebarNav.map((item) => ({ id: item.id, pinned: navRowPinned(item) })),
-    navRows.audio.active ? "audio" : navRows.images.active ? "images" : null,
+    (["audio", "images", "video"] as const).find(onPage) ?? null,
   );
   const sidebarRowsLabelled = isMobile || sidebarState !== "collapsed";
-  // Mirrors ImagesWorkflowList's own test: it decides which row owns the highlight.
-  const imagesWorkflowsListed =
-    sidebarRowsLabelled &&
-    !(navRows.images.active && imagesPageMode === "train");
-  const audioWorkflowsListed = sidebarRowsLabelled;
   const pickImagesWorkflow = (workflowId: WorkflowId) => {
+    useCreateView.getState().setFavorites(false);
     useImageWorkflowStore.getState().setWorkflow(workflowId);
     navigate({ to: "/images" });
-    closeMobileIfOpen();
-  };
-  const pickAudioWorkflow = (workflowId: AudioWorkflowId) => {
-    useAudioWorkspaceStore.getState().requestWorkflow(workflowId);
-    navigate({ to: "/audio" });
     closeMobileIfOpen();
   };
 
@@ -6622,12 +6404,7 @@ export function AppSidebar() {
                     icon={row.icon}
                     label={row.label}
                     badge={row.badge}
-                    active={
-                      (id === "images" && imagesWorkflowsListed) ||
-                      (id === "audio" && audioWorkflowsListed)
-                        ? false
-                        : row.active
-                    }
+                    active={row.active}
                     disabled={rowState.disabled}
                     tooltip={
                       rowState.tooltip ??
@@ -6636,19 +6413,14 @@ export function AppSidebar() {
                     tooltipAction={rowState.pending ? undefined : row.tooltipAction}
                     alwaysTooltip={
                       rowState.pending ||
-                      Boolean(row.dimmed) ||
+                      Boolean(row.tooltipAction) ||
                       (sidebarRowsLabelled && Boolean(row.description))
                     }
                     spinner={rowState.spinner}
                     testId={`nav-row-${id}`}
                     onClick={row.onClick}
                     onIntent={row.onIntent}
-                    className={cn(
-                      row.className,
-                      row.dimmed && "opacity-50",
-                      id === "images" && "group/images-item",
-                      id === "audio" && "group/audio-item",
-                    )}
+                    className={row.className}
                     flyout={
                       sidebarRowsLabelled ||
                       rowState.disabled ||
@@ -6664,45 +6436,10 @@ export function AppSidebar() {
                                 {navRow}
                               </ImagesRailFlyout>
                             )
-                          : id === "audio"
-                            ? (navRow) => (
-                                <AudioRailFlyout
-                                  label={row.label}
-                                  active={row.active}
-                                  onPick={pickAudioWorkflow}
-                                >
-                                  {navRow}
-                                </AudioRailFlyout>
-                              )
-                            : undefined
-                    }
-                    overlay={
-                      id === "images" &&
-                      !row.active &&
-                      sidebarRowsLabelled ? (
-                        <ImagesNavDisclosure />
-                      ) : id === "audio" &&
-                        !row.active &&
-                        sidebarRowsLabelled ? (
-                        <AudioNavDisclosure />
-                      ) : undefined
+                          : undefined
                     }
                   >
-                    {id === "images" ? (
-                      <ImagesWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickImagesWorkflow}
-                      />
-                    ) : id === "audio" ? (
-                      <AudioWorkflowList
-                        active={row.active}
-                        collapsed={!sidebarRowsLabelled}
-                        onPick={pickAudioWorkflow}
-                      />
-                    ) : (
-                      row.children
-                    )}
+                    {row.children}
                   </NavItem>
                 );
               })}
@@ -6824,7 +6561,7 @@ export function AppSidebar() {
                       {overflowNavIds.map((id) => {
                         const row = navRows[id];
                         const rowState = resolveNavRowState(row);
-                        if (id === "images" || id === "audio") {
+                        if (id === "images") {
                           const submenu = {
                             icon: row.icon,
                             label: row.label,
@@ -6845,17 +6582,11 @@ export function AppSidebar() {
                               ...moreHover.content,
                             },
                           };
-                          return id === "images" ? (
+                          return (
                             <ImagesMoreSubmenu
                               key={id}
                               {...submenu}
                               onPick={pickImagesWorkflow}
-                            />
-                          ) : (
-                            <AudioMoreSubmenu
-                              key={id}
-                              {...submenu}
-                              onPick={pickAudioWorkflow}
                             />
                           );
                         }
@@ -6867,7 +6598,6 @@ export function AppSidebar() {
                             badge={row.badge}
                             active={row.active}
                             disabled={rowState.disabled}
-                            dimmed={row.dimmed}
                             tooltip={
                               row.tooltipAction && !rowState.pending
                                 ? `${rowState.tooltip} Click to install it.`
@@ -7256,6 +6986,7 @@ export function AppSidebar() {
             }}
           />
           <SidebarMenuItem>
+            <SidebarLimit />
             <NonModalDropdownMenu
               side="top"
               align="center"
@@ -7271,6 +7002,10 @@ export function AppSidebar() {
                     updateButton
                       ? "pr-[calc(85px*var(--ui-space-scale,1))]"
                       : "pr-[calc(45px*var(--ui-space-scale,1))]",
+                    limitShown &&
+                      (updateButton
+                        ? "pr-[calc(119px*var(--ui-space-scale,1))]"
+                        : "pr-[calc(79px*var(--ui-space-scale,1))]"),
                   )}
                 >
                   <div className="flex shrink-0 items-center">
@@ -7429,7 +7164,10 @@ export function AppSidebar() {
             {updateButton && (
               <SidebarUpdateButton
                 {...updateButton}
-                className="absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden"
+                className={cn(
+                  "absolute right-[calc(8px+42px*var(--ui-space-scale,1))] top-1/2 -translate-y-1/2 group-data-[collapsible=icon]:hidden",
+                  limitShown && "right-[calc(8px+72px*var(--ui-space-scale,1))]",
+                )}
               />
             )}
             {/* settings cog; sibling of the trigger, because buttons cannot nest. */}
@@ -7454,8 +7192,10 @@ export function AppSidebar() {
     {fullInstall && (
       <FullInstallDialog
         open={fullInstallOpen}
-        onOpenChange={setFullInstallOpen}
-        onConfirm={() => void fullInstall.repairInstall()}
+        onOpenChange={(open) => {
+          if (!open) closeFullInstall();
+        }}
+        onConfirm={() => void fullInstall.upgradeToFull(openAfterFullInstall)}
       />
     )}
     {!isTauri && (

@@ -710,6 +710,26 @@ def test_fused_route_only_where_a_tile_covers_the_rows(monkeypatch):
     assert not layer._fused_covers(small)
 
 
+@pytest.mark.parametrize("bits", [4, 6])
+def test_a_short_half_of_a_split_gives_the_same_tokens_as_one_card(monkeypatch, bits):
+    from core.inference.diffusion_native_quant import token_halves
+
+    layer = _cpu_layer(bits)
+    layer._mode, layer._tuned = "int8", False
+    monkeypatch.setattr(layer, "_int8_ok", lambda x: x.numel() // layer.in_features >= 17)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
+    x = torch.randn(1, 32, 512)
+    layer.rot_h = layer.rot_h.float()
+    whole = layer(x)
+    plain = torch.cat([layer(half) for half in x.chunk(2, 1)], 1)
+    with token_halves():
+        split = torch.cat([layer(half) for half in x.chunk(2, 1)], 1)
+        layer._mode = "dense"
+        assert torch.equal(layer(x[:, :16]), plain[:, :16])
+    assert torch.equal(split, whole)
+    assert not torch.equal(plain, whole)
+
+
 def test_compiled_default_route_without_a_race(monkeypatch):
     layer = _cpu_layer()
     calls = []

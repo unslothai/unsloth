@@ -212,12 +212,26 @@ export function parseAutoCompactPercentByModel(
   return limits;
 }
 
-export type ProviderCompactionMode = "summary" | "rolling" | "checkpoint";
+export type ProviderCompactionMode =
+  | "summary"
+  | "provider"
+  | "rolling"
+  | "checkpoint";
+
+export function compactingProviderName(
+  providerType: string | null | undefined,
+): "Claude" | "OpenAI" | null {
+  if (providerType === "anthropic") return "Claude";
+  return providerType === "openai" || providerType === "openai_codex" ? "OpenAI" : null;
+}
 
 export function normalizeCompactionMode(
   value: unknown,
 ): ProviderCompactionMode | undefined {
-  return value === "summary" || value === "rolling" || value === "checkpoint"
+  return value === "summary" ||
+    value === "provider" ||
+    value === "rolling" ||
+    value === "checkpoint"
     ? value
     : undefined;
 }
@@ -291,14 +305,12 @@ export function apiCompactionRequestFields(options: {
   compaction_percent?: number;
   context_window?: number;
   compact_context?: true;
-  compaction_mode?: "rolling" | "checkpoint";
+  compaction_mode?: Exclude<ProviderCompactionMode, "summary">;
 } {
   const { autoCompactEnabled, contextLength, compactNow } = options;
   const mode = options.compactionMode;
-  const evict =
-    mode === "rolling" || mode === "checkpoint" ? { compaction_mode: mode } : {};
-  // Sent with auto-compact off: /compact epochs replay only for "checkpoint".
-  if (!autoCompactEnabled && !compactNow) return evict;
+  const chosen = mode && mode !== "summary" ? { compaction_mode: mode } : {};
+  if (!autoCompactEnabled && !compactNow) return chosen;
   const requested = requestedCompactionThreshold(
     contextLength,
     options.autoCompactTokens,
@@ -312,6 +324,6 @@ export function apiCompactionRequestFields(options: {
     ...(requested?.uncapped ? { compaction_uncapped: true as const } : {}),
     ...(contextLength && contextLength > 0 ? { context_window: contextLength } : {}),
     ...(compactNow ? { compact_context: true as const } : {}),
-    ...evict,
+    ...chosen,
   };
 }

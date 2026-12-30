@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -228,3 +229,45 @@ def test_a_card_hidden_from_cuda_still_counts(tmp_path, monkeypatch, vendor, on)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")
     monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
     assert (_DIR in lc.keep_vulkan_kernels({}, "llama-server")) == on
+
+
+@pytest.mark.parametrize(
+    "kind, backend, force_cpu, vendors, on",
+    [
+        ("slim", "vulkan", False, {"amd"}, True),
+        ("slim", "vulkan", False, {"nvidia"}, False),
+        ("slim", "vulkan", True, {"amd"}, False),
+        ("slim", "cuda", False, None, False),
+        (None, "vulkan", False, {"amd"}, False),
+    ],
+)
+def test_the_audio_server_on_llama_cpps_vulkan_library_shares_chats_folder(
+    tmp_path, monkeypatch, kind, backend, force_cpu, vendors, on
+):
+    from types import SimpleNamespace
+
+    from core.inference import audio_cpp_server as srv
+    from utils import llama_cpp_path_settings as settings
+
+    monkeypatch.setattr(lc, "_vulkan_kernel_cache_dir", lambda env, binary: "the-folder")
+    monkeypatch.setattr(settings, "host_gpu_vendors", lambda **_: vendors)
+    monkeypatch.setattr(srv, "managed_audio_cpp_dir", lambda: tmp_path)
+    monkeypatch.setattr(srv, "_child_home_dir", lambda: tmp_path / "home")
+    monkeypatch.setattr(srv, "vulkan_amd_device", lambda binary: None)
+    monkeypatch.delenv(_DIR, raising = False)
+    monkeypatch.delenv("UNSLOTH_AUDIO_CPP_BACKEND", raising = False)
+    (tmp_path / srv.INSTALL_RECORD).write_text(
+        json.dumps({"install_kind": kind, "backend": backend}), encoding = "utf-8"
+    )
+    model = SimpleNamespace(id = "kokoro", family = "kokoro", server_task = "tts", model_options = {})
+    env = _launch_env(
+        lambda: srv.AudioCppServer._start_on(
+            str(tmp_path / srv.BINARY_NAME),
+            model,
+            "m.gguf",
+            force_cpu = force_cpu,
+            cancel_event = None,
+            on_process = None,
+        )
+    )
+    assert env.get(_DIR) == ("the-folder" if on else None)

@@ -49,6 +49,8 @@ export interface DiscoverRow {
 export interface SelectedModelView {
   id: string;
   loadId: string | null;
+  /** The listed row, for a folder that holds two formats under one path. */
+  inventoryId?: string;
   kind: "discover" | "cache" | "local";
   displayId: string;
   hubRepoId: string | null;
@@ -82,6 +84,11 @@ export interface SelectedModelView {
   /** A cached GGUF has task, not pipelineTag. */
   task?: string | null;
   audioType?: string | null;
+  audioTools?: readonly string[] | null;
+  audioUnsupported?: string | null;
+  audioAbout?: string | null;
+  audioStartQuant?: string | null;
+  audioStartTool?: string | null;
   libraryName?: string;
   gated?: false | "auto" | "manual";
   private?: boolean;

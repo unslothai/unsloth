@@ -601,7 +601,6 @@ tags:
 - unsloth
 - {model_type}
 - {extra}
-license: apache-2.0
 language:
 - en
 ---
@@ -609,7 +608,6 @@ language:
 # Uploaded finetuned {method} model
 
 - **Developed by:** {username}
-- **License:** apache-2.0
 - **Finetuned from model :** {base_model}
 
 This {model_type} model was trained 2x faster with [Unsloth](https://github.com/unslothai/unsloth) and Huggingface's TRL library.
@@ -640,21 +638,28 @@ This model was converted to GGUF format using [Unsloth](https://github.com/unslo
 """
 
 
-# Local bookkeeping that can hold private local paths; never upload it.
-_HUB_UPLOAD_IGNORE = ["export_metadata.json", "unsloth_gguf_lora.json", "._*"]
-# REAP's report: uploaded with a pruned export, and deleted from a reused repo by any other merged
-# or base upload (GGUF files carry one each) (upload_folder never removes remote files on its own; one it uploads in the
-# same commit is kept).
+# Bookkeeping that can hold private local paths, and the adapter a merged save moved aside.
+_HUB_UPLOAD_IGNORE = [
+    "export_metadata.json",
+    "unsloth_gguf_lora.json",
+    "._*",
+    "lora_adapter_before_merge*",
+]
+# Uploaded with a pruned export, deleted from a reused repo by any other merged or base upload.
 _REAP_REPORT = "reap_report.json"
-# Root weights an earlier export left: a stale model.safetensors shadows a new shard index.
+# Root files of an earlier export that change how the new weights load: model.safetensors shadows a
+# shard index, mlx-lm loads every model*.safetensors, hf_quant_config.json marks them FP8 / NVFP4.
+# upload_folder keeps the ones it uploads in the same commit.
 _FULL_WEIGHT_DELETE_PATTERNS = [
     _REAP_REPORT,
     "model.safetensors",
     "model-?????-of-?????.safetensors",
+    "model.safetensors-?????-of-?????.safetensors",
     "model.safetensors.index.json",
     "pytorch_model.bin",
     "pytorch_model-?????-of-?????.bin",
     "pytorch_model.bin.index.json",
+    "hf_quant_config.json",
 ]
 
 _STAGING_PREFIX = "unsloth-hub-upload-"
@@ -679,14 +684,23 @@ def _own_staging(path):
         logger.warning(f"Could not register an export's temporary folder: {exc}")
 
 
+_CORE_STAGING = (
+    "unsloth-torchao-",
+    ".unsloth-torchao-",
+    ".unsloth-compressed-",
+    ".unsloth-merged-",
+    ".unsloth_gguf_dense_base_",
+    "unsloth_gguf_",
+)
+
+
 @contextlib.contextmanager
 def _own_core_staging():
-    """Core's torchao exports make their own temporary 16-bit merge; own those folders too."""
     make = tempfile.mkdtemp
 
     def mkdtemp(*args, **kwargs):
         path = make(*args, **kwargs)
-        if os.path.basename(path).lstrip(".").startswith("unsloth-torchao-"):
+        if os.path.basename(path).startswith(_CORE_STAGING):
             _own_staging(path)
         return path
 
@@ -695,6 +709,14 @@ def _own_core_staging():
         yield
     finally:
         tempfile.mkdtemp = make
+
+
+def _temporary_merge(folder):
+    try:
+        from unsloth.save import merge_folder_is_temporary
+    except Exception:
+        return contextlib.nullcontext()
+    return merge_folder_is_temporary(folder)
 
 
 def _staging_dir(export_parent):
@@ -1563,7 +1585,27 @@ class ExportBackend:
             else:
                 base_model = None
 
-            model_id = base_model or checkpoint_path
+            from utils.audio_tokens import (
+                _reset_english_only_whisper_prefix,
+                whisper_tokenizer_folder,
+            )
+
+            tokenizer_kw = {}
+            if not base_model:
+                tokenizer_folder = whisper_tokenizer_folder(checkpoint_path)
+                if tokenizer_folder is None:
+                    return False, (
+                        "This Whisper checkpoint was saved without its tokenizer, so its export could not "
+                        "write any text. Copy the tokenizer files of the model it was trained from into "
+                        "the checkpoint's folder, then export it again."
+                    )
+                if tokenizer_folder != Path(checkpoint_path).expanduser():
+                    logger.info(f"Taking the tokenizer from the run's folder: {tokenizer_folder}")
+                    tokenizer_kw = {"tokenizer_name": str(tokenizer_folder)}
+                    # The security scan read the checkpoint's folder, not the run's.
+                    trust_remote_code = False
+
+            model_id = base_model or tokenizer_kw.get("tokenizer_name") or checkpoint_path
 
             local_files_only = _hf_offline()
 
@@ -1649,6 +1691,13 @@ class ExportBackend:
                 budget = _export_memory_budget() if weight_bytes else None
                 if budget:
                     _offload_kw, self._merge_refusal = _adapter_base_fit(weight_bytes, *budget)
+                    if self._merge_refusal:
+                        # Windows pages other programs off the card, so they alone never refuse an export.
+                        from core.inference.diffusion_memory import other_programs_mib
+                        free_vram, free_ram = budget
+                        _offload_kw, self._merge_refusal = _adapter_base_fit(
+                            weight_bytes, free_vram + (other_programs_mib() << 20), free_ram
+                        )
 
             if self._audio_type == "csm":
                 from unsloth import FastModel
@@ -1683,9 +1732,11 @@ class ExportBackend:
                     trust_remote_code = trust_remote_code,
                     token = token,
                     local_files_only = local_files_only,
+                    **tokenizer_kw,
                     **_device_map_kw,
                     **_offload_kw,
                 )
+                _reset_english_only_whisper_prefix(tokenizer)
 
             elif self._audio_type == "snac":
                 logger.info("Loading as SNAC (Orpheus) audio model...")
@@ -2449,13 +2500,14 @@ class ExportBackend:
                         staging = _staging_dir(destination.parent)
                     with staging as work_dir:
                         staged = Path(work_dir) / Path(save_directory).name
-                        self.current_model.save_pretrained_merged(
-                            str(staged),
-                            self.current_tokenizer,
-                            save_method = save_method,
-                            **consent_kw,
-                            **merged_token_kw,
-                        )
+                        with _temporary_merge(staged):
+                            self.current_model.save_pretrained_merged(
+                                str(staged),
+                                self.current_tokenizer,
+                                save_method = save_method,
+                                **consent_kw,
+                                **merged_token_kw,
+                            )
                         compressed = (
                             staged
                             if gpt_oss_mxfp4
@@ -2559,13 +2611,14 @@ class ExportBackend:
                             ):
                                 staged = stack.enter_context(_staging_dir(Path(output_path).parent))
                                 rebuilt = os.path.join(staged, "model")
-                                self.current_model.save_pretrained_merged(
-                                    rebuilt,
-                                    self.current_tokenizer,
-                                    save_method = save_method,
-                                    **consent_kw,
-                                    **merged_token_kw,
-                                )
+                                with _temporary_merge(rebuilt):
+                                    self.current_model.save_pretrained_merged(
+                                        rebuilt,
+                                        self.current_tokenizer,
+                                        save_method = save_method,
+                                        **consent_kw,
+                                        **merged_token_kw,
+                                    )
                                 upload_dir = (
                                     rebuilt if gpt_oss_mxfp4 else f"{rebuilt}-{compressed_suffix}"
                                 )
@@ -2777,6 +2830,7 @@ class ExportBackend:
             logger.error(traceback.format_exc())
             return False, f"Export failed: {str(e)}", None
 
+    @_own_core_staging()
     def export_gguf(
         self,
         save_directory: str,
@@ -3489,8 +3543,12 @@ class ExportBackend:
 
         model_name = str(base_model_id).replace("\\", "/").rstrip("/").split("/")[-1] or "model"
         out_gguf = os.path.join(save_directory, f"{model_name}-lora-{outtype}.gguf")
+        from core._lora_gguf_converter import LORA_CONVERTER_RUNNER
+
         cmd = [
             _sys.executable,
+            "-c",
+            LORA_CONVERTER_RUNNER,
             converter,
             save_directory,
             "--outfile",

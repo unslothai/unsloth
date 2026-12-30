@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { useT } from "@/i18n";
+import { FlowActions, FlowHead, focusesFields, useInFlow } from "@/components/flow-dialog";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
@@ -19,10 +20,13 @@ import {
 } from "@/features/chat/api/mcp-servers-api";
 import { McpImageMappings } from "@/features/chat/mcp-image-mappings";
 import { createMcpStdioSnapshot, resolveMcpStdioUrl, type McpStdioSnapshot } from "@/features/chat/mcp-server-form";
+import { ChevronRightStandardIcon } from "@/lib/chevron-icons";
+import { cn } from "@/lib/utils";
 import { TrashIcon } from "@/lib/hugeicons-derived";
-import { PlusSignIcon } from "@hugeicons/core-free-icons";
+import { ClipboardPasteIcon, PlusSignIcon } from "@hugeicons/core-free-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, useEffect, useState } from "react";
+import { type ReactNode, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
+import { errorText } from "./connect-draft";
 import { SecretInput } from "./connector-connect";
 import { ConnectorError, FieldRow, SubpageHeader } from "./connector-layout";
 import { isLocalServer } from "./connector-model";
@@ -33,10 +37,6 @@ type Row = { id: string; key: string; value: string };
 
 let rowIds = 0;
 const newRow = (key = "", value = ""): Row => ({ id: `row-${++rowIds}`, key, value });
-
-function errorText(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
 
 function ListHeading({ label, add, disabled, onAdd }: {
   label: string;
@@ -68,31 +68,107 @@ export type ServerKind = "local" | "remote";
 export function ServerKindSwitch({ value, onChange }: { value: ServerKind; onChange: (value: ServerKind) => void }) {
   const t = useT();
   return (
-    <FieldRow label={t("settings.connectors.serverKind")}>
-      <SegmentedControl
-        value={value}
-        onValueChange={onChange}
-        ariaLabel={t("settings.connectors.serverKind")}
-        className="w-auto"
-        options={[
-          { value: "local", label: t("settings.connectors.kindLocal") },
-          { value: "remote", label: t("settings.connectors.kindRemote") },
-        ]}
-      />
-    </FieldRow>
+    <SegmentedControl
+      value={value}
+      onValueChange={onChange}
+      ariaLabel={t("settings.connectors.serverKind")}
+      className="w-fit max-w-full dark:!bg-[rgb(255_255_255_/_calc(0.06*var(--contrast-wash-gain,1)))] [&>label]:flex-initial [&>label>span]:px-4"
+      options={[
+        { value: "local", label: t("settings.connectors.kindLocal") },
+        { value: "remote", label: t("settings.connectors.kindRemote") },
+      ]}
+    />
   );
 }
 
-export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
+export function PasteField({ onPaste, onTyped }: { onPaste: (config: string) => void; onTyped: (typed: boolean) => void }) {
+  const t = useT();
+  const hint = useId();
+  const [text, setText] = useState("");
+  const typed = Boolean(text.trim());
+  useLayoutEffect(() => {
+    onTyped(typed);
+    return () => onTyped(false);
+  }, [typed, onTyped]);
+  const read = (config: string) => config.trim() && onPaste(config);
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-col gap-2">
+        <div className="flex gap-2">
+          <div className="relative min-w-0 flex-1">
+            <HugeiconsIcon
+              icon={ClipboardPasteIcon}
+              aria-hidden={true}
+              className="pointer-events-none absolute start-3.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
+            />
+            <Input
+              data-flow-focus=""
+              data-paste-field=""
+              data-reload-snapshot-sensitive={true}
+              value={text}
+              spellCheck={false}
+              autoComplete="off"
+              aria-label={t("settings.connectors.pasteLabel")}
+              placeholder={t("settings.connectors.pasteAny")}
+              onChange={(event) => setText(event.target.value)}
+              onPaste={(event) => {
+                const pasted = event.clipboardData.getData("text");
+                if (text.trim() || !pasted.trim()) return;
+                event.preventDefault();
+                read(pasted);
+              }}
+              onKeyDown={(event) => {
+                if (event.key !== "Enter" || event.nativeEvent.isComposing)
+                  return;
+                event.preventDefault();
+                read(text);
+              }}
+              className="h-11 ps-10 text-sm text-ellipsis"
+              aria-describedby={typed ? hint : undefined}
+            />
+          </div>
+          {typed && (
+            <Button
+              type="button"
+              variant="dark"
+              className="h-11 px-5"
+              onClick={() => read(text)}
+              data-paste-read=""
+            >
+              {t("settings.connectors.reviewServer")}
+              <HugeiconsIcon icon={ChevronRightStandardIcon} data-icon="inline-end" className="rtl:rotate-180" />
+            </Button>
+          )}
+        </div>
+        {typed && (
+          <p id={hint} className="text-xs text-pretty text-muted-foreground">
+            {t("settings.connectors.reviewHint", { connect: t("settings.connectors.connect") })}
+          </p>
+        )}
+      </div>
+      <div className="flex items-center gap-3 text-xs text-muted-foreground before:h-px before:flex-1 before:bg-border/60 after:h-px after:flex-1 after:bg-border/60">
+        {t("settings.connectors.orByHand")}
+      </div>
+    </div>
+  );
+}
+
+export function ServerForm({ server, startName = "", kindSwitch, footerStart, onTyped, onPasteConfig, onBack, onSaved }: {
   server: McpServerConfig | null;
-  kindSwitch?: ReactNode;
+  startName?: string;
+  kindSwitch?: (name: string, more: boolean) => ReactNode;
+  footerStart?: ReactNode;
+  onTyped?: (typed: boolean) => void;
+  onPasteConfig?: (config: string) => void;
   onBack: () => void;
   onSaved: (server: McpServerConfig) => void;
 }) {
   const t = useT();
+  const popup = useInFlow();
+  const formId = useId();
   const local = !server || isLocalServer(server);
   const saved = server?.headers ?? {};
-  const [name, setName] = useState(server?.display_name ?? "");
+  const [name, setName] = useState(server?.display_name ?? startName);
   const [address, setAddress] = useState(local ? "" : (server?.url ?? ""));
   const [args, setArgs] = useState<Row[]>([]);
   const [snapshot, setSnapshot] = useState<McpStdioSnapshot | null>(null);
@@ -112,6 +188,21 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const [failedTest, setFailedTest] = useState(false);
   const [edited, setEdited] = useState(false);
+
+  const closed = useRef(false);
+  useEffect(() => {
+    closed.current = false;
+    return () => {
+      closed.current = true;
+    };
+  }, []);
+
+  const more = [address, folder, ...args.map((row) => row.value), ...pairs.flatMap((row) => [row.key, row.value])].some((text) => text.trim());
+  const typed = more || Boolean(name.trim());
+  useLayoutEffect(() => {
+    onTyped?.(typed);
+    return () => onTyped?.(false);
+  }, [typed, onTyped]);
 
   const savedUrl = server?.url;
   useEffect(() => {
@@ -140,17 +231,25 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
   const changePairs = change(setPairs);
   const changeArgs = change(setArgs);
   const words = local
-    ? { label: "Environment variables", add: "Add variable", key: "Variable name", value: "Variable value", remove: "Remove variable" }
-    : { label: "Headers", add: "Add header", key: "Header name", value: "Header value", remove: "Remove header" };
+    ? { label: t("settings.connectors.envVars"), add: t("settings.connectors.addVar"), key: t("settings.connectors.varName"), value: t("settings.connectors.varValue"), remove: t("settings.connectors.removeVar") }
+    : { label: t("settings.connectors.headers"), add: t("settings.connectors.addHeader"), key: t("settings.connectors.headerName"), value: t("settings.connectors.headerValue"), remove: t("settings.connectors.removeHeader") };
 
-  // Guides print one line: "npx -y some-server". A path may hold spaces of its own, so only a bare name counts.
-  async function splitCommand() {
-    if (server || args.length > 0 || !/^[\w.-]+\s+\S/.test(address.trim())) return;
+  const latest = useRef({ address, args });
+  useEffect(() => { latest.current = { address, args }; }, [address, args]);
+
+  // Guides print one line: "npx -y some-server". A path may hold spaces of its own, so only a bare or quoted name counts.
+  async function splitCommand(): Promise<{ command: string; rest: string[] }> {
+    const typed = { command: address.trim(), rest: args.map((row) => row.value) };
+    if (server || args.length > 0 || !/^([\w.-]+|"[^"]+")\s+\S/.test(typed.command)) return typed;
     try {
-      const { command, arguments: rest } = await decodeMcpStdioCommand(address.trim());
-      setAddress(command);
-      setArgs((rest ?? []).map((value) => newRow("", value)));
+      const { command, arguments: rest } = await decodeMcpStdioCommand(typed.command);
+      if (latest.current.address === address && latest.current.args === args) {
+        setAddress(command);
+        setArgs((rest ?? []).map((value) => newRow("", value)));
+      }
+      return { command, rest: rest ?? [] };
     } catch {
+      return typed;
     }
   }
 
@@ -163,7 +262,9 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
       const headers = entries.length ? (Object.fromEntries(entries) as Record<string, string>) : null;
       let url = address.trim();
       if (local) {
-        const next = resolveMcpStdioUrl(address, args.map((row) => row.value), snapshot);
+        // Enter saves before blur has split the line.
+        const { command, rest } = server ? { command: address, rest: args.map((row) => row.value) } : await splitCommand();
+        const next = resolveMcpStdioUrl(command, rest, snapshot);
         url = next.kind === "reuse"
           ? next.url
           : (await encodeMcpStdioCommand({ command: next.command, arguments: next.arguments })).url;
@@ -173,10 +274,11 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
         const probe = await testMcpServer({ url, headers: headers ?? undefined, serverId: server?.id });
         if (!probe.ok) {
           setFailedTest(true);
-          setError(probe.error ?? t("settings.connectors.failed"));
+          setError(probe.reason ?? probe.error ?? t("settings.connectors.failed"));
           return;
         }
       }
+      if (closed.current) return;
       if (!server) {
         onSaved(await createMcpServer({ displayName: name.trim(), url, headers: headers ?? undefined }));
         return;
@@ -203,29 +305,38 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
   }
 
   return (
-    <div className="@container -mt-3 flex shrink-0 flex-col gap-5 pb-6" data-server-form={server?.id ?? "new"}>
-      <SubpageHeader onBack={onBack} parent={server?.display_name} />
+    <div className={cn("@container flex shrink-0 flex-col gap-5", !popup && "-mt-3 pb-6")} data-server-form={server?.id ?? "new"}>
+      {popup
+        ? <FlowHead title={t("settings.connectors.custom")} description={t("settings.connectors.aboutServers")} />
+        : <SubpageHeader onBack={onBack} parent={server?.display_name} />}
       <form
-        className="flex w-full max-w-[calc(640px*var(--ui-space-scale,1))] flex-col gap-5"
+        id={formId}
+        className={cn("flex w-full flex-col gap-5", !popup && "max-w-[calc(640px*var(--ui-space-scale,1))]")}
         aria-busy={busy}
         onSubmit={(event) => {
           event.preventDefault();
-          if (!busy && name.trim() && address.trim()) void save(failedTest);
+          if (!busy && name.trim() && address.trim()) void save(false);
         }}
       >
-        <h1 className="font-heading text-xl font-semibold">{t(server ? "settings.connectors.allSettings" : "settings.connectors.custom")}</h1>
+        {!popup && <h1 className="font-heading text-xl font-semibold">{t("settings.connectors.allSettings")}</h1>}
+        {kindSwitch?.(name, more)}
         <FieldRow stacked id="server-name" label={t("settings.apiKeys.columnName")}>
-          <Input id="server-name" value={name} disabled={busy} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
+          <Input id="server-name" value={name} disabled={busy} autoFocus={!server && !startName && focusesFields()} autoComplete="off" placeholder={server ? undefined : t("settings.connectors.namePlaceholder")} onChange={(event) => setName(event.target.value)} className="h-10 text-sm" />
         </FieldRow>
-        {kindSwitch}
-        <FieldRow stacked id="server-address" label={local ? "Program" : "MCP URL"}>
+        <FieldRow stacked id="server-address" label={local ? t("settings.connectors.program") : "MCP URL"}>
           <Input
             id="server-address"
             value={address}
             disabled={busy}
             spellCheck={false}
-            placeholder={server ? undefined : "npx"}
+            placeholder={server ? undefined : "python3 /path/to/server.py"}
             onBlur={() => void splitCommand()}
+            onPaste={(event) => {
+              const config = event.clipboardData.getData("text");
+              if (!onPasteConfig || !/^\s*[[{]/.test(config)) return;
+              event.preventDefault();
+              onPasteConfig(config);
+            }}
             onChange={(event) => change(setAddress)(event.target.value)}
             className="h-10 font-mono text-sm"
           />
@@ -233,28 +344,28 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
         {local && (
           <>
             <div className="grid gap-2">
-              <ListHeading label="Arguments" add="Add argument" disabled={busy} onAdd={() => changeArgs([...args, newRow()])} />
+              <ListHeading label={t("settings.connectors.args")} add={t("settings.connectors.addArg")} disabled={busy} onAdd={() => changeArgs([...args, newRow()])} />
               {args.map((row, index) => (
                 <div key={row.id} className="flex items-center gap-2">
                   <Input
                     data-reload-snapshot-sensitive={true}
                     value={row.value}
                     disabled={busy}
-                    aria-label={`Argument ${index + 1}`}
+                    aria-label={t("settings.connectors.argN", { n: index + 1 })}
                     spellCheck={false}
                     className="font-mono text-sm"
                     onChange={(event) =>
                       changeArgs(args.map((other) => (other.id === row.id ? { ...row, value: event.target.value } : other)))}
                   />
                   <RemoveRow
-                    label={`Remove argument ${index + 1}`}
+                    label={t("settings.connectors.removeArg", { n: index + 1 })}
                     disabled={busy}
                     onRemove={() => changeArgs(args.filter((other) => other.id !== row.id))}
                   />
                 </div>
               ))}
             </div>
-            <FieldRow stacked id="server-folder" label="Folder" description="The folder the program starts in. Optional.">
+            <FieldRow stacked id="server-folder" label={t("settings.connectors.workFolder")} description={t("settings.connectors.workFolderHint")}>
               <Input
                 id="server-folder"
                 value={folder}
@@ -299,8 +410,8 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
           ))}
         </div>
         {!local && (
-          <FieldRow label="Sign in with a browser (OAuth)">
-            <Switch checked={useOauth} disabled={busy} onCheckedChange={change(setUseOauth)} aria-label="Sign in with a browser (OAuth)" />
+          <FieldRow label={t("settings.connectors.browserSignIn")}>
+            <Switch checked={useOauth} disabled={busy} onCheckedChange={change(setUseOauth)} aria-label={t("settings.connectors.browserSignIn")} />
           </FieldRow>
         )}
         {!local && useOauth && (
@@ -317,7 +428,7 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
               <SecretInput id="server-client-secret" value={clientSecret} onChange={setClientSecret} />
             </FieldRow>
             {server?.oauth_flow !== "web" && (
-              <FieldRow stacked id="server-callback" label="Sign-in returns to">
+              <FieldRow stacked id="server-callback" label={t("settings.connectors.returnsTo")}>
                 <Select value={callbackHost} onValueChange={(value) => setCallbackHost(value as McpOauthCallbackHost)}>
                   <SelectTrigger id="server-callback" className="h-10 w-full text-sm" disabled={busy}>
                     <SelectValue />
@@ -341,15 +452,22 @@ export function ServerForm({ server, kindSwitch, onBack, onSaved }: {
           />
         )}
         {error && <ConnectorError>{error}</ConnectorError>}
-        <div className="flex justify-end gap-2">
-          <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={saving}>
-            {t("common.cancel")}
-          </Button>
-          <Button type="submit" variant="primary" size="sm" disabled={busy || !name.trim() || !address.trim()}>
+        <FlowActions start={footerStart}>
+          {!popup && (
+            <Button type="button" variant="outline" size="sm" onClick={onBack} disabled={saving}>
+              {t("common.cancel")}
+            </Button>
+          )}
+          {failedTest && (
+            <Button type="button" variant="outline" size={popup ? "default" : "sm"} disabled={busy || !name.trim() || !address.trim()} onClick={() => void save(true)} data-save-anyway="">
+              {t("settings.connectors.saveAnyway")}
+            </Button>
+          )}
+          <Button type="submit" form={formId} variant="primary" size={popup ? "default" : "sm"} disabled={busy || !name.trim() || !address.trim()}>
             {busy && <Spinner className="size-3.5" data-icon="inline-start" />}
-            {failedTest ? t("settings.connectors.saveAnyway") : server ? t("common.save") : t("settings.connectors.add")}
+            {server ? t("common.save") : t("settings.connectors.add")}
           </Button>
-        </div>
+        </FlowActions>
       </form>
     </div>
   );

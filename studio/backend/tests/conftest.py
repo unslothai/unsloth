@@ -108,6 +108,9 @@ os.environ.setdefault("UNSLOTH_ALLOW_CPU", "1")
 os.environ.setdefault("UNSLOTH_IS_PRESENT", "1")
 # Load-time check would disable Triton on fake CUDA cards.
 os.environ.setdefault("UNSLOTH_TRITON_GUARD", "0")
+# `import unsloth` under a faked GPU would leak its bitsandbytes stand-in into later PEFT tests.
+if sys.platform != "win32":
+    os.environ.setdefault("UNSLOTH_BNB_SHIM", "0")
 # Avoid real pip installs for attention backends.
 os.environ.setdefault("UNSLOTH_DIFFUSION_ATTENTION_INSTALL", "0")
 os.environ.setdefault("UNSLOTH_STUDIO_DISABLE_DEVICE_PROBE", "1")
@@ -131,6 +134,23 @@ def _skills_home_root(tmp_path_factory):
 
 
 _skills_home_counter = itertools.count()
+
+
+@pytest.fixture(params = [True])
+def readable_pagemap(request):
+    """tools.py clears PR_SET_DUMPABLE process-wide, which makes /proc/self/pagemap unreadable."""
+    if not sys.platform.startswith("linux"):
+        yield request.param
+        return
+    import ctypes
+
+    prctl = ctypes.CDLL(None, use_errno = True).prctl
+    before = prctl(3, 0, 0, 0, 0)  # PR_GET_DUMPABLE
+    prctl(4, int(request.param), 0, 0, 0)  # PR_SET_DUMPABLE
+    try:
+        yield request.param
+    finally:
+        prctl(4, before, 0, 0, 0)
 
 
 @pytest.fixture
@@ -239,11 +259,37 @@ def _muon_stand_in_without_unsloth():
         yield
 
 
+_TORCH_MISSING = "torch" not in sys.modules and _ilu.find_spec("torch") is None
+
+if _TORCH_MISSING:
+
+    @pytest.fixture(autouse = True)
+    def _torch_counts_as_installed(monkeypatch):
+        from core.inference import torch_free
+        monkeypatch.setattr(torch_free, "_torch_spec", object)
+
+
+@pytest.fixture
+def torch_stand_in_where_missing(monkeypatch):
+    """The embedding model loader stops without torch (#28091); its tests replace what would use it."""
+    if _TORCH_MISSING:
+        monkeypatch.setitem(sys.modules, "torch", types.ModuleType("torch"))
+
+
 @pytest.fixture(autouse = True)
 def _no_real_windows_commit_reading(monkeypatch):
     module = sys.modules.get("core.inference.llama_cpp")
     if module is not None and hasattr(module, "_windows_host_commit_headroom_mib"):
         monkeypatch.setattr(module, "_windows_host_commit_headroom_mib", lambda: None)
+
+
+@pytest.fixture(autouse = True)
+def _windows_gpu_listing(monkeypatch, _no_real_cuda_device_query):
+    module = sys.modules.get("utils.hardware.nvidia")
+    if module is not None:
+        monkeypatch.setattr(
+            module, "_windows_has_no_nvidia_pci_device", lambda: False, raising = False
+        )
 
 
 @pytest.fixture(autouse = True)
@@ -253,6 +299,13 @@ def _no_real_data_recipes_install(monkeypatch):
     except ImportError:
         return
     monkeypatch.setattr(packages, "_ready", True)
+
+
+@pytest.fixture(autouse = True)
+def _no_model_list_left_by_another_test():
+    module = sys.modules.get("routes.inference")
+    if module is not None and hasattr(module, "_CATALOG_CACHE"):
+        module._CATALOG_CACHE.pop("listed", None)
 
 
 @pytest.fixture(autouse = True)
@@ -345,12 +398,14 @@ def safe_torch_swap():
             if name in sys.modules:
                 mp.setattr(sys.modules[name], start, lambda logger = None: False)
         # Process-wide caches: real and fake torch must not share answers.
-        from core.inference import diffusion_attention, diffusion_sdpa_pin
+        from core.inference import diffusion_attention, diffusion_lora_dora, diffusion_sdpa_pin
 
         mp.setattr(diffusion_attention, "_SDPA_PROBE_CACHE", {})
         mp.setattr(
             diffusion_sdpa_pin, "_KNOWN", dict.fromkeys(diffusion_sdpa_pin._OPERATORS, False)
         )
+        # peft cannot import beside a fake torch, and a patch made here would keep the fake in real peft.
+        mp.setattr(diffusion_lora_dora, "install", lambda: False)
         yield
     # Modules imported here bound fake torch; re-import them.
     new = [n for n in set(sys.modules) - before if n.startswith(("transformers.", "diffusers."))]
@@ -804,6 +859,10 @@ def _reset_gpu_query_cache():
         if amd is not None and hasattr(amd, "_hip_id_map_lock"):
             with amd._hip_id_map_lock:
                 amd._hip_id_map_cache = None
+        # An /api/system call on a host without a GPU leaves "no GPU" here; memory estimates read it.
+        main = sys.modules.get("main")
+        if getattr(main, "_system_gpu_cache", None) is not None:
+            main._system_gpu_cache = None
         llama = sys.modules.get("core.inference.llama_cpp")
         backend = getattr(llama, "LlamaCppBackend", None)
         if backend is not None and "_NVML_ROWS" in vars(backend):
@@ -1566,6 +1625,7 @@ def stub_embeddings(monkeypatch):
 
     from core.rag import config, embeddings
 
+    monkeypatch.setattr(embeddings, "backend_is_loaded", lambda model_name = None: True)
     monkeypatch.setattr(config, "EMBED_BACKEND", "sentence-transformers")
     dim = 32
 

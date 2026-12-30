@@ -173,6 +173,7 @@ function MetricTile({
   detail,
   percent,
   showUsage = true,
+  warns = true,
   extraDetail,
   children,
 }: {
@@ -182,6 +183,7 @@ function MetricTile({
   // null = unknown (e.g. Windows ROCm perf counter); show a dash, not 0%.
   percent: number | null;
   showUsage?: boolean;
+  warns?: boolean;
   extraDetail?: string;
   children?: ReactNode;
 }) {
@@ -196,7 +198,7 @@ function MetricTile({
             <span
               className={cn(
                 "-my-1 shrink-0 rounded-full px-2 py-1 font-mono text-ui-12 leading-none tabular-nums",
-                usagePillClass(safePercent),
+                usagePillClass(warns ? safePercent : null),
               )}
             >
               {formatPercent(safePercent)}
@@ -230,6 +232,7 @@ function MetricTile({
       </div>
       {showUsage && (
         <UsageProgress
+          warns={warns}
           value={percentKnown ? safePercent : 0}
           aria-label={label}
           className="mt-auto"
@@ -319,6 +322,8 @@ export function ResourcesTab() {
     setIsOpen,
     showDetails,
     setShowDetails,
+    showSpeed,
+    setShowSpeed,
     detailMetrics: storedDetailMetrics,
     setDetailMetric,
     refreshMs,
@@ -344,6 +349,7 @@ export function ResourcesTab() {
   const storageSectionRef = useRef<HTMLElement | null>(null);
   const modelMemoryRef = useRef<HTMLElement | null>(null);
   const enginesRef = useRef<HTMLElement | null>(null);
+  const floatingWindowRef = useRef<HTMLElement | null>(null);
   const scrollTarget = useSettingsDialogStore((s) => s.scrollTarget);
   const consumeScrollTarget = useSettingsDialogStore(
     (s) => s.consumeScrollTarget,
@@ -402,7 +408,9 @@ export function ResourcesTab() {
           ? modelMemoryRef
           : target === "resources-engines"
             ? enginesRef
-            : null;
+            : target === "resources-floating-window"
+              ? floatingWindowRef
+              : null;
     if (!target || !sectionRef) return;
     const frame = window.requestAnimationFrame(() => {
       sectionRef.current?.scrollIntoView({
@@ -862,6 +870,7 @@ export function ResourcesTab() {
                     : backendLabel
             }
             showUsage={!memoryDisplay.sharedOnly}
+            warns={unifiedPool}
             extraDetail={
               !memoryDisplay.sharedOnly &&
               memoryDisplay.sharedDevices.length > 0
@@ -1221,9 +1230,7 @@ export function ResourcesTab() {
                       <span
                         className={cn(
                           "shrink-0 rounded-full px-1.5 py-1 text-ui-10 leading-none font-semibold tabular-nums",
-                          usagePillClass(
-                            isFiniteNumber(percent) ? safePercent : null,
-                          ),
+                          usagePillClass(null),
                         )}
                       >
                         {percentText}{" "}
@@ -1292,7 +1299,7 @@ export function ResourcesTab() {
         )}
       </SettingsSection>
 
-      <SettingsSection title={t("settings.resources.floatingWindow")}>
+      <SettingsSection ref={floatingWindowRef} title={t("settings.resources.floatingWindow")}>
         <SettingsRow
           label={t("settings.resources.showFloatingWindow")}
           description={t("settings.resources.showFloatingWindowDescription")}
@@ -1327,6 +1334,16 @@ export function ResourcesTab() {
               ))}
             </SelectContent>
           </Select>
+        </SettingsRow>
+        <SettingsRow
+          label={t("floatingPanels.monitor.modelSpeed")}
+          description={t("floatingPanels.monitor.speedChart")}
+        >
+          <Switch
+            aria-label={t("floatingPanels.monitor.modelSpeed")}
+            checked={showSpeed}
+            onCheckedChange={setShowSpeed}
+          />
         </SettingsRow>
         <SettingsRow
           label={t("settings.resources.liveMonitor.detailedView")}

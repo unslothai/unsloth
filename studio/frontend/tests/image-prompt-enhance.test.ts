@@ -82,7 +82,7 @@ test("enhance_prompt is sent only when the loaded family supports it", () => {
   assert.deepEqual(enhancePromptRequestField(promptUpsamplerCapability(null), true), {});
   const page = readSrc("features/images/images-page.tsx");
   const call = page.slice(page.indexOf("const requestFor = (i: number)"));
-  assert.match(call.slice(0, 4000), /\.\.\.enhancePromptRequestField\(upsamplerCapability, enhanceOn\)/);
+  assert.match(call.slice(0, 4000), /\.\.\.enhancePromptRequestField\(upsamplerCapability, enhanceOn && exact === null\)/);
 });
 
 test("recipe restore: an applied run restores the user's prompt with the toggle on, or the caption with it off", () => {
@@ -298,4 +298,3 @@ test("the upsampler warms only while Enhance is on and its files are ready", () 
   assert.match(page, /modelKey=\{`\$\{status\?\.repo_id \?\? ""\}\|\$\{status\?\.gguf_filename \?\? ""\}\|\$\{loadEpoch\}`\}/);
   assert.match(page, /if \(wasLoading\.current && busy !== "loading"\) setLoadEpoch/);
 });
-

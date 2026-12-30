@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { Button } from "@/components/ui/button";
 import { useT } from "@/i18n";
+import { cn } from "@/lib/utils";
 import { PlusSignIcon, Search01Icon } from "@hugeicons/core-free-icons";
-import { HugeiconsIcon } from "@hugeicons/react";
-import type { ReactNode } from "react";
+import { HugeiconsIcon, type IconSvgElement } from "@hugeicons/react";
+import type { ComponentProps, ReactNode } from "react";
 import type { ConnectorEntry } from "./api";
 import { AppIcon, UNSLOTH_APP_ID } from "./connector-layout";
 import { buildConnectorGallery, googleAppTiles, googleWorkspaceMatches } from "./connector-model";
@@ -28,7 +30,7 @@ function Tile({ id, label, description, icon, onClick }: GalleryTile) {
       {icon ?? <AppIcon connectorId={id} name={label} />}
       <span className="flex min-w-0 flex-1 flex-col gap-[calc(2px*var(--ui-space-scale,1))]">
         <span className="truncate text-ui-15 leading-ui-20 font-medium text-foreground">{label}</span>
-        <span className="truncate text-sm leading-ui-20 text-muted-foreground">{description}</span>
+        <span className="line-clamp-2 text-sm leading-ui-20 text-muted-foreground">{description}</span>
       </span>
       <HugeiconsIcon
         icon={id === GOOGLE_WORKSPACE_ID ? ChevronRightStandardIcon : PlusSignIcon}
@@ -40,14 +42,24 @@ function Tile({ id, label, description, icon, onClick }: GalleryTile) {
   );
 }
 
-export function AppSectionHeading({ title }: { title: string }) {
+export function AddButton({ icon, children, ...props }: { icon: IconSvgElement } & ComponentProps<typeof Button>) {
+  return (
+    <Button type="button" variant="dark" className="shrink-0" data-add-button="" {...props}>
+      <HugeiconsIcon icon={icon} strokeWidth={2} data-icon="inline-start" />
+      {children}
+    </Button>
+  );
+}
+
+export function AppSectionHeading({ title, quiet }: { title: string; quiet?: boolean }) {
+  if (quiet) return <h3 className="text-sm font-medium text-muted-foreground">{title}</h3>;
   return <h2 className="font-heading text-lg font-medium text-foreground">{title}</h2>;
 }
 
-export function TileSection({ title, tiles }: { title: string; tiles: readonly GalleryTile[] }) {
+export function TileSection({ title, tiles, quiet }: { title: string; tiles: readonly GalleryTile[]; quiet?: boolean }) {
   return (
-    <section data-settings-label={title} className="flex flex-col gap-3 pt-3">
-      <AppSectionHeading title={title} />
+    <section data-settings-label={title} className={cn("flex flex-col", quiet ? "gap-1" : "gap-3 pt-3")}>
+      <AppSectionHeading title={title} quiet={quiet} />
       <div className="-mx-3 grid grid-cols-1 gap-x-6 @min-[570px]:grid-cols-2">
         {tiles.map((tile) => (
           <Tile key={tile.id} {...tile} />
@@ -62,11 +74,12 @@ const UNSLOTH_APP = {
   description: "Ask it to load models, make images, train and export.",
 };
 
-export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, onPick, onGoogle, onAddUnsloth }: {
+export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, quiet, onPick, onGoogle, onAddUnsloth }: {
   catalog: readonly ConnectorEntry[];
   addedIds: ReadonlySet<string>;
   query: string;
   hasSavedResults: boolean;
+  quiet?: boolean;
   onPick: (entry: ConnectorEntry) => void;
   onGoogle: () => void;
   /** Null once this Studio's own server is on. */
@@ -117,6 +130,6 @@ export function ConnectorGallery({ catalog, addedIds, query, hasSavedResults, on
     if (group.id === "popular" && unsloth.length > 0) {
       tiles.splice(tiles.findIndex((tile) => tile.id === "gmail") + 1, 0, ...unsloth);
     }
-    return <TileSection key={group.id} title={title} tiles={tiles} />;
+    return <TileSection key={group.id} quiet={quiet} title={title} tiles={tiles} />;
   });
 }

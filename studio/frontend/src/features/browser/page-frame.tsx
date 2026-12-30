@@ -39,6 +39,7 @@ export type FrameCommand =
   | { command: "go"; delta: -1 | 1 }
   | { command: "zoom"; value: number }
   | { command: "mute"; on: boolean }
+  | { command: "pause"; on: boolean }
   | { command: "clearStorage" }
   | {
       command: "storageSync";

@@ -20,7 +20,7 @@ interface AudioVoicesState {
   save: (request: AudioVoiceCreateRequest) => Promise<AudioVoice>;
   rename: (
     id: string,
-    patch: Pick<AudioVoice, "name" | "transcript" | "language">,
+    patch: Pick<AudioVoice, "name" | "transcript" | "language" | "description" | "tags">,
   ) => Promise<void>;
   remove: (id: string) => Promise<void>;
   confirmGone: (id: string) => Promise<boolean>;
@@ -32,6 +32,11 @@ let listing: Promise<void> | null = null;
 
 const message = (error: unknown, fallback: string) =>
   error instanceof Error ? error.message : fallback;
+
+export const voiceIsGone = (
+  { voices, loaded, error }: Pick<AudioVoicesState, "voices" | "loaded" | "error">,
+  id: string | null,
+) => loaded && !error && !voices.some((voice) => voice.id === id);
 
 export const useAudioVoicesStore = create<AudioVoicesState>()((set, get) => ({
   voices: [],

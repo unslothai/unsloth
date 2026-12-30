@@ -9,6 +9,14 @@ import types
 import torch
 import torch.nn as nn
 
+try:
+    from ..out_of_memory import is_out_of_memory
+except ImportError:  # loaded by its path, without the package
+
+    def is_out_of_memory(error):
+        return isinstance(error, torch.cuda.OutOfMemoryError)
+
+
 __all__ = ["merge_nf4_stack", "patch_peft_lora_merge"]
 
 _FP8_MERGE_STATE = "_unsloth_fp8_merge_state"
@@ -23,6 +31,17 @@ _HALF = (torch.float16, torch.bfloat16)
 def _fp8():
     from ..kernels import fp8
     return fp8
+
+
+def _no_room(error):
+    # The CPU allocator raises a plain RuntimeError; `..kernels` cannot be imported there without Triton.
+    text = str(error)
+    return (
+        is_out_of_memory(error)
+        or isinstance(error, MemoryError)
+        or "can't allocate memory" in text
+        or "not enough memory" in text
+    )
 
 
 def _fp8_classes():
@@ -138,8 +157,7 @@ def _float32_stack(experts, name):
         packed = False
     if packed:
         dtype = packed_param_dtype(param)
-        # A GGUF stack goes back onto its own grid elsewhere.
-        if getattr(param, "packed_format", None) == "gguf" or dtype not in _HALF:
+        if dtype not in _HALF:
             return None
     else:
         dtype = param.dtype
@@ -149,7 +167,9 @@ def _float32_stack(experts, name):
             return None
     try:
         weight = param.dequantize(torch.float32) if packed else param.data.float()
-    except torch.OutOfMemoryError:
+    except Exception as error:
+        if not _no_room(error):
+            raise
         return None
     experts._parameters[name] = nn.Parameter(weight, requires_grad = False)
     return param, dtype
@@ -420,7 +440,7 @@ def _patch_param_wrapper():
             self.merged_adapters[:] = merged_before
             weight = rows = None  # frees the float32 stack
             restore()
-            if fp8 or not isinstance(error, torch.OutOfMemoryError):
+            if fp8 or not _no_room(error):
                 raise
             out_of_memory = True
         if out_of_memory:
@@ -484,7 +504,9 @@ def patch_peft_lora_merge() -> bool:
                 else:
                     try:
                         upcast = weight.data.float()
-                    except torch.OutOfMemoryError:
+                    except Exception as error:
+                        if not _no_room(error):
+                            raise
                         weight = None
                     else:
                         dtype = weight.dtype

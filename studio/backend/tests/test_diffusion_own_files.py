@@ -19,7 +19,7 @@ if _TESTS_DIR not in sys.path:
 from core.inference import diffusion as d  # noqa: E402
 from core.inference import diffusion_compat as compat  # noqa: E402
 from core.inference import diffusion_prequant as pq  # noqa: E402
-from core.inference.diffusion_families import detect_family  # noqa: E402
+from core.inference.diffusion_families import detect_family, detect_family_for_pick  # noqa: E402
 from core.inference.diffusion_own_files import (  # noqa: E402
     is_own_file,
     own_file_for,
@@ -412,6 +412,25 @@ def test_the_status_and_the_recipe_name_the_file(fake_runtime, monkeypatch, pick
     assert PREQUANT_REPO not in json.dumps(status["resolved"])
 
 
+@pytest.mark.parametrize("name", [NAME, "Qwen-Image-2.1-INT8.safetensors", "my model.safetensors"])
+@pytest.mark.parametrize("folder", ["models", "Qwen-Image-2.1"])
+def test_a_renamed_file_keeps_the_steps_of_the_model_in_its_header(
+    fake_runtime, monkeypatch, tmp_path, folder, name
+):
+    turbo = "Qwen/Qwen-Image-2.1-Turbo"
+    state = types.SimpleNamespace(
+        kind = "pipeline",
+        picked_kind = "single_file",
+        repo_id = str(_write(tmp_path / folder / name, base_model_id = turbo).parent),
+        gguf_filename = name,
+        base_repo = turbo,
+    )
+    assert d._state_generation_defaults(state) == {"steps": 8, "guidance": 1.0}
+    assert d._header_names_model(state)
+    state.picked_kind = None  # any other maker's file: its name is all there is
+    assert d._header_names_model(state) is False
+
+
 @pytest.mark.parametrize("planned", ["fp8", d.PIPELINE_SEED_DECLINED, None])
 def test_a_file_that_does_not_load_is_an_error_and_not_a_swap(
     fake_runtime, monkeypatch, picked, planned
@@ -561,3 +580,53 @@ def test_the_file_is_priced_as_it_loads(monkeypatch, tmp_path, picked):
     assert (seen["model_path"], seen["transformer_quant"]) == (BASE, "fp8")
     assert is_own_file(seen["transformer_prequant_path"])
     assert request.model_path == str(picked.parent) and request.transformer_prequant_path is None
+
+
+FLUX3 = "black-forest-labs/flux-3-image-klein"
+
+
+@pytest.mark.parametrize("base", [FLUX3, f"{FLUX3}-base"])
+def test_a_renamed_file_no_layer_name_tells_loads_as_the_model_in_its_header(
+    monkeypatch, tmp_path, base
+):
+    folder = tmp_path / "models"
+    _write(folder / "my model.safetensors", base_model_id = base, family = "flux.3-klein")
+    _, seen = _begin(monkeypatch, str(folder), gguf_filename = "my model.safetensors")
+    assert (seen["repo_id"], seen["model_kind"], seen["transformer_quant"]) == (
+        base,
+        "pipeline",
+        "fp8",
+    )
+    assert is_own_file(seen["transformer_prequant_path"])
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        "models/LTX-2.5.safetensors",
+        "LTX-2.5/model.safetensors",
+        "models/HunyuanImage-3.safetensors",
+        "HunyuanImage-3/model.safetensors",
+        "models/flux-3-image-klein-pup.safetensors",
+    ],
+)
+def test_a_name_of_a_model_the_images_page_lacks_is_still_refused(tmp_path, file):
+    path = _write(tmp_path / file, base_model_id = FLUX3)
+    assert own_prequant_file(str(path.parent), path.name) is not None
+    assert detect_family_for_pick(str(path.parent), path.name) is None
+    with pytest.raises(ValueError, match = "not a supported diffusion image model|cannot be loaded"):
+        d.DiffusionBackend().validate_load_request(
+            str(path.parent), gguf_filename = path.name, model_kind = "single_file"
+        )
+
+
+@pytest.mark.parametrize("error", [OSError("network drive gone"), MemoryError(), ValueError("bad")])
+def test_a_header_that_cannot_be_read_names_no_model(monkeypatch, tmp_path, error):
+    path = _write(tmp_path / "models" / "my model.safetensors", base_model_id = FLUX3)
+
+    def fail(*a, **k):
+        raise error
+
+    monkeypatch.setattr("safetensors.safe_open", fail)
+    monkeypatch.setattr("core.inference.diffusion_prequant_cache.read_header_bytes", fail)
+    assert detect_family_for_pick(str(path.parent), path.name) is None

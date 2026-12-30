@@ -14,6 +14,7 @@ from typing import Any, Optional, Sequence
 from loggers import get_logger
 
 from . import diffusion_card_trial as card_trial
+from . import media_load_ids
 
 logger = get_logger(__name__)
 
@@ -320,6 +321,14 @@ class StepSplit:
         gate: Any = None,
     ) -> None:
         import torch
+        try:
+            self._run(states, gate)
+        except torch.OutOfMemoryError as exc:
+            STATS["failures"] += 1
+            raise StepSplitError(f"{type(exc).__name__}: {exc}"[:300]) from None
+
+    def _run(self, states: list, gate: Any) -> None:
+        import torch
 
         from . import diffusion_sequence_parallel as sp
 
@@ -422,6 +431,7 @@ def arm(pipe: Any, transformer: Any, jobs: Sequence[dict]) -> None:
     except RuntimeError as exc:  # also StepSplitError and an out-of-memory error
         why = f"{type(exc).__name__}: {str(exc)[:200]}"
         _give_up(pipe)
+        media_load_ids.forget_key("diffusion")
     split = pipe._unsloth_h3_split if why is None else None
     times, key = _times(pipe), _key(jobs)
     if (
@@ -622,4 +632,5 @@ def _step(pipe: Any, transformer: Any, inputs: dict) -> Any:
         why,
     )
     _give_up(pipe)
+    media_load_ids.forget_key("diffusion")
     return transformer(**inputs)

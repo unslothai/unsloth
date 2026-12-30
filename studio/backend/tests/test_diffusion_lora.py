@@ -70,13 +70,12 @@ def test_supports_lora_matrix():
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "int8"
     )
-    # Quant is checked before gguf: the quant fast path keeps kind "gguf"; compiled does not gate it.
+    # Quant is checked before gguf: the quant fast path keeps kind "gguf".
     assert dl.supports_lora(
         engine = "diffusers",
         family = "z-image",
         model_kind = "gguf",
         transformer_quant = "int8",
-        compiled = True,
     )
     assert dl.supports_lora(
         engine = "diffusers", family = "flux.1", model_kind = "single_file", transformer_quant = "nvfp4"
@@ -96,27 +95,8 @@ def test_supports_lora_matrix():
     assert dl.supports_lora(
         engine = "diffusers", family = "sdxl", model_kind = "single_file", transformer_quant = None
     )
-    assert not dl.supports_lora(
-        engine = "diffusers",
-        family = "z-image",
-        model_kind = "gguf",
-        transformer_quant = None,
-        compiled = True,
-    )
-    # diffusers needs a non-hotswap adapter loaded before compilation.
-    assert not dl.supports_lora(
-        engine = "diffusers",
-        family = "flux.1",
-        model_kind = "pipeline",
-        transformer_quant = None,
-        compiled = True,
-    )
     assert dl.supports_lora(
-        engine = "sd_cpp",
-        family = "flux.1",
-        model_kind = "gguf",
-        transformer_quant = None,
-        compiled = True,
+        engine = "sd_cpp", family = "flux.1", model_kind = "gguf", transformer_quant = None
     )
 
 
@@ -126,15 +106,13 @@ def test_supports_lora_matrix():
 )
 @pytest.mark.parametrize("model_kind", ["gguf", "pipeline", "single_file"])
 @pytest.mark.parametrize("quant", [None, "int8", "fp8", "nvfp4", "mxfp8"])
-@pytest.mark.parametrize("compiled", [False, True])
-def test_every_build_without_lora_names_a_reason(engine, family, model_kind, quant, compiled):
+def test_every_build_without_lora_names_a_reason(engine, family, model_kind, quant):
     # The Images page shows this reason, so a False gate must never come without one.
     gate = dict(
         engine = engine,
         family = family,
         model_kind = model_kind,
         transformer_quant = quant,
-        compiled = compiled,
     )
     reason = dl.lora_unavailable_reason(**gate)
     assert dl.supports_lora(**gate) is (reason is None)
@@ -159,13 +137,6 @@ def test_lora_unavailable_reason_names_the_cause():
         )
         is None
     )
-    assert "Speed" in dl.lora_unavailable_reason(
-        engine = "diffusers",
-        family = "flux.1",
-        model_kind = "pipeline",
-        transformer_quant = None,
-        compiled = True,
-    )
 
 
 def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
@@ -182,7 +153,7 @@ def test_nvfp4_bakes_loras_like_int8_and_fp8_policy_bases_included():
             family,
             base,
         )
-        assert dl.supports_lora(family = family, base_repo = base, compiled = True, **pipeline)
+        assert dl.supports_lora(family = family, base_repo = base, **pipeline)
     assert "MXFP8" in dl.lora_unavailable_reason(
         engine = "diffusers", family = "flux.2-klein", model_kind = "pipeline", transformer_quant = "mxfp8"
     )
@@ -1107,7 +1078,8 @@ def test_diffusers_weight_only_change_matches_a_fresh_load(monkeypatch, tmp_path
     assert fast._unsloth_loras == fresh._unsloth_loras
 
 
-def test_diffusers_weight_change_reloads_a_rewritten_adapter_file(monkeypatch, tmp_path):
+@pytest.mark.parametrize("weight", [0.5, 1.0])
+def test_diffusers_reload_a_rewritten_adapter_file(monkeypatch, tmp_path, weight):
     import threading
 
     _real_file_specs(monkeypatch, tmp_path)
@@ -1116,14 +1088,15 @@ def test_diffusers_weight_change_reloads_a_rewritten_adapter_file(monkeypatch, t
     b._apply_loras(_fake_state(pipe), [("styleA", 1.0)], threading.Event())
     target = tmp_path / "styleA.safetensors"
     st = target.stat()
-    target.write_bytes(b"retrained adapter, same name")
+    head = b'{"retrained": {"dtype": "U8", "shape": [1], "data_offsets": [0, 1]}}'
+    target.write_bytes(len(head).to_bytes(8, "little") + head + b"x")
     os.utime(target, ns = (st.st_atime_ns, st.st_mtime_ns + 1_000_000_000))
 
-    b._apply_loras(_fake_state(pipe), [("styleA", 0.5)], threading.Event())
+    b._apply_loras(_fake_state(pipe), [("styleA", weight)], threading.Event())
 
     assert pipe.unloaded == 1
     assert pipe.loaded == [(str(target), "styleA")]
-    assert pipe.active == (["styleA"], [0.5])
+    assert pipe.active == (["styleA"], [weight])
 
 
 @pytest.mark.parametrize(
@@ -1169,9 +1142,11 @@ def test_diffusers_weight_change_on_a_streamed_graph_keeps_the_reload(monkeypatc
     b = _backend()
     state = _fake_state(pipe)
     b._apply_loras(state, [("styleA", 1.0)], threading.Event())
-    state.cuda_graphs = (types.SimpleNamespace(placement = types.SimpleNamespace(mode = "group")),)
+    declined = []
+    placement = types.SimpleNamespace(mode = "group", decline = declined.append)
+    state.cuda_graphs = (types.SimpleNamespace(placement = placement),)
     b._apply_loras(state, [("styleA", 0.5)], threading.Event())
-    assert pipe.unloaded == 1
+    assert pipe.unloaded == 1 and len(declined) == 1
     assert pipe.active == (["styleA"], [0.5])
 
 
@@ -1250,7 +1225,9 @@ def test_a_lokr_only_weight_change_keeps_the_cuda_graphs(monkeypatch, tmp_path, 
 
 def _roomy_host(monkeypatch):
     from core.inference import diffusion_lora_files, diffusion_memory
+
     monkeypatch.setattr(diffusion_memory, "_available_system_memory_mib", lambda: 1 << 20)
+    monkeypatch.setattr(diffusion_memory, "_cgroup_memory_limit_mib", lambda: None)
     # _refresh_group_offload imports diffusers, which CPU CI lacks.
     monkeypatch.setattr(diffusion_lora_files, "_refresh_group_offload", lambda roots: None)
 

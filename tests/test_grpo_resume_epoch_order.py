@@ -124,17 +124,22 @@ def test_repeat_sampler_set_epoch_keeps_the_uninterrupted_order():
     expected = [list(plain) for _ in range(4)]
     assert expected[1] != expected[0]
     fixed = helper.make_repeat_sampler_resumable(sampler())
-    assert not hasattr(fixed, "set_epoch") and callable(fixed._unsloth_set_epoch)
+    own_epochs = hasattr(repeat_sampler, "set_epoch")  # TRL 1.21
+    assert hasattr(fixed, "_unsloth_set_epoch") != own_epochs
+
+    def advance(sampler, epoch):
+        getattr(sampler, "set_epoch" if own_epochs else "_unsloth_set_epoch")(epoch)
+
     got = []
     for epoch in range(4):
-        fixed._unsloth_set_epoch(epoch)
-        fixed._unsloth_set_epoch(epoch)  # the Trainer and Accelerate both call it
+        advance(fixed, epoch)
+        advance(fixed, epoch)  # the Trainer and Accelerate both call it
         got.append(list(fixed))
     assert got == expected
     for epoch in range(1, 4):
         resumed = helper.make_repeat_sampler_resumable(sampler())
-        resumed._unsloth_set_epoch(epoch)
-        resumed._unsloth_set_epoch(0)
+        advance(resumed, epoch)
+        advance(resumed, 0)
         assert list(resumed) == expected[epoch], epoch
     own = sampler()
     own.set_epoch = lambda epoch: None
@@ -272,7 +277,8 @@ def test_dataset_set_epoch_still_runs(ranks):
     dataloader = _loader(helper, repeat_sampler, accelerate_data_loader, ranks, 0, dataset)
     dataloader.set_epoch(1)
     list(dataloader)
-    assert 1 in dataset.epochs
+    # accelerate tells the dataset only when the sampler has no set_epoch; TRL 1.21's has one.
+    assert 1 in dataset.epochs or (ranks > 1 and hasattr(repeat_sampler, "set_epoch"))
 
 
 def test_no_positive_resampling_subclass_keeps_its_own_stream():

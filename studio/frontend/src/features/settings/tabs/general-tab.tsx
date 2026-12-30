@@ -19,6 +19,7 @@ import {
   useTemperatureUnit,
 } from "@/lib/temperature-unit";
 import { useChatRuntimeStore } from "@/features/chat";
+import { forgetAlwaysAllowed } from "@/features/chat/utils/always-allow-storage";
 // both are in an import cycle with this file, so their keys would still be in the temporal dead zone.
 import { SIDEBAR_ORGANIZATION_STORAGE_KEY, SIDEBAR_SYNC_BASELINE_KEY } from "@/features/chat/stores/sidebar-organization-keys";
 import {
@@ -92,6 +93,8 @@ import {
 import { DownloadSpeedLimitRow } from "../components/download-speed-limit-row";
 import { DownloadTransportRow } from "../components/download-transport-row";
 import { DesktopPortRow } from "../components/desktop-port-row";
+import { NetworkSection } from "../components/network-section";
+import { SignedInDevicesRow } from "../components/signed-in-devices-row";
 import { HubSettingsSection } from "../components/hub-settings-section";
 import { MlWarmupSection } from "../components/ml-warmup-section";
 import { NotificationFrequencySelect } from "../components/notification-frequency-select";
@@ -104,6 +107,7 @@ import { useDesktopBooleanSetting } from "../hooks/use-desktop-boolean-setting";
 import { useServerSetting } from "../hooks/use-server-setting";
 import { KEYBOARD_SHORTCUTS_STORAGE_KEY } from "../stores/keyboard-shortcuts-store";
 import { INTERFACE_SCALE_STORAGE_KEY } from "../stores/interface-scale-store";
+import { MINI_PLAYER_KEY, useMiniPlayerStore } from "../stores/mini-player-store";
 import { SETTINGS_PANEL_PREFS_STORAGE_KEY } from "../stores/settings-panel-prefs-store";
 import { CHAT_PROJECT_ATTACHMENT_TARGET_KEY } from "@/features/chat/utils/project-attachment-target";
 import { UNSLOTH_LLAMA_CPP_NAME } from "@/lib/llama-cpp-name";
@@ -206,6 +210,7 @@ const PREFS_KEYS: string[] = [
   ...NOTIFICATION_PREF_KEYS,
   "unsloth_llama_update_offer_suppression",
   "unsloth_monitor_overlay",
+  MINI_PLAYER_KEY,
   LOADED_MODELS_PREFERENCE_KEYS.show,
   LOADED_MODELS_PREFERENCE_KEYS.collapsed,
   LOADED_MODELS_PREFERENCE_KEYS.position,
@@ -225,6 +230,7 @@ async function resetAllPrefs() {
     return;
   }
   resetInProgress = true;
+  forgetAlwaysAllowed();
   for (const key of PREFS_KEYS) {
     try {
       localStorage.removeItem(key);
@@ -257,6 +263,8 @@ export function GeneralTab() {
   );
   const hfTokenIsPersisting = useHfTokenStore((s) => s.isPersisting);
   const showLoadedModels = useShowLoadedModels();
+  const miniPlayer = useMiniPlayerStore((state) => state.shown);
+  const setMiniPlayer = useMiniPlayerStore((state) => state.setShown);
   const temperatureUnit = useTemperatureUnit();
   const spellCheck = useSpellCheck();
 
@@ -558,6 +566,7 @@ export function GeneralTab() {
             <ChangePasswordDialog />
           </SettingsRow>
         )}
+        <SignedInDevicesRow />
       </StudioVersionSection>
 
       <SettingsSection title={t("settings.general.display.title")}>
@@ -601,6 +610,12 @@ export function GeneralTab() {
             checked={showLoadedModels}
             onCheckedChange={setShowLoadedModels}
           />
+        </SettingsRow>
+        <SettingsRow
+          label={t("settings.general.notifications.showMiniPlayer")}
+          description={t("settings.general.notifications.showMiniPlayerDescription")}
+        >
+          <Switch checked={miniPlayer} onCheckedChange={setMiniPlayer} />
         </SettingsRow>
       </SettingsSection>
 
@@ -803,6 +818,8 @@ export function GeneralTab() {
               </div>
             </SettingsRow>
           </HubSettingsSection>
+
+          <NetworkSection />
 
           <MlWarmupSection>
             <SettingsRow

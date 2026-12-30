@@ -6,6 +6,7 @@ from __future__ import annotations
 import contextlib
 import dataclasses
 import threading
+import time
 from collections import OrderedDict
 
 import pytest
@@ -687,7 +688,9 @@ def test_guidance_distilled_model_never_builds_a_replica():
     assert router.stats["replica_calls"] == 0
 
 
-def test_replica_failure_recomputes_on_the_primary():
+def test_replica_failure_recomputes_on_the_primary(monkeypatch):
+    forgotten = []
+    monkeypatch.setattr("core.inference.media_load_ids.forget_key", forgotten.append)
     torch.manual_seed(0)
     dit = _Dit()
     latents = torch.randn(2, 4)
@@ -702,7 +705,7 @@ def test_replica_failure_recomputes_on_the_primary():
     out = _cfg_loop(dit, latents.clone(), steps = 4)
     assert torch.equal(out, reference)
     assert "replica call failed" in router.describe()["disabled_reason"]
-    assert router.replica is None
+    assert router.replica is None and forgotten == ["diffusion"]
 
 
 def test_replica_declined_when_a_submodule_hook_captures_the_source():
@@ -1026,6 +1029,39 @@ def test_predicted_branch_hits_and_stays_exact():
     assert router.stats["replica_calls"] == 5
 
 
+def test_a_prediction_is_checked_only_after_the_replica_has_launched_its_step(monkeypatch):
+    """A check copies between the cards: what the replica launches after that waits for the source card."""
+    torch.manual_seed(0)
+    dit = _Dit()
+    latents = torch.randn(2, 4)
+    reference = _cfg_loop(dit, latents.clone(), steps = 6)
+    router, _replicas = _router(dit)
+    unfinished, checked = [], []
+
+    def slow_call(replica, args, kwargs):
+        unfinished.append(1)
+
+        def call():
+            time.sleep(0.05)
+            out = replica(*args, **kwargs)
+            unfinished.pop()
+            return out
+
+        return call
+
+    def noting(name):
+        real = getattr(mg, name)
+        monkeypatch.setattr(mg, name, lambda x: checked.append((name, len(unfinished))) or real(x))
+
+    monkeypatch.setattr(mg, "_replica_call", slow_call)
+    noting("_bitwise_equal_all")
+    noting("_unchanged_since_launch")
+    out = _cfg_loop(dit, latents.clone(), steps = 6)
+    assert torch.equal(out, reference)
+    assert router.stats["predicted_hits"] == 4
+    assert checked == [("_bitwise_equal_all", 0), ("_unchanged_since_launch", 0)] * 4
+
+
 @pytest.mark.parametrize("batch", [0, 1, 2])
 def test_a_new_prompt_length_overlaps_its_branches_from_the_third_step(batch):
     """Pipelines pass timesteps as views, so a changed storage offset alone is not a new call shape."""
@@ -1268,7 +1304,7 @@ def test_in_place_edit_after_launch_rejects_the_prediction():
         "by_value": set(),
         "hook_state": None,
         "snapshots": [],
-        "job": None,
+        "job": router.worker.submit(lambda: None),
     }
     assert router._take_prediction((), {"x": torch.zeros(1)}) is None
     assert router.prefetched == {}
@@ -1408,8 +1444,10 @@ def test_generate_guard_checks_the_vae_card(monkeypatch):
     def scope(ordinal):
         seen.append(("scope", ordinal))
         yield
+        seen.append("left")
 
     def shortfall(**kw):
+        assert "left" not in seen, "the check reads other programs of the current card"
         seen.append(("guard", kw["device_memory"], kw.get("vae_tile_side")))
         return _types.SimpleNamespace(action = D.ACTIVATION_TILE, overridden = False)
 

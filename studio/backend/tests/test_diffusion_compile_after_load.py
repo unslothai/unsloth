@@ -787,7 +787,7 @@ def test_a_quantised_nvidia_load_traces_after_the_load(monkeypatch, device, enga
 
 
 @pytest.mark.parametrize("split", ["", "tensor", "layer", "cfg", "replicas"])
-def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
+def test_a_load_split_over_two_cards_is_left_alone(engine, monkeypatch, split):
     from core.inference import diffusion_multigpu as mg, diffusion_tp2
 
     class Pipe:
@@ -801,8 +801,64 @@ def test_a_load_on_two_cards_is_left_alone(engine, monkeypatch, split):
     monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: split == "replicas")
     monkeypatch.setattr(mg, "_CFG_ROUTERS", {pipe: object()} if split == "cfg" else {})
     engine.b._arm_after_load(state)
-    assert len(started) == (0 if split else 1)
-    assert state.after_load == (None if split else "compile")
+    runs = split in ("", "cfg")
+    assert len(started) == (1 if runs else 0)
+    assert state.after_load == ("compile" if runs else None)
+
+
+@pytest.mark.parametrize("pictures", [1, 2, None])
+def test_the_pass_prepares_the_copy_on_the_second_card(engine, monkeypatch, pictures):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    asked = []
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+
+    def prepare(pipe):
+        assert engine.b._generate_lock.locked()
+        asked.append(pipe)
+        return pictures
+
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", prepare)
+    engine.state.after_load = "compile"
+    assert engine.b.after_load_pass(engine.state) is True
+    assert asked == [engine.state.pipe] and not engine.b._generate_lock.locked()
+    drawn = [kw["batch_size"] for kw in engine.b.log if isinstance(kw, dict)]
+    assert drawn == ([] if pictures is None else [pictures])
+
+
+def test_a_render_that_holds_the_engine_goes_before_the_copy(engine, monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: pytest.fail("built"))
+    with engine.b._generate_lock:
+        assert engine.b.after_load_pass(engine.state) is False
+
+
+def test_a_pass_that_starts_after_an_unload_builds_no_copy(engine, monkeypatch):
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: pytest.fail("built"))
+    state, engine.b._state = engine.state, None
+    assert engine.b.after_load_pass(state) is True
+    assert not engine.b._generate_lock.locked()
+
+
+def test_waiting_for_the_tokenizer_copy_costs_a_running_picture_nothing(engine, monkeypatch):
+    from core.inference import diffusion as d
+
+    asked = []
+    monkeypatch.setattr(d, "_copy_armed", lambda pipe: True)
+    monkeypatch.setattr(d, "flux3_pair_tokenizer_missing", lambda state: asked.append(1) or True)
+    engine.state.generation_count = 1
+    with engine.b._generate_lock:
+        assert engine.b.after_load_ready(engine.state) is False
+    assert not asked
+    assert engine.b.after_load_ready(engine.state) is not None and asked
 
 
 def test_a_stopped_pass_leaves_no_traceback_in_the_log(caplog):
@@ -916,3 +972,66 @@ def test_stop_waits_while_a_step_is_recorded(engine):
     _as_compiled(engine)
     with cg._recording_step():
         assert _stopped_image(engine, 1) == (2 * len(engine.dit.blocks), None)
+
+
+class _Tokenizer:
+    is_fast = True
+    copies = 0
+
+    def __deepcopy__(self, memo):
+        type(self).copies += 1
+        return type(self)()
+
+
+@pytest.mark.parametrize(
+    "family, refusal, copies",
+    [("flux.3-klein", None, 1), ("flux.3-klein", "no room", 0), ("z-image", None, 0)],
+)
+@pytest.mark.parametrize("after_load", ["compile", None])
+@pytest.mark.parametrize("pictures", [0, 1])
+def test_the_pass_copies_the_tokenizer_that_two_waiting_requests_need(
+    engine, monkeypatch, family, refusal, copies, after_load, pictures
+):
+    from types import SimpleNamespace
+
+    from core.inference import diffusion as d
+    from core.inference import diffusion_multigpu as mg
+
+    state, tok = engine.state, _Tokenizer()
+    _Tokenizer.copies = 0
+    state.family = SimpleNamespace(name = family)
+    state.pipe.is_distilled = True
+    state.pipe.tokenizer = SimpleNamespace(tokenizer = tok, is_fast = False)
+    monkeypatch.setattr(d, "is_flux3_family", lambda fam: fam.name.startswith("flux.3"))
+    monkeypatch.setattr(d, "_key_tokenizes", lambda fam, pipe: False)
+    monkeypatch.setattr(d, "_denoiser_streams_from_host", lambda st: False)
+    monkeypatch.setattr(d, "_on_two_cards", lambda pipe: True)
+    monkeypatch.setattr(mg, "prepare_copy_while_idle", lambda pipe: 2)
+    monkeypatch.setattr(mg, "flux3_rows_pair_refusal", lambda pipe: refusal)
+    state.after_load = after_load
+    state.generation_count = pictures
+    monkeypatch.setattr(d, "_copy_armed", lambda pipe: True)
+    monkeypatch.setattr(engine.b, "card_replicas_serving", lambda: False, raising = False)
+    started = []
+    monkeypatch.setattr(bg, "after_load", lambda *a: started.append(a))
+    engine.b._arm_after_load(state)
+    assert bool(started) is bool(copies or after_load)
+    if not pictures or copies:
+        assert engine.b.after_load_ready(state) is True
+    else:
+        assert engine.b.after_load_ready(state) is None
+    assert engine.b.after_load_pass(state) is True
+    assert len([x for x in engine.b.log if isinstance(x, dict)]) == (
+        after_load == "compile" and not pictures
+    )
+    assert not engine.b._generate_lock.locked()
+    if copies and pictures:
+        assert engine.b.after_load_ready(state) is None
+    assert _Tokenizer.copies == copies and (tok in d._KEY_TOKENIZERS) is bool(copies)
+    d._KEY_TOKENIZERS_WANTED.add(tok)
+    try:
+        if copies:
+            d.prime_coalesce_tokenizers_for(state)
+            assert _Tokenizer.copies == 1
+    finally:
+        d._KEY_TOKENIZERS_WANTED.discard(tok)

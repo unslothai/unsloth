@@ -8,6 +8,7 @@ import {
   PopoverContent,
   PopoverTrigger,
 } from "@/components/ui/popover";
+import { ClearCornerCards } from "@/components/clear-corner-cards";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ApiProviderLogo } from "@/features/chat/api-provider-logo";
 
@@ -26,8 +27,6 @@ import type { MediaListCards } from "@/hooks/use-media-load-cards";
 import { isMobileViewport, useIsMobile } from "@/hooks/use-mobile";
 import { useT } from "@/i18n";
 import { ChevronDownStandardIcon } from "@/lib/chevron-icons";
-import { getHubWebEndpoint } from "@/lib/hf-endpoint";
-import { openLink } from "@/lib/open-link";
 import { snapInlinePadding } from "@/lib/snap-padding";
 import { cn } from "@/lib/utils";
 import {
@@ -79,13 +78,15 @@ import {
   resolveHubSection,
 } from "./model-selector/hub-section";
 import { PillTabs } from "./model-selector/pill-tabs";
-import { withLoadedPrecision } from "./model-selector/loaded-precision-trigger";
+import type { MediaName } from "@/lib/loaded-media-name";
+import type { AudioTool } from "../../audio/model-tools";
 import type {
   ExternalModelOption,
   ModelDownloadFootprintResolver,
   ModelOption,
   ModelPickTarget,
   ModelSelectorChangeMeta,
+  MoreModels,
 } from "./model-selector/types";
 
 export type {
@@ -104,7 +105,7 @@ interface ModelSelectorProps {
   loadedModelIdOverride?: string;
   /** Paired with `loadedModelIdOverride`; null means none. */
   loadedGgufVariantOverride?: string | null;
-  loadedPrecisionOverride?: string | null;
+  loadedName?: MediaName | null;
   externalModels?: ExternalModelOption[];
   value?: string;
   /** Omitted means a selection is a load. */
@@ -125,15 +126,16 @@ interface ModelSelectorProps {
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
   /** Search Hub button's opening Hub filter; also shows the button on curated task pickers. */
   hubCapability?: HubCapabilityFilter;
-  hubRepo?: string;
   placeholder?: string;
+  triggerLabel?: string;
+  align?: "start" | "end";
 }
 
 // Inside the text box so the gap truncates away with the text.
@@ -149,7 +151,7 @@ function ModelSelectorTrigger({
   placeholder = "Select model",
   onPointerDown,
 }: {
-  currentModel?: ModelOption;
+  currentModel?: ModelOption & Partial<MediaName>;
   isLoaded: boolean;
   variant?: "outline" | "ghost" | "muted";
   className?: string;
@@ -159,6 +161,7 @@ function ModelSelectorTrigger({
   onPointerDown?: (event: PointerEvent<HTMLButtonElement>) => void;
 }) {
   const triggerTitle = currentModel?.name ?? placeholder;
+  const quant = currentModel?.quant;
   const subtitle = currentModel?.description;
   return (
     <PopoverTrigger asChild={true}>
@@ -213,9 +216,23 @@ function ModelSelectorTrigger({
         ) : null}
         <span className="flex min-w-0 flex-1 items-baseline">
           <span className="flex min-w-0 items-baseline">
-            <span className="flex max-w-full shrink-0 items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground">
-              <span className="min-w-0 truncate">{triggerTitle}</span>
+            <span
+              className={cn(
+                "flex max-w-full items-baseline whitespace-nowrap font-heading text-ui-16 font-medium leading-tight text-black dark:text-foreground",
+                quant ? "min-w-0" : "shrink-0",
+              )}
+            >
+              <span title={currentModel?.full ?? triggerTitle} className="min-w-0 truncate">{triggerTitle}</span>
             </span>
+            {quant && (
+              <span
+                title={currentModel?.full}
+                data-quant=""
+                className="ml-1.5 shrink-0 whitespace-nowrap text-ui-12 leading-tight text-muted-foreground"
+              >
+                {quant}
+              </span>
+            )}
             {subtitle && (
               <span
                 className={cn(
@@ -240,7 +257,10 @@ function ModelSelectorTrigger({
             </span>
           )}
         </span>
-        <span className="-ml-1 flex size-4 shrink-0 items-center justify-center">
+        <span
+          data-empty={currentModel ? undefined : ""}
+          className="-ml-1 flex size-4 shrink-0 items-center justify-center"
+        >
           <HugeiconsIcon
             icon={ChevronDownStandardIcon}
             strokeWidth={1.75}
@@ -305,7 +325,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint,
   onEject,
   onBrowseHub,
-  browseHubHint,
   onConfigureConnection,
   task,
   catalog,
@@ -313,8 +332,12 @@ function ModelSelectorContent({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
+  align = "start",
 }: {
   open: boolean;
   openedByTouch?: RefObject<boolean>;
@@ -329,7 +352,6 @@ function ModelSelectorContent({
   resolveDownloadFootprint?: ModelDownloadFootprintResolver;
   onEject?: (modelId?: string) => void;
   onBrowseHub?: () => void;
-  browseHubHint?: string;
   onConfigureConnection?: (providerId: string) => void;
   task?: HfTaskFilter;
   catalog?: CatalogGroup[];
@@ -337,11 +359,12 @@ function ModelSelectorContent({
   opaqueKind?: "diffusers_pipeline" | "diffusers_modular_pipeline";
   mediaCards?: MediaListCards;
   rowFilter?: ModelPickerRowFilter;
+  rowNote?: (id: string) => ReactNode;
+  leadIds?: readonly string[];
   cpuLoad?: boolean;
-  moreModels?: {
-    label: string;
-    models: (ModelOption & { sizeBytes?: number | null })[];
-  };
+  moreModels?: MoreModels;
+  audioTool?: AudioTool;
+  align?: "start" | "end";
 }) {
   const t = useT();
   const smallScreen = useIsMobile();
@@ -495,8 +518,8 @@ function ModelSelectorContent({
 
   return (
     <PopoverContent
-      align="start"
-      alignOffset={10}
+      align={align}
+      alignOffset={align === "start" ? 10 : 0}
       dropdownGlow="picker"
       collisionPadding={smallScreen ? 8 : undefined}
       ref={surfaceRef}
@@ -525,13 +548,14 @@ function ModelSelectorContent({
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))]",
             )
           : cn(
-              "pt-4 pb-0 pl-4",
+              "overflow-hidden pt-4 pb-0 pl-4",
               hasExternal
                 ? "w-[min(var(--picker-panel-w-external),calc(100vw-1rem))] pr-4"
                 : "w-[min(var(--picker-panel-w),calc(100vw-1rem))] pr-2",
             ),
       )}
     >
+      {mediaCards && <ClearCornerCards of="[data-slot=popover-content]" />}
       <TooltipProvider
         delayDuration={0}
         skipDelayDuration={0}
@@ -577,7 +601,6 @@ function ModelSelectorContent({
               onSelect={handlePick}
               resolveDownloadFootprint={resolveDownloadFootprint}
               onBrowseHub={onBrowseHub}
-              browseHubHint={browseHubHint}
               onConfigureConnection={onConfigureConnection}
               onConfigure={openConfigPage}
               onEject={hasSelection && onEject ? onEject : undefined}
@@ -587,8 +610,11 @@ function ModelSelectorContent({
               opaqueKind={opaqueKind}
               mediaCards={mediaCards}
               rowFilter={rowFilter}
+              rowNote={rowNote}
+              leadIds={leadIds}
               cpuLoad={cpuLoad}
               moreModels={moreModels}
+              audioTool={audioTool}
               npu={npu}
               onDeviceInventoryChange={setHasDeviceModels}
               section={effectiveHubSection}
@@ -621,7 +647,7 @@ export function ModelSelector({
   additionalOnDeviceModels = [],
   loadedModelIdOverride,
   loadedGgufVariantOverride,
-  loadedPrecisionOverride,
+  loadedName,
   externalModels = [],
   value,
   activeGgufVariant,
@@ -639,11 +665,15 @@ export function ModelSelector({
   opaqueKind,
   mediaCards,
   rowFilter,
+  rowNote,
+  leadIds,
   cpuLoad,
   moreModels,
+  audioTool,
   hubCapability,
-  hubRepo,
   placeholder,
+  triggerLabel,
+  align,
   loaded,
 }: ModelSelectorProps) {
   const [uncontrolledOpen, setUncontrolledOpen] = useState(false);
@@ -692,7 +722,7 @@ export function ModelSelector({
         : null
       : activeGgufVariant;
   const npuName = useNpuDisplayName(selected);
-  const currentModel = useMemo(() => {
+  const currentModel = useMemo((): (ModelOption & Partial<MediaName>) | undefined => {
     if (!selected) return undefined;
     if (npuName) {
       return { ...(optionById.get(selected) ?? { id: selected }), name: npuName };
@@ -710,11 +740,8 @@ export function ModelSelector({
     const fallbackName = missingExternal?.modelName ?? modelDisplayName(selected);
     const showsLoaded =
       Boolean(loadedModelIdOverride) && selected.toLowerCase() === loadedModelIdOverride?.toLowerCase();
-    if (loadedPrecisionOverride && showsLoaded) {
-      return withLoadedPrecision(
-        found ?? { id: selected, name: fallbackName },
-        loadedPrecisionOverride,
-      );
+    if (loadedName && showsLoaded) {
+      return { id: selected, icon: found?.icon, ...loadedName };
     }
     if (triggerGgufVariant) {
       const desc = `GGUF · ${triggerGgufVariant}`;
@@ -745,7 +772,7 @@ export function ModelSelector({
     catalog,
     triggerGgufVariant,
     loadedModelIdOverride,
-    loadedPrecisionOverride,
+    loadedName,
     externalModels,
     t,
   ]);
@@ -766,10 +793,6 @@ export function ModelSelector({
 
   function handleBrowseHub() {
     setOpen(false);
-    if (hubRepo) {
-      openLink(`${getHubWebEndpoint()}/${hubRepo}`);
-      return;
-    }
     void navigate({
       to: "/hub",
       search: {
@@ -777,6 +800,7 @@ export function ModelSelector({
         capability: hubCapability,
         audioTask:
           hubCapability === "audio" && task ? [task].flat() : undefined,
+        audioTool,
       },
     });
   }
@@ -789,13 +813,13 @@ export function ModelSelector({
   return (
     <Popover open={open} onOpenChange={setOpen}>
       <ModelSelectorTrigger
-        currentModel={currentModel}
-        isLoaded={isLoaded}
+        currentModel={triggerLabel ? undefined : currentModel}
+        isLoaded={isLoaded && (!triggerLabel || triggerLabel !== placeholder)}
         variant={variant}
         className={className}
         dataTour={triggerDataTour}
         onEject={onEject ? () => handleEject() : undefined}
-        placeholder={placeholder}
+        placeholder={triggerLabel ?? placeholder}
         onPointerDown={(event) => {
           openedByTouch.current =
             !open && event.pointerType === "touch" && isMobileViewport();
@@ -814,7 +838,6 @@ export function ModelSelector({
         onSelect={handleSelect}
         resolveDownloadFootprint={resolveDownloadFootprint}
         onEject={onEject ? handleEject : undefined}
-        browseHubHint={hubRepo ? `Open ${hubRepo} in a new tab` : undefined}
         onBrowseHub={
           task && communityModelPolicy === "none" && !hubCapability
             ? undefined
@@ -827,8 +850,12 @@ export function ModelSelector({
         opaqueKind={opaqueKind}
         mediaCards={mediaCards}
         rowFilter={rowFilter}
+        rowNote={rowNote}
+        leadIds={leadIds}
         cpuLoad={cpuLoad}
         moreModels={moreModels}
+        audioTool={audioTool}
+        align={align}
       />
     </Popover>
   );

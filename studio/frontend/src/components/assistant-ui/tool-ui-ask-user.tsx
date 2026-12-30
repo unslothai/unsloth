@@ -9,6 +9,7 @@ import {
   askUserDrafts,
   askUserOptions,
   askUserShown,
+  askUserSkipped,
   markAskUserLiteralReply,
   takeAskUserLiteralReply,
 } from "@/features/chat";
@@ -64,6 +65,14 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
       .trim();
   });
   const isLast = useAuiState(({ message }) => message.isLast);
+  const skipMessage = t("askUser.skipMessage");
+  const cannotAsk = useAuiState(({ thread, message }) => {
+    if (message.metadata?.custom?.queued) return true;
+    let index = thread.messages.findIndex((m) => m.id === message.id);
+    while (index >= 0 && thread.messages[index].role !== "user") index--;
+    const asked = index >= 0 ? thread.messages[index].content : [];
+    return askUserSkipped(asked.map((part) => (part.type === "text" ? part.text : "")).join(""), skipMessage);
+  });
 
   useEffect(() => {
     if (sent === null) return;
@@ -71,7 +80,7 @@ const AskUserToolUIImpl: ToolCallMessagePartComponent = (props) => {
     return () => window.clearTimeout(timer);
   }, [sent]);
 
-  if (!isRunning && result != null && !askUserShown(result)) {
+  if (!askUserShown(result) && (cannotAsk || (!isRunning && result != null))) {
     return <ToolFallback {...props} />;
   }
 

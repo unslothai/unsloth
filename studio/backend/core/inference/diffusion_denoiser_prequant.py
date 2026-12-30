@@ -31,6 +31,7 @@ def pipeline_seed_supported(fam: Any) -> bool:
 HOSTED_INT8_LORA_ENV = "UNSLOTH_DIFFUSION_HOSTED_INT8_LORA"
 _HOSTED_INT8_LORA_FAMILIES = frozenset(
     {
+        "flux.1",
         "flux.2-klein",
         "flux.3-klein",
         "flux.3-klein-base",
