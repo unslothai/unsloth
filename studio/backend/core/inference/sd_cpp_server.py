@@ -414,7 +414,6 @@ class SdCppServer:
         return False
 
     def _port_is_ours(self) -> bool:
-        """Fails only when the listener is definitely another process; unknown passes."""
         ours, why = listener_is_ours(
             self._process, self.port, self.host, windows = _socket_owner_is_always_named()
         )

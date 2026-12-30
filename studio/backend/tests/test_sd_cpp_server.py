@@ -142,7 +142,6 @@ def patched(monkeypatch):
     monkeypatch.setattr(srv, "forget_pid", lambda pid: None)
     monkeypatch.setattr(srv, "child_popen_kwargs", lambda: {})
     monkeypatch.setattr(srv, "windows_hidden_subprocess_kwargs", lambda: {})
-    # The fake child holds no socket.
     monkeypatch.setattr(srv, "listener_is_ours", lambda *a, **k: (True, ""))
     return monkeypatch
 
@@ -554,7 +553,6 @@ def test_diagnostic_tail_is_bounded():
 
 
 def test_readiness_check_is_best_effort(idle_child, monkeypatch):
-    # No psutil or an unreadable owner must never fail a healthy start.
     psutil = pytest.importorskip("psutil")
 
     def _denied(*_a, **_k):
