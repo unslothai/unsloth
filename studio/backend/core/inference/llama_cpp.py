@@ -18081,7 +18081,6 @@ _CARD24_DFLASH_FIT_TARGETS = {_CARD24_DFLASH_UBATCH: _CARD24_DFLASH_FIT_TARGET_M
 # RTX 3090 at 167K: 320 refused no prompt group, 352 refused 10 and 29; over 2 slots unmeasured.
 _CARD24_ONE_KEY_GROW_FLOOR_MIB = 320
 _CARD24_ONE_KEY_MAX_SLOTS = 2
-# One chat on an RTX 3090 (PCIe 4 x16): 204,544 tokens read prompts of 8K to 60K and wrote as fast as 178,944.
 _CARD24_ONE_CHAT_CACHE_SHARE = 0.7213
 _CARD24_ONE_CHAT_CTX_ENV = "UNSLOTH_QWEN4_CARD24_ONE_CHAT_CTX"
 
@@ -22338,7 +22337,7 @@ _PIN_OPT_INS = (
         cuda_sms = frozenset({89}),
         markers = (_MOE_CACHE_PLACED_MARKER,),
     ),
-    # RTX 30 only: on an RTX 4090 with two chats the gain was uneven (1.00x to 1.08x).
+    # Not RTX 4090 (sm 89): two chats there had an uneven gain, 1.00x to 1.08x.
     *(
         _PinOptIn(
             name,
@@ -56924,7 +56923,7 @@ class LlamaCppBackend:
                         and self._single_cuda_gpu_sm(gpus[0][0]) == 86
                         and (self._planned_gpus_host_link(gpus) or 0.0) >= _PCIE_4_X16_GBPS
                         and _moe_switch(_CARD24_ONE_CHAT_CTX_ENV) != "off"
-                        # Timed only where the K/V grows out of the expert cache: less RAM maps the experts and lends nothing.
+                        # Below this RAM the experts are mapped and the K/V lends nothing.
                         and (self._host_ram_budget_mib() or 0) >= _QWEN4_LEAN_RAM_MIN_MIB
                         and _moe_switch("UNSLOTH_KV_LEND") != "off"
                         and "LLAMA_KV_LEND" not in os.environ
