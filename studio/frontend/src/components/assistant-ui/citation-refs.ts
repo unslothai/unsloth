@@ -385,26 +385,27 @@ function givesAnotherNumber(
   return !sentences.some(givesTo(claim, wanted));
 }
 
-/** A passage takes the place of a rejected one only for a sentence with the words of the claim, price words
- *  aside: "Family", "Plus", "per year", "setup" or a second amount could each change whose price it is. */
+/** A passage takes the place of a rejected one only for a sentence with the words of the claim: "Family",
+ *  "per year", "additional" or a second amount could each change what the amount is for. */
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
   const matter = (words: Iterable<string>) =>
-    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !MONEY.test(term)).map(singular));
+    new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:cost|pric)/.test(term)).map(singular));
   const ours = matter(wanted);
-  return passage.sentences().some(({ sentence, found, amounts }) => {
+  const sameWords = (found: ReadonlySet<string>) => {
     const theirs = matter(found);
-    return (
-      amounts().before(amount) !== undefined &&
+    return theirs.size === ours.size && [...theirs].every((term) => ours.has(term));
+  };
+  return passage.sentences().some(
+    ({ sentence, found, amounts }) =>
       amounts().units.length === 1 &&
       amounts().units[0] === unit &&
+      amounts().before(amount) !== undefined &&
+      sameWords(found) &&
       !BOUND.test(sentence) &&
-      NEGATION.test(claim) === NEGATION.test(sentence) &&
-      [...ours].every((term) => theirs.has(term)) &&
-      [...theirs].every((term) => ours.has(term) || NO_NAME.has(term))
-    );
-  });
+      NEGATION.test(claim) === NEGATION.test(sentence),
+  );
 }
 
 function passageMatcher(
@@ -423,19 +424,18 @@ function passageMatcher(
     if (wanted.length < MIN_TERMS) return null;
     const weights = wanted.map(weight);
     const total = weights.reduce((sum, w) => sum + w, 0);
-    let best: IndexedPassage | undefined;
-    let most = MIN_SHARE;
-    let closest: IndexedPassage | undefined;
-    let highest = MIN_SHARE;
-    for (const passage of indexed) {
-      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
-      const share = held.reduce((sum, w) => sum + w, 0) / total;
-      const beats = (other: IndexedPassage | undefined, least: number) =>
-        share === least ? !(other && other.number < passage.number) : share > least;
-      if (beats(closest, highest)) [closest, highest] = [passage, share];
-      if (beats(best, most) && !givesAnotherNumber(sentence, wanted, passage)) [best, most] = [passage, share];
-    }
-    if (best !== closest && best && !canReplace(sentence, wanted, best)) return null;
+    const share = (passage: IndexedPassage) =>
+      weights.reduce((sum, w, i) => (passage.terms.has(wanted[i]!) ? sum + w : sum), 0) / total;
+    const close = indexed
+      .map((passage) => ({ passage, share: share(passage) }))
+      .filter((candidate) => candidate.share >= MIN_SHARE)
+      .sort((a, b) => b.share - a.share || a.passage.number - b.passage.number)
+      .map(({ passage }) => passage);
+    const [closest] = close;
+    const best =
+      closest && givesAnotherNumber(sentence, wanted, closest)
+        ? close.find((passage) => canReplace(sentence, wanted, passage))
+        : closest;
     return best && !contradicts(sentence, wanted, best) ? best.number : null;
   };
 }
