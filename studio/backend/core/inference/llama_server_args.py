@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import functools
 import json
 import logging
 import math
@@ -286,6 +287,8 @@ def max_extra_args_bytes() -> int:
     return MAX_EXTRA_ARGS_BYTES_WINDOWS if sys.platform == "win32" else MAX_EXTRA_ARGS_BYTES
 
 
+# One plan asks about the same few hundred arguments up to 20,000 times.
+@functools.lru_cache(maxsize = 1024)
 def _flag_name(token: str) -> Optional[str]:
     token = token.strip()
     if not token.startswith("-") or token in {"-", "--"}:
