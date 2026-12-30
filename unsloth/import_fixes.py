@@ -16010,13 +16010,12 @@ def fix_transformers_sentencepiece_protobuf():
     def import_protobuf(*args, **kwargs):
         try:
             return original(*args, **kwargs)
-        except Exception as error:
-            for name in ("sentencepiece_model_pb2_new", "sentencepiece_model_pb2"):
-                try:
-                    return importlib.import_module(f"transformers.utils.{name}")
-                except Exception:
-                    continue
-            raise error
+        except Exception:
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2_new")
+            with contextlib.suppress(Exception):
+                return importlib.import_module("transformers.utils.sentencepiece_model_pb2")
+            raise
 
     import_protobuf._unsloth_older_protobuf = True
     module.import_protobuf = import_protobuf
