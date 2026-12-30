@@ -141,6 +141,17 @@ def reference_snap_size(width: int, height: int) -> tuple[int, int]:
     )
 
 
+def enlarge_small_reference(image: Any) -> Any:
+    """The model takes no side under 256 px, so a thumbnail or a logo is enlarged to that."""
+    from PIL import Image
+
+    short, long = sorted(image.size)
+    if short >= MIN_IMAGE_SIDE or long > 6 * short:
+        return image
+    scale = MIN_IMAGE_SIDE / short
+    return image.resize(tuple(round(side * scale) for side in image.size), Image.LANCZOS)
+
+
 def reference_tokens(sizes: list[tuple[int, int]]) -> int:
     step = REFERENCE_PIXELS_PER_TOKEN_SIDE
     total = 0

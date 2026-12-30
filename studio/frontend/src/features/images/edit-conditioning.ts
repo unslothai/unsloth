@@ -192,7 +192,16 @@ function isIdeogram46(family: string | null | undefined): boolean {
 }
 
 /** Mirrors diffusion_ideogram4_6.reference_snap_size; the backend reads it as no size given. */
-export function ideogram46SourceSize(width: number, height: number): { width: number; height: number } {
+/** An edit comes back at the picture's exact size; one with a side under 256 px is enlarged first. */
+export function ideogram46OutputSize(width: number, height: number): { width: number; height: number } {
+  const short = Math.min(width, height);
+  if (short >= MIN_DIM || Math.max(width, height) > 6 * short) return { width, height };
+  const scale = MIN_DIM / short;
+  return { width: Math.round(width * scale), height: Math.round(height * scale) };
+}
+
+export function ideogram46SourceSize(sourceWidth: number, sourceHeight: number): { width: number; height: number } {
+  const { width, height } = ideogram46OutputSize(sourceWidth, sourceHeight);
   const m = 32;
   const scale = Math.min(1, Math.sqrt((4096 * 4096) / Math.max(1, width * height)));
   return {

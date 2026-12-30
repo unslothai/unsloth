@@ -219,6 +219,7 @@ from .diffusion_ideogram4 import (
 from .diffusion_ideogram4_6 import (
     IDEOGRAM46_COMPONENT_FOLDERS,
     edit_kwargs as ideogram46_edit_kwargs,
+    enlarge_small_reference as ideogram46_enlarge_small_reference,
     load_ideogram46_pipeline,
     reference_budget_error as ideogram46_reference_budget_error,
     reference_snap_size as ideogram46_reference_snap_size,
@@ -22327,6 +22328,8 @@ class DiffusionBackend:
                     images_in = decode_condition_images(
                         fam, init_image, reference_images, localized_edit
                     )
+                    if fam.name == IDEOGRAM46_FAMILY_NAME:
+                        images_in = [ideogram46_enlarge_small_reference(im) for im in images_in]
                     init_pil, ref_extra = images_in[0], images_in[1:]
                     ref_resolution = effective_reference_resolution(fam, reference_resolution)
                 elif reference_resolution is not None:

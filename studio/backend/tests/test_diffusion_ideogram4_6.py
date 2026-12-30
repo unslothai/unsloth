@@ -196,6 +196,39 @@ def test_t2i_passes_size_and_no_references(ideogram46_backend):
     assert call["negative_prompt"] == ""
 
 
+@pytest.mark.parametrize(
+    "size, used", [((200, 200), (256, 256)), ((100, 300), (256, 768)), ((300, 256), (300, 256))]
+)
+def test_a_small_picture_is_enlarged_instead_of_refused(ideogram46_backend, size, used):
+    backend, pipe, _ = ideogram46_backend
+    backend.generate(
+        prompt = "put the logo of image 2 on the wall",
+        width = None,
+        height = None,
+        steps = 12,
+        guidance = 1.0,
+        seed = 1,
+        init_image = _png_b64(*size),
+        reference_images = [_png_b64(*size)],
+    )
+    assert [image.size for image in pipe.last_kwargs["reference_images"][0]] == [used, used]
+
+
+def test_a_picture_longer_than_6_to_1_is_still_refused_by_its_own_size(ideogram46_backend):
+    backend, _, _ = ideogram46_backend
+    with pytest.raises(ValueError, match = "Reference image 2 is 1400x200"):
+        backend.generate(
+            prompt = "a wall",
+            width = 1024,
+            height = 1024,
+            steps = 12,
+            guidance = 1.0,
+            seed = 1,
+            init_image = _png_b64(512, 512),
+            reference_images = [_png_b64(1400, 200)],
+        )
+
+
 def test_one_reference_without_size_returns_the_reference_size(ideogram46_backend):
     backend, pipe, _ = ideogram46_backend
     backend.generate(

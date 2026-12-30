@@ -23,3 +23,8 @@ test("Ideogram 4.6's Match Image 1 sends no size, so an equal explicit size stay
   assert.equal(matchSizeOmitted("ideogram-4"), false);
   assert.equal(matchSizeOmitted("minimax-h3-image"), false);
 });
+
+test("a picture with a side under 256 px is enlarged to it, as the backend does", () => {
+  assert.deepEqual(ideogram46SourceSize(200, 200), { width: 256, height: 256 });
+  assert.deepEqual(ideogram46SourceSize(100, 300), { width: 256, height: 768 });
+});
