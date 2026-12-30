@@ -488,9 +488,9 @@ def test_a_small_lora_is_not_rounded_away(monkeypatch, off):
     monkeypatch.delenv("UNSLOTH_MULTI_LORA_MOE_GROUPED", raising = False)
     monkeypatch.setenv("UNSLOTH_LORA_FIRST_PEFT", "0" if off else "1")
     T, k, E, H, I = 192, 2, 4, 64, 32
-    module = _Experts(E, H, I).to(DEVICE, torch.bfloat16).requires_grad_(False)
+    module = _Experts(E, H, I).to(torch.bfloat16).requires_grad_(False)
     ids = torch.arange(T, device = DEVICE) % 3
-    experts = _wrapped(module, RANKS, ALPHAS, False, ids)
+    experts = _wrapped(module, RANKS, ALPHAS, False, ids).to(DEVICE)
     index = torch.randint(0, E, (T, k), generator = torch.Generator().manual_seed(0)).to(DEVICE)
     weights = torch.full((T, k), 0.5, dtype = torch.bfloat16, device = DEVICE)
     hidden = torch.randn(T, H, generator = torch.Generator().manual_seed(2))
