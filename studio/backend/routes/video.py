@@ -197,8 +197,6 @@ def _plan_video_files(
     allow_device_probe: bool = True,
 ) -> dict:
     from core.inference.diffusion_memory import unified_oversize_scoped
-
-    # "Load anyway" keeps the bf16 DiT, so the plan must know it, as the load does.
     plan = unified_oversize_scoped(request.allow_oversized_load, backend.download_plan)
     return plan(
         request.model_path,

@@ -59605,10 +59605,8 @@ def _plan_image_files(
         model_kind = kind,
         hf_token = request.hf_token,
         transformer_quant = request.transformer_quant,
-        # An fp8 encoder request must stage the hosted pre-cast checkpoint, not dense encoder shards.
         text_encoder_quant = request.text_encoder_quant,
         speed_mode = request.speed_mode,
-        # The plan must see the same dense-quant inputs as the load.
         memory_mode = request.memory_mode,
         cpu_offload = request.cpu_offload,
         transformer_prequant_path = request.transformer_prequant_path,

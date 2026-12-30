@@ -118,7 +118,6 @@ def admitting(modality: str, engine: Any, load_token: Optional[str]) -> Any:
 
 
 def keeps_loaded(modality: str, engine: Any, same: Callable[[Any, Any], bool]) -> bool:
-    """Whether ``rejoin`` would keep the loaded model, without joining it."""
     with _lock:
         record = _current.get(modality)
         state = getattr(engine, "_state", None)

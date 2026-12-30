@@ -3,7 +3,7 @@
 
 import { type ResolvedControl, resolvedRequestSelectValue } from "../../../lib/resolved-precision.ts";
 
-/** The speed controls the loaded model runs with, which the reseed after a load leaves alone. Null: not recorded. */
+/** The controls the loaded model runs with. Null: not recorded. */
 export function loadedSpeedControls(record: Record<string, ResolvedControl> | null | undefined) {
   return {
     speedMode: resolvedRequestSelectValue(record?.speed_mode, (v) =>

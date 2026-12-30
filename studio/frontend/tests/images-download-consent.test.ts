@@ -419,7 +419,6 @@ test("Auto carries a planned BF16 encoder through both staged and already cached
   }
 });
 
-// The page's reload callback, with a server whose answer to the load is given.
 function reloadFlow(answer: (request: Settings) => Promise<unknown>, accept: boolean) {
   const flow = setup({ entries: [{ ...checkpoint, gguf_filename: null, files: ["transformer/model.safetensors"] }] }, {
     choose: async (request) => accept ? { ...request, upgrade: false } : null,
@@ -485,7 +484,6 @@ test("a reload whose files are not here asks for them, and Cancel shows the load
   assert.equal(accepted.flow.plans[0].speed_mode, "off");
   assert.equal(accepted.flow.plans[0].local_files_only, undefined);
   assert.equal(accepted.flow.pendingStagedLoad.current?.advanced.speed_mode, "off");
-  // The controls keep the settings the download is for.
   assert.deepEqual(accepted.controls, { busy: null });
 });
 

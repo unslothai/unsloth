@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A cache-only image or video load without its 16-bit weights is refused before the loaded model goes."""
-
 from __future__ import annotations
 
 import json
@@ -136,9 +134,9 @@ def test_a_missing_shard_is_missing_and_an_unknown_file_name_is_not(cache):
 
 def test_doubt_leaves_the_load_as_it_was(cache, tmp_path):
     root, _hosted = cache
-    assert not _image_lacks()  # nothing of the model is here: the load says so itself
+    assert not _image_lacks()
     _snapshot(root, KLEIN, ref = False)
-    assert not _image_lacks()  # no main ref: only the load knows its snapshot
+    assert not _image_lacks()
     assert not _image_lacks(kind = "gguf")
     assert not _image_lacks(transformer_prequant_path = "/models/own.safetensors")
 

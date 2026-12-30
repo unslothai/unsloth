@@ -4614,7 +4614,6 @@ export function ImagesPage({
         setEngineSeed("");
         dismissLoadToast();
         if (reload && snapshot && startSeq === cancelSeq.current && isFilesNotHereRefusal(err)) {
-          // These settings need files that Automatic never fetched: ask, and on Cancel show the loaded model's settings.
           setBusy(null);
           settle(false);
           if (await replanReload({ ...snapshot, local_files_only: undefined })) return true;

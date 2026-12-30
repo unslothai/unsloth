@@ -45,7 +45,6 @@ export async function loadRequestError(
   );
 }
 
-/** The server kept the loaded model: this load's files are not on this computer (files_not_here.py). */
 export function isFilesNotHereRefusal(failure: unknown): boolean {
   return refusalHeaderValue(refusalHeadersOf(failure)) === "files-not-here";
 }

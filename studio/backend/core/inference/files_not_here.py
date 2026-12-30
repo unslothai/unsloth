@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""A load that may not download is refused while the loaded model is still there, not after it was unloaded for it."""
-
 from __future__ import annotations
 
 import re
@@ -50,7 +48,6 @@ class FilesNotHereError(RuntimeError):
 
 
 def weights_missing(repos: Iterable[Optional[str]], components: Iterable[str]) -> bool:
-    """True only when a cached copy of the model surely lacks the weights of one of ``components``."""
     from .diffusion import DiffusionBackend, _transformer_folder_complete
 
     snapshots = []
@@ -86,12 +83,11 @@ def refuse(
     plan: Callable[[], dict],
     ask: Optional[Callable[[], Any]] = None,
 ) -> None:
-    """``plan`` gives the size, and a plan without a missing file overrules ``lacks``.
-    ``ask``, one question to the Hub, is given for a load that may download: refused only if nobody answers."""
+    """An empty plan overrules ``lacks``; with no size, refuse a load that may download only if the Hub is unanswered."""
     try:
         if not lacks():
             return
-    except Exception as exc:  # noqa: BLE001 -- unanswerable: the load itself decides, as before
+    except Exception as exc:  # noqa: BLE001
         logger.debug("media.files_not_here: skipped (%r)", exc)
         return
     size: Optional[int] = None
@@ -102,7 +98,7 @@ def refuse(
             size = sum(int(entry.get("bytes") or 0) for entry in entries)
             if not entries:
                 return
-    except Exception as exc:  # noqa: BLE001 -- offline: refused without a size
+    except Exception as exc:  # noqa: BLE001
         logger.info("media.files_not_here: no size for %s (%s)", model, type(exc).__name__)
     if ask is not None and (size is not None or not _unanswered(ask)):
         return
