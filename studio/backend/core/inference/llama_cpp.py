@@ -79832,6 +79832,7 @@ class LlamaCppBackend:
             yield from _initial_search_events()
 
         _accumulated_completion_tokens = 0
+        _prior_tool_input = _prior_tool_cache = 0
         _loop_reasoning: list[str] = []
         _prior_passes: list[dict] = []
         _stop_sequence = None
@@ -80001,7 +80002,7 @@ class LlamaCppBackend:
                 ) + counted_tokens
             if _fu.get("prompt_tokens_details"):
                 _usage["prompt_tokens_details"] = _fu["prompt_tokens_details"]
-            return {
+            metadata = {
                 "type": "metadata",
                 "usage": _with_reasoning_tokens(
                     _usage, self.reasoning_tokens("".join(_loop_reasoning), _tc)
@@ -80010,6 +80011,11 @@ class LlamaCppBackend:
                 "finish_reason": finish_reason,
                 "stop_sequence": _stop_sequence,
             }
+            # Studio accounts for each completed tool pass. API usage and the
+            # context meter still describe the prompt of the final pass.
+            if _prior_tool_input:
+                metadata["prior_tool_prompts"] = {"input": _prior_tool_input, "cached": _prior_tool_cache}
+            return metadata
 
         _going_on_at = None  # Where a round's text goes on without llama-server's parser
 
@@ -82763,6 +82769,9 @@ class LlamaCppBackend:
                 _it = _iter_timings or {}
                 _prior_passes.append(_it)
                 _pending_context_usage = _context_usage_event(_iter_usage, _iter_timings)
+                if _pending_context_usage:
+                    _prior_tool_input += _pending_context_usage["prompt_tokens"]
+                    _prior_tool_cache += _pending_context_usage["cached_tokens"]
 
                 assistant_msg: dict = {"role": "assistant", "content": content_text}
                 if reasoning_accum.strip():

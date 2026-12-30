@@ -773,6 +773,7 @@ interface ServerUsage {
   total_tokens: number;
   // context_tokens: Studio tool loops' context after the turn; total_tokens re-counts earlier completions.
   context_tokens?: number;
+  prior_tool_prompts?: { input: number; cached: number };
   prompt_tokens_details?: {
     cached_tokens?: number;
     cache_write_tokens?: number;
