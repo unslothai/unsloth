@@ -1631,11 +1631,8 @@ def _amounts_beside_names(
     return {name.key: sorted(amounts, key = lambda l: l.left) for name, amounts in moved.items()}
 
 
-# MuPDF 1.28 starts a new block at many superscripts and formula parts. Text areas made from such
-# blocks cut a line of text into pieces that repeat each other.
+# MuPDF 1.28 breaks a line at superscripts and formula parts; column_boxes() repeats its pieces.
 class _WholeLines:
-    """The textpage column_boxes() reads, with the blocks that share a line of text joined."""
-
     def __init__(self, textpage):
         self._textpage = textpage
 
@@ -1661,7 +1658,6 @@ def _continues_line(block: dict, following: dict) -> bool:
         return False
     (left, top, right, bottom), (x0, y0, _x1, y1) = last["bbox"], first["bbox"]
     height = min(bottom - top, y1 - y0)
-    # A wider gap is the space between two columns.
     return min(bottom, y1) - max(top, y0) > height / 2 and left < x0 <= right + height
 
 
