@@ -151,6 +151,16 @@ def test_a_picture_that_waits_per_block_stops_waiting_too(slow):
     assert slow.pinner.pace.paused
 
 
+def test_the_waits_of_one_picture_add_up(slow, monkeypatch):
+    monkeypatch.setattr(slow.pinner.pace, "rest_s", lambda: 0.9)  # always nearly done
+    began = time.monotonic()
+    for group in slow.groups:
+        slow.pinner.wait(group)
+    assert time.monotonic() - began < 1.6
+    dm.resume_background_pins(slow.pipe)
+    assert slow.pinner._request_waited_s == 0
+
+
 def test_a_wait_without_a_limit_ends_with_the_pass(slow):
     slow.delay[0] = 0.15
     dm.finish_background_pins(slow.pipe)

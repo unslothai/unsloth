@@ -12179,6 +12179,7 @@ class _GroupPinner:
         self.reader = None
         self._read: dict = {}
         self.waited_s = 0.0
+        self._request_waited_s = 0.0
         self._done = {id(g): threading.Event() for g in groups}
         self.pace = pin_pace.PinPace()
         # Groups whose weights changed while the pass was paused: its copies of them are old.
@@ -12248,9 +12249,11 @@ class _GroupPinner:
 
         began, limit = time.perf_counter(), pin_pace.wait_limit_s()
         while not self.pace.paused and not event.wait(0.25):
-            if self.pace.too_long(time.perf_counter() - began, limit):
+            if self.pace.too_long(self._request_waited_s + time.perf_counter() - began, limit):
                 self.pause()
-        self.waited_s += time.perf_counter() - began
+        waited = time.perf_counter() - began
+        self.waited_s += waited
+        self._request_waited_s += waited
 
     def settle(self, group: Any) -> None:
         """Before the group's weights change: waits for its pin, or takes the group from a paused pass."""
@@ -12278,6 +12281,7 @@ class _GroupPinner:
             )
 
     def resume(self) -> None:
+        self._request_waited_s = 0.0
         self.pace.resume()
 
     def join(self, timeout: Optional[float] = None) -> bool:
