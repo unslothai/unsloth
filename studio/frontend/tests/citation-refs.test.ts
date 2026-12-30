@@ -274,6 +274,10 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic Plus plan costs $45 per month.",
     "The Family subscription with Basic plan features costs $45 per month.",
     "The Basic plan costs $45. That is its annual price. The Family plan costs $10 per month.",
+    "The Basic plan costs $45 or more per month.",
+    "The Basic plan costs $45+ per month.",
+    "The Basic plan costs from $45 per month.",
+    "The Basic plan costs $45 more per month.",
     "The Basic plan costs an additional $45 per month. The total monthly cost is $70.",
     "The Basic plan costs $45 as a one-time setup fee. Add-ons are billed per month.",
     "For $45 per month, the Family plan includes all that the Basic plan costs.",
@@ -282,13 +286,14 @@ test("an amount the passage gives to something else is not cited", () => {
   ])
     assert.equal(cited(basic, rejected, text), "", text);
   assert.equal(cited(basic, rejected, "The Basic plan includes 10 seats. " + family, basic), " [3]");
+  assert.equal(cited("The Basic plan does not cost $45 per month.", "The Basic plan costs $25 per month. The Family plan does not cost $45 per month."), " [1]");
   const plus = "The Basic Plus plan costs $45 per month.";
   assert.equal(cited(plus, rejected.replace("Basic", "Basic Plus"), plus.replace("45", "60") + " " + basic), "");
   const acme = (text: string) => text.replaceAll("The ", "The Acme ");
   assert.equal(cited(acme(basic), acme(rejected), acme(family)), "");
   assert.equal(cited(acme(basic), acme(rejected), acme(paraphrase)), " [2]");
   assert.equal(cited(basic, rejected, paraphrase), " [2]");
-  assert.equal(cited(basic, rejected, "From May, the Basic plan costs $45 per month."), " [2]");
+  assert.equal(cited(basic, rejected, "The Basic plan's cost is $45 per month."), " [2]");
   assert.equal(
     cited("The Basic plan costs 45 dollars per month.", "The Basic plan costs 25 dollars for the first month. It costs $45 per month thereafter."),
     " [1]",

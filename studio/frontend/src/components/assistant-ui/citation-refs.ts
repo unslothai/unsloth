@@ -241,8 +241,10 @@ const NO_NAME = new Set(
 );
 // REFERS_BACK and COMMON are English; elsewhere "elle" would read as a name.
 const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|hour)(?:s|ly)?)\b/i;
-/** "$25" supports "less than $45" and "used to cost $25". */
-const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|until|previously|formerly)\b/i;
+/** "$25" supports "less than $45" and "used to cost $45". */
+const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?|used to|or (?:more|less))\b/i;
+/** Other small words can change an amount: "$45 more", "if", "from $45". */
+const HARMLESS = new Set("a an the is are be has have of for in on at to its our your this as and with will s".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -363,7 +365,7 @@ function givesAnotherNumber(
   const [number] = numbers;
   if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
     return false;
-  if (!ENGLISH.test(claim) || BOUND.test(claim)) return false;
+  if (!ENGLISH.test(claim) || BOUND.test(claim) || NEGATION.test(claim)) return false;
   const [unit] = units(claim);
   // Money or weight.
   if (unit === "pound") return false;
@@ -390,22 +392,22 @@ function givesAnotherNumber(
 function canReplace(claim: string, wanted: readonly string[], passage: IndexedPassage): boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
-  const matter = (words: Iterable<string>) =>
+  const main = (words: Iterable<string>) =>
     new Set([...words].filter((term) => !HAS_NUMBER.test(term) && !/^(?:cost|pric)/.test(term)).map(singular));
-  const ours = matter(wanted);
-  const sameWords = (found: ReadonlySet<string>) => {
-    const theirs = matter(found);
-    return theirs.size === ours.size && [...theirs].every((term) => ours.has(term));
-  };
-  return passage.sentences().some(
-    ({ sentence, found, amounts }) =>
-      amounts().units.length === 1 &&
-      amounts().units[0] === unit &&
-      amounts().before(amount) !== undefined &&
-      sameWords(found) &&
-      !BOUND.test(sentence) &&
-      NEGATION.test(claim) === NEGATION.test(sentence),
-  );
+  const small = (text: string) =>
+    (text.toLowerCase().match(/\p{L}+/gu) ?? []).filter((word) => !terms(word).length);
+  const ours = main(wanted);
+  const allowed = new Set([...HARMLESS, ...small(claim)]);
+  return passage.sentences().some(({ sentence, found, amounts }) => {
+    if (amounts().units.length !== 1 || amounts().units[0] !== unit) return false;
+    if (!amounts().before(amount) || /[~<>≤≥≈±+]/.test(sentence)) return false;
+    const theirs = main(found);
+    return (
+      theirs.size === ours.size &&
+      [...theirs].every((term) => ours.has(term)) &&
+      small(sentence).every((word) => allowed.has(word))
+    );
+  });
 }
 
 function passageMatcher(
