@@ -25,6 +25,7 @@ import {
   formatShortDate,
 } from "@/features/hub/lib/format";
 import { useHfTokenStore } from "@/features/hub/stores/hf-token-store";
+import type { DownloadOffer } from "@/features/media-catalog/download-offers";
 import { catalogPageFor } from "@/features/model-picker/components/model-selector/model-catalog";
 import { taskForMediaPick } from "@/features/model-picker/components/model-selector/audio-picker-policy";
 import { Tick02Icon } from "@/lib/tick-icon";
@@ -744,7 +745,13 @@ export const ModelInspector = memo(function ModelInspector({
   const mediaRunPage = audioPage ? "audio" : mediaPage;
   const plannedRunAction =
     onRun && mediaRunPage && model.hubRepoId && routableToMediaPage(model.kind, model.localSource)
-      ? () => onRun({}, mediaRunPage)
+      ? (offer?: DownloadOffer) =>
+          onRun(
+            offer?.kind === "gguf"
+              ? { repoId: offer.repoId, ggufVariant: offer.quant, ggufFilename: offer.filename }
+              : {},
+            mediaRunPage,
+          )
       : undefined;
   const precisionRunAction =
     isMlx &&

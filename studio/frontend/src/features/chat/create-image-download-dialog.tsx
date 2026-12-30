@@ -19,8 +19,17 @@ import {
   loadDiffusionModel,
 } from "@/features/images/api";
 import {
+  type PickedEngine,
+  engineModelKey,
+  readEngineChoices,
+  withEngineChoice,
+} from "@/features/images/lib/engine-choice";
+import type { DownloadOffer } from "@/features/media-catalog/download-offers";
+import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
+import {
   canChooseImageEncoder,
   diffusionStagingEntries,
+  needsOnlyAssets,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -63,7 +72,24 @@ function loadRequest(pick: CreateImagePick) {
     model_kind: pick.kind,
     ...(pick.displayRepoId ? { display_repo_id: pick.displayRepoId } : {}),
     ...(pick.filename ? { gguf_filename: pick.filename } : {}),
+    ...(pick.fullModel ? ({ transformer_quant: "none", text_encoder_quant: "none" } as const) : {}),
+    ...(pick.engine ? { engine: pick.engine } : {}),
   } as const;
+}
+
+/** The pick of another build of the same model. */
+function pickOfOffer(pick: CreateImagePick, offer: DownloadOffer, engine?: PickedEngine): CreateImagePick {
+  const model = pick.name.replace(/ GGUF$| \([^)]*\)$/i, "");
+  return {
+    repoId: offer.repoId,
+    name: offer.kind === "gguf" ? `${model} GGUF` : offer.kind === "fast_fp8" ? `${model} (${offer.title})` : model,
+    kind: offer.loadKind,
+    filename: offer.filename,
+    quant: offer.quant,
+    replacingImage: pick.replacingImage,
+    fullModel: offer.kind === "full",
+    engine,
+  };
 }
 
 const loadToast = createMediaLoadToast<{ name: string; progress: DiffusionLoadProgress | null }>({
@@ -190,6 +216,7 @@ export function CreateImageDownloads() {
   const plan: PlanState =
     planned && planned.pick === pending ? planned.plan : LOADING_PLAN;
   const pickToast = useDiffusionPickToast();
+  const offersOf = useDownloadOffers("image");
   const staged = useRef<{
     pick: CreateImagePick;
     plan: DiffusionDownloadPlan;
@@ -277,21 +304,37 @@ export function CreateImageDownloads() {
 
   if (!pending || plan.status === "loading" || loadsNow) return null;
 
+  const companionsOnly = needsOnlyAssets(entries) && !entries.some((e) => e.hostedDenoiser);
+  const offers = offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)
+    ? null
+    : offersOf(pending, async (build, engine) => {
+        const next = await getDiffusionDownloadPlan({
+          ...loadRequest(pickOfOffer(pending, build, engine)),
+          hf_token: hfApiToken(getHfToken()),
+        });
+        return { plan: next, entries: diffusionStagingEntries(next.entries, build.repoId, build) };
+      });
+
   const confirm = (choice: ImageDownloadChoice | null) => {
     if (useCreateImageConfirmStore.getState().pending !== pending) return;
     setPending(null);
     if (!choice || plan.status !== "ready" || refusal || unverified) return;
     const { entries, upgrade } = choice;
     const encoder = upgrade ? "int8" : offer ? "fp8" : undefined;
+    const taken = offers && choice.offer && (choice.engine || choice.offer.kind !== offers.picked)
+      ? pickOfOffer(pending, choice.offer, choice.engine)
+      : pending;
+    if (taken !== pending) useCreateImageConfirmStore.setState({ latest: taken });
+    if (taken.engine) withEngineChoice(readEngineChoices(), engineModelKey(taken.repoId, taken.filename), taken.engine);
     if (entries.length === 0) {
-      void loadPick(pending, choice.plan, encoder);
+      void loadPick(taken, choice.plan, encoder);
       return;
     }
     // Keep the pick's identity and leave the active generator alone until staging succeeds.
-    const name = stagedDownloadLabel(entries, pending.repoId);
+    const name = stagedDownloadLabel(entries, taken.repoId);
     const toastId = pickToast.show(name);
     staged.current = {
-      pick: pending,
+      pick: taken,
       plan: choice.plan,
       toastId,
       encoder,
@@ -309,6 +352,7 @@ export function CreateImageDownloads() {
         entries: [], total_bytes: 0, incompatible_reason: `Couldn't check the download. ${plan.message}`,
       }}
       entries={entries}
+      offers={offers}
       getUpgrade={async () => {
         const next = await getDiffusionDownloadPlan({
           ...loadRequest(pending),

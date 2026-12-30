@@ -32,6 +32,7 @@ const hooks = loadWithStubs<typeof GpuHooks>(
       getCachedSystemInfo: () => snapshot,
       fetchSystemInfo: async () => null,
     },
+    "@/lib/media-offers": { mediaOffersOfPc: () => null, normalizeMediaOffers: () => null },
     "@/lib/dense-quant-schemes": { normalizeDenseQuantSchemes },
     "@/lib/offload-fit-tiers": { normalizeReportedOffloadFitTiers },
   },

@@ -23,6 +23,7 @@ const hooks = loadWithStubs<typeof GpuHooks>(
     },
     "./use-system": { getCachedSystemInfo: () => snapshot },
     // Aliased, so passthrough cannot resolve it; use the real implementation, not a stub.
+    "@/lib/media-offers": { mediaOffersOfPc: () => null, normalizeMediaOffers: () => null },
     "@/lib/dense-quant-schemes": { normalizeDenseQuantSchemes },
     "@/lib/offload-fit-tiers": { normalizeReportedOffloadFitTiers },
   },

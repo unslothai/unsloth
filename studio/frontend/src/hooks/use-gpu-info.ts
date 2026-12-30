@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { normalizeDenseQuantSchemes } from "@/lib/dense-quant-schemes";
 import type { MediaCard } from "@/lib/media-load-cards";
+import { type MediaOffers, mediaOffersOfPc, normalizeMediaOffers } from "@/lib/media-offers";
 import {
   type ReportedOffloadFitTier,
   normalizeReportedOffloadFitTiers,
@@ -52,6 +53,7 @@ export interface GpuInfo {
   denseQuantSupported: boolean;
   denseQuantSchemes: readonly string[];
   slowMediaRows?: Readonly<Record<string, boolean>>;
+  mediaOffers?: MediaOffers | null;
   mediaGgufMaxGb?: Readonly<Record<string, number>>;
   mediaCards?: readonly MediaCard[];
   imageGgufVulkan?: boolean;
@@ -217,6 +219,7 @@ function mediaCardsOf(
         denseQuantSupported: runs.dense_quant_supported === true,
         denseQuantSchemes: normalizeDenseQuantSchemes(runs.dense_quant_schemes),
         slowMediaRows: runs.slow_media_rows,
+        mediaOffers: normalizeMediaOffers(runs.media_offers),
       },
     };
   });
@@ -230,6 +233,11 @@ function mediaInventory(data: SystemInfoResponse | null) {
   return inventory && cards.length > 0 ? { ...inventory, devices: cards } : data.gpu;
 }
 
+function mediaPcOf(data: SystemInfoResponse): string {
+  const cards = data.gpu?.devices?.length ? data.gpu.devices : (data.inference_gpu?.devices ?? []);
+  return JSON.stringify([data.platform, ...cards.map((card) => card.name)]);
+}
+
 function toGpuInfo(
   data: SystemInfoResponse | null,
   source: "gpu" | "inference_gpu" = "gpu",
@@ -240,6 +248,7 @@ function toGpuInfo(
     denseQuantSupported: data?.dense_quant_supported === true,
     denseQuantSchemes: normalizeDenseQuantSchemes(data?.dense_quant_schemes),
     slowMediaRows: data?.slow_media_rows,
+    mediaOffers: data && mediaOffersOfPc(data.media_offers, mediaPcOf(data)),
     mediaGgufMaxGb: data?.media_gguf_max_gb,
     nvfp4Diffusion: data?.nvfp4_diffusion === true,
     checkpointQuantFormats: normalizeDenseQuantSchemes(

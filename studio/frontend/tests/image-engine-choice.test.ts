@@ -369,9 +369,10 @@ test("the Images page renders and sends the engine through the host filter", () 
 
 test("the Hub's download window plans for the remembered engine and offers the other one", () => {
   const hook = readSrc("features/hub/catalog/use-required-assets-download.tsx");
-  assert.match(hook, /engine: engine \?\? engineRequestField\(readEngineChoices\(\)\[engineKey\]\)/);
-  assert.match(hook, /otherEnginePlan\(p\.engine,/);
-  assert.match(readSrc("features/hub/download-manager/required-assets-dialog.tsx"), /<DownloadEngineOptions/);
+  assert.match(hook, /engine: of\.engine \?\? engineRequestField\(readEngineChoices\(\)\[engineModelKey\(of\.repoId, of\.filename\)\]\)/);
+  assert.match(readSrc("components/download-offers.tsx"), /await otherEnginePlan\(\s*answer\.plan\.engine,/);
+  for (const file of ["features/hub/download-manager/required-assets-dialog.tsx", "components/image-download-consent-dialog.tsx"])
+    assert.match(readSrc(file), /<DownloadOffers /);
 });
 
 test("the other engine is offered only when its own plan came back in time", async () => {

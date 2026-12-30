@@ -507,7 +507,7 @@ test("without an image model, Create image swaps the panel for the model picker"
   assert.doesNotMatch(picker, /<div className="create-image-picker">/);
   assert.match(
     picker,
-    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows\)/,
+    /curatedRowLabelFor\(id, catalog, host, denseQuantSchemes, slowRows, mediaOffers\)/,
   );
   assert.match(picker, /bg-format-gguf/);
   assert.match(picker, /formatCompact\(choice\.totalParams\)/);
@@ -769,7 +769,7 @@ test("an incomplete plan cannot defer a load even after staging every listed fil
   }
   const dialog = readSrc("features/chat/create-image-download-dialog.tsx");
   assert.match(dialog, /void loadPick\(pending, plan\.plan, undefined, pickToast\.take\(preparing\.current\)\)/);
-  assert.match(dialog, /staged\.current = \{\s*pick: pending,\s*plan: choice\.plan,/);
+  assert.match(dialog, /staged\.current = \{\s*pick: taken,\s*plan: choice\.plan,/);
 });
 
 test("a local Create image turn offers the swap-aware native tool with the picked generator, unforced", () => {

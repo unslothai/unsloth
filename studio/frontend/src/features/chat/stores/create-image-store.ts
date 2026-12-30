@@ -77,6 +77,9 @@ export type CreateImagePick = {
   displayRepoId?: string;
   quant?: string;
   replacingImage?: boolean;
+  /** The 16-bit model where Studio would take a smaller build. */
+  fullModel?: boolean;
+  engine?: "diffusers" | "sd_cpp";
 };
 
 export interface CreateImageConfirmState {

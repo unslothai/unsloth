@@ -16,28 +16,35 @@ import { currentMediaCatalog } from "@/features/media-catalog/catalog-store";
 import { licenseNoteFor } from "@/features/media-catalog/starter-choice";
 import {
   canChooseImageEncoder,
-  type diffusionStagingEntries,
   isInt8EncoderUpgrade,
   needsOnlyAssets,
 } from "@/lib/diffusion-pipeline-load-target";
 import { saysPyTorchIsMissing, upgradeAction } from "@/lib/full-install-prompt";
 import { type ReactNode, useId, useState } from "react";
-import { DownloadEngineOptions, RadioOption } from "./download-engine-options";
-import type { DiffusionDownloadPlan } from "@/features/images";
+import {
+  DownloadOffers,
+  type DownloadOffersRequest,
+  type OfferPlan,
+  RadioOption,
+  planSize,
+  useDownloadOffers,
+} from "./download-offers";
+import type { PickedEngine } from "@/features/images/lib/engine-choice";
 
-export type ImageDownloadPlan = {
-  plan: DiffusionDownloadPlan;
-  entries: ReturnType<typeof diffusionStagingEntries>;
+export type ImageDownloadPlan = OfferPlan;
+export type ImageDownloadChoice = ImageDownloadPlan & {
+  upgrade: boolean;
+  /** Set only when the engine Auto did not take was chosen. */
+  engine?: PickedEngine;
 };
-export type ImageDownloadChoice = ImageDownloadPlan & { upgrade: boolean };
 
 export type ImageDownloadRequest = ImageDownloadPlan & {
   model: string;
   repoId?: string;
   noun?: "images" | "videos";
   getUpgrade?: () => Promise<ImageDownloadPlan>;
-  /** The same model for the engine Auto did not take. */
-  otherEngine?: ImageDownloadPlan | null;
+  /** The builds of the model for this PC; without one the window shows the picked files only. */
+  offers?: DownloadOffersRequest | null;
 };
 
 type UpgradeState =
@@ -45,25 +52,18 @@ type UpgradeState =
   | { status: "unavailable" }
   | { status: "ready"; result: ImageDownloadPlan };
 
-function downloadSize(entries: ImageDownloadPlan["entries"]): string | null {
-  if (entries.length === 0 || entries.some((entry) => !(entry.bytes > 0))) {
-    return null;
-  }
-  return formatDownloadBytes(
-    entries.reduce((sum, entry) => sum + entry.bytes, 0),
-  );
-}
-
 function DownloadHeading({
   model,
   noun = "images",
   plan,
   cached,
   offer,
+  listed,
   blocked,
 }: Pick<ImageDownloadRequest, "model" | "noun" | "plan"> & {
   cached: boolean;
   offer: boolean;
+  listed: boolean;
   blocked: boolean;
 }) {
   return (
@@ -81,8 +81,8 @@ function DownloadHeading({
         {blocked
           ? plan.incompatible_reason ||
             "Some required files could not be checked. Try again before downloading."
-          : offer
-            ? model
+          : offer || listed
+            ? listed ? model.replace(/^[^/]+\//, "").replace(/[- ]GGUF(?: \([^)]*\))?$/i, "") : model
             : cached
               ? `${model} is already on this device. These additional files are needed to create ${noun}.`
               : `Unsloth needs these files to create ${noun} with ${model}.`}
@@ -180,7 +180,7 @@ export function ImageDownloadConsentDialog({
   plan,
   entries,
   getUpgrade,
-  otherEngine,
+  offers: offersRequest,
   onResolve,
   details,
 }: ImageDownloadRequest & {
@@ -189,18 +189,19 @@ export function ImageDownloadConsentDialog({
 }) {
   const [upgrade, setUpgrade] = useState(false);
   const [lookup, setLookup] = useState<UpgradeState | null>(null);
-  const [useOther, setUseOther] = useState(false);
   const offer = !!getUpgrade && canChooseImageEncoder(plan);
+  const blocked = !!plan.incompatible_reason || !!plan.plan_failed;
+  const offers = !offer && !blocked && offersRequest?.offers.length ? offersRequest : null;
+  const builds = useDownloadOffers(offers, { plan, entries });
   const selected = upgrade
     ? lookup?.status === "ready"
       ? lookup.result
       : null
-    : useOther && otherEngine
-      ? otherEngine
+    : offers
+      ? builds.plan
       : { plan, entries };
-  const blocked = !!plan.incompatible_reason || !!plan.plan_failed;
   const files = selected?.entries ?? [];
-  const size = downloadSize(files);
+  const size = selected && planSize(selected);
   const cached =
     !blocked &&
     needsOnlyAssets(plan.entries) &&
@@ -249,6 +250,7 @@ export function ImageDownloadConsentDialog({
           plan={plan}
           cached={cached}
           offer={offer}
+          listed={offers !== null}
           blocked={blocked}
         />
         {offer && (
@@ -258,21 +260,14 @@ export function ImageDownloadConsentDialog({
             onSelect={(int8) => (int8 ? checkUpgrade() : setUpgrade(false))}
           />
         )}
-        {otherEngine && !offer && !blocked && (
-          <DownloadEngineOptions
-            sizes={{
-              [String(plan.engine)]: downloadSize(entries),
-              [String(otherEngine.plan.engine)]: downloadSize(otherEngine.entries),
-            }}
-            value={useOther ? otherEngine.plan.engine : plan.engine}
-            onChange={(engine) => setUseOther(engine === otherEngine.plan.engine)}
+        {offers && <DownloadOffers offers={offers.offers} state={builds} />}
+        {!offers && (
+          <DownloadSummary
+            files={files}
+            canConfirm={canConfirm}
+            lookup={upgrade ? lookup : null}
           />
         )}
-        <DownloadSummary
-          files={files}
-          canConfirm={canConfirm}
-          lookup={upgrade ? lookup : null}
-        />
         {license && (
           <p className="text-sm">
             <span className="font-medium">License:</span> {license}
@@ -302,7 +297,12 @@ export function ImageDownloadConsentDialog({
               disabled={!canConfirm}
               onClick={() => {
                 if (selected && canConfirm) {
-                  onResolve({ ...selected, upgrade });
+                  onResolve({
+                    ...selected,
+                    upgrade,
+                    offer: builds.offer ?? undefined,
+                    engine: builds.otherEngine ? (selected.plan.engine as PickedEngine) : undefined,
+                  });
                 }
               }}
             >

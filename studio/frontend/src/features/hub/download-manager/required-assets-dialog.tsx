@@ -13,74 +13,65 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from "@/components/ui/alert-dialog";
-import { DownloadEngineOptions } from "@/components/download-engine-options";
+import {
+  DownloadOffers,
+  type DownloadOffersRequest,
+  type OfferPlan,
+  useDownloadOffers,
+} from "@/components/download-offers";
+import type { PickedEngine } from "@/features/images/lib/engine-choice";
 import { Spinner } from "@/components/ui/spinner";
 import {
   additionalAssetDownloads,
   assetLabel,
   downloadBytes,
   formatDownloadBytes,
-  type PlannedDownloadEntry,
 } from "./required-assets";
 
-export interface DownloadEngines {
-  value: string;
-  entries: Record<string, readonly PlannedDownloadEntry[]>;
-  onChange: (engine: "diffusers" | "sd_cpp") => void;
+export interface PendingAssetsDownload extends Pick<OfferPlan, "plan" | "entries"> {
+  /** The builds of the model for this PC. */
+  offers: DownloadOffersRequest | null;
 }
 
-function sizeOf(entries: readonly PlannedDownloadEntry[]): string | null {
-  return entries.some((e) => e.bytes <= 0) ? null : formatDownloadBytes(downloadBytes(entries));
+export interface ConfirmedAssetsDownload extends Pick<OfferPlan, "entries" | "offer"> {
+  /** Set only when the engine Auto did not take was chosen. */
+  engine?: PickedEngine;
+}
+
+interface AssetsDownloadProps {
+  checking?: boolean;
+  pending: PendingAssetsDownload | null;
+  onConfirm: (includeAssets: boolean, download: ConfirmedAssetsDownload) => void;
+  modelLabel?: string;
 }
 
 export function RequiredAssetsDownloadDialog({
-  entries,
-  onConfirm,
   onCancel,
-  modelLabel,
-  checking = false,
-  engines,
-}: {
-  checking?: boolean;
-  /** Set when both engines can run the file: each needs other files. */
-  engines?: DownloadEngines | null;
-  entries: readonly PlannedDownloadEntry[] | null;
-  onConfirm: (includeAssets: boolean) => void;
-  onCancel: () => void;
-  modelLabel?: string;
-}) {
+  ...props
+}: AssetsDownloadProps & { onCancel: () => void }) {
+  const { checking = false, pending } = props;
   return (
     <AlertDialog
-      open={checking || entries !== null}
+      open={checking || pending !== null}
       onOpenChange={(open) => {
         if (!open) onCancel();
       }}
     >
-      {(checking || entries !== null) && (
-        <DownloadChoice
-          entries={entries ?? []}
-          checking={checking}
-          engines={engines}
-          onConfirm={onConfirm}
-          modelLabel={modelLabel}
-        />
+      {(checking || pending !== null) && (
+        <AlertDialogContent className="sm:max-w-[calc(490px*var(--ui-space-scale,1))]">
+          <DownloadChoice key={pending ? "files" : "checking"} {...props} />
+        </AlertDialogContent>
       )}
     </AlertDialog>
   );
 }
-function DownloadChoice({
-  checking,
-  engines,
-  entries,
-  onConfirm,
-  modelLabel,
-}: {
-  checking: boolean;
-  engines?: DownloadEngines | null;
-  entries: readonly PlannedDownloadEntry[];
-  onConfirm: (includeAssets: boolean) => void;
-  modelLabel?: string;
-}) {
+
+const NO_FILES = { plan: { entries: [], total_bytes: 0 }, entries: [], offers: null };
+
+function DownloadChoice({ checking = false, pending, onConfirm, modelLabel }: AssetsDownloadProps) {
+  const { plan, entries: planned, offers } = pending ?? NO_FILES;
+  const builds = useDownloadOffers(offers, { plan, entries: planned });
+  const entries: OfferPlan["entries"] = offers ? (builds.plan?.entries ?? []) : planned;
   const [includeAssets, setIncludeAssets] = useState(true);
   const choiceId = useId();
   const assets = additionalAssetDownloads(entries);
@@ -99,9 +90,9 @@ function DownloadChoice({
     : formatDownloadBytes(downloadBytes(assets));
   const total = includeAssets ? fullSize : modelSize;
   return (
-    <AlertDialogContent className="sm:max-w-[calc(490px*var(--ui-space-scale,1))]">
+    <>
       <AlertDialogHeader className="flex flex-row flex-wrap items-center justify-between gap-x-4 gap-y-2 text-left sm:group-data-[size=default]/alert-dialog-content:place-items-center">
-        <AlertDialogTitle className="shrink-0">Download model</AlertDialogTitle>
+        <AlertDialogTitle className="shrink-0">Download model files?</AlertDialogTitle>
         <AlertDialogDescription className="min-w-0 text-xs break-words sm:ml-auto sm:text-right">
           {displayName ?? "Choose which files to download."}
         </AlertDialogDescription>
@@ -123,15 +114,7 @@ function DownloadChoice({
           className="space-y-4"
           style={{ visibility: checking ? "hidden" : "visible" }}
         >
-          {engines && (
-            <DownloadEngineOptions
-              sizes={Object.fromEntries(
-                Object.entries(engines.entries).map(([engine, files]) => [engine, sizeOf(files)]),
-              )}
-              value={engines.value}
-              onChange={engines.onChange}
-            />
-          )}
+          {offers && <DownloadOffers offers={offers.offers} state={builds} />}
           {(checkpoints.length > 0 || checking) && (
             <div className="flex justify-between gap-4">
               <span>Model files</span>
@@ -140,54 +123,58 @@ function DownloadChoice({
               </span>
             </div>
           )}
-          <div className="flex items-center gap-3">
-            <CheckboxPrimitive.Root
-              id={choiceId}
-              checked={includeAssets}
-              onCheckedChange={(checked) => setIncludeAssets(checked === true)}
-              className="relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
-            >
-              <svg
-                aria-hidden="true"
-                viewBox="0 0 16 16"
-                width="16"
-                height="16"
-                className="block size-4 shrink-0 overflow-visible"
-              >
-                <circle
-                  cx="8"
-                  cy="8"
-                  r="7.5"
-                  className={
-                    includeAssets
-                      ? "fill-emerald-600 stroke-emerald-600"
-                      : "fill-transparent stroke-input"
-                  }
-                />
-                {includeAssets && <circle cx="8" cy="8" r="3" fill="white" />}
-              </svg>
-            </CheckboxPrimitive.Root>
-            <label htmlFor={choiceId} className="cursor-pointer">
-              Include required files
-            </label>
-            <span className="ml-auto shrink-0 tabular-nums">{assetSize}</span>
-          </div>
-          <ul className="mt-3 h-12 space-y-2 overflow-y-auto pl-7 text-xs text-muted-foreground">
-            {assets.map((entry, i) => (
-              <li
-                key={`${entry.repoId}:${i}`}
-                className="flex justify-between gap-4"
-              >
-                <span title={entry.repoId}>{assetLabel(entry)}</span>
-                <span className="shrink-0 tabular-nums">
-                  {formatDownloadBytes(entry.bytes)}
-                </span>
-              </li>
-            ))}
-          </ul>
-          <p className="text-xs leading-relaxed text-muted-foreground">
-            Required to run · Shared across compatible variants
-          </p>
+          {(checking || assets.length > 0) && (
+            <>
+              <div className="flex items-center gap-3">
+                <CheckboxPrimitive.Root
+                  id={choiceId}
+                  checked={includeAssets}
+                  onCheckedChange={(checked) => setIncludeAssets(checked === true)}
+                  className="relative flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full border-0 bg-transparent p-0 leading-none outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+                >
+                  <svg
+                    aria-hidden="true"
+                    viewBox="0 0 16 16"
+                    width="16"
+                    height="16"
+                    className="block size-4 shrink-0 overflow-visible"
+                  >
+                    <circle
+                      cx="8"
+                      cy="8"
+                      r="7.5"
+                      className={
+                        includeAssets
+                          ? "fill-emerald-600 stroke-emerald-600"
+                          : "fill-transparent stroke-input"
+                      }
+                    />
+                    {includeAssets && <circle cx="8" cy="8" r="3" fill="white" />}
+                  </svg>
+                </CheckboxPrimitive.Root>
+                <label htmlFor={choiceId} className="cursor-pointer">
+                  Include required files
+                </label>
+                <span className="ml-auto shrink-0 tabular-nums">{assetSize}</span>
+              </div>
+              <ul className="mt-3 h-12 space-y-2 overflow-y-auto pl-7 text-xs text-muted-foreground">
+                {assets.map((entry, i) => (
+                  <li
+                    key={`${entry.repoId}:${i}`}
+                    className="flex justify-between gap-4"
+                  >
+                    <span title={entry.repoId}>{assetLabel(entry)}</span>
+                    <span className="shrink-0 tabular-nums">
+                      {formatDownloadBytes(entry.bytes)}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                Required to run · Shared across compatible variants
+              </p>
+            </>
+          )}
           <div className="flex justify-between border-t pt-4 font-medium">
             <span>Total download</span>
             <span className="tabular-nums">{total}</span>
@@ -201,16 +188,20 @@ function DownloadChoice({
         <AlertDialogCancel>Cancel</AlertDialogCancel>
         <AlertDialogAction
           variant="dark"
-          disabled={checking}
+          disabled={checking || entries.length === 0}
           className="w-full sm:w-32"
           onClick={(e) => {
             e.preventDefault();
-            onConfirm(includeAssets);
+            onConfirm(includeAssets, {
+              entries,
+              offer: builds.offer ?? undefined,
+              engine: builds.otherEngine ? (builds.plan?.plan.engine as PickedEngine) : undefined,
+            });
           }}
         >
           Download
         </AlertDialogAction>
       </AlertDialogFooter>
-    </AlertDialogContent>
+    </>
   );
 }

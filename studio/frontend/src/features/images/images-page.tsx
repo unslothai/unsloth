@@ -110,7 +110,6 @@ import {
 import { IMAGE_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import { PillTabs } from "@/features/model-picker/components/model-selector/pill-tabs";
 import {
-  type HostClass,
   hostOffersDensePrecision,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
@@ -121,13 +120,14 @@ import {
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
-  useDenseQuantSchemes,
+  type MediaHost,
   useHostClass,
+  useMediaHost,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
-  useSlowMediaRows,
 } from "@/hooks/use-host-class";
-import type { SlowMediaRows } from "@/lib/slow-media-rows";
+import { type DownloadOffer, offerPickMeta } from "@/features/media-catalog/download-offers";
+import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
 import { reseedAction } from "@/lib/failed-load-reseed";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
@@ -354,6 +354,7 @@ import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
+  INT8_OPTION,
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
@@ -383,6 +384,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
+  needsOnlyAssets,
   diffusionStagingEntries,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
@@ -665,10 +667,10 @@ import {
   engineOptionsFor,
   hostEngineChoice,
   type EngineChoice,
+  type PickedEngine,
   engineModelKey,
   engineRequestField,
   engineSelectVisible,
-  otherEnginePlan,
   loadedEngineChoice,
   loraUnavailableNote,
   nativeLoadAdvanced,
@@ -731,15 +733,11 @@ function sendsTransformerQuant(kind: string | null | undefined, repoId: string):
   );
 }
 
-function useImageModels(
-  host: HostClass,
-  denseQuantSchemes: readonly string[],
-  slowRows: SlowMediaRows,
-): ModelOption[] {
+function useImageModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useImageCatalog();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers],
   );
 }
 
@@ -1506,7 +1504,7 @@ function RecipePopover({
           {image.model ? <RecipeRow label="Model" value={image.model} /> : null}
           {image.gguf_filename ? <RecipeRow label="File" value={image.gguf_filename} mono /> : null}
           {image.transformer_quant ? (
-            <RecipeRow label="Transformer" value={image.transformer_quant} />
+            <RecipeRow label="Transformer" value={formatResolvedValue("transformer_quant", image.transformer_quant)} />
           ) : null}
           {image.text_encoder_quant ? (
             <RecipeRow label="TE quant" value={image.text_encoder_quant} />
@@ -2280,7 +2278,8 @@ export function ImagesPage({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const imageModels = useImageModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
+  const imageModels = useImageModels(useMediaHost(mediaCard, selectorOpen));
+  const offersOf = useDownloadOffers("image", mediaCard);
   const [images, setImages] = useState<GalleryImage[]>(() => galleryCache.images);
   const [hasMore, setHasMore] = useState(() => galleryCache.hasMore);
   const [selectedId, setSelectedId] = useState<string | null>(() => galleryCache.selectedId);
@@ -2361,6 +2360,9 @@ export function ImagesPage({
   const stagedQuantRevert = useRef<PickRevert | null>(null);
   const pickSeq = useRef(0);
   const { requestConsent, consentDialog } = useImageDownloadConsent();
+  // The files of an offer taken in that window: its own load does not ask again.
+  const agreedOffer = useRef<string | null>(null);
+  const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   const lastLoadRevert = useRef<{ prev: typeof lastLoad.current } | null>(null);
   const pendingDeploy = useRef<{ loraId: string; family: string; families: string[] } | null>(
@@ -4831,6 +4833,19 @@ export function ImagesPage({
           : diffusionStagingEntries(plan.entries, repoId, opts);
         return { plan, entries };
       };
+      const planOffer = async (offer: DownloadOffer, engine?: PickedEngine) => {
+        const target = { kind: offer.loadKind, filename: offer.filename };
+        const own = currentLoadAdvanced(offer.repoId, familyOverrideRequired, false, target);
+        const precision = offer.kind === "full" ? "none" : undefined;
+        const plan = await withSettledVramBudget(() =>
+          requestDownloadPlan(offer.repoId, target, {
+            ...own,
+            ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+            engine: engine ?? engineFor(offer.repoId, target, own),
+          }),
+        );
+        return { plan, entries: diffusionStagingEntries(plan.entries, offer.repoId, target) };
+      };
       let planned = false;
       try {
         let { plan, entries } = await planFor(advanced);
@@ -4850,18 +4865,24 @@ export function ImagesPage({
             advanced = { ...advanced, planned_te_bf16_auto: true, local_files_only: true };
           }
           if (canUpgrade || entries.length > 0) {
-            const otherEngine =
-              !canUpgrade && sendsEngine(opts.kind, opts.filename)
-                && !advanced.text_encoder_file?.length && !advanced.vae_file
-                ? await otherEnginePlan(plan.engine, (engine) => planFor({ ...advanced, engine }))
-                : null;
             pickToast.dismiss(pickToastId);
             pickToastId = undefined;
-            const choice = await requestConsent({
+            const agreed = agreedOffer.current;
+            agreedOffer.current = null;
+            const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
+            // Only missing companions, or files of one's own: nothing to choose between.
+            const offers = canUpgrade || ownFiles || pinnedPipeline || source !== "hub"
+              || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
+              ? null
+              : offersOf(
+                  { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+                  planOffer,
+                );
+            const choice = agreed === planKey(entries) ? { plan, entries, upgrade: false } : await requestConsent({
               model: opts.displayRepoId ?? repoId,
               plan,
               entries,
-              otherEngine,
+              offers,
               signal: controller.signal,
               getUpgrade: canUpgrade ? () => planFor({ ...advanced, text_encoder_quant: "int8" }) : undefined,
             });
@@ -4869,12 +4890,19 @@ export function ImagesPage({
               setPlannedPrecisionOptions(null);
               return false;
             }
-            if (choice) {
-              if (otherEngine && choice.plan.engine === otherEngine.plan.engine) {
-                const engine = choice.plan.engine as EngineChoice;
+            if (choice?.offer && offers && !superseded()) {
+              const { offer, engine } = choice;
+              if (engine) {
                 advanced = { ...advanced, engine };
-                setEngineChoices((all) => withEngineChoice(all, engineModelKey(repoId, opts.filename), engine));
+                setEngineChoices((all) => withEngineChoice(all, engineModelKey(offer.repoId, offer.filename), engine));
               }
+              if (offer.kind !== offers.picked) {
+                agreedOffer.current = planKey(choice.entries);
+                takeOfferRef.current(offer);
+                return true;
+              }
+            }
+            if (choice) {
               ({ plan, entries } = choice);
               // Once approved files are staged, the load must fetch nothing else.
               advanced = { ...advanced, local_files_only: true };
@@ -5513,6 +5541,21 @@ export function ImagesPage({
       pickExternal,
     ],
   );
+
+  useEffect(() => {
+    takeOfferRef.current = (offer) => {
+      if (offer.kind !== "gguf") {
+        const precision = offer.kind === "full" ? "none" : "auto";
+        if (precisionFor(offer.repoId).transformerQuant !== precision) {
+          showPrecisionOf(
+            { model: offer.repoId, model_kind: offer.loadKind },
+            { transformerQuant: precision, textEncoderQuant: precision },
+          );
+        }
+      }
+      handleModelSelect(offer.repoId, offerPickMeta(offer));
+    };
+  }, [handleModelSelect, precisionFor, showPrecisionOf]);
 
   const handleDeployAdapter = useCallback(
     (args: {
@@ -6838,7 +6881,7 @@ export function ImagesPage({
           && !isNativeEngineStatus(status)) ? (
         <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps BF16 for models where quantising was measured as no faster or visibly different, so Auto is not always the fastest choice. The loaded build reports what Auto picked. A GGUF pick reaches it by loading the FULL base model instead of the GGUF, and falls back to the GGUF as-is when the device, VRAM or disk can't take it; an official pipeline is already dense and is quantised in place, falling back to plain BF16. Off runs the checkpoint as-is."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
@@ -6850,7 +6893,7 @@ export function ImagesPage({
                   withNvfp4Option(
                     [
                       ["fp8", "FP8"],
-                      ["int8", "INT8"],
+                      ["int8", INT8_OPTION],
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],

@@ -7,8 +7,10 @@ import {
   type CatalogGroup,
   type LoadKind,
   ggufFirst,
+  inOfferOrder,
   pinnedGroupsFor,
 } from "../model-picker/components/model-selector/model-catalog.ts";
+import type { MediaOffers } from "../../lib/media-offers.ts";
 import type { HostClass } from "../model-picker/components/model-selector/host-artifact-policy.ts";
 import {
   UNSLOTH_STUDIO_TOOLS_MCP_URL,
@@ -152,6 +154,7 @@ export function imageModelChoices(
   label: (repoId: string) => { name: string; tags: string[] } | null,
   host: HostClass = "unknown",
   smallSharedGpu = false,
+  mediaOffers: MediaOffers | null = null,
 ): ImageModelChoice[] {
   const pinned = pinnedGroupsFor(catalog, host, smallSharedGpu);
   const groups = [...pinned, ...catalog.filter((g) => !pinned.includes(g))];
@@ -162,7 +165,9 @@ export function imageModelChoices(
       !group.description.startsWith("Text-to-image")
     )
       continue;
-    const artifacts = smallSharedGpu ? ggufFirst(group.artifacts, (a) => a.format === "gguf") : group.artifacts;
+    const artifacts = smallSharedGpu
+      ? ggufFirst(group.artifacts, (a) => a.format === "gguf")
+      : inOfferOrder(group.artifacts, group, mediaOffers);
     for (const artifact of artifacts) {
       if (!offerable.has(artifact.repoId)) continue;
       const row = label(artifact.repoId);

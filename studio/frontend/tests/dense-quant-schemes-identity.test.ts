@@ -20,6 +20,7 @@ const hooks = loadWithStubs<typeof GpuHooks>(
       useMemo: (read: () => unknown) => read(),
     },
     "./use-system": { getCachedSystemInfo: () => null },
+    "@/lib/media-offers": { mediaOffersOfPc: () => null, normalizeMediaOffers: () => null },
     "@/lib/dense-quant-schemes": { normalizeDenseQuantSchemes },
     "@/lib/offload-fit-tiers": { normalizeReportedOffloadFitTiers },
   },

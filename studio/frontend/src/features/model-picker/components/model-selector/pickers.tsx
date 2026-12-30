@@ -125,11 +125,9 @@ import {
 } from "@/features/npu";
 import {
   useDebouncedValue,
-  useDenseQuantSchemes,
-  useSlowMediaRows,
   useGpuInfo,
-  useHostClass,
   useInferenceGpuInfo,
+  useMediaHost,
 } from "@/hooks";
 import {
   type ModelMemorySource,
@@ -235,6 +233,7 @@ import {
 import { ConnectedModelSettingsDialog } from "./connected-model-settings-dialog";
 import { FolderBrowser } from "./folder-browser";
 import { curatedArtifactIsOfferable } from "./host-artifact-policy";
+import { leadingMediaGguf, mediaGgufFit, mediaRamBudgetGb, usesHostQuantLadder } from "./leading-gguf";
 import { localGgufKindFor } from "./local-gguf-policy";
 import {
   type ModelCapabilities,
@@ -255,6 +254,7 @@ import {
   curatedTotalParamsFor,
   groupForRepoId,
   ggufFirst,
+  rowsInOfferOrder,
   isSmallSharedGpu,
   pinnedGroupsFor,
   videoRecommendedTierFor,
@@ -909,36 +909,6 @@ function PartialBadge({ resumable }: { resumable?: boolean }) {
       </TooltipContent>
     </Tooltip>
   );
-}
-
-/** Zero on a host pool, where offload frees nothing. */
-function mediaRamBudgetGb(systemRamGb: number, hostPooled: boolean): number {
-  return hostPooled ? 0 : systemRamGb;
-}
-
-function mediaGgufFit(
-  sizeBytes: number,
-  {
-    gpuGb = 0,
-    systemRamGb = 0,
-    hostPooledMemory,
-    budgetKnown,
-    largestMediaGb,
-  }: {
-    gpuGb?: number;
-    systemRamGb?: number;
-    hostPooledMemory: boolean;
-    budgetKnown: boolean;
-    largestMediaGb?: number;
-  },
-): GgufFitClass {
-  // A known zero budget (e.g. Vulkan) means OOM, distinct from not probed yet.
-  if (!(gpuGb > 0 || systemRamGb > 0)) return budgetKnown ? "oom" : "fits";
-  return classifyMediaGgufFit(sizeBytes, gpuGb, mediaRamBudgetGb(systemRamGb, hostPooledMemory), largestMediaGb);
-}
-
-function usesHostQuantLadder(imageLoad: boolean, hostIsMac: boolean, gpuGb?: number): boolean {
-  return imageLoad && (hostIsMac || !((gpuGb ?? 0) > 0));
 }
 
 /** A CPU backend chats with GGUF only, so a checkpoint cannot run there at any size. */
@@ -4716,10 +4686,8 @@ export function HubModelPicker({
   );
   const deviceType = usePlatformStore((s) => s.deviceType);
   const isMac = deviceType === "mac";
-  const hostClass = useHostClass(mediaCard);
+  const { hostClass, denseQuantSchemes, slowRows, mediaOffers } = useMediaHost(mediaCard, open);
   const smallSharedGpu = isSmallSharedGpu(gpu);
-  const denseQuantSchemes = useDenseQuantSchemes(mediaCard);
-  const slowRows = useSlowMediaRows(mediaCard);
 
   const isChatSupported = useCallback(
     (r: HfModelResult) => {
@@ -4886,7 +4854,7 @@ export function HubModelPicker({
       let label = labels.get(id);
       if (!label) {
         label = (catalog &&
-          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows)) ?? {
+          curatedRowLabelFor(id, catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers)) ?? {
           name: id,
           tags: [],
         };
@@ -4898,7 +4866,7 @@ export function HubModelPicker({
       }
       return label;
     };
-  }, [catalog, hostClass, denseQuantSchemes, slowRows, diffusionLoad]);
+  }, [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers, diffusionLoad]);
 
   /** Browse rows only: whether the host can run a curated id at all, not whether it has room. */
   const curatedOfferable = useCallback(
@@ -4906,9 +4874,9 @@ export function HubModelPicker({
       if (!catalog) return true;
       if (downloadedSet.has(id.toLowerCase())) return true;
       const hit = artifactForRepoId(id, catalog);
-      return hit ? curatedArtifactIsOfferable(hit.artifact.repoId, hostClass, hit.group) : true;
+      return hit ? curatedArtifactIsOfferable(hit.artifact.repoId, hostClass, hit.group, mediaOffers) : true;
     },
-    [catalog, downloadedSet, hostClass],
+    [catalog, downloadedSet, hostClass, mediaOffers],
   );
 
   const withFullInstall =
@@ -4918,7 +4886,7 @@ export function HubModelPicker({
             !group.artifacts.some(
               (a) =>
                 downloadedSet.has(a.repoId.toLowerCase()) ||
-                curatedArtifactIsOfferable(a.repoId, hostClass, group),
+                curatedArtifactIsOfferable(a.repoId, hostClass, group, mediaOffers),
             ),
         ).length
       : 0;
@@ -5040,7 +5008,9 @@ export function HubModelPicker({
     };
     const pinned = catalog && pinnedGroupsFor(catalog, hostClass, smallSharedGpu);
     const unslothRows = leadRows(leadIds, orderRecommendedRows({
-      seeds: smallSharedGpu ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true) : catalogSeedRows,
+      seeds: smallSharedGpu
+        ? ggufFirst(catalogSeedRows, (r) => r.isGguf === true)
+        : rowsInOfferOrder(catalogSeedRows, catalog ?? [], mediaOffers),
       results: recommendedSearch.results,
       keep,
       deviceFiltered,
@@ -5052,7 +5022,7 @@ export function HubModelPicker({
       pinnedTogether: pinned
         ?.filter((g) => g.pinRowsTogether)
         .map((g) => g.canonicalId.toLowerCase()),
-      tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes),
+      tierOf: videoRecommendedTierFor(catalog, hostClass, denseQuantSchemes, mediaOffers),
     }));
     if (!communityRecommendedEnabled) return unslothRows;
     const above = new Set(unslothRows.map((r) => r.id.toLowerCase()));
@@ -5098,6 +5068,7 @@ export function HubModelPicker({
     hostClass,
     smallSharedGpu,
     denseQuantSchemes,
+    mediaOffers,
   ]);
 
   const moreById = useMemo(
@@ -5622,17 +5593,21 @@ export function HubModelPicker({
     );
     const gpuGb = mediaGpuGb(id) ?? expanderGpuGb ?? 0;
     const budgetKnown = expanderBudgetGpu.budgetKnown;
+    if (diffusionLoad) {
+      return leadingMediaGguf(id, variants, defaultVariant, imageLoad, {
+        gpuGb,
+        systemRamGb: expanderRamGb,
+        hostPooledMemory: hostSharesMemory,
+        budgetKnown,
+        largestMediaGb: hostSharesMemory ? gpu.mediaGgufMaxGb?.[id.toLowerCase()] : undefined,
+        isMac: hostIsMac,
+      });
+    }
     const anyBudget = gpuGb > 0 || expanderRamGb > 0;
     const { ordered } = pickerOrderedGgufVariants(variants, defaultVariant, {
       fitOf: (bytes) =>
-        diffusionLoad || !anyBudget
-          ? mediaGgufFit(bytes, {
-              gpuGb,
-              systemRamGb: expanderRamGb,
-              hostPooledMemory: hostSharesMemory,
-              budgetKnown,
-              largestMediaGb: hostSharesMemory ? gpu.mediaGgufMaxGb?.[id.toLowerCase()] : undefined,
-            })
+        !anyBudget
+          ? mediaGgufFit(bytes, { hostPooledMemory: hostSharesMemory, budgetKnown })
           : classifyGgufFit(bytes, {
               gpuGb,
               systemRamGb: expanderRamGb,
@@ -5643,7 +5618,6 @@ export function HubModelPicker({
       anyBudget,
       budgetKnown,
       cardGb: anyBudget ? audioCardGb : 0,
-      hostQuantLadder: diffusionLoad && usesHostQuantLadder(imageLoad, hostIsMac, gpuGb),
       repoId: id,
     });
     return ordered[0] ?? null;

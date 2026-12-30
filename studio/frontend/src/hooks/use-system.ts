@@ -85,6 +85,8 @@ export interface SystemInfoResponse {
   dense_quant_supported?: boolean;
   dense_quant_schemes?: string[];
   slow_media_rows?: Record<string, boolean>;
+  /** Null until the PC has been measured; absent on older backends. */
+  media_offers?: unknown[] | null;
   media_gguf_max_gb?: Record<string, number>;
   media_cards?: Record<
     string,
@@ -92,6 +94,7 @@ export interface SystemInfoResponse {
       dense_quant_supported?: boolean;
       dense_quant_schemes?: string[];
       slow_media_rows?: Record<string, boolean>;
+      media_offers?: unknown[] | null;
     }
   >;
   nvfp4_diffusion?: boolean;

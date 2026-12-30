@@ -278,7 +278,6 @@ import {
 } from "@/features/model-picker/components/model-selector/family-override";
 import { VIDEO_GEN_TASKS } from "@/features/model-picker/components/model-selector/pickers";
 import {
-  type HostClass,
   hostOffersDensePrecision,
 } from "@/features/model-picker/components/model-selector/host-artifact-policy";
 import {
@@ -288,13 +287,14 @@ import {
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
-  useDenseQuantSchemes,
+  type MediaHost,
   useHostClass,
+  useMediaHost,
   useNvfp4Diffusion,
   useNvfp4DiffusionKnown,
-  useSlowMediaRows,
 } from "@/hooks/use-host-class";
-import type { SlowMediaRows } from "@/lib/slow-media-rows";
+import { type DownloadOffer, offerPickMeta } from "@/features/media-catalog/download-offers";
+import { useDownloadOffers } from "@/features/media-catalog/use-download-offers";
 import { clipPrecisionSelection, clipTextEncoderPrecisionSelection } from "@/lib/clip-precision";
 import {
   type RestoredRecipe,
@@ -350,6 +350,7 @@ import { createPickGuard, runGgufRepoPick } from "@/lib/diffusion-gguf-pick";
 import { diffusionRoutePick } from "@/lib/diffusion-route-pick";
 import { useDiffusionPickToast } from "@/lib/use-diffusion-pick-toast";
 import {
+  INT8_OPTION,
   PRECISION_REFUSAL_TITLE,
   denseTextEncoderBuildLabel,
   denseTransformerBuildLabel,
@@ -374,6 +375,7 @@ import {
 import {
   diffusionPipelineLoadTarget,
   diffusionStagingEntries,
+  needsOnlyAssets,
   stagedDownloadRepoId,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -486,15 +488,11 @@ import {
 } from "./video-queue";
 import { videoReapplyTarget } from "./video-reapply";
 
-function useVideoModels(
-  host: HostClass,
-  denseQuantSchemes: readonly string[],
-  slowRows: SlowMediaRows,
-): ModelOption[] {
+function useVideoModels({ hostClass, denseQuantSchemes, slowRows, mediaOffers }: MediaHost): ModelOption[] {
   const catalog = useVideoCatalog();
   return useMemo(
-    () => catalogToModelOptions(catalog, host, denseQuantSchemes, slowRows),
-    [catalog, host, denseQuantSchemes, slowRows],
+    () => catalogToModelOptions(catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers),
+    [catalog, hostClass, denseQuantSchemes, slowRows, mediaOffers],
   );
 }
 
@@ -1480,7 +1478,8 @@ function VideoGenerator({
   });
   const mediaCard = cardForRow(mediaCards.answer);
   const hostClass = useHostClass(mediaCard);
-  const videoModels = useVideoModels(hostClass, useDenseQuantSchemes(mediaCard), useSlowMediaRows(mediaCard));
+  const videoModels = useVideoModels(useMediaHost(mediaCard, selectorOpen));
+  const offersOf = useDownloadOffers("video", mediaCard);
   const [pageMode, setPageMode] = useState<"create" | "restyle" | "train">("create");
   const recipeOpen = useCreateView((s) => s.recipeOpen);
   useEffect(() => {
@@ -1537,6 +1536,9 @@ function VideoGenerator({
   const dismissLoadToast = loadToast.dismiss;
   const pickToast = useDiffusionPickToast();
   const { requestConsent, consentDialog } = useImageDownloadConsent();
+  // The files of an offer taken in that window: its own load does not ask again.
+  const agreedOffer = useRef<string | null>(null);
+  const takeOfferRef = useRef<(offer: DownloadOffer) => void>(() => {});
   const pendingConsent = useRef<AbortController | null>(null);
   useEffect(() => {
     if (!active) pendingConsent.current?.abort();
@@ -3165,8 +3167,8 @@ function VideoGenerator({
       let incompatible: string | null = null;
       let incompatibleCode: string | null = null;
       try {
-        const plan = await getVideoDownloadPlan({
-          model_path: opts.displayRepoId ?? repoId,
+        const planFor = (id: string, opts: VideoLoadOptions, advanced: VideoLoadAdvanced) => getVideoDownloadPlan({
+          model_path: id,
           gguf_filename: opts.filename,
           base_repo: opts.baseRepo,
           model_kind: opts.kind,
@@ -3184,6 +3186,7 @@ function VideoGenerator({
           // A LoRA bakes into the dense denoiser: the plan must not stage a hosted quantized one.
           ...(videoLoraKind(opts.kind) && videoLoraSpecs(opts.loras, true) ? { loras: videoLoraSpecs(opts.loras, true) } : {}),
         });
+        const plan = await planFor(opts.displayRepoId ?? repoId, opts, advanced);
         // Report started so this superseded pick's `.then` spares the newer label.
         if (pick !== pickSeq.current || !owns()) {
           pickToast.dismiss(pickToastId);
@@ -3211,10 +3214,28 @@ function VideoGenerator({
           pickToast.dismiss(pickToastId);
           const consent = new AbortController();
           pendingConsent.current = consent;
-          const choice = await requestConsent({
+          const agreed = agreedOffer.current;
+          agreedOffer.current = null;
+          const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
+          const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
+            ? null
+            : offersOf(
+                { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
+                async (offer) => {
+                  const target = { kind: offer.loadKind, filename: offer.filename };
+                  const precision = offer.kind === "full" ? "none" : undefined;
+                  const found = await planFor(offer.repoId, target, {
+                    ...currentLoadAdvanced(offer.repoId, target, familyOverrideRequired),
+                    ...(offer.kind !== "gguf" && { transformer_quant: precision, text_encoder_quant: precision }),
+                  });
+                  return { plan: found, entries: diffusionStagingEntries(found.entries, offer.repoId, target) };
+                },
+              );
+          const choice = agreed === JSON.stringify(entries) ? { plan, entries, upgrade: false } : await requestConsent({
             model: opts.displayRepoId ?? repoId,
             plan,
             entries,
+            offers,
             noun: "videos",
             signal: consent.signal,
           });
@@ -3225,6 +3246,11 @@ function VideoGenerator({
           if (!choice) {
             setPlannedPrecisionOptions(null);
             return false;
+          }
+          if ("offer" in choice && choice.offer && offers && choice.offer.kind !== offers.picked) {
+            agreedOffer.current = JSON.stringify(choice.entries);
+            takeOfferRef.current(choice.offer);
+            return true;
           }
           pickToastId = showPickToast();
           pendingStagedLoad.current = {
@@ -3691,6 +3717,21 @@ function VideoGenerator({
       revertPick,
     ],
   );
+
+  useEffect(() => {
+    takeOfferRef.current = (offer) => {
+      if (offer.kind !== "gguf") {
+        const precision = offer.kind === "full" ? "none" : "auto";
+        if (precisionFor(offer.repoId).transformerQuant !== precision) {
+          showPrecisionOf(
+            { model: offer.repoId, model_kind: offer.loadKind },
+            { transformerQuant: precision, textEncoderQuant: precision },
+          );
+        }
+      }
+      handleModelSelect(offer.repoId, offerPickMeta(offer));
+    };
+  }, [handleModelSelect, precisionFor, showPrecisionOf]);
 
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
@@ -4222,7 +4263,7 @@ function VideoGenerator({
       {!status?.loaded || status.model_kind === "pipeline" ? (
         <PanelSelect
           label="Precision"
-          hint="How the model computes. Auto picks per model and GPU: usually INT8 (or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps plain bf16 for models where quantising was measured as no faster or visibly different, and when the device or memory plan can't take it, so Auto is not always the fastest choice. The header reports what Auto picked. Off always runs bf16."
+          hint="How the model computes. Auto picks per model and GPU: usually Fast FP8 (INT8, or FP8 where the card has it), quantising the transformer onto low-precision tensor cores, but it keeps plain bf16 for models where quantising was measured as no faster or visibly different, and when the device or memory plan can't take it, so Auto is not always the fastest choice. The header reports what Auto picked. Off always runs bf16."
           badge={<ResolvedBadge status={status} controlKey="transformer_quant" />}
           value={transformerQuant}
           onChange={(v) => setTransformerQuant(v as typeof transformerQuant)}
@@ -4234,7 +4275,7 @@ function VideoGenerator({
                   withNvfp4Option(
                     [
                       ["fp8", "FP8"],
-                      ["int8", "INT8"],
+                      ["int8", INT8_OPTION],
                       ["nvfp4", "NVFP4 (Blackwell)"],
                       ["mxfp8", "MXFP8 (Blackwell)"],
                     ] as SelectOption[],

@@ -1960,7 +1960,7 @@ export function ModelsPage() {
                   isGguf: selectedModel.isGguf,
                   loadId: selectedModel.loadId,
                 })
-              : diffusionRouteSearch(selectedModel.hubRepoId, selection),
+              : diffusionRouteSearch(selection.repoId ?? selectedModel.hubRepoId, selection),
         });
         return;
       }
