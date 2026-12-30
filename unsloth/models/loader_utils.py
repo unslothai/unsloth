@@ -6387,12 +6387,9 @@ def _unpack_offloaded_compressed_tensors(model):
 
 
 def _freeze_layers_on_disk(model):
-    """compressed-tensors 0.19 reads a trainable layer from disk as a computed tensor when its dtype changes, and
-    PEFT cannot freeze that. LoRA trains no layer that is on disk."""
-    # Not imported: a model with layers on disk has loaded it already.
+    """0.19 makes a trainable on-disk layer a computed tensor when cast; PEFT cannot freeze it."""
     disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
     onload = inspect.unwrap(getattr(disk, "onload", len))
-    # 0.20 and later mark the tensor after the cast, in a helper.
     if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
         return
     for module in model.modules():
