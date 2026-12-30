@@ -8256,6 +8256,11 @@ export const vi = {
     notOnModelScopeBody: "{model} không có trên ModelScope nên không thể chạy kiểm tra bảo mật và không thể tải từ đó. Hãy chuyển nguồn mô hình sang Hugging Face trong Cài đặt để sử dụng.",
     checksFailedTitle: "Không thể chạy kiểm tra bảo mật",
     checksFailedBody: "Không thể đọc {model} từ {source} nên không thể hoàn tất kiểm tra bảo mật và không thể tải. Hãy kiểm tra kết nối và token rồi thử lại. {note}",
+    ggufTitle: "Tệp mô hình này đã bị gắn cờ",
+    ggufBlockedTitle: "Đã chặn tệp mô hình",
+    ggufBody: "{model} chứa thứ mà một tệp mô hình bình thường không có. {note}",
+    ggufBlockedNote: "Nó có thể khiến mô hình đưa ra các lệnh tải xuống hoặc khởi chạy chương trình độc hại, nên không thể tải. Để dùng mô hình này, hãy đặt mẫu trò chuyện của riêng bạn.",
+    loadAnyway: "Vẫn tải",
     enableAndContinue: "Bật và tiếp tục",
   },
   tour: {

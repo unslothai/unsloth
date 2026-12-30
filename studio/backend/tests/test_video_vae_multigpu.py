@@ -152,6 +152,28 @@ def test_install_routes_tiled_decode_and_falls_back_off_cuda(monkeypatch):
     assert "tiled_decode" not in vae.__dict__ and vm.stats(pipe) is None
 
 
+def test_a_decode_that_stays_on_one_card_keeps_the_seam_free_tiles(monkeypatch):
+    from core.inference import video_vae_seamfree_tiles as seamfree
+
+    vae = _vae()
+    z = _latents(vae)
+    monkeypatch.setattr(seamfree, "GEOMETRY_LATENTS", (4, 2, 0, 1))
+    assert seamfree.install(vae)
+    with torch.no_grad():
+        ref = vae.tiled_decode(z, return_dict = False)[0]
+    pipe = types.SimpleNamespace(vae = vae)
+    assert vm.install(pipe, 1)
+    with torch.no_grad():
+        out = vae.tiled_decode(z, return_dict = False)[0]
+    assert vm.stats(pipe)["one_card"] == 1
+    assert torch.equal(out, ref) and getattr(vae, seamfree.STATS_ATTR)["seamfree"] == 2
+    vm.uninstall(pipe)
+    with torch.no_grad():
+        assert torch.equal(vae.tiled_decode(z, return_dict = False)[0], ref)
+    seamfree.uninstall(vae)
+    assert "tiled_decode" not in vae.__dict__
+
+
 def test_hooks_stay_with_the_source_while_the_copy_is_built():
     vae = _vae()
     calls = []

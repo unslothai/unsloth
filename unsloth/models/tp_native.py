@@ -2465,14 +2465,13 @@ def _refuse_adapter(path, proj):
         raise ValueError(
             f"Unsloth: tensor parallelism v1 supports one LoRA adapter per layer ({path} has {names})."
         )
-    magnitude = getattr(proj, "lora_magnitude_vector", None)
-    if magnitude is not None and len(magnitude):
-        raise ValueError(
-            f"Unsloth: tensor parallelism v1 does not support DoRA ({path}). Use plain LoRA (use_dora = False), or "
-            "train DoRA with DDP or FSDP2."
-        )
-    variants = proj.__dict__.get("lora_variant")
-    if variants:
+    from . import tp_dora
+
+    problem = tp_dora.refusal(path, proj, _weight(proj)[1])
+    if problem is not None:
+        raise ValueError(problem)
+    variants = proj.__dict__.get("lora_variant") or {}
+    if any(not tp_dora.is_dora(proj, name) for name in variants):
         raise ValueError(f"Unsloth: tensor parallelism v1 does not support LoRA variants ({path}).")
     for name in names:
         dropout = proj.lora_dropout[name] if "lora_dropout" in proj._modules else None
@@ -3907,9 +3906,11 @@ def _tp_projection_compute(self, x):
     mode = self.__dict__.get("_unsloth_tp_lora_mode", _MISSING)
     if mode is _MISSING:  # a projection not sharded by apply_tensor_parallel (tests)
         mode = _one_gpu_lora_mode(self)
-    if torch.is_autocast_enabled():  # the generated forward's own (CUDA) query
+    autocast = torch.is_autocast_enabled()  # the generated forward's own (CUDA) query
+    if autocast:
         mode = None
     out_dtype = out.dtype
+    magnitudes = self._modules.get("lora_magnitude_vector")
     active = _active_adapter(self) or ()
     for adapter in active:
         if adapter not in lora_A:
@@ -3919,6 +3920,15 @@ def _tp_projection_compute(self, x):
         if rows is not None:
             B = _kv_rows(B, rows)
         scaling = self.scaling[adapter]
+        if magnitudes is not None and adapter in magnitudes:
+            from . import tp_dora
+
+            x_lora = x if autocast else x.to(A.dtype)
+            out = tp_dora.add(self, adapter, out, x_lora, A, B, scaling, bias)
+            if autocast and _is_params4bit(W):
+                # PEFT's 4-bit layers keep DoRA's promoted dtype under autocast.
+                out_dtype = out.dtype
+            continue
         if mode is not None:
             step = mode
             if (
@@ -4742,6 +4752,8 @@ def _vocab_head_refusal(model, head, embed, tp, chain):
             _refuse_adapter("lm_head", head)
         except ValueError as e:
             return str(e)
+        if len(getattr(head, "lora_magnitude_vector", None) or ()):
+            return "DoRA (use_dora = True) on lm_head"
         if getattr(head, "merged", False):
             return "merged LoRA weights on lm_head"
     elif "base_layer" in head._modules:
@@ -6350,6 +6362,9 @@ def _shard_projection(region, proj, mesh, rank, tp):
             else:
                 _set_dtensor(A, "weight", A.weight, mesh, "shard", in_parts, 1, rank, tp)
                 _set_dtensor(B, "weight", B.weight, mesh, "replicate")
+    from . import tp_dora
+
+    tp_dora.shard(module, proj.style, parts, mesh, rank, tp)
     module.__dict__["_unsloth_tp_prior_forward"] = module.__dict__.get("forward", _MISSING)
     module._unsloth_tp_style = proj.style
     module._unsloth_tp_local = (
@@ -8786,6 +8801,9 @@ def sharded_loading(tp_mesh = None, plan = None):
 def _sharded_from_pretrained(state):
     from transformers import PreTrainedModel
 
+    from . import tp_dora
+
+    tp_dora.guard_init()
     descriptor = PreTrainedModel.__dict__["from_pretrained"]
     original = descriptor.__func__
     state = dict(state, models = [], active = False)

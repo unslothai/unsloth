@@ -996,9 +996,29 @@ _UNSUPPORTED_VIDEO_CHECKPOINTS: tuple[tuple[str, str], ...] = (
         "pipeline does not provide, so Unsloth cannot run it. Load a plain Wan2.1 text-to-video "
         "checkpoint instead.",
     ),
+    (
+        r"(?:^|[/\\])unsloth[/\\]+hunyuanvideo-1[-.]5-(?:480|720)p-fp8[/\\]*$",
+        "This repo holds only a shrunk copy of the HunyuanVideo-1.5 transformer in a format Unsloth does not read. "
+        "Load hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-480p_t2v or "
+        "hunyuanvideo-community/HunyuanVideo-1.5-Diffusers-720p_t2v instead.",
+    ),
     # Cosmos3 non-generators are listed here, not on the family rows, so detection names no family for them.
     *_COSMOS3_UNSUPPORTED,
 )
+
+
+_VIDEO_FP8_REPOS: dict[str, tuple[str, Optional[str]]] = {
+    "unsloth/minimax-h3-fp8": ("MiniMaxAI/MiniMax-H3", None),
+    "unsloth/ltx-2.3-fp8": ("unsloth/LTX-2.3-FP8", "ltx-2.3-22b-distilled.safetensors"),
+}
+
+
+def fp8_repo_model(repo_id: Optional[str]) -> Optional[tuple[str, Optional[str]]]:
+    key = (repo_id or "").strip()
+    found = _VIDEO_FP8_REPOS.get(key.lower())
+    if found is None or os.path.exists(os.path.expanduser(key)):
+        return None
+    return found
 
 
 def unsupported_video_checkpoint_reason(
