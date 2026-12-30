@@ -54,7 +54,6 @@ const withPlain = (given: object) => {
 
 interface Load { id: string; finish: () => void; fail: (message: string) => void }
 
-// The modules run anew for every page, but their source is the same: translating it again was most of the test time.
 const translated = new Map<string, string>();
 const compiled = (file: string): string => {
   let code = translated.get(file);

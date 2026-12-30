@@ -606,7 +606,6 @@ _rows_with_name: dict[str, list[tuple[str, int, str]]] = {}
 
 
 def read_rows_once(names: list[str]) -> None:
-    """One walk over the repo for every name: a walk per name was nearly all the time of --enumerate-dead."""
     out = _grep("|".join(re.escape(name) for name in names))
     # grep stops at a file's first undecodable match, so a shared walk could hide rows from another name.
     if not out or "binary file matches" in out.lower():

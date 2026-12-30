@@ -279,8 +279,6 @@ test("a reply with math streams near the cost of one without", () => {
   let mathMs = 0;
   let plainMs = 0;
 
-  // CPU time: on a busy host the short plain run finds a free core more often than the long one.
-  // Totals of all repeats, because Windows counts it in steps of about 16 ms.
   const cpuMs = (): number => {
     const { user, system } = process.cpuUsage();
     return (user + system) / 1000;
