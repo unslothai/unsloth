@@ -8,6 +8,7 @@ import { monitorGpus } from "@/components/monitor-cards";
 import { type SystemInfoResponse, fetchSystemInfo } from "@/hooks/use-system";
 import { useCallback, useEffect, useState } from "react";
 import { create } from "zustand";
+import { historyAvailable, useMonitorHistoryStore } from "./history-store";
 import {
   type GpuSample,
   type LiveCounters,
@@ -98,7 +99,11 @@ async function poll(intervalMs: number): Promise<void> {
     isPollingGap(Date.now() - before.t, intervalMs, lastIntervalMs);
   lastIntervalMs = intervalMs;
   const { windowMs, customMinutes } = useMonitorWindowStore.getState();
-  const windowSeconds = selectedWindowMs(windowMs, customMinutes) / 1000;
+  const hasHistory = historyAvailable(
+    useMonitorHistoryStore.getState().status,
+  );
+  const windowSeconds =
+    selectedWindowMs(windowMs, customMinutes, hasHistory) / 1000;
   const since =
     gap || (before?.decode == null && !before?.byModel)
       ? undefined

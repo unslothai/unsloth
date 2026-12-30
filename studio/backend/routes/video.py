@@ -39,6 +39,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from fastapi.encoders import jsonable_encoder
 from pydantic import ConfigDict, Field, ValidationError, model_validator
 from starlette.datastructures import UploadFile
+from starlette.responses import StreamingResponse
 
 from auth.authentication import (
     authenticated_via_api_key,
@@ -1203,6 +1204,7 @@ async def _generate_with_connection(
         connect = _cloud_connect(account, request.generator),
         folder = storage_roots.workspace_root(),
         request_id = request.request_id,
+        continued_from = request.continued_from,
     )
     if request.request_id:
         from core.inference import video_gallery
@@ -1243,7 +1245,7 @@ async def generate_video(
     local render, and the same routes follow and stop it by its ``video_id``.
 
     ``expect_model`` (``model_ref`` of GET /video/status) refuses the clip when another model is loaded."""
-    from core.inference import hosted_video_jobs
+    from core.inference import hosted_video_jobs, video_gallery
 
     if request.generator:
         from auth.authentication import security
@@ -1272,7 +1274,9 @@ async def generate_video(
         pinned = None
         if expect_model is not None:
             pinned = await asyncio.to_thread(_require_expected_video_model, expect_model)
-        return await _generate_here(request, current_subject, hf_token, uuid.uuid4().hex, pinned)
+        video_id = uuid.uuid4().hex
+        video_gallery.note_continued(video_id, request.continued_from)
+        return await _generate_here(request, current_subject, hf_token, video_id, pinned)
 
     if request.request_id:
         return await _answered_once(request.request_id, start, hosted = bool(request.generator))
@@ -2124,6 +2128,85 @@ async def read_video_settings(
     finally:
         await form.close()
     return VideoFileSettings(settings = settings, source = source)
+
+
+class VideoJoinRequest(BaseModel):
+    model_config = ConfigDict(extra = "forbid")
+
+    clip_ids: list[Annotated[str, Field(pattern = r"^[A-Za-z0-9_-]{1,128}$")]] = Field(
+        ..., min_length = 1, max_length = 200, description = "Saved clips in the order they play"
+    )
+    with_previous: bool = Field(
+        False,
+        description = "Put the clips that the first one was continued from in front of it",
+    )
+    check: bool = Field(
+        False, description = "Only say what the joined clip would be; nothing is written"
+    )
+    progress: bool = Field(
+        False,
+        description = "Answer with one JSON object per line: progress from 0 to 1, then the video or "
+        "an error. Closing the connection stops the join.",
+    )
+
+
+@router.post("/video/gallery/join")
+async def join_gallery_videos(
+    body: VideoJoinRequest, current_subject: str = Depends(get_current_subject)
+):
+    """One new clip from many, in order; the parts stay. Clips that differ are fitted to the first."""
+    try:
+        from core.inference import video_join
+        await asyncio.to_thread(__import__, "av")
+    except ImportError:
+        raise HTTPException(
+            status_code = 501, detail = "Joining clips needs the 'av' package (PyAV)."
+        ) from None
+
+    def _clips() -> list:
+        ids = body.clip_ids
+        return video_join.read_clips(
+            [*video_join.chain(ids[0]), *ids[1:]] if body.with_previous else ids
+        )
+
+    try:
+        clips = await asyncio.to_thread(_clips)
+        if body.check:
+            return await asyncio.to_thread(video_join.plan, clips)
+        if not body.progress:
+            return GalleryVideo(**await asyncio.to_thread(video_join.join, clips))
+    except video_join.JoinError as exc:
+        raise HTTPException(status_code = 400, detail = str(exc)) from None
+
+    stop, done = threading.Event(), [0.0]
+    # Started here: the answer's body runs after this request's account is gone.
+    task = asyncio.create_task(
+        asyncio.to_thread(
+            video_join.join, clips, lambda part: done.__setitem__(0, part), stop.is_set
+        )
+    )
+
+    # A stopped join ends with an error that nobody reads.
+    task.add_done_callback(lambda ended: ended.cancelled() or ended.exception())
+
+    async def _lines():
+        try:
+            while not task.done():
+                yield json.dumps({"progress": round(done[0], 3)}) + "\n"
+                await asyncio.wait({task}, timeout = 0.5)
+            record = GalleryVideo(**task.result())
+            yield json.dumps({"video": jsonable_encoder(record)}) + "\n"
+        except video_join.JoinError as exc:
+            yield json.dumps({"error": str(exc)}) + "\n"
+        except Exception as exc:  # noqa: BLE001 -- the answer has begun, so no status is left
+            logger.error("video_gallery.join_failed: %s", exc)
+            yield json.dumps({"error": "The clips could not be joined."}) + "\n"
+        finally:
+            stop.set()
+
+    return StreamingResponse(
+        _lines(), media_type = "application/x-ndjson", headers = {"X-Accel-Buffering": "no"}
+    )
 
 
 def _forget_terminal_video(video_id: Optional[str]) -> None:
