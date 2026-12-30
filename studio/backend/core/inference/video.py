@@ -8455,6 +8455,7 @@ def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
         current_selection,
         placement_decision,
         same_model_secondaries,
+        working_for_others,
     )
     from .video_ltx25 import encoder_resident_for_plan
 
@@ -8464,6 +8465,9 @@ def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
             return None
         selection = current_selection()
         cards = same_model_secondaries(selection)
+        if selection.automatic:
+            busy = working_for_others(cards)
+            cards = tuple(card for card in cards if card not in busy)
         return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None
     except Exception as exc:  # noqa: BLE001 - the encoder then stays beside the denoiser
         logger.warning("video.ltx25_te: no own card for the text encoder: %s", exc)

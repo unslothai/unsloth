@@ -10,6 +10,7 @@ import torch
 
 from ..rocm_build import is_rocm_torch
 from . import hip_runtime as H
+from ..out_of_memory import out_of_memory_errors
 
 __all__ = ["nf4_lora_rows", "nf4_lora_linear", "MAX_ROWS", "STATS"]
 
@@ -405,7 +406,7 @@ def nf4_lora_linear(
             bias,
             None if out is None else out[:, 0],
         )
-    except torch.OutOfMemoryError:
+    except out_of_memory_errors():
         raise
     except Exception as error:
         _FAILED[X.device.index] = error
