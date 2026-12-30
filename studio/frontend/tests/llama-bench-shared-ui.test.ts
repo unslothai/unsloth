@@ -15,7 +15,10 @@ test("llama-bench draws with the shared tiles, bar chart and log popover", () =>
   assert.doesNotMatch(tab, /function Tile\(/);
   assert.match(tab, /<BarChart/);
   assert.doesNotMatch(tab, /bg-primary transition-\[width\]/);
-  assert.match(tab, /<LogPopover\s+text=\{running\.log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
+  assert.match(tab, /<LogPopover\s+text=\{log\.map\(stripAnsi\)\.join\("\\n"\)\}/);
+  // While it runs, and after it failed.
+  assert.match(tab, /<RunLog log=\{running\.log\} \/>/);
+  assert.match(tab, /<RunLog log=\{failedLog\} \/>/);
   assert.doesNotMatch(tab, /bg-black\/80/);
 });
 
