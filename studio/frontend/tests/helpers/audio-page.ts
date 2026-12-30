@@ -303,7 +303,7 @@ export async function audioPage({ here = [], opened = null, ahead = false, addre
   const selector = () => (one("ModelSelector") ?? box().frame.picker.props.children).props;
   const act = async (run: () => unknown) => { run(); await settle(); };
   return {
-    world, simple, clones, songs, heard, settle, story: audio("story/story-run.ts"), find: view.find,
+    world, simple, clones, songs, heard, settle, audio, story: audio("story/story-run.ts"), find: view.find,
     picker: () => selector().value as string,
     getting: () => { const now = (box().frame ?? box()).getting; return now && { id: now.id, line: now.line, opening: now.opening, stop: now.onStop }; },
     asked: () => { const now = box().frame ?? box(); return now.getting ? null : now.asked; },

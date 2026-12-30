@@ -45,3 +45,15 @@ test("the Export page names AMD NPUs only when one is detected", async () => {
     /\{hasNpu\s*\?\s*"Export models and adapters for deployment, or convert GGUFs for AMD NPUs"/,
   );
 });
+
+test("picked GGUF quants outlive a look at another export method and count for GGUF only", async () => {
+  const page = await readSrcAsync("features/export/export-page.tsx");
+  const counted = page.match(/const quantLevels = (.+);/)?.[1];
+  assert.ok(counted, "the picked quants are not told apart from the ones that count");
+  const quantLevels = new Function("exportMethod", "pickedQuants", "NO_QUANTS", `return ${counted}`);
+  const picked = ["Q4_K_M", "Q8_0"];
+  assert.deepEqual(quantLevels("gguf", picked, []), picked);
+  for (const method of ["merged", "lora", null])
+    assert.deepEqual(quantLevels(method, picked, []), []);
+  assert.doesNotMatch(page, /setQuantLevels\(\[\]\)/, "another method dropped the picked quants");
+});
