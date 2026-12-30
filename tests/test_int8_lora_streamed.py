@@ -184,7 +184,6 @@ def test_a_weight_that_does_not_stream_from_ram_stays_16_bit(monkeypatch):
     assert not state.ready and torch.equal(layer(x), torch.nn.functional.linear(x, want))
 
 
-# PyTorch's own error, and what the driver reports.
 @pytest.mark.parametrize(
     "error", [torch.cuda.OutOfMemoryError("no room"), RuntimeError("CUDA error: out of memory")]
 )
