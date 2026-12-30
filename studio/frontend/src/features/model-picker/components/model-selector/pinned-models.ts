@@ -126,6 +126,8 @@ interface PinnedModelsState {
   toggleRepoPinned: (repoId: string) => void;
   replacePinned: (fromKey: string, toKey: string) => void;
   movePinned: (fromKey: string, toKey: string) => void;
+  /** Moves pins shown as one row; one left behind could keep the row in place. */
+  movePinnedKeys: (keys: readonly string[], targetKey: string, edge: "top" | "bottom") => void;
   moveRepoPinned: (fromId: string, targetId: string, edge: "top" | "bottom") => void;
   beginPinnedDrag: () => void;
   /** Only the first of drop and dragend decides. */
@@ -185,6 +187,20 @@ export const usePinnedModelsStore = create<PinnedModelsState>((set, get) => ({
       const next = [...state.pinned];
       next.splice(to, 0, ...next.splice(from, 1));
       if (dragSnapshot === null) writePinned(next);
+      return { pinned: next };
+    }),
+  movePinnedKeys: (keys, targetKey, edge) =>
+    set((state) => {
+      const next = state.pinned.filter((key) => !keys.includes(key));
+      const target = next.indexOf(targetKey);
+      if (target < 0) return state;
+      next.splice(
+        edge === "bottom" ? target + 1 : target,
+        0,
+        ...state.pinned.filter((key) => keys.includes(key)),
+      );
+      if (sameOrder(state.pinned, next)) return state;
+      writePinned(next);
       return { pinned: next };
     }),
   moveRepoPinned: (fromId, targetId, edge) =>

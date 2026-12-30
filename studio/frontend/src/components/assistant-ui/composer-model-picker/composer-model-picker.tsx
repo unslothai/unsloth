@@ -336,7 +336,7 @@ interface Row extends PickerRow {
   partial?: boolean;
   resumable?: boolean;
   favoriteQuant?: string;
-  /** Every pin a quant's favorite row stands for. */
+  /** Every pin this favorite row stands for, in saved order. */
   favoriteKeys?: string[];
   inventoryKey?: string;
   variant?: string;
@@ -3366,7 +3366,7 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
       if (row.kind === "external") {
         return pinnedConnected.includes(row.id) ? row.id : null;
       }
-      return favoritePinKey(pinned, row.id, row.favoriteQuant);
+      return row.favoriteKeys?.[0] ?? favoritePinKey(pinned, row.id);
     },
     [pinned, pinnedConnected],
   );
@@ -3629,14 +3629,10 @@ export const ComposerModelPicker = memo(function ComposerModelPicker({
     scope: "composer-favorites",
     order: () => favoriteDragOrder(false),
     onDrop: (fromKey, drop) => {
-      const store = usePinnedModelsStore.getState();
-      const anchor = pinDropAnchor(store.pinned, fromKey, drop.key, drop.edge);
-      if (!anchor) {
-        return;
-      }
-      store.beginPinnedDrag();
-      store.movePinned(fromKey, anchor);
-      store.endPinnedDrag(true);
+      const moved = shownRows.find((row) => row.favoriteKeys?.[0] === fromKey);
+      usePinnedModelsStore
+        .getState()
+        .movePinnedKeys(moved?.favoriteKeys ?? [fromKey], drop.key, drop.edge);
     },
   });
   const connectedFavoriteDrag = usePinnedRowDrag({

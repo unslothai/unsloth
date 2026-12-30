@@ -368,7 +368,7 @@ export function dedupeRows<T extends PickerRow>(rows: readonly T[]): T[] {
 
 /**
  * Favorites lists each pinned quant of a repo as its own row, as the header picker did.
- * A pinned repo keeps its own row too, unless its only quant on disk is already listed.
+ * A pinned repo keeps its own row, which also stands for its only quant on disk.
  */
 export function expandQuantFavorites<
   T extends PickerRow & {
@@ -410,8 +410,11 @@ export function expandQuantFavorites<
     if (quants.size === 0) {
       return [row];
     }
-    const sole = whole.length > 0 ? quants.get(norm(soleQuantOf(row))) : undefined;
-    sole?.keys.push(...whole);
+    const soleQuant = whole.length > 0 ? norm(soleQuantOf(row)) : "";
+    const sole = quants.get(soleQuant);
+    if (sole) {
+      quants.delete(soleQuant);
+    }
     const perQuant = [...quants.values()].map(({ quant, keys }) => {
       const copy = row.loadedCopies?.find((c) => norm(c.quant) === norm(quant));
       return {
@@ -434,20 +437,22 @@ export function expandQuantFavorites<
             }),
       };
     });
-    return whole.length > 0 && !sole ? [row, ...perQuant] : perQuant;
+    if (sole) {
+      const keys = new Set([...whole, ...sole.keys]);
+      return [
+        { ...row, favoriteKeys: pinned.filter((key) => keys.has(key)) },
+        ...perQuant,
+      ];
+    }
+    return whole.length > 0 ? [row, ...perQuant] : perQuant;
   });
 }
 
 export function favoritePinKey(
   pinned: readonly string[],
   id: string,
-  quant?: string,
 ): string | null {
   const base = norm(id);
-  if (quant) {
-    const want = `${base}::${norm(quant)}`;
-    return pinned.find((key) => norm(key) === want) ?? null;
-  }
   return (
     pinned.find((key) => {
       const k = norm(key);

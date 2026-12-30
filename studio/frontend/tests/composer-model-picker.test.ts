@@ -1786,14 +1786,10 @@ test("Favorites lists each pinned quant of a repo as its own row, as the header 
     2,
   );
   assert.equal(
-    favoritePinKey(pinned, "unsloth/Test-GGUF", "q8_0"),
-    "unsloth/test-gguf::Q8_0",
-  );
-  assert.equal(
     favoritePinKey(pinned, "unsloth/Test-GGUF"),
     "unsloth/Test-GGUF::Q4_K_M",
   );
-  assert.equal(favoritePinKey(pinned, "unsloth/Test-GGUF", "IQ1_M"), null);
+  assert.equal(favoritePinKey(pinned, "unsloth/Missing-GGUF"), null);
 });
 
 test("a pinned quant loads that quant, never the repo's default", () => {
@@ -1810,7 +1806,7 @@ test("a pinned quant loads that quant, never the repo's default", () => {
   );
   assert.match(
     picker,
-    /return favoritePinKey\(pinned, row\.id, row\.favoriteQuant\);/,
+    /return row\.favoriteKeys\?\.\[0\] \?\? favoritePinKey\(pinned, row\.id\);/,
   );
   // Unstarring a quant row drops only the pins that row stands for.
   assert.match(
@@ -1850,7 +1846,9 @@ test("Favorites lists a model and quant once, and its star removes every pin beh
     [`${id}::Q8_0`, "org/Other", id],
   ]) {
     const rows = list(id, pinned, "q8_0");
-    assert.deepEqual(quants(rows), ["Q8_0"]);
+    // The repo's row stays: it loads from disk, a pinned quant's row asks the Hub first.
+    assert.deepEqual(quants(rows), [undefined]);
+    assert.equal(rows[0].key, `gguf:${id}`);
     usePinnedModelsStore.setState({ pinned });
     usePinnedModelsStore.getState().unpinKeys(rows[0].favoriteKeys ?? []);
     assert.deepEqual(usePinnedModelsStore.getState().pinned, ["org/Other"]);
@@ -1868,8 +1866,33 @@ test("Favorites lists a model and quant once, and its star removes every pin beh
   const merged = list(id, [id, `${id}::Q8_0`, `${id}::Q4_K_M`], "Q8_0");
   assert.deepEqual(
     merged.map((r) => r.favoriteKeys),
-    [[`${id}::Q8_0`, id], [`${id}::Q4_K_M`]],
+    [[id, `${id}::Q8_0`], [`${id}::Q4_K_M`]],
   );
+  // Dragging a merged row moves every pin behind it, so none holds it in place.
+  const lower = "org/m-gguf::q8_0";
+  for (const [pinned, sole] of [
+    [[`${id}::Q8_0`, lower, "org/X", "org/Y"], null],
+    [[id, `${id}::Q8_0`, "org/X", "org/Y"], "Q8_0"],
+    [[id, "org/X", `${id}::Q8_0`, "org/Y"], "Q8_0"],
+  ] as const) {
+    const [row] = list(id, [...pinned], sole);
+    const keys = row.favoriteKeys ?? [];
+    usePinnedModelsStore.setState({ pinned: [...pinned] });
+    const store = usePinnedModelsStore.getState();
+    store.movePinnedKeys(keys, "org/Y", "bottom");
+    const down = ["org/X", "org/Y", ...keys];
+    assert.deepEqual(usePinnedModelsStore.getState().pinned, down);
+    store.movePinnedKeys(keys, "org/X", "top");
+    assert.deepEqual(usePinnedModelsStore.getState().pinned, [
+      ...keys,
+      "org/X",
+      "org/Y",
+    ]);
+    // Onto itself or onto a favorite that is gone: nothing moves.
+    store.movePinnedKeys(keys, keys[1], "top");
+    store.movePinnedKeys(keys, "org/Gone", "top");
+    assert.equal(usePinnedModelsStore.getState().pinned[0], keys[0]);
+  }
   // Two folders that differ by case are two models.
   assert.deepEqual(
     list("/models/A", ["/models/A::Q8_0", "/models/a::Q8_0"], null).map(
