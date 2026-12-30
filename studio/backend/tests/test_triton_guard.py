@@ -394,9 +394,12 @@ out(verdict = verdict, failed = failed)
 @pytest.mark.parametrize("why", ["no_compiler", "old_card"])
 def test_real_torchao_with_mslk_imports_once_triton_is_off(tmp_path, why):
     """A Linux install with a CUDA torch: transformers and diffusers import torchao, and that imports mslk."""
+    # mslk links the NVIDIA driver's libraries, so a machine without a driver cannot load it.
+    loads = subprocess.run([sys.executable, "-c", "import mslk"], capture_output = True)
+    if loads.returncode != 0:
+        pytest.skip("mslk is not installed or cannot load here")
     for name in ("triton", "torchao", "diffusers", "transformers"):
         pytest.importorskip(name)
-    pytest.importorskip("mslk", exc_type = ImportError)
     if why == "old_card":
         got = _run(
             _CARDS.format(cards = [(6, 1)], hip = None).replace("return healthy", "pass")
