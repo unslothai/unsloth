@@ -4,13 +4,14 @@
 from typing import Literal, Optional
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, ConfigDict
+from pydantic import ConfigDict
 
 from auth import policy
 from auth.authentication import authenticated_via_api_key, get_current_subject
 from loggers import get_logger
 from routes.provider_credentials import require_ui_session
 from utils import network_settings
+from utils.lazy_model import BaseModel
 from utils.utils import log_and_http_error
 
 logger = get_logger(__name__)

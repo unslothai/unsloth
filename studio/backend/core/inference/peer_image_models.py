@@ -17,32 +17,46 @@ MAKING_IMAGE = "It is making an image right now. Try again when it is done."
 MAKING_VIDEO = "It is making a video right now. Try again when it is done."
 ANSWERING = "A chat is being answered there right now. Try again when it is done."
 LOADING = "It is loading another model right now. Try again when it is done."
+FILES_MISSING = "files_missing"
+
+
+def files_missing(pick: MediaModelPick) -> dict[str, Any]:
+    from core.inference.gpu_arbiter import DIFFUSION
+    from core.inference.media_locality import missing_parts
+    return {
+        "code": FILES_MISSING,
+        "message": "Files this model needs are missing there. Load it once on the Images page of that computer.",
+        "missing": missing_parts(DIFFUSION, pick),
+    }
 
 
 def _listed() -> dict[str, tuple[str, MediaModelPick]]:
     """{id: (label, pick)}. Two models of one name are left out: a load could not tell them apart."""
     from core.inference.chat_image_models import DRAWS, EDITS, chat_image_models
-    from core.inference.remote_unsloth_images import _model_label, model_id
-    from core.inference.model_ids import display_model_name
+    from core.inference.model_ids import public_model_id
+    from core.inference.remote_unsloth_images import model_id, model_label
     from hub.utils.gguf import extract_quant_token
 
     rows = []
     for model in chat_image_models(DRAWS | EDITS):
         name = model.repo_id or model.name
         filename = model.pick.gguf_filename
-        quant = (
-            extract_quant_token(filename) if filename and model.pick.model_kind == "gguf" else None
+        gguf = model.pick.model_kind == "gguf"
+        quant = extract_quant_token(filename) if filename and gguf else None
+        folder = None if model.repo_id else model.pick.model_path
+        label = model_label(name, filename, quant, folder)
+        id = model_id({"repo_id": name, "gguf_filename": filename})
+        rows.append((id, label, name, model.pick))
+    seen = Counter(id for id, *_ in rows)
+    same = Counter(label.lower() for _, label, *_ in rows)
+    return {
+        id: (
+            (f"{label} ({public_model_id(name)})" if same[label.lower()] > 1 else label)[:300],
+            pick,
         )
-        label = _model_label(display_model_name(name))
-        rows.append(
-            (
-                model_id({"repo_id": name, "gguf_filename": filename}),
-                f"{label} {quant}" if quant else label,
-                model.pick,
-            )
-        )
-    seen = Counter(id for id, _, _ in rows)
-    return {id: (label[:300], pick) for id, label, pick in rows if seen[id] == 1 and len(id) <= 300}
+        for id, label, name, pick in rows
+        if seen[id] == 1 and len(id) <= 300
+    }
 
 
 def listed_models(status: dict) -> list[dict[str, str]]:

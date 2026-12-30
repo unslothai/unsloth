@@ -168,7 +168,7 @@ export const zhTW = {
     sizeUnknown: "無法檢查下載。請檢查網路連線，然後重新開啟。",
     downloaded: "已下載",
     fits: "適合這部電腦",
-    fitsWithMemory: "可在此執行，同時使用系統記憶體",
+    fitsWithMemory: "可執行，但稍慢",
     download: "下載",
     load: "載入",
     downloading: "正在下載 {model}",
@@ -860,6 +860,7 @@ export const zhTW = {
     ask: "{tool} 想要連線到 {host}。",
     upload: "{tool} 已向 {host} 傳送 {size}，並想繼續傳送。",
     page: "模型想要開啟 {host}。",
+    pickSites: "允許此訊息存取：",
     allow: "在此對話中允許",
     always: "一律允許",
     deny: "拒絕",
@@ -1187,6 +1188,10 @@ export const zhTW = {
     title: "模型速度變慢了",
     description:
       "另一個程式正在占用顯示卡記憶體。關閉該程式即可恢復全速。",
+    ownDescription:
+      "另一個 Unsloth 模型（例如語音模型）正在使用顯示卡記憶體。請卸載它或讓它在 CPU 上執行，然後重新載入聊天模型。",
+    reloadDescription:
+      "顯示卡記憶體已重新釋出，但模型的一部分仍在系統記憶體中。重新載入模型即可恢復全速。",
   },
   chatMenu: {
     more: "聊天選項",
@@ -1443,6 +1448,8 @@ export const zhTW = {
       translate: "翻譯",
       characters: "角色",
       monitor: "監控",
+      usage: "用量",
+      usageDetails: "查看用量詳情",
       assistants: "助理",
       imagesDescription: "生成圖片",
       videoDescription: "生成影片",
@@ -2359,6 +2366,10 @@ export const zhTW = {
           label: "搜尋聊天",
           description: "開啟聊天搜尋對話框",
         },
+        openAudioTools: {
+          label: "音訊工具",
+          description: "開啟所有音訊工具清單",
+        },
         openMcpServers: {
           label: "MCP 伺服器",
           description: "為此聊天設定 MCP 伺服器",
@@ -2837,8 +2848,13 @@ export const zhTW = {
           "較小的上限使用較少記憶體。無法容納的錄音需要較高的上限或自動。適用於「語音」與「轉錄」中的 Qwen3-ASR。",
         sttContextTokens: "{count} 個 token",
         sttDeviceAuto: "有 GPU 時使用 GPU",
+        sttDeviceGpu: "GPU",
         sttDeviceCpu: "CPU RAM",
-        sttDeviceAutoDescription: "有 GPU 時使用 GPU，否則使用 CPU。",
+        sttDeviceAutoDescription: "聊天模型之外還有空間時使用 GPU，否則使用 CPU。",
+        sttDeviceGpuDescription: "一律使用 GPU。如果聊天模型已占滿 GPU，聊天會明顯變慢。",
+        sttDeviceBesideChat: "聊天模型正在使用 GPU 記憶體，因此目前在 CPU 上執行。選擇 GPU 可變更。",
+        sttDeviceSlowOnCpu:
+          "此模型在 CPU 上較慢，所需時間可能是錄音長度的數倍。較小的模型快得多。",
         sttDeviceCpuDescription:
           "將模型保留在系統 RAM 中。轉錄速度較慢，但不會使用 GPU 記憶體。",
         sttModelSearchPlaceholder: "搜尋 HF 上的任何模型",
@@ -3053,6 +3069,7 @@ export const zhTW = {
         datasetsDescription: "準備 Datasets 及其相依套件，以供預覽和處理使用。",
         mediaLabel: "圖片與影片模型",
         mediaDescription: "準備 Diffusers 及模型共用的相依套件。",
+        mediaAutomatic: "過去 14 天內載入過圖片或影片模型，因此已自動開啟。",
         advanced: "進階",
         quantizationLabel: "圖片量化預先檢查",
         quantizationDescription: "在首次載入量化圖片模型前檢查支援情況。可能短暫增加 RAM 用量。",
@@ -3125,7 +3142,7 @@ export const zhTW = {
         idleUnsaved: "尚未儲存。",
         keepKv: "卸載後保留聊天上下文",
         keepKvDescription:
-          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 10 GB 磁碟空間。",
+          "在閒置卸載前，或在圖片或影片模型佔用 GPU 前儲存 KV 快取，讓恢復的聊天不必重新讀取記錄。最多佔用 32 GB 磁碟空間。",
         keepKvKeywords:
           "KV 快取 上下文 交換 恢復 圖片 影片 kv cache context swap resume image video",
         apiOnly: "只卸載由 API 載入的模型",
@@ -3450,15 +3467,15 @@ export const zhTW = {
         descriptionCpu:
           "輕量安裝（GGUF）。找不到支援的 GPU，因此完整安裝會加入 CPU 訓練。",
         action: "升級為完整安裝",
-        confirmTitle: "要升級為完整安裝嗎？",
-        confirmDescription:
-          "此輕量安裝可執行 GGUF 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
-        confirmDescriptionMlx:
-          "此輕量安裝可執行 GGUF/MLX 模型。完整安裝會為這台電腦的 GPU 加入 PyTorch，以啟用訓練、匯出、影片、safetensors 模型及更多圖片生成功能。這會下載數 GB 的資料（至少需要 5 GB 磁碟空間）並重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
-        confirmDescriptionCpu:
-          "此輕量安裝可執行 GGUF 模型。這台電腦找不到支援的 GPU，因此完整安裝會加入 CPU 版的 PyTorch，以啟用 CPU 訓練。CPU 訓練比 GPU 訓練慢得多。這需要至少 5 GB 磁碟空間，並會重新啟動伺服器。聊天、模型和設定都會保留。此程序可能需要幾分鐘。",
+        confirmTitle: "需要安裝 PyTorch",
+        confirmDescription: "訓練、匯出、影片和快速圖像生成需要 PyTorch，它需要 5 GB 磁碟空間。",
+        confirmDescriptionCpu: "在這台電腦的 CPU 上訓練需要 PyTorch，它需要 5 GB 磁碟空間。速度比顯示卡慢得多。",
         runCommand: "結束 Unsloth，然後在安裝它的電腦上執行：",
-        confirmAction: "升級",
+        modelTitle: "此模型需要 PyTorch",
+        modelDescription: "PyTorch 占用 5 GB 磁碟空間。GGUF 版本不需要 PyTorch 就能執行。",
+        modelDescriptionNoGguf: "PyTorch 占用 5 GB 磁碟空間。此模型沒有 GGUF 版本。",
+        useGguf: "使用 GGUF",
+        installPyTorch: "安裝 PyTorch",
         keywords:
           "完整安裝 升級 安裝類型 僅聊天 gguf 加入訓練 訓練 微調 pytorch torch 匯出 影片 圖片生成 safetensors full install upgrade chat only training fine-tune export video image generation",
       },
@@ -3898,6 +3915,15 @@ export const zhTW = {
       monitorWindowOff: "關閉",
       monitorRefresh: "重新整理頻率",
       monitorRefreshDescription: "頻率越低，透過遠端連線時使用的 CPU 和網路越少。",
+      monitorHistoryShort: "記錄歷史",
+      monitorHistory: "在背景記錄歷史",
+      monitorHistoryDescription: "Unsloth 執行期間，即使沒有開啟監視器，也會每 {seconds} 秒讀取一次數據，並保留 {days} 天。會使用少量 CPU，並可能讓部分筆電的 GPU 無法休眠。",
+      monitorHistorySaved: "已儲存的歷史",
+      monitorHistorySavedDescription: "自 {date} 起，共 {size}",
+      monitorHistoryClear: "清除",
+      monitorHistoryClearTitle: "清除已儲存的歷史？",
+      monitorHistoryClearDescription: "所有已記錄的數據都會刪除，且無法復原。",
+      monitorHistoryError: "無法更新監視器歷史",
       monitorWindowUnit: "分鐘",
       showFloatingWindow: "顯示浮動視窗",
       showFloatingWindowDescription:
@@ -3961,6 +3987,8 @@ export const zhTW = {
         title: "GPU 裝置",
         memory: "GPU 記憶體",
         sharedWithSystemRam: "與系統 RAM 共用",
+        noGgufKernels:
+          "GGUF 模型不使用此顯示卡：已安裝的 llama.cpp 引擎沒有適用於它的程式碼。",
         estimatedAvailable: "估計可用：{value}",
         alsoSystemRam: "還可借用最多 {value} 系統 RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp {backend} 版本",
@@ -7379,6 +7407,7 @@ export const zhTW = {
     selectItem: "選取 {name}",
     selection: {
       startChat: "開始聊天",
+      joinClips: "合併片段",
       move: "移動",
       selectAll: "全選",
       countOfTotal: "已選取 {count} 個（共 {total} 個）",
@@ -7390,6 +7419,7 @@ export const zhTW = {
       chatWithModel: "與此模型聊天",
       editImage: "編輯圖片",
       makeVideo: "製作影片",
+      joinBefore: "與前一個片段合併",
       addToFavorites: "加入我的最愛",
       regenerateTitle: "重新產生標題",
       removeFromFavorites: "從我的最愛移除",
@@ -7901,6 +7931,11 @@ export const zhTW = {
     notOnModelScopeBody: "{model} 在 ModelScope 上無法使用,因此無法執行安全檢查,也無法從該來源載入。請在設定中將模型來源切換為 Hugging Face 後使用。",
     checksFailedTitle: "無法執行安全檢查",
     checksFailedBody: "無法從 {source} 讀取 {model},因此安全檢查未能完成,也無法載入。請檢查網路連線和權杖後重試。{note}",
+    ggufTitle: "此模型檔案被標記為可疑",
+    ggufBlockedTitle: "模型檔案已封鎖",
+    ggufBody: "{model} 包含一般模型檔案不會有的內容。{note}",
+    ggufBlockedNote: "它可能讓模型給出下載或啟動有害程式的指令，因此無法載入。若要使用此模型，請為它設定您自己的聊天範本。",
+    loadAnyway: "仍要載入",
     enableAndContinue: "啟用並繼續",
   },
   tour: {
@@ -8384,6 +8419,8 @@ export const zhTW = {
       queueStoppedDescription: "某個比較步驟失敗，其餘提示詞未傳送。",
       queueProgress: "提示詞 {current} / {total}",
       queuePausedDescription: "無法傳送下一則提示詞。請繼續佇列以重試。",
+      messageNotSent: "訊息未傳送",
+      documentFailedDescription: "無法處理 {name}。你仍可以不附上此檔案傳送。",
       messageNotQueued: "訊息未加入佇列",
       messageNotQueuedDescription: "聊天或設定已變更。請重新傳送。",
       queueStartFailed: "無法啟動提示詞佇列",
@@ -9571,7 +9608,7 @@ export const zhTW = {
     },
     announcement: {
       title: "認識全新的側邊面板",
-      createTitle: "圖片、音訊與影片，煥然一新",
+      createTitle: "認識 Unsloth Creative Studio",
       learnMore: "瞭解詳情",
       description: "在聊天旁瀏覽網頁、開啟檔案並查看每個步驟。",
       editsTitle: "檢視、提交並推送",
@@ -9608,6 +9645,9 @@ export const zhTW = {
       updating: "正在更新…",
     },
     deleteImpact: {
+      localCounting: "正在檢查哪些檔案屬於此模型…",
+      localFiles: "將刪除的檔案：{count} 個（{size}）",
+      localKept: "不屬於此模型，會留在資料夾中：{names}",
       namesPair: "{first} 和 {second}",
       namesMore: "{first}、{second} 及其他 {count} 個",
       blocked: "這些是 {models} 仍需要的共用資源，因此暫時無法移除。請先刪除那些模型。",
@@ -9616,6 +9656,7 @@ export const zhTW = {
       deleteAll: "刪除全部 {count} 個",
       folder: "資料夾：{path}",
       reclaimed: "將釋放 {size} 的磁碟空間。",
+      ownParts: "其中包括此模型在 {assets} 中的檔案（{size}）。",
       retained: "{size} 的共用資源會保留在磁碟上：{models} 仍需要 {assets}。",
       freeable: "這也會留下 {size} 不再被其他項目需要的共用資源（{assets}）。可在「裝置上」分頁中使用「釋放空間」將其移除。",
     },
@@ -10240,6 +10281,8 @@ export const zhTW = {
       memoryOffHint: "開啟後適用於你的所有聊天。",
       apps: "應用程式和 MCP 伺服器",
       appsHint: "選擇此專案的聊天可以使用什麼。",
+      appsOwn: "使用此專案自己的應用程式",
+      appsOwnHint: "此處的新聊天會預設啟用下方選擇的應用程式，其他聊天不受影響。",
       appsNone: "還沒有啟用任何應用程式或 MCP 伺服器。",
       useMemory: "使用記憶",
       useMemoryHint: "此處的聊天會記住有用的細節，供下次使用。",

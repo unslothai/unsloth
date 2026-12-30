@@ -99,3 +99,18 @@ def test_ideogram4_tip_asks_for_json_captions():
     hint = detect_family("ideogram-4").prompt_hint
     assert "JSON caption" in hint
     assert "blocked by safety filter" in hint
+
+
+@pytest.mark.parametrize(
+    ("name", "want"),
+    [
+        ("someMix_Flux2Klein_v4_Base-Q4_K_M.gguf", {"steps": 20, "guidance": 5.0}),
+        ("someMix_Flux2Klein_v4-Q4_K_M.gguf", {"steps": 4, "guidance": 1.0}),
+    ],
+)
+def test_sd_cpp_status_carries_the_recipe_of_the_file(name, want):
+    backend = _loaded_sd_cpp_backend("flux.2-klein")
+    backend._state = dataclasses.replace(backend._state, repo_id = "/models/mine", gguf_filename = name)
+    status = DiffusionStatusResponse(**backend.status())
+    assert status.generation_defaults == want
+    assert status.generation_defaults_from_header is False

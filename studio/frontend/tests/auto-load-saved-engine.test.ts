@@ -71,6 +71,7 @@ async function requestFor(
     reconcilePersistedGpuIds: (ids: number[] | null) => ids,
     reconcileTensorSplit: () => null,
     resolveSpeculativeType: () => "auto",
+    openChatTokens: () => 651,
     canAutoLoadRecordingFailures: async (_label: string, request: Request) => {
       sent = request;
       return false;
@@ -156,4 +157,9 @@ test("a GGUF never auto-loads on vLLM or SGLang, which cannot read it", async ()
   for (const engine of ["vllm", "sglang"]) {
     assert.equal((await requestFor(QWEN4, { engine })).engine, "auto");
   }
+});
+
+test("only a GGUF load names the tokens of the open chat", async () => {
+  assert.equal((await requestFor(QWEN4, {})).open_chat_tokens, 651);
+  assert.equal((await requestFor(CHECKPOINT, {})).open_chat_tokens, undefined);
 });

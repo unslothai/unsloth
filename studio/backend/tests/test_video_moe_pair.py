@@ -17,6 +17,11 @@ from core.inference.video_moe_pair import (
     moe_pick_pairs,
 )
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 COMFY_HIGH = "split_files/diffusion_models/wan2.2_t2v_high_noise_14B_fp8_scaled.safetensors"
 COMFY_LOW = "split_files/diffusion_models/wan2.2_t2v_low_noise_14B_fp8_scaled.safetensors"
 GGUF_HIGH = "HighNoise/Wan2.2-T2V-A14B-HighNoise-Q4_K_M.gguf"
@@ -131,7 +136,7 @@ def test_gguf_inline_fetch_offers_header_reuse_to_both_experts(monkeypatch, tmp_
 
 def _touch(path: Path) -> Path:
     path.parent.mkdir(parents = True, exist_ok = True)
-    path.write_bytes(b"\0")
+    write_whole(path)
     return path
 
 

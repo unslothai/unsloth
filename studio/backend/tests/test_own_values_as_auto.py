@@ -16,7 +16,9 @@ import _launch_plan_harness as H  # noqa: E402
 
 from core.inference import llama_cpp as L  # noqa: E402
 from core.inference.llama_server_args import (  # noqa: E402
+    args_are_server_defaults,
     args_beside_auto,
+    args_beside_autos_memory,
     args_repeat,
     args_set_by_hand,
     args_that_plan,
@@ -1001,6 +1003,267 @@ def test_an_argument_repeats_autos_command(args, want):
     assert args_repeat(args.split(), COMMAND) is want
 
 
+def test_every_typed_drafter_kind_must_be_in_autos_command():
+    mtp = ["--spec-type", "draft-mtp", "--spec-draft-n-max", "3"]
+    chain = ["--spec-type", "ngram-mod", *mtp]
+    assert args_repeat(mtp, mtp)
+    assert args_repeat(chain, chain)
+    assert not args_repeat(chain, mtp), "llama-server adds up every --spec-type"
+
+
+def test_values_that_llama_server_uses_anyway_repeat_auto():
+    server = ["llama-server", "--flash-attn", "on", "--load-mode", "none"]
+    for args in ("--no-mmap", "-no-mmap", "-b 2048", "-ub 512", "-b 2048 --no-mmap", "-ctk f16"):
+        assert args_repeat(args.split(), server), args
+        assert args_are_server_defaults(args.split(), 6, "none"), args
+    for args in ("--mmap", "-dio", "-b 1024", "-ub 1024", "-fa off"):
+        assert not args_repeat(args.split(), server), args
+    assert not args_repeat(["-ub", "512"], [*server, "--ubatch-size", "1024"])
+    assert not args_repeat(["-ctk", "f16"], [*server, "--cache-type-k", "q8_0"])
+    assert not args_repeat(["-b", "2048"], [*server, "--batch-size", "3072"])
+    assert args_repeat(["-fa", "auto"], server, None, True)
+    assert not args_repeat(["-fa", "auto"], server), "a card where llama-server may choose off"
+    assert not args_repeat(["-fa", "off"], server, None, True)
+    prio = ["--prio", "2", "--poll", "0", "--prio-batch", "1", "--poll-batch", "0"]
+    assert args_that_plan(prio) == args_set_by_hand(prio) == []
+
+
+DEFAULTS = {
+    "fa": ("-fa", "auto"),
+    "no_mmap": ("--no-mmap",),
+    "batch": ("-b", "2048"),
+    "prio": ("--prio", "2"),
+}
+
+
+def test_defaults_typed_by_hand_leave_autos_launch(tmp_path):
+    cards = (
+        "cuda-linux|gemma4_26b_a4b_q4kxl|v12",
+        "cuda-win|qwen36_35b_a3b_q4kxl|v08",
+        "cpu-linux|gemma4_26b_a4b_q4kxl|v08",
+    )
+    radeon = "vulkan-linux|qwen36_35b_a3b_q4kxl|v16|g4|r64|"
+    profiles = {n: {**AUTO, "extra_args": list(a)} for n, a in DEFAULTS.items()}
+    cells = [f"{card}|g4|r64|{n}" for card in cards for n in (*DEFAULTS, "auto")]
+    on, off = H.plan_variants(
+        tmp_path,
+        [([*cells, radeon + "fa"], {}, RELEASE), ([radeon + "fa"], {SWITCH: "0"}, RELEASE)],
+        profiles,
+    )
+    for card in cards:
+        auto = on[f"{card}|g4|r64|auto"]
+        for name in DEFAULTS:
+            argv = on[f"{card}|g4|r64|{name}"][2]
+            if name == "prio":
+                at = argv.index("--prio")
+                assert argv[at + 1] == "2"
+                argv = argv[:at] + argv[at + 2 :]
+            assert argv == auto[2], (card, name)
+    assert on[radeon + "fa"][2] == off[radeon + "fa"][2], "llama-server decides there"
+
+
+def test_typed_values_that_need_no_more_memory_than_autos():
+    auto = "llama-server --spec-type draft-mtp --spec-draft-n-max 2 --batch-size 3072".split()
+    q8 = ["--cache-type-k", "q8_0", "--cache-type-v", "q8_0"]
+    for args, want in (
+        ("-b 2048 -ub 1536", {"batch": "2048"}),
+        ("--draft-max 3", {"depth": "3"}),
+        ("--spec-draft-n-max 1 -b 2048", {"batch": "2048", "depth": "1"}),
+        ("-ctk q8_0 -ctv q8_0", {"kv": "q8_0"}),
+        ("--spec-draft-n-max 2", {}),
+        ("--spec-draft-n-max 8", {}),
+        ("--spec-draft-n-max x", {}),
+        ("-b 4096", {}),
+        ("-b 1024", {}),
+        ("-ub 2048", {}),
+        ("-ctk q8_0", {}),
+        ("-ctk f16 -ctv f16", {}),
+        ("-np 4 --fit-target 512", {}),
+    ):
+        assert args_beside_autos_memory(args.split(), auto) == want, args
+    assert args_beside_autos_memory(["-ctk", "q8_0", "-ctv", "q8_0"], auto + q8) == {}
+    assert args_beside_autos_memory(["-b", "2048"], ["llama-server"]) == {}
+    assert args_beside_autos_memory(["--draft-max", "3"], ["llama-server"]) == {}, "no drafter"
+    assert args_repeat(["-np", "1"], ["llama-server", "--parallel", "1"])
+    assert not args_repeat(["-np", "2"], ["llama-server", "--parallel", "1"])
+
+
+BESIDE = "UNSLOTH_OWN_VALUES_BESIDE_AUTO"
+WIN_12 = {
+    "cuda_card": ("NVIDIA GeForce RTX 3060", "8.6"),
+    "free_mib": 11496,
+    "avail_mib": 55000,
+}
+TYPED_AND_SET = {
+    "depth": (["--spec-draft-n-max", "3"], {"depth": 3}),
+    "batch": (["-b", "2048", "-ub", "1536"], {"n_batch": 2048, "n_ubatch": 1536}),
+    "kv": (["-ctk", "q8_0", "-ctv", "q8_0"], {"kv": "q8_0"}),
+    "np": (["-np", "1"], {"n_parallel": 1}),
+}
+KEEPS = (
+    ("cuda-linux|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|", {}, ("depth", "batch", "np")),
+    ("cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|", {}, ("depth", "batch", "kv", "np")),
+    ("cuda-win|qwen4_35b_a3b_q4kxl_v35|v12|g4|r64|", WIN_12, ("depth", "batch", "np")),
+    ("cuda-linux|inkling2_mini_q4kxl|v12|g4|r64|", {}, ("np",)),
+)
+
+TYPED_BESIDE_PAGE = {
+    "batch": ["-b", "2048", "-ub", "1536"],
+    "depth": ["--spec-draft-n-max", "1"],
+    "kv": ["-ctk", "q8_0", "-ctv", "q8_0"],
+    "np_depth": ["-np", "1", "--spec-draft-n-max", "3"],
+}
+
+
+@pytest.fixture(scope = "module")
+def beside(tmp_path_factory):
+    H.needs_fork()
+    profiles, on, off = {}, [], []
+    for i, (cell, own, names) in enumerate(KEEPS):
+        profiles[f"auto{i}"] = {**AUTO, **own}
+        on.append(f"{cell}auto{i}")
+        for name in names:
+            typed, setting = TYPED_AND_SET[name]
+            profiles[f"typed_{name}{i}"] = {**AUTO, **own, "extra_args": typed}
+            profiles[f"set_{name}{i}"] = {**AUTO, **own, **setting}
+            on += [f"{cell}typed_{name}{i}", f"{cell}set_{name}{i}"]
+            off.append(f"{cell}typed_{name}{i}")
+    batch = TYPED_AND_SET["batch"][1]
+    for name, args in TYPED_BESIDE_PAGE.items():
+        profiles[f"both_{name}"] = {**AUTO, **batch, "extra_args": args, "server_runs": 1}
+        on.append(f"{KEEPS[0][0]}both_{name}")
+    for name in TYPED_AND_SET:
+        profiles[f"typed_{name}1"]["server_runs"] = 1
+    return H.plan_variants(
+        tmp_path_factory.mktemp("beside"),
+        [(on, {}, RELEASE), (off, {BESIDE: "0"}, RELEASE)],
+        profiles,
+    )
+
+
+@pytest.mark.parametrize("i, name", [(i, n) for i, k in enumerate(KEEPS) for n in k[2]])
+def test_a_typed_value_keeps_autos_context(beside, i, name):
+    on, off = beside
+    cell = KEEPS[i][0]
+    auto, typed, chosen = (on[f"{cell}{n}{i}"] for n in ("auto", f"typed_{name}", f"set_{name}"))
+    assert H.flag(typed[2], "-c") == H.flag(auto[2], "-c")
+    assert H.flag(typed[2], "--spec-type") == H.flag(auto[2], "--spec-type")
+    if name == "kv":
+        # On the page an 8-bit context may raise the micro-batch, which takes more memory than Auto's.
+        assert int(H.flag(typed[2], "--ubatch-size")) <= int(H.flag(auto[2], "--ubatch-size"))
+    else:
+        assert last_arguments(typed[2]) == last_arguments(chosen[2])
+        assert typed[0]["env_added"] == chosen[0]["env_added"]
+    assert args_repeat(TYPED_AND_SET[name][0], typed[2])
+    if name != "np":
+        assert int(H.flag(off[f"{cell}typed_{name}{i}"][2], "-c")) < int(H.flag(auto[2], "-c"))
+
+
+@pytest.mark.parametrize("name", TYPED_BESIDE_PAGE)
+def test_a_typed_value_beside_a_page_setting_keeps_autos_context(beside, name):
+    cell = KEEPS[0][0]
+    auto = beside[0][f"{cell}auto0"][2]
+    row, _summary, both = beside[0][f"{cell}both_{name}"]
+    assert row["started"]["reused"]
+    assert H.flag(both, "-c") == H.flag(auto, "-c")
+    assert args_repeat([*TYPED_BESIDE_PAGE[name], "-b", "2048", "-ub", "1536"], both)
+
+
+@pytest.mark.parametrize("name", TYPED_AND_SET)
+def test_the_same_typed_value_again_keeps_the_running_server(beside, name):
+    on, off = (rows[f"{KEEPS[1][0]}typed_{name}1"][0]["started"] for rows in beside)
+    assert on["reused"] and off["reused"]
+    assert (on["requested_n_ctx"], on["cache_type_kv"]) == (0, off["cache_type_kv"])
+
+
+def test_fewer_chats_than_auto_keep_the_context_of_all_of_them():
+    q8, f16 = ("q8_0", "q8_0"), ("f16", "f16")
+    own = OWN._replace(ctx = 32768, experts = 0.5, kv_types = f16)
+    auto = AUTO_FACTS._replace(ctx = 65536, slots = 2, experts = 0.42, kv_types = f16)
+    tries = (L._AsAutoTry(auto_slots = True, all_auto = True),)
+
+    def _next(
+        auto,
+        ctx = 0,
+        kv = None,
+        own = own,
+    ):
+        with pytest.raises(L._AsAutoPlan) as again:
+            L._AsAutoPlan(own, tries).settle(auto, ctx, kv)
+        return again.value
+
+    plan = _next(auto)
+    assert plan.now[-5:] == (0, "", 1, 65536, 0.42)
+    one = auto._replace(slots = 1, experts = 0.44)
+    assert _verdict(plan, one, 0) == "auto"
+    assert (
+        _verdict(plan, one._replace(experts = 0.38), 0) == "own"
+    ), "a smaller expert cache than Auto's"
+    eight = _next(auto._replace(kv_types = q8))
+    assert eight.now.keep_kv_type == "q8_0"
+    assert _verdict(eight, one._replace(kv_types = q8), 0) == "auto"
+    for _ in range(3):
+        if eight.now is None:
+            break
+        with pytest.raises(L._AsAutoPlan) as again:
+            eight.settle(one._replace(kv_types = q8), 0, "f16")
+        eight = again.value
+    assert eight.now is None and eight.own == own
+    for other in (
+        _next(auto._replace(ctx = 32768)),
+        _next(auto, own = own._replace(ctx = 40960)),
+        _next(auto, 32768),
+    ):
+        assert other.now is None
+
+
+ONE_CHAT = {
+    "cuda-win|qwen4_35b_a3b_iq3xxs_v35|v16|g4|r32|": (16380, 15000, 24000),
+    "cuda-linux|qwen4_35b_a3b_q4kxl_v35|v16|g4|r64|": (16380, 15000, 55000),
+    # Here Auto itself steps the K/V cache to 8 bits.
+    "cuda-win|qwen4_35b_a3b_q4kxl_v35|v16|g4|r32|": (16380, 15000, 24000),
+}
+
+
+def test_one_chat_on_a_16_gb_card_has_autos_context(tmp_path):
+    H.needs_fork()
+    profiles, cells = {}, []
+    for i, (cell, (total, free, ram)) in enumerate(ONE_CHAT.items()):
+        card = {
+            "cuda_card": ("NVIDIA GeForce RTX 4060 Ti", "8.9"),
+            "total_mib": total,
+            "free_mib": free,
+            "avail_mib": ram,
+        }
+        profiles[f"auto{i}"] = {**AUTO, **card, "server_runs": 1}
+        profiles[f"one{i}"] = {**AUTO, **card, "n_parallel": 1, "server_runs": 1}
+        cells += [f"{cell}auto{i}", f"{cell}one{i}"]
+    f16 = "cuda-linux|qwen4_35b_a3b_iq3xxs_v35|v12|g4|r64|"
+    profiles["f16"] = {**AUTO, "extra_args": ["-ctk", "f16", "-ctv", "f16"]}
+    on, off = H.plan_variants(
+        tmp_path,
+        [
+            ([*cells, f16 + "f16", f16 + "auto"], {}, RELEASE),
+            (cells[1::2], {BESIDE: "0"}, RELEASE),
+        ],
+        profiles,
+    )
+    assert on[f16 + "f16"][2] == on[f16 + "auto"][2]
+    for i, cell in enumerate(ONE_CHAT):
+        auto, one = (on[f"{cell}{n}{i}"][2] for n in ("auto", "one"))
+        assert (H.flag(auto, "--parallel"), H.flag(one, "--parallel")) == ("2", "1")
+        assert H.flag(one, "-c") == H.flag(auto, "-c") == "65536"
+        assert H.flag(one, "--spec-type") == H.flag(auto, "--spec-type")
+        assert H.flag(off[f"{cell}one{i}"][2], "-c") == "32768"
+        now, ran = (on[f"{cell}{n}{i}"][0]["started"] for n in ("auto", "one"))
+        assert ran["reused"]
+        for key in ("cache_type_kv", "effective_cache_type_kv", "cache_type_kv_auto_stepped"):
+            assert ran[key] == now[key], key
+        assert ran["cache_type_kv"] is None
+        assert ran["cache_type_kv_auto_stepped"] is (H.flag(one, "--cache-type-k") == "q8_0")
+    assert ran["cache_type_kv_auto_stepped"], "the last case is the one with 8 bits"
+
+
 def test_the_arguments_that_stay_beside_autos_plan():
     args = ["-fa", "on", "-c", "8192", "--top-k", "20", "-fa", "auto", "--offline"]
     assert args_that_plan(args) == ["-c", "8192", "-fa", "auto", "--offline"]
@@ -1342,7 +1605,7 @@ def test_the_trials_use_what_the_own_plan_read_after_its_wait(monkeypatch):
         _cancel_event = threading.Event(),
         _serial_load_lock = threading.RLock(),
     )
-    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None)
+    intent = SimpleNamespace(n_ctx = 4096, cache_type_kv = None, extra_args = None)
     assert L._plan_again_as_auto(plan)(backend, intent) == "started"
     assert notes == [{0: 1}, 0.0, True, {0: 9000}, {0: 9000}]
     assert seen == [9000, 9000] and asked == [True, True, False]

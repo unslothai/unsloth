@@ -259,6 +259,27 @@ def test_ltx25_only_where_a_click_loads_int8(monkeypatch, system, pool, offered)
     assert _shared(name, pool = pool) and _shared(name, repo = _IMAGE, pool = pool)
 
 
+@pytest.mark.parametrize(
+    "system, name, pool, offered",
+    [
+        ("Windows", "AMD Radeon(TM) 8060S Graphics", 107.9, True),
+        ("Windows", "AMD Radeon(TM) 8060S Graphics", 87.0, False),
+        ("Windows", "AMD Radeon(TM) 890M Graphics", 107.9, False),
+        ("Linux", "AMD Radeon(TM) 8060S Graphics", 20.0, True),
+    ],
+)
+def test_ltx25_where_windows_keeps_32_gb_of_128(monkeypatch, system, name, pool, offered):
+    from utils.hardware import hardware
+
+    monkeypatch.setattr(hardware, "IS_ROCM", True)
+    _pc(monkeypatch, system, 31.8)
+    rows = _shared(name, repo = _LTX, pool = pool)
+    assert bool(rows) == offered
+    if system == "Windows":
+        assert not _shared(name, pool = pool) and not _shared(name, repo = _IMAGE, pool = pool)
+        assert not offered or rows == [(100.0, 0.0)]
+
+
 def test_a_failing_row_reader_keeps_the_video_rows(monkeypatch):
     import core.inference.media_fit_rows as rows
 

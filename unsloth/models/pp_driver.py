@@ -24,6 +24,7 @@ _MIRRORED = (
     "_stored_metrics",
     "_logs",
     "_textual_logs",
+    "stats",  # online DPO
     "_total_train_tokens",
     "_step",
     "_current_train_step_time",
@@ -33,6 +34,7 @@ _DECODER_ATTRS = (
     "_has_no_labels",
     "_unsloth_keep_padding_mask",
     "_unsloth_allow_packed_overlength",
+    "_unsloth_rows_rounded_to",
 )
 # Restate the document bounds that packed_seq_lengths already gives.
 _PACKED_AGAIN = (

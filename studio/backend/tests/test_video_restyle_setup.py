@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import shutil
@@ -562,6 +563,92 @@ def test_setup_cleans_only_the_cache_it_checked(tmp_path, clean_env, monkeypatch
     assert all(p.exists() for p in hub.paths.values())
 
 
+class _StoredHub(_FakeHub):
+    def __init__(
+        self,
+        tmp_path,
+        monkeypatch,
+        links = True,
+    ):
+        super().__init__(tmp_path)
+        from huggingface_hub import file_download
+
+        self.shared = pytest.importorskip("huggingface_hub.utils._shared_blobs")
+        self.link = file_download._create_symlink
+        self.cache, self.links = tmp_path / "cache", links
+        if not links:
+            monkeypatch.setattr(file_download, "are_symlinks_supported", lambda _dir = None: False)
+        monkeypatch.setattr(rs, "_hub_repo_dir", self.repo_dir)
+
+    def repo_dir(self, repo = rs.MODEL_ID):
+        return self.cache / ("models--" + repo.replace("/", "--"))
+
+    def store(self, repo, revision, filename, content):
+        key = hashlib.sha256(content).hexdigest()
+        blob = self.repo_dir(repo) / "blobs" / key
+        blob.parent.mkdir(parents = True, exist_ok = True)
+        if not blob.exists():
+            blob.write_bytes(content)
+        shared = self.links and self.shared.publish_blob_to_shared_store(
+            blob_path = str(blob), xet_hash = key, cache_dir = self.cache, expected_size = len(content)
+        )
+        assert shared == self.links
+        path = self.repo_dir(repo) / "snapshots" / revision / filename
+        path.parent.mkdir(parents = True, exist_ok = True)
+        self.link(str(blob), str(path), new_blob = not shared)
+        return path
+
+    def download(self, repo, filename, token, *, revision, cancel_event):
+        source = Path(super().download(repo, filename, token, revision = revision, cancel_event = None))
+        if filename == rs.TRANSFORMER_INDEX:
+            return str(source)
+        return str(self.store(repo, revision, filename, source.read_bytes()))
+
+    def payloads(self):
+        own = (".lock", ".refs", ".huggingface-shared-blobs")
+        files = (p for p in self.cache.rglob("*") if p.is_file() and not p.is_symlink())
+        return sorted(
+            p.stat().st_size for p in files if not p.name.endswith(own) and p.parent.name != "refs"
+        )
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+@pytest.mark.parametrize("peer", [None, "revision", "repo"])
+def test_setup_frees_only_what_it_fetched(tmp_path, clean_env, monkeypatch, links, peer):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    vae = hub.paths[rs.VAE_FILE].read_bytes()
+    kept = None
+    if peer == "revision":
+        kept = hub.store(rs.VAE_REPO, "older", "other-name.pth", vae)
+    elif peer == "repo":
+        kept = hub.store("someone/else", "main", "vae.pth", vae)
+    assert _runner(hub).start(background = False)["phase"] == "done"
+    assert rs.installed_files()
+    assert hub.payloads() == ([len(vae)] if peer else [])
+    assert kept is None or kept.read_bytes() == vae
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+def test_a_source_that_is_being_read_does_not_fail_the_setup(
+    tmp_path, clean_env, monkeypatch, links
+):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    fetch, readers = hub.download, []
+
+    def download(*args, **kwargs):
+        path = fetch(*args, **kwargs)
+        readers.append(open(path, "rb"))
+        return path
+
+    hub.download = download
+    try:
+        assert _runner(hub).start(background = False)["phase"] == "done"
+        assert readers[-1].read() == hub.paths[rs.VAE_FILE].read_bytes()
+    finally:
+        for reader in readers:
+            reader.close()
+
+
 def test_remove_cached_drops_only_this_repos_unshared_blobs(tmp_path):
     repo = tmp_path / "models--nvidia--Cosmos3-Nano-Sim-Transfer"
     blob = repo / "blobs" / "abc"
@@ -650,6 +737,101 @@ def test_a_failure_after_the_merge_leaves_no_orphaned_outputs(tmp_path, clean_en
     assert [p for p in rs._outputs(clean_env) if p.exists()] == []
     # Nothing verified, so the shards stay cached for a retry.
     assert hub.paths["transformer/diffusion_pytorch_model-00001-of-00002.safetensors"].exists()
+
+
+@pytest.mark.parametrize("ended", ["closed", "closed early", "link", "full disk", "cancel"])
+def test_a_setup_that_ended_in_the_8bit_copy_can_be_repeated(
+    tmp_path, clean_env, monkeypatch, ended
+):
+    from core.inference import sd_cpp_engine
+
+    work = clean_env / (rs.MODEL_Q8 + ".partial")
+    outside = tmp_path / "outside" / rs.MODEL_Q8
+    outside.parent.mkdir()
+    outside.write_bytes(b"keep")
+    clean_env.mkdir()
+    stops = {
+        "full disk": OSError(28, "No space left on device"),
+        "cancel": sd_cpp_engine.SdCppCancelled("cancelled"),
+    }
+    stop = stops.get(ended)
+    if ended == "link":
+        work.symlink_to(outside.parent, target_is_directory = True)
+    elif stop is None:
+        work.mkdir()
+        if ended == "closed":
+            (work / rs.MODEL_Q8).write_bytes(b"half")
+
+    def convert(self, cmd, out, **kwargs):
+        nonlocal stop
+        Path(out).write_bytes(b"half" if stop else b"GGUF")
+        if stop:
+            stopped, stop = stop, None
+            raise stopped
+
+    monkeypatch.setattr(sd_cpp_engine, "find_sd_cpp_binary", lambda: "/x/sd-cli")
+    monkeypatch.setattr(sd_cpp_engine.SdCppEngine, "_run", convert)
+    hub = _StoredHub(tmp_path, monkeypatch)
+    runner = _runner(
+        hub,
+        plan = lambda: rs.hardware_plan(platform = "linux", devices = [(0, "test", 32 * _GIB)]),
+    )
+    if stop:
+        phase = "cancelled" if ended == "cancel" else "error"
+        assert runner.start(background = False)["phase"] == phase
+        assert [p.name for p in clean_env.iterdir()] == [rs.FETCHED_NAME]
+        assert len(hub.payloads()) == 3
+    assert runner.start(background = False)["phase"] == "done"
+    assert not os.path.lexists(work) and (clean_env / rs.MODEL_Q8).read_bytes() == b"GGUF"
+    assert outside.read_bytes() == b"keep"
+    assert hub.payloads() == [] and not (clean_env / rs.FETCHED_NAME).exists()
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+@pytest.mark.parametrize("between", ["fetched again", "named", "elsewhere", "damaged", "foreign"])
+def test_a_repeated_setup_keeps_what_the_user_got_meanwhile(
+    tmp_path, clean_env, monkeypatch, links, between
+):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    cache, note = hub.cache, clean_env / rs.FETCHED_NAME
+    monkeypatch.setattr(
+        rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: cache / hub.repo_dir(repo).name
+    )
+    if between == "elsewhere":
+        hub.cache = tmp_path / "other"
+    fail = [True]
+
+    def quantize(src, out, cancel):
+        if fail:
+            raise rs.SetupError(fail.pop())
+        out.write_bytes(b"GGUF")
+
+    runner = _runner(
+        hub, plan = lambda: {"weights": "q8_0", "vram_gib": 39.4, "refusal": None}, quantize = quantize
+    )
+    assert runner.start(background = False)["phase"] == "error"
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep")
+    if between in ("fetched again", "elsewhere"):
+        hub.cache = cache
+        shutil.rmtree(cache, ignore_errors = True)
+        for name in [n for n in hub.paths if n != rs.TRANSFORMER_INDEX]:
+            vae = name == rs.VAE_FILE
+            repo, rev = (rs.VAE_REPO, "vae-rev") if vae else (rs.MODEL_ID, "rev")
+            hub.store(repo, rev, name, hub.paths[name].read_bytes())
+    elif between == "named":
+        # huggingface_hub notes a download by branch name here; the setup asks by commit.
+        for repo, rev in ((rs.MODEL_ID, "rev"), (rs.VAE_REPO, "vae-rev")):
+            ref = hub.repo_dir(repo) / "refs" / "main"
+            ref.parent.mkdir()
+            ref.write_text(rev)
+    elif between == "damaged":
+        note.write_text(note.read_text()[:-9])
+    else:
+        note.write_text(json.dumps([1, None, [str(tmp_path), "", outside.name, None]]))
+    assert runner.start(background = False)["phase"] == "done"
+    assert len(hub.payloads()) == 3 and outside.read_bytes() == b"keep"
+    assert not note.exists()
 
 
 def test_leftover_outputs_are_removed_before_the_disk_check(tmp_path, clean_env, monkeypatch):

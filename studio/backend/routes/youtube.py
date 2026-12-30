@@ -9,7 +9,7 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.youtube_transcript import (
@@ -19,6 +19,7 @@ from core.youtube_transcript import (
     watch_url,
 )
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 
 logger = get_logger(__name__)
 

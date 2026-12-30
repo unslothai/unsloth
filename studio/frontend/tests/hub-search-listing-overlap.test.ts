@@ -144,7 +144,7 @@ function load(hub: ReturnType<typeof fakeHub>) {
       },
       "../lib/merge-task-iterators": { mergeTaskIterators },
       "../lib/model-capabilities": { detectBaseModel: () => undefined },
-      "../lib/model-identifiers": { isGgufLike: () => false },
+      "../lib/model-identifiers": { isGgufLike: () => false, hubRepoIsGguf: () => false },
       "../lib/fresh-ranking": { rankFresh: (models: unknown[]) => models },
       "../lib/provider-logos": {},
       "../lib/provider-search": { matchProviderByQuery: () => null },

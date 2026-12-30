@@ -123,6 +123,7 @@ def hub(monkeypatch, tmp_path):
     monkeypatch.setattr(hub_replay, "_hub_caches", lambda: state.roots)
     monkeypatch.setattr(hub_replay, "_active", None)
     monkeypatch.setattr(hub_replay, "_checked", {}, raising = False)
+    monkeypatch.setattr(hub_replay, "_shared", {}, raising = False)
     # The check has its own tests; here it would race the counts.
     monkeypatch.setattr(hub_replay, "_check_later", lambda session: state.checks.append(session))
     state.checks = []
@@ -549,11 +550,15 @@ def test_a_first_load_without_a_connection_keeps_nothing(hub):
     assert _load(hub)[1] == 2
 
 
-def _plan(hub, entries = ()):
+def _plan(
+    hub,
+    entries = (),
+    **settings,
+):
     @hub_replay.replays_plan("image")
     async def route(request, current_subject = None):
         def work():
-            hub_reachability.model_info(HfApi(), REPO, token = None)
+            hub_reachability.model_info(HfApi(), REPO, token = settings.get("hf_token"))
 
         await asyncio.to_thread(work)
         return types.SimpleNamespace(
@@ -561,14 +566,45 @@ def _plan(hub, entries = ()):
         )
 
     hub.seen.clear()
-    asyncio.run(route(request = DiffusionLoadRequest(model_path = REPO)))
+    asyncio.run(route(request = DiffusionLoadRequest(**{"model_path": REPO, **settings})))
     return len(hub.seen)
 
 
 def test_the_plan_before_a_load_is_replayed_once_nothing_is_left_to_download(hub):
     assert _plan(hub, entries = ["missing file"]) == 1
+    hub_replay._shared.clear()
     assert _plan(hub) == 1
+    hub_replay._shared.clear()
     assert _plan(hub) == 0
+
+
+def test_the_rows_of_a_list_ask_for_a_shared_repo_once(hub, monkeypatch):
+    missing = ["missing file"]
+    assert _plan(hub, missing, model_path = "org/one") == 1
+    assert _plan(hub, missing, model_path = "org/two") == 0
+    assert _plan(hub, missing, model_path = "org/two", hf_token = "hf_other") == 1
+    assert _load(hub)[1] == 2, "a load asks for itself"
+    clock = time.monotonic
+    later = hub_replay._SHARED_SECONDS + 1
+    monkeypatch.setattr(hub_replay.time, "monotonic", lambda: clock() + later)
+    assert _plan(hub, missing, model_path = "org/three") == 1
+
+
+def test_shared_answers_stay_within_their_memory(hub, monkeypatch):
+    monkeypatch.setattr(hub_replay, "_MAX_SHARED_TOTAL_CHARS", 100)
+    for name in ("one", "two", "one", "three"):
+        hub_replay._share(name, {"body": "x" * 40})
+    assert list(hub_replay._shared) == ["one", "three"]
+    hub_replay._share("large", {"body": "x" * 90})
+    assert list(hub_replay._shared) == ["large"]
+
+
+def test_a_refused_answer_is_not_shared(hub):
+    hub.status = 429
+    with pytest.raises(Exception):
+        _plan(hub, model_path = "org/one")
+    hub.status = 200
+    assert _plan(hub, model_path = "org/two") == 1
 
 
 def test_a_plan_beside_a_load_leaves_the_load_alone(hub):

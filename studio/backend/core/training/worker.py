@@ -3423,7 +3423,7 @@ def _run_mlx_training(
         from utils.datasets.saved import load_saved_dataset
 
         if len(file_paths) == 1:
-            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]))
+            saved = load_saved_dataset(_resolve_mlx_local_dataset_path(file_paths[0]), splits)
             if saved is not None:
                 return saved
         all_files = _resolve_mlx_local_dataset_files(file_paths, splits)
@@ -5789,6 +5789,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
             success = trainer.prepare_model_for_training(
                 use_lora = True,
                 target_modules = cpt_target_modules,
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 modules_to_save = _wants or None,
                 lora_r = config.get("lora_r", 128),
                 lora_alpha = config.get("lora_alpha", 32),
@@ -5809,6 +5810,7 @@ def run_training_process(*, event_queue: Any, stop_queue: Any, config: dict) -> 
                 finetune_attention_modules = config.get("finetune_attention_modules", True),
                 finetune_mlp_modules = config.get("finetune_mlp_modules", True),
                 target_modules = config.get("target_modules"),
+                auto_vision_targets = config.get("auto_vision_targets", False),
                 lora_r = config.get("lora_r", 16),
                 lora_alpha = config.get("lora_alpha", 16),
                 lora_dropout = config.get("lora_dropout", 0.0),
@@ -6578,6 +6580,13 @@ def _run_embedding_training(event_queue: Any, stop_queue: Any, config: dict) -> 
             from utils.paths import dataset_files_in_dir
 
             csv_text_columns.clear()
+            if len(dataset_paths) == 1:
+                from utils.datasets.saved import load_saved_dataset
+                saved = load_saved_dataset(
+                    os.path.join(str(datasets_root()), dataset_paths[0]), splits
+                )
+                if saved is not None:
+                    return saved
             all_files: list[str] = []
             for dataset_file in dataset_paths:
                 file_path = (

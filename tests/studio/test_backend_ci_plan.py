@@ -1,7 +1,9 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import gzip
 import importlib.util
+import json
 import re
 import subprocess
 import sys
@@ -17,7 +19,390 @@ import backend_ci_plan as plan  # noqa: E402
 DOCUMENT = yaml.safe_load(plan.WORKFLOW.read_text(encoding = "utf-8"))
 JOB = DOCUMENT["jobs"]["pytest"]
 SHARDS = [entry["shard"] for entry in JOB["strategy"]["matrix"]["include"]]
+AFFECTED, RECORD = (DOCUMENT["jobs"][name] for name in ("affected-pytest", "record-pytest"))
 STEPS = {step.get("name", str(step.get("uses"))): step for step in JOB["steps"]}
+
+
+CONFTEST, HARNESS = plan.CONFTEST, "studio/backend/tests/_harness.py"
+ONE, TWO, THREE = (f"studio/backend/tests/test_{name}.py" for name in ("one", "two", "three"))
+MODULE, ROUTES = "studio/backend/core/module.py", "studio/backend/routes/things.py"
+BASE = {
+    MODULE: '''"""Doc."""
+from os import path
+from core.names import KIND
+LIMIT = 4
+TABLE = {}
+
+def used(x):
+    # a comment
+    return helper(x) + LIMIT
+
+def helper(x):
+    return x
+
+def register(name):
+    TABLE[name] = 1
+
+def lookup(name):
+    return TABLE.get(name)
+
+register("a")
+
+class Engine:
+    size = 1
+
+    def start(self):
+        return self.size
+
+    def stop(self):
+        return 0
+''',
+    "studio/backend/core/__init__.py": "",
+    "studio/backend/core/names.py": "KIND = 1\n",
+    "studio/backend/core/lonely.py": "def alone():\n    return 1\n",
+    ROUTES: """from fastapi import APIRouter
+from pydantic import BaseModel
+router = APIRouter()
+
+class Body(BaseModel):
+    text: str
+
+@router.post("/things")
+async def add(body: Body):
+    return body.text
+""",
+    "studio/backend/main.py": "from core import module\nfrom routes import things\n",
+    CONFTEST: "import pytest\nNAMES = ['test_one']\n",
+    HARNESS: "def run():\n    return 1\n",
+    "studio/backend/tests/data/table.json": "{}",
+    ONE: "from core import module\n",
+    TWO: "import _harness\n",
+    THREE: "from routes import things\nEngine = None\n",
+    "studio/backend/requirements/studio.txt": "",
+    "studio/frontend/src/config/training.ts": "",
+    "pyproject.toml": "",
+}
+RAN = {
+    ONE: [f"{MODULE}:used", f"{MODULE}:helper"],
+    TWO: [f"{MODULE}:Engine.start", f"{MODULE}:lookup"],
+    THREE: [],
+}
+
+
+def _git(repo, *args):
+    who = ("-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false")
+    return subprocess.run(
+        ["git", "-C", str(repo), *who, *args], check = True, capture_output = True, text = True
+    ).stdout
+
+
+def _commit(repo, files):
+    for name, text in files.items():
+        path = repo / name
+        if text is None:
+            path.unlink()
+        else:
+            path.parent.mkdir(parents = True, exist_ok = True)
+            path.write_text(text, encoding = "utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "--no-verify", "--allow-empty", "-m", "x")
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    root = tmp_path / "repo"
+    root.mkdir()
+    _git(root, "init", "-q", "-b", "main")
+    _commit(root, BASE)
+    patterns = plan.shared._trigger_paths("backend")
+    monkeypatch.setattr(plan.shared, "REPO", root)
+    monkeypatch.setattr(plan.shared, "_trigger_paths", lambda suite: patterns)
+    monkeypatch.setattr(plan, "REPO", root)
+    monkeypatch.setattr(plan, "BACKEND", root / "studio" / "backend")
+    return root
+
+
+def _record(repo, extra = None):
+    kinds = (
+        "ran",
+        "called",
+        "modules",
+        "reads",
+        "lists",
+        "source",
+        "imports",
+        "programs",
+        "errors",
+    )
+    empty = {kind: [] for kind in kinds}
+    files = {
+        name: {**empty, "ran": ran, "called": ran, "modules": [MODULE], "tests": 1, "done": 1, "failed": 0, "seconds": 60.0}
+        for name, ran in RAN.items()
+    }  # fmt: skip
+    files[TWO]["modules"] = [MODULE, HARNESS]
+    files[THREE]["modules"] = [MODULE, ROUTES]
+    for name, fields in (extra or {}).items():
+        files.setdefault(name, {**empty, "tests": 0, "done": 0, "failed": 0, "seconds": 0.0})
+        files[name].update(fields)
+    loads = {MODULE: [f"{MODULE}:register", f"{MODULE}:Engine"]}
+    pack = {
+        "leg": "main", "part": "", "collected": [n for n in files if files[n]["tests"]], "errors": 1, "files": files, "loads": loads, "imports": {},
+    }  # fmt: skip
+    folder = repo.parent / "ran"
+    folder.mkdir(exist_ok = True)
+    with gzip.open(folder / "a.json.gz", "wt", encoding = "utf-8") as f:
+        json.dump(pack, f)
+    out = repo.parent / "record.json.gz"
+    assert plan.main(["merge", str(folder), str(out)]) == 0
+    return out
+
+
+def _plan(record, event = "pull_request"):
+    return plan.plan(event, str(record), "HEAD^", "HEAD")
+
+
+def _selected(repo, record):
+    with gzip.open(record, "rt", encoding = "utf-8") as f:
+        tests, stale = plan.affected_files(
+            json.load(f), "HEAD^", "HEAD", plan.shared.Git(repo, plan.Layout())
+        )
+    return {f"studio/backend/{name}" for name in tests | stale}
+
+
+def _change(
+    repo,
+    old,
+    new,
+    path = MODULE,
+    extra = None,
+):
+    record = _record(repo, extra)
+    text = (repo / path).read_text(encoding = "utf-8")
+    assert old in text
+    _commit(repo, {path: text.replace(old, new, 1)})
+    return _selected(repo, record)
+
+
+ALL = {ONE, TWO, THREE}
+
+
+@pytest.mark.parametrize(
+    "old, new, tests",
+    [
+        ("# a comment", "# another", set()),
+        ("def helper(x):\n    return x", "def helper(x):\n    return x + 1", {ONE}),
+        ("LIMIT = 4", "LIMIT = 5", {ONE}),
+        ("def helper(x):\n    return x\n", "", {ONE}),
+        ("return self.size", "return 2", {TWO}),
+        ("size = 1", "size = 2", {TWO}),
+        ("return 0", "return 1", set()),
+        ("    def stop", "    def extra(self):\n        return 1\n\n    def stop", ALL),
+        ('register("a")', 'register("b")', {TWO}),
+        ("TABLE[name] = 1", "TABLE[name] = 2", {TWO}),
+        ('register("a")', "path.exists.__dict__.clear()", ALL),
+        ("from os import path", "import torch\nfrom os import path", ALL),
+        ("from os import path", "from os import path, sep", ALL),
+        ("TABLE = {}\n", "TABLE = {}\nassert 1 == 2\n", ALL),
+        ("def helper(x):", "def helper(x: Nothing):", {ONE}),
+        ("from os import path", "from core import lonely", ALL),
+        ("class Engine:", "class Engine(dict):", {TWO}),
+    ],
+)  # fmt: skip
+def test_a_change_takes_the_tests_that_it_can_affect(repo, old, new, tests):
+    assert _change(repo, old, new) == tests
+
+
+@pytest.mark.parametrize(
+    "old, new",
+    [("text: str", "text: int"), ("body: Body", "body: dict"), ('"/things"', '"/thing"')],
+)
+def test_a_route_that_answers_before_it_runs(repo, old, new):
+    assert _change(repo, old, new, ROUTES) == {THREE}
+
+
+def test_a_changed_constant_is_followed_into_other_files(repo):
+    names = "studio/backend/core/names.py"
+    text = BASE[MODULE].replace("LIMIT = 4", "LIMIT = KIND + 3")
+    _commit(repo, {MODULE: text})
+    assert _change(repo, "KIND = 1", "KIND = 2", names, {ONE: {"modules": [MODULE, names]}}) == {
+        ONE
+    }
+    assert _change(repo, "KIND = 2", "KIND = 3", names) == set()
+
+
+def test_an_import_from_a_package_already_used_is_followed(repo):
+    _commit(
+        repo, {MODULE: BASE[MODULE].replace("import KIND", "import KIND\nfrom core import names")}
+    )
+    more = "from core import names, lonely"
+    with_lonely = {ONE: {"modules": [MODULE, "studio/backend/core/lonely.py"]}}
+    assert _change(repo, "from core import names", more, extra = with_lonely) == {TWO, THREE}
+
+
+def test_a_function_that_runs_while_its_module_loads_can_stop_it(repo):
+    _commit(repo, {MODULE: BASE[MODULE] + "\nUNUSED = register('b')\n"})
+    extra = {TWO: {"ran": [], "called": []}}
+    assert _change(repo, "TABLE[name] = 1", "raise OSError", extra = extra) == ALL
+
+
+def test_a_change_at_load_takes_the_three_fastest_test_files_that_load_it(repo):
+    slow = {f"studio/backend/tests/test_slow{i}.py": f"# {i}\n" for i in range(4)}
+    _commit(repo, slow)
+    ran = {"modules": [MODULE], "tests": 1, "done": 1, "seconds": 90.0}
+    assert (
+        _change(repo, "TABLE = {}\n", "TABLE = {}\nassert 0\n", extra = dict.fromkeys(slow, ran))
+        == ALL
+    )
+
+
+def test_a_common_word_is_followed_only_where_it_is_an_attribute(repo):
+    names = "studio/backend/core/names.py"
+    text = (
+        BASE[MODULE]
+        .replace("return x\n", "return x.kind\n")
+        .replace("return TABLE.get(name)", "kind = 1\n    return kind")
+    )
+    _commit(repo, {MODULE: text, names: "KIND = 1\nclass Row:\n    kind = 1\n"})
+    extra = {name: {"modules": [MODULE, names]} for name in (ONE, TWO)}
+    assert _change(repo, "kind = 1", "kind = 2", names, extra) == {ONE}
+
+
+def test_a_test_that_reads_or_lists_the_source(repo):
+    record = _record(repo, {TWO: {"reads": [MODULE]}, THREE: {"lists": ["studio/backend/core"]}})
+    text = BASE[MODULE].replace("# a comment", "# new")
+    _commit(repo, {MODULE: text, "studio/backend/core/new.py": ""})
+    assert _selected(repo, record) == {TWO, THREE}
+    record = _record(repo, {ONE: {"source": [f"{MODULE}:Engine"]}})
+    _commit(repo, {MODULE: text.replace("return 0", "return 1")})
+    assert _selected(repo, record) == {ONE}
+
+
+def test_a_test_that_starts_another_program_always_runs(repo):
+    extra = {ONE: {"programs": ["node"]}, TWO: {"programs": ["nvidia-smi", "llama-server-old"]}}
+    assert _change(repo, "# a comment", "# another", extra = extra) == {ONE}
+
+
+def test_helpers_data_and_files_of_other_folders(repo):
+    training = "studio/frontend/src/config/training.ts"
+    extra = {
+        ONE: {"reads": ["studio/backend/tests/data/table.json"]},
+        THREE: {"reads": [training]},
+    }
+    assert _change(repo, "return 1", "return 2", HARNESS) == {TWO}
+    record = _record(repo, extra)
+    _commit(repo, {"studio/backend/tests/data/table.json": "[]"})
+    assert _selected(repo, record) == {ONE}
+    record = _record(repo, extra)
+    _commit(repo, {training: "x", "studio/frontend/src/not_read.tsx": "x"})
+    assert _selected(repo, record) == {THREE}
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        CONFTEST,
+        "pyproject.toml",
+        "studio/backend/requirements/studio.txt",
+        "studio/backend/assets/unknown.json",
+        "studio/setup.sh",
+        "unsloth/_new.py",
+        ".github/workflows/studio-backend-ci.yml",
+        ".github/scripts/backend_ci_plan.py",
+        ".github/scripts/distributed_ci_plan.py",
+    ],
+)
+def test_what_the_record_does_not_cover_runs_everything(repo, path, monkeypatch):
+    monkeypatch.setattr(plan, "run_elsewhere", set)
+    record = _record(repo)
+    _commit(repo, {path: BASE.get(path, "") + "\n# new\n"})
+    assert _plan(record) == {"all": "true", "jobs": "[]"}
+
+
+def test_a_new_changed_or_red_test_file_runs(repo):
+    red = _record(repo, {TWO: {"failed": 1}, THREE: {"errors": ["RuntimeError x"]}})
+    _commit(repo, {ONE: "from core import module\nx = 1\n"})
+    _commit(repo, {"studio/backend/tests/test_new.py": ""})
+    with gzip.open(red, "rt", encoding = "utf-8") as f:
+        tests, stale = plan.affected_files(
+            json.load(f), "HEAD^", "HEAD", plan.shared.Git(repo, plan.Layout())
+        )
+    assert tests | stale == {f"tests/test_{name}.py" for name in ("one", "two", "three", "new")}
+
+
+def test_code_merged_after_the_record_that_calls_the_changed_function(repo):
+    record = _record(repo)
+    text = BASE[MODULE].replace("return self.size", "return helper(self.size)")
+    _commit(repo, {MODULE: text})
+    _commit(
+        repo, {MODULE: text.replace("def helper(x):\n    return x", "def helper(x):\n    return 2")}
+    )
+    assert _selected(repo, record) == {ONE, TWO}
+    record = _record(repo)
+    later = text.replace("def start(self):", "def start(self):\n        print(1)")
+    _commit(repo, {MODULE: later})
+    _commit(
+        repo,
+        {MODULE: later.replace("def helper(x):\n    return x", "def helper(x):\n    return 2")},
+    )
+    assert _selected(repo, record) == {ONE}
+    record = _record(repo)
+    _commit(repo, {CONFTEST: BASE[CONFTEST] + "def always():\n    module.Engine\n", MODULE: text})
+    _commit(repo, {MODULE: text.replace("return 0", "return 1")})
+    assert _selected(repo, record) == set()
+    _commit(repo, {CONFTEST: BASE[CONFTEST] + "def always():\n    module.stop()\n", MODULE: text})
+    _commit(repo, {MODULE: text.replace("return 0", "return 1")})
+    with pytest.raises(plan.shared.Everything):
+        _selected(repo, record)
+
+
+@pytest.mark.parametrize("event", ["schedule", "workflow_dispatch"])
+def test_other_events_run_everything_and_record_every_file_once(event):
+    out = plan.plan(event, "none")
+    jobs = json.loads(out["jobs"])
+    assert out["all"] == "true"
+    recorded = [name for job in jobs for name in job["tests"].split()]
+    assert sorted(recorded) == sorted(
+        {*plan.test_files(), *plan.hub_files()} - plan.run_elsewhere()
+    )
+    for job in jobs:
+        assert job["shard"].startswith("record-")
+        assert (job["conftest"] == "hub/tests/conftest.py") == ("hub/tests/" in job["tests"])
+
+
+def test_a_record_that_is_old_or_missing_leaves_the_rule_by_folder(repo, monkeypatch):
+    record = _record(repo)
+    _commit(repo, {MODULE: BASE[MODULE].replace("return x", "return 2")})
+    now = plan.time.time()
+    monkeypatch.setattr(plan.time, "time", lambda: now + 86400 * (plan.shared.OLDEST_DAYS + 1))
+    assert _plan(record) == _plan(repo / "none") == {"all": "true", "jobs": "[]"}
+    monkeypatch.setattr(plan, "test_files", lambda: ["tests/test_one.py", "tests/test_two.py"])
+    _commit(repo, {ONE: "unsloth/save.py", "unsloth/save.py": ""})
+    _commit(repo, {"unsloth/save.py": "x"})
+    (job,) = json.loads(_plan(record)["jobs"])
+    assert job["tests"] == "tests/test_one.py"
+
+
+def test_an_error_runs_everything(monkeypatch, capsys):
+    def broken(*_):
+        raise subprocess.CalledProcessError(128, "git")
+
+    monkeypatch.setattr(plan, "plan", broken)
+    assert plan.main(["plan", "pull_request", "none"]) == 0
+    assert capsys.readouterr().out == "all=true\njobs=[]\n"
+
+
+def test_few_files_share_a_job_and_many_never_take_more_than_a_full_run():
+    serial, hub, floor = plan.serial_files(), plan.hub_files(), plan.floor_files()
+    names = [name for name in plan.test_files() if name not in plan.run_elsewhere()]
+    (job,) = plan.pack({"tests/test_new.py"}, {})
+    assert (job["tests"], job["serial"], job["hub"]) == ("tests/test_new.py", "", "")
+    (job, last) = plan.pack({serial[0], hub[0], floor[0]}, dict.fromkeys(names, 1.0))
+    assert (job["tests"], job["serial"], job["hub"]) == (floor[0], serial[0], "true")
+    assert (last["scope"], last["python"]) == ("floor-spot-check", "3.11")
+    jobs = plan.pack({*names}, dict.fromkeys(names, 60.0))
+    assert len(jobs) == plan.MOST_JOBS + 1 == len(SHARDS)
+    packed = [name for job in jobs[:-1] for name in f"{job['tests']} {job['serial']}".split()]
+    assert sorted(packed) == sorted(names)
 
 
 def _shell_words(run):
@@ -41,68 +426,6 @@ def _shell_words(run):
 )
 def test_only_a_change_limited_to_the_areas_is_narrow(changed, found):
     assert plan.areas(changed) == found
-
-
-@pytest.mark.parametrize("event", ["push", "schedule", "workflow_dispatch"])
-def test_main_the_nightly_and_a_dispatch_run_every_shard(event, monkeypatch, capsys):
-    monkeypatch.setattr(plan, "changed_files", lambda: ["unsloth/save.py"])
-    for shard in SHARDS:
-        assert plan.main([event, shard]) == 0
-    assert capsys.readouterr().out == ""
-
-
-def test_a_narrow_run_uses_one_shard(monkeypatch, capsys):
-    monkeypatch.setattr(plan, "changed_files", lambda: ["unsloth/save.py"])
-    assert plan.SHARD in SHARDS
-    for shard in SHARDS:
-        assert plan.main(["pull_request", shard]) == 0
-        out = capsys.readouterr().out
-        assert ("skip=true" in out) == (shard != plan.SHARD), shard
-        assert ("tests=" in out) == (shard == plan.SHARD), shard
-
-
-def test_a_failure_runs_every_shard(monkeypatch, capsys):
-    def gone():
-        raise subprocess.CalledProcessError(128, "git")
-
-    monkeypatch.setattr(plan, "changed_files", gone)
-    assert plan.main(["pull_request", "rest"]) == 0
-    assert capsys.readouterr().out == ""
-    monkeypatch.setattr(plan, "changed_files", lambda: ["unsloth/save.py"])
-    monkeypatch.setattr(plan, "test_files", list)
-    for shard in SHARDS:
-        assert plan.main(["pull_request", shard]) == 0
-    assert capsys.readouterr().out == ""
-
-
-def test_the_changed_files_come_from_the_merge_commit(tmp_path, monkeypatch):
-    def git(*args):
-        identity = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"]
-        subprocess.run(["git", *identity, *args], cwd = tmp_path, check = True, capture_output = True)
-
-    def commit(name):
-        path = tmp_path / name
-        path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_text(name)
-        git("add", "-A")
-        git("commit", "--no-verify", "-m", name)
-
-    git("init", "-b", "main")
-    commit("studio/backend/a.py")
-    git("checkout", "-b", "pr")
-    commit("unsloth/b.py")
-    git("checkout", "main")
-    commit("studio/backend/on_main.py")
-    git("merge", "--no-ff", "--no-edit", "pr")
-    monkeypatch.setattr(plan, "REPO", tmp_path)
-    assert plan.changed_files() == ["unsloth/b.py"]
-    git("checkout", "pr")
-    git("mv", "unsloth/b.py", "studio/backend/b.py")
-    git("commit", "--no-verify", "-m", "move")
-    git("checkout", "main")
-    git("merge", "--no-ff", "--no-edit", "pr")
-    assert plan.changed_files() == ["studio/backend/b.py", "unsloth/b.py"]
-    assert plan.areas(plan.changed_files()) is None
 
 
 def test_the_lists_name_files_that_exist():
@@ -169,35 +492,36 @@ def test_the_hub_tests_read_none_of_the_areas():
     assert found <= known, "run the hub step in a narrow run too, or name the file here"
 
 
-def test_every_step_follows_the_plan():
-    (checkout,) = [s for s in JOB["steps"] if "actions/checkout" in str(s.get("uses"))]
+def test_the_planned_jobs_run_the_steps_of_the_shards():
+    needs = "needs.backend-plan.outputs"
+    jobs = DOCUMENT["jobs"]
+    outputs = jobs["backend-plan"]["outputs"]
+    assert outputs == {name: f"${{{{ steps.plan.outputs.{name} }}}}" for name in ("all", "jobs")}
+    (checkout,) = [
+        s for s in jobs["backend-plan"]["steps"] if "actions/checkout" in str(s.get("uses"))
+    ]
     assert checkout["with"]["fetch-depth"] == 2, "the pull request's parents must be there"
-    names = list(STEPS)
-    after = names[names.index("What this pull request can change") + 1 :]
-    install, wait = (n for n in names if "bubblewrap" in n)
-    assert STEPS[wait]["wait"] == STEPS[install]["id"]
-    assert "if" not in STEPS[wait], "GitHub rejects a workflow with an `if:` on a `wait:` step"
-    assert "steps.plan.outputs.skip" in STEPS[install]["env"]["SKIP"]
-    after = [n for n in after if n not in (install, wait)]
-    skipped = {shard: [] for shard in SHARDS}
-    for name in after:
-        condition = str(STEPS[name].get("if", ""))
-        assert (
-            "steps.plan.outputs." in condition or "failure()" in condition
-        ), f"{name!r} would run in a shard the plan stops"
-        for shard in SHARDS:
-            if (
-                "outputs.skip" not in condition
-                and f"matrix.shard == '{plan.SHARD}'" not in condition
-            ):
-                skipped[shard].append(name)
-    assert all(
-        set(left) <= {"Backend tests that read what this pull request changes", after[-1]}
-        for left in skipped.values()
-    ), skipped
+    assert JOB["if"] == f"${{{{ !cancelled() && {needs}.all != 'false' }}}}", "an error runs all"
+    assert f"{needs}.all == 'false'" in AFFECTED["if"]
+    assert "github.event_name != 'pull_request'" in RECORD["if"]
+    for job in (AFFECTED, RECORD):
+        assert job["steps"] == JOB["steps"] and job["env"] == JOB["env"]
+        assert job["needs"] == "backend-plan" and job["name"] == JOB["name"]
+        assert job["strategy"]["matrix"]["include"] == f"${{{{ fromJSON({needs}.jobs || '[]') }}}}"
+    install, wait = (step for name, step in STEPS.items() if "bubblewrap" in name)
+    assert wait["wait"] == install["id"] and "if" not in wait
 
 
-def test_the_narrow_step_runs_the_commands_of_the_full_run():
+def test_the_record_step_loads_what_the_plan_measures():
+    step = STEPS["Backend tests, each file in a process of its own"]
+    assert "file_processes.py" in step["run"] and "${{ matrix.tests }}" in step["run"]
+    assert "('studio/backend/',)" in STEPS["Record what each test file runs"]["run"]
+    assert "record-" in JOB["env"]["PYTEST_ADDOPTS"]
+    save = DOCUMENT["jobs"]["backend-record"]["steps"][-1]
+    assert save["if"] == "github.ref == 'refs/heads/main'"
+
+
+def test_the_affected_step_runs_the_commands_of_the_full_run():
     parallel = _shell_words(STEPS["Backend tests"]["run"])
     ignored = re.findall(r"--ignore=(\S+)", parallel)
     serial = _shell_words(STEPS["Backend tests that cannot share a worker"]["run"])
@@ -210,15 +534,12 @@ def test_the_narrow_step_runs_the_commands_of_the_full_run():
     ]
     elsewhere = {*re.findall(r"tests/\S+\.py", cross), "tests/test_studio_api.py"}
     assert files and plan.run_elsewhere() == elsewhere == set(ignored) - set(files)
-    narrow = _shell_words(STEPS["Backend tests that read what this pull request changes"]["run"])
+    narrow = _shell_words(STEPS["Backend tests that this pull request can affect"]["run"])
     parallel = re.sub(r" --ignore=\S+", "", parallel).replace("${{ matrix.selection }}", "$TESTS")
     serial = serial.replace(" ".join(files), "$SERIAL")
-    assert narrow == f'{parallel} if [ -n "$SERIAL" ]; then {serial} fi'
-    for found in ({"frontend"}, {"unsloth"}, {"tests"}, set(plan.AREAS)):
-        out = plan.plan(plan.SHARD, found)
-        tests, apart = out["tests"].split(), out["serial"].split()
-        assert not set(tests) & set(ignored) and set(apart) <= set(files)
-        assert {*tests, *apart} == set(plan.readers(found)) - elsewhere
+    assert narrow == (
+        f'if [ -n "$TESTS" ]; then {parallel} fi if [ -n "$SERIAL" ]; then {serial} fi'
+    )
 
 
 def test_an_area_starts_the_workflow_on_main_and_every_night():

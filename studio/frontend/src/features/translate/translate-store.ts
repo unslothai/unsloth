@@ -10,6 +10,7 @@ import {
 } from "@/lib/account-transition";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
+import { keepUnchanged } from "@/lib/keep-unchanged";
 import type { ImageOverlaySource } from "./image-overlay-dialog";
 import {
   DEFAULT_TARGET_LANGUAGE,
@@ -146,7 +147,7 @@ type TranslateState = {
   syncHistory: () => Promise<void>;
   syncModel: () => Promise<void>;
   removeHistory: (id: string) => void;
-  clearHistory: () => void;
+  clearHistory: (ids: string[]) => void;
 };
 
 function readJson(key: string): unknown {
@@ -475,7 +476,8 @@ export function samplingOverrides(
 }
 
 let controller: AbortController | null = null;
-let autoEntryId: string | null = null;
+// Queued history writes can finish after the next draft has started.
+let draft: { autoEntryId: string | null } = { autoEntryId: null };
 let flushStreamed: (() => void) | null = null;
 
 // One render per frame: a render per streamed token overruns React's nested update limit.
@@ -552,6 +554,8 @@ function restoreEdit(
   return undefined;
 }
 
+let shownQuarter = 0;
+
 export const useTranslateStore = create<TranslateState>((set, get) => ({
   prefs: loadPrefs(),
   history: [],
@@ -595,6 +599,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       });
     }
     if (next.trim() === "") {
+      draft = { autoEntryId: null };
       get().stop();
       set({
         source: next,
@@ -703,6 +708,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
 
   translate: async (options) => {
     const auto = options?.auto === true;
+    const runDraft = draft;
     const { source, prefs, clipped } = get();
     const prompt = translatePromptOptions(prefs);
     if (!prompt || source.trim() === "") return;
@@ -784,6 +790,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       await queueHistory(async () => {
         if (!get().prefs.saveHistory) return;
         const stored = get().history;
+        const { autoEntryId } = runDraft;
         const previous =
           auto && autoEntryId
             ? stored.find((entry) => entry.id === autoEntryId)
@@ -818,7 +825,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
           if (!historyAllowed()) return;
           const history = parseHistory(saved);
           const stays = history.some((entry) => entry.id === added[0].id);
-          if (stays) autoEntryId = auto ? added[0].id : null;
+          if (stays) runDraft.autoEntryId = auto ? added[0].id : null;
           set({
             history,
             ...(!stays && get().result === request && { historyUnsaved: true }),
@@ -863,6 +870,7 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
   },
 
   clear: () => {
+    draft = { autoEntryId: null };
     resetEdits();
     get().stop();
     set({
@@ -945,7 +953,16 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
         saved = await loadTranslateHistory();
         if (!historyAllowed()) return;
       }
-      set({ history: parseHistory(saved) });
+      const history = parseHistory(saved);
+      // A new list now and then: the rows of an unchanged one would still say "Today" after midnight.
+      const quarter = Math.floor(Date.now() / 900_000);
+      set({
+        history:
+          quarter === shownQuarter
+            ? keepUnchanged(history, get().history)
+            : history,
+      });
+      shownQuarter = quarter;
     }).catch(() => undefined),
 
   syncModel: () => {
@@ -982,10 +999,14 @@ export const useTranslateStore = create<TranslateState>((set, get) => ({
       () => removeTranslateHistory(id),
     ),
 
-  clearHistory: () => {
+  clearHistory: (ids) => {
     // Unsent entries in this browser go too, or the next sync re-adds them.
     if (historyAllowed()) removeStorage(LEGACY_HISTORY_KEY);
-    mutateHistory(() => [], clearTranslateHistory);
+    const listed = new Set(ids);
+    mutateHistory(
+      (history) => history.filter(({ id }) => !listed.has(id)),
+      () => clearTranslateHistory(ids),
+    );
   },
 }));
 

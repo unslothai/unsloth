@@ -46,6 +46,7 @@ def _k_blocks(rng, qtype, rows, cols):
 def _write(path, seed = 0):
     rng = np.random.default_rng(seed)
     writer = gguf.GGUFWriter(str(path), "flux")
+    writer.add_array("test.sizes", [64, 512])
     dense = rng.standard_normal((64, 512)).astype(np.float32)
     raw = gguf.quants.quantize(dense, T.Q8_0)
     writer.add_tensor("blocks.0.attn.to_q.weight", raw, raw_shape = raw.shape, raw_dtype = T.Q8_0)
@@ -103,6 +104,10 @@ def test_mapped_load_equals_the_stock_copy(tmp_path):
     assert mlu.load_gguf_checkpoint is gm._mapped_load_gguf_checkpoint
     mapped = mlu.load_gguf_checkpoint(str(path))
     _assert_same(stock, mapped)
+    if hasattr(stock, "metadata"):
+        assert mapped.metadata == stock.metadata
+        header = mlu.load_gguf_checkpoint(str(path), return_tensors = False)
+        assert not header and header.metadata == stock.metadata
     assert [p for p, _n in gm.MAPPED_LOADS] == [str(path)]
     assert gm.MAPPED_LOADS[0][1] == sum(t.numel() * t.element_size() for t in mapped.values())
     # from_single_file reads through load_state_dict

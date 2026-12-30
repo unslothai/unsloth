@@ -13,7 +13,11 @@ WORKFLOWS = REPO / ".github" / "workflows"
 ENV_VAR = "UNSLOTH_ALLOW_HOST_OFFLOAD"
 
 MAC_GGUF = "studio-mac-ui-smoke.yml"
-OTHER_GGUF = ["studio-inference-smoke.yml", "studio-windows-inference-smoke.yml"]
+OTHER_GGUF = [
+    "studio-inference-smoke.yml",
+    "studio-windows-inference-smoke.yml",
+    "studio-windows-ui-smoke.yml",
+]
 
 TRUTHY = ("1", 1, "true", "True", "yes")
 

@@ -1079,6 +1079,7 @@ def with_appended_text(content, text: str):
 def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
     """Tool results as the model saw them on replay, so the cached prefix holds; idempotent."""
     out = list(messages)
+    searches = {}
     for i, message in enumerate(out):
         if not isinstance(message, dict) or message.get("role") != "tool":
             continue
@@ -1086,7 +1087,11 @@ def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
         if not isinstance(content, str):
             continue
         if message.get("name") in _SOURCE_MAP_TOOLS and "\n__RAG_SOURCES__:" in content:
-            content = _strip_rag_sources_sentinel(content)
+            content, sources = _split_rag_sources(content)
+            if sources and message["name"] == "search_knowledge_base":
+                documents = _source_documents(sources)
+                if documents:
+                    searches[i] = (content, documents)
         extra = message.get("extra_content")
         suffix = extra.get(TOOL_MODEL_SUFFIX_KEY) if isinstance(extra, dict) else None
         suffix = suffix if isinstance(suffix, str) else ""
@@ -1108,6 +1113,17 @@ def restore_replayed_tool_results(messages: Sequence[Any]) -> list[Any]:
                 restored.pop("extra_content", None)
         if restored != message:
             out[i] = restored
+    if searches:
+        from core.rag.citation_numbers import without_removed_passages
+        missing = _removed_documents(
+            {doc for _, docs in searches.values() for doc in docs.values()}
+        )
+        if missing:
+            for i, (body, docs) in searches.items():
+                removed = {n for n, doc in docs.items() if doc in missing}
+                if removed:
+                    suffix = out[i]["content"][len(body) :]
+                    out[i]["content"] = without_removed_passages(body, removed) + suffix
     return out
 
 
@@ -1182,18 +1198,61 @@ def _strip_images_sentinel(result: str) -> str:
     return result if cut == -1 else result[:cut].rstrip()
 
 
-def _strip_rag_sources_sentinel(result: str) -> str:
+def _strip_table_sentinel(result: str) -> str:
+    body, marker, payload = result.rpartition("\n__TABLE__:")
+    try:
+        valid = bool(marker) and isinstance(json.loads(payload), dict)
+    except (ValueError, RecursionError):
+        valid = False
+    return body if valid else result
+
+
+def _source_documents(sources: list) -> dict[int, str]:
+    documents = {}
+    for source in sources:
+        if not isinstance(source, dict):
+            return {}
+        number, document = source.get("citationId"), source.get("documentId")
+        if type(number) is not int or number in documents:
+            return {}
+        if not isinstance(document, str) or not document:
+            return {}
+        documents[number] = document
+    return documents
+
+
+def _removed_documents(ids: set[str]) -> set[str]:
+    import sqlite3
+    from contextlib import closing
+    from storage import rag_db
+
+    present = set()
+    try:
+        with closing(rag_db.get_metadata_connection()) as conn:
+            for batch, marks in rag_db._id_batches(ids):
+                rows = conn.execute(
+                    f"SELECT id FROM documents d WHERE id IN ({marks}) AND NOT EXISTS "
+                    "(SELECT 1 FROM linked_folder_retired_scopes r WHERE r.scope=d.scope)",
+                    batch,
+                )
+                present.update(row[0] for row in rows)
+    except (sqlite3.Error, OSError, UnicodeError):
+        return set()
+    return ids - present
+
+
+def _split_rag_sources(result: str) -> tuple[str, list]:
     """Size is deliberately unbounded: the gate on the emitting tools keeps MCP text out."""
     head, sep, payload = result.rpartition("\n__RAG_SOURCES__:")
     if not sep:
-        return result
+        return result, []
     try:
         sources = json.loads(payload)
     except (ValueError, RecursionError):
-        return result
+        return result, []
     if not isinstance(sources, list):
-        return result
-    return head.rstrip()
+        return result, []
+    return head.rstrip(), sources
 
 
 # Only these emit the file envelope; an MCP tool or fetched page ending in __FILES__ is content.
@@ -1273,8 +1332,11 @@ def strip_result_for_model(
         result = _FOLDER_SENTINEL.sub("", _strip_files_sentinel(result))
     if tool_name is None or tool_name in _IMAGE_SENTINEL_TOOLS:
         result = _strip_images_sentinel(result)
+    # Last: it precedes the other envelopes.
+    if tool_name is None or tool_name in _SANDBOX_TOOLS:
+        result = _strip_table_sentinel(result)
     if tool_name is None or tool_name in _SOURCE_MAP_TOOLS:
-        result = _strip_rag_sources_sentinel(result)
+        result, _ = _split_rag_sources(result)
     return redact_studio_credentials(result) if redact else result
 
 

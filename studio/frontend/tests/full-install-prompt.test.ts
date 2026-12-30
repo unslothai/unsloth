@@ -19,15 +19,17 @@ test("the button is offered only where this window can add PyTorch", () => {
   assert.equal(upgradeAction(), undefined);
   useFullInstallPrompt.setState({ offerable: true });
   const action = upgradeAction("/studio");
-  assert.equal(action?.label, "Upgrade");
+  assert.equal(action?.label, "Install PyTorch");
   action?.onClick();
   assert.equal(useFullInstallPrompt.getState().open, true);
   assert.equal(useFullInstallPrompt.getState().openAfter, "/studio");
   closeFullInstall();
   assert.equal(useFullInstallPrompt.getState().open, false);
-  // The next plain request must not reopen the page of the one before.
+  // The next plain request must not reopen the page, or name the model, of the one before.
+  openFullInstall("/images", { useGguf: () => {} });
   openFullInstall();
   assert.equal(useFullInstallPrompt.getState().openAfter, undefined);
+  assert.equal(useFullInstallPrompt.getState().model, undefined);
   closeFullInstall();
 });
 
@@ -55,16 +57,25 @@ test("an error toast about a missing PyTorch brings the button, others stay as t
   );
 });
 
-test("the pages name what waits for the full install instead of hiding it", () => {
+test("a picked model that needs PyTorch asks before anything loads, and offers its GGUF version", () => {
   const picker = readSrc("features/model-picker/components/model-selector/pickers.tsx");
-  assert.match(picker, /hostClass === "torch-free" && catalog/);
-  assert.match(picker, /data-testid="picker-full-install-footer"\s*onClick=\{upgrade\.onClick\}/);
+  const asks = picker.indexOf("openFullInstall(hit.group.scope");
+  assert.ok(asks > 0 && asks < picker.indexOf("onSelectProp(id, meta);"), "the pick loads before it asks");
+  assert.match(picker, /leadingGguf\(repoId, here\.length > 0[\s\S]*?ggufFilename: file\.filename[\s\S]*?useGguf: gguf && \(\(\) => void useGguf\(gguf\.repoId\)\)/);
+  // By the catalog's own id: a copy from the original publisher is picked under another one.
+  assert.match(picker, /if \(hit && pyTorchCanBeAdded && curatedArtifactNeedsPyTorch\(hit\.artifact\.repoId, hostClass, hit\.group\)\)/);
+  // Rows and question share one gate, or a listed row would do nothing when clicked.
+  assert.match(readSrc("hooks/use-full-install-upgrade.ts"), /return bringsVideo \|\| \(offered && capabilitiesUnknown\);/);
+  assert.match(readSrc("components/app-sidebar.tsx"), /const videoInstall = useFullInstallBringsVideo\(\);/);
+  const dialog = readSrc("features/settings/components/full-install-dialog.tsx");
+  assert.match(dialog, /fullInstall\.useGguf[\s\S]*?"common\.cancel"[\s\S]*?fullInstall\.installPyTorch/);
+});
+
+test("the pages name what waits for the full install instead of hiding it", () => {
   const chat = readSrc("components/assistant-ui/composer-model-picker/composer-model-picker.tsx");
   assert.match(chat, /hint: t\("composerModelPicker\.empty\.needsFullInstall"\)/);
   const hub = readSrc("features/hub/catalog/model-inspector.tsx");
   assert.match(hub, /needsPyTorch \? "Needs the full install" : "GGUF-only device"/);
-  const video = readSrc("features/video/native-video-notice.tsx");
-  assert.match(video, /if \(!active \|\| \(seen && !open\)\) return null;/);
   const guide = readSrc("features/onboarding/use-device-summary.ts");
   assert.match(guide, /image: !chatOnly \|\| trainLater,/);
 });

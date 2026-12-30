@@ -16,6 +16,7 @@ from ._utils import (
     DISABLE_SDPA_MODEL_NAMES,
 )
 from ._custom_dtype import register_custom_dtype
+from ._missing_weights import adapter_must_fit
 from .._fp8_adapter import point_adapters_at_original, record_fp8_source
 from .._no_network import loads_without_network
 from ..bnb_shim import refuse_int8 as bnb_shim_refuse_int8, vllm_blocked as bnb_shim_vllm_blocked
@@ -113,6 +114,8 @@ from .loader_utils import (
     _load_probe_memo_scope,
     _memo_config_probe,
     _resolved_revision,
+    _checkpoint_config_kwargs,
+    _checkpoint_subfolder,
     _cached_missing_adapter_error,
     _probed_adapter_commit,
     _restore_load_scoped_env,
@@ -269,6 +272,8 @@ from ._utils import (
     _apply_text_only_key_mapping,
     _get_remote_composite_text_only,
     _merge_key_mapping,
+    _nested_qwen3_5_key_mapping,
+    _qwen3_5_split_experts,
     _convert_qwen3_asr_package_config,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
@@ -822,10 +827,19 @@ _ADAPTER_VOCAB_SUFFIXES = (
     "word_embeddings.weight",
     "embed_in.weight",
     "embed_out.weight",
+    "tok_embeddings.weight",
 )
 
 
-def _adapter_vocab_rows(adapter_name, **hub_kwargs):
+def _adapter_vocab_rows(
+    adapter_name,
+    model = None,
+    **hub_kwargs,
+):
+    suffixes = _ADAPTER_VOCAB_SUFFIXES
+    if isinstance(model, torch.nn.Module):
+        from ._utils import _own_embedding_names
+        suffixes += tuple(f"{name}.weight" for name in _own_embedding_names(model)[:2] if name)
     rows = []
     for key, shape in (_adapter_weight_shapes(adapter_name, **hub_kwargs) or {}).items():
         if len(shape) != 2:
@@ -835,7 +849,7 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
             .replace(".token_adapter.", ".")
             .replace(".lora_B.", ".")
         )
-        if key.endswith(_ADAPTER_VOCAB_SUFFIXES):
+        if key.endswith(suffixes):
             rows.append(shape[0])
         elif key.endswith("lora_embedding_A") or ".lora_embedding_A." in key:
             rows.append(shape[1])
@@ -967,7 +981,7 @@ def _replay_added_rows(model, gguf_load = False):
 
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter with added tokens has more rows than its base, which PeftModel refuses to load (#1215)."""
-    rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    rows = _adapter_vocab_rows(adapter_name, model = model, **hub_kwargs)
     trained_rows_only = rows is None
     if trained_rows_only:
         rows = _adapter_token_rows(adapter_name, **hub_kwargs)
@@ -2127,6 +2141,7 @@ def _probe_checkpoint_configs(
                 revision = base_revision,
                 trust_remote_code = trust_remote_code,
                 local_files_only = local_files_only,
+                **_checkpoint_config_kwargs(model_name, kwargs, token, base_revision),
             )
         except ImportError:
             raise
@@ -2241,7 +2256,7 @@ def _probe_checkpoint_configs(
     if (
         pin is None
         and peft_config is not None
-        and (base != named or (isinstance(token, str) and token))
+        and (base != named or (isinstance(token, str) and token) or _checkpoint_subfolder(kwargs))
     ):
         model_type_config = _adapter_base_config(base, token, trust_remote_code, kwargs)
     model_types = get_transformers_model_type(
@@ -2264,7 +2279,10 @@ def _adapter_base_config(
         token = token,
         trust_remote_code = trust_remote_code,
         local_files_only = kwargs.get("local_files_only", False),
-        cache_dir = kwargs.get("cache_dir"),
+        **{
+            "cache_dir": kwargs.get("cache_dir"),
+            **_checkpoint_config_kwargs(model_name, kwargs, token, revision),
+        },
         **({"revision": revision} if revision is not None else {}),
     )
 
@@ -2494,7 +2512,12 @@ class FastLanguageModel(FastLlamaModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
@@ -3306,7 +3329,14 @@ class FastLanguageModel(FastLlamaModel):
                 cache_dir = kwargs.get("cache_dir"),
             )
             load_config = peft_load_kwargs.get("config", peft_config)
+            try:
+                from unsloth_zoo.peft_utils import report_unplaced_adapter_tensors
+                _report_unplaced = report_unplaced_adapter_tensors()
+            except ImportError:
+                _report_unplaced = contextlib.nullcontext()  # older unsloth_zoo
             with (
+                _report_unplaced,
+                adapter_must_fit(old_model_name),
                 fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                 block_swap_shaped(
                     model,
@@ -3519,7 +3549,12 @@ class FastModel(FastBaseModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 model_name, revision, use_exact_model_name = resolved_name, None, True
@@ -4148,10 +4183,16 @@ class FastModel(FastBaseModel):
             # Granite-4 rms norms are stored as 16 bit, but norms are upcast to float32 anyway.
             os.environ["UNSLOTH_HIGH_PRECISION_LAYERNORM"] = "1"
             os.environ["UNSLOTH_DISABLE_STATIC_GENERATION"] = "1"
+            from ._model_repairs import repair_granite4_without_mamba
+
+            repair_granite4_without_mamba()
         elif "olmo2" in model_types_all and transformers_version < Version("4.50.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-2 only works on transformers >= 4.50.0." + NIGHTLY)
         elif "olmo3" in model_types_all and transformers_version < Version("4.57.0.dev0"):
             raise RuntimeError("Unsloth: OLMo-3 only works on transformers >= 4.57.0." + LATEST)
+        elif "olmo3" in model_types_all:
+            from ._model_repairs import repair_olmo3_sliding_rope
+            repair_olmo3_sliding_rope()
         elif "falcon_h1" in model_types_all:
             # Mamba kernels error below float32, so Falcon-H1 needs TRITON_F32_DEFAULT = 'ieee'.
             register_custom_dtype(
@@ -4408,6 +4449,25 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
+        # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
+        _nested_key_mapping, _split_experts = None, contextlib.nullcontext()
+        if not fast_inference:
+            _checkpoint_place = dict(
+                token = token,
+                revision = base_revision if not is_peft else adapter_base_revision,
+                local_files_only = local_files_only,
+                subfolder = kwargs.get("subfolder"),
+                variant = kwargs.get("variant"),
+                cache_dir = kwargs.get("cache_dir"),
+                use_safetensors = kwargs.get("use_safetensors"),
+            )
+            _nested_key_mapping = _nested_qwen3_5_key_mapping(
+                model_config,
+                model_name,
+                key_mapping = kwargs.get("key_mapping"),
+                **_checkpoint_place,
+            )
+            _split_experts = _qwen3_5_split_experts(model_config, model_name, **_checkpoint_place)
         # Capture the user's task attrs before text_only can replace a parent VLM config with its nested text config.
         task_config_attrs = _get_user_task_config_attrs(user_config)
         for _cfg_key in ("num_labels", "id2label", "label2id", "problem_type"):
@@ -4691,57 +4751,67 @@ class FastModel(FastBaseModel):
             )
 
         _allow_perblock_checkpoint(model_config)
-        model, tokenizer = FastBaseModel.from_pretrained(
-            model_name = model_name,
-            max_seq_length = max_seq_length,
-            rope_scaling = rope_scaling,
-            dtype = _get_dtype(dtype),
-            load_in_4bit = load_in_4bit_kwargs,
-            load_in_8bit = load_in_8bit_kwargs,
-            load_in_16bit = load_in_16bit,
-            full_finetuning = full_finetuning,
-            token = token,
-            device_map = device_map,
-            device_map_planner_kwargs = device_map_planner_kwargs,
-            fix_tokenizer = fix_tokenizer,
-            trust_remote_code = trust_remote_code,
-            revision = model_revision,
-            tokenizer_revision = _revision_for_tokenizer_repo(
-                tokenizer_name, model_name, old_model_name, adapter_commit, model_revision, is_peft
-            ),
-            model_types = model_types,
-            tokenizer_name = tokenizer_name,
-            auto_model = auto_model,
-            use_gradient_checkpointing = use_gradient_checkpointing,
-            supports_sdpa = supports_sdpa,
-            whisper_language = whisper_language,
-            whisper_task = whisper_task,
-            auto_config = model_config,
-            auto_config_from_caller = user_config is not None,
-            # resize_token_embeddings replaces the embedding after the load, and offload hooks do not follow.
-            offload_embedding = (
-                False
-                if (resize_model_vocab is not None or _adapter_grows_vocab)
-                and offload_embedding == OFFLOAD_EMBEDDING_AUTO
-                else offload_embedding
-            ),
-            float32_mixed_precision = float32_mixed_precision,
-            fast_inference = fast_inference,
-            gpu_memory_utilization = gpu_memory_utilization,
-            float8_kv_cache = float8_kv_cache,
-            random_state = random_state,
-            max_lora_rank = max_lora_rank,
-            disable_log_stats = disable_log_stats,
-            load_in_fp8 = load_in_fp8,
-            text_only = load_text_only,
-            text_intent = bool(text_only),
-            text_only_decoder = text_only_decoder,
-            *args,
-            **kwargs,
-        )
+        # Ahead of the text-only renames, which expect the usual names.
+        if _nested_key_mapping:
+            _merge_key_mapping(kwargs, _nested_key_mapping)
+        with _split_experts:
+            model, tokenizer = FastBaseModel.from_pretrained(
+                model_name = model_name,
+                max_seq_length = max_seq_length,
+                rope_scaling = rope_scaling,
+                dtype = _get_dtype(dtype),
+                load_in_4bit = load_in_4bit_kwargs,
+                load_in_8bit = load_in_8bit_kwargs,
+                load_in_16bit = load_in_16bit,
+                full_finetuning = full_finetuning,
+                token = token,
+                device_map = device_map,
+                device_map_planner_kwargs = device_map_planner_kwargs,
+                fix_tokenizer = fix_tokenizer,
+                trust_remote_code = trust_remote_code,
+                revision = model_revision,
+                tokenizer_revision = _revision_for_tokenizer_repo(
+                    tokenizer_name,
+                    model_name,
+                    old_model_name,
+                    adapter_commit,
+                    model_revision,
+                    is_peft,
+                ),
+                model_types = model_types,
+                tokenizer_name = tokenizer_name,
+                auto_model = auto_model,
+                use_gradient_checkpointing = use_gradient_checkpointing,
+                supports_sdpa = supports_sdpa,
+                whisper_language = whisper_language,
+                whisper_task = whisper_task,
+                auto_config = model_config,
+                auto_config_from_caller = user_config is not None,
+                # resize_token_embeddings replaces the embedding after load; offload hooks do not follow.
+                offload_embedding = (
+                    False
+                    if (resize_model_vocab is not None or _adapter_grows_vocab)
+                    and offload_embedding == OFFLOAD_EMBEDDING_AUTO
+                    else offload_embedding
+                ),
+                float32_mixed_precision = float32_mixed_precision,
+                fast_inference = fast_inference,
+                gpu_memory_utilization = gpu_memory_utilization,
+                float8_kv_cache = float8_kv_cache,
+                random_state = random_state,
+                max_lora_rank = max_lora_rank,
+                disable_log_stats = disable_log_stats,
+                load_in_fp8 = load_in_fp8,
+                text_only = load_text_only,
+                text_intent = bool(text_only),
+                text_only_decoder = text_only_decoder,
+                *args,
+                **kwargs,
+            )
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
+        _drop_text_only_key_mapping(model, _nested_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")
@@ -4914,6 +4984,7 @@ class FastModel(FastBaseModel):
                 load_config = peft_load_kwargs.get("config", peft_config)
                 with (
                     _report_unplaced,
+                    adapter_must_fit(old_model_name),
                     fast_lora_init(force = True) if fast_pissa else contextlib.nullcontext(),
                     block_swap_shaped(
                         model,

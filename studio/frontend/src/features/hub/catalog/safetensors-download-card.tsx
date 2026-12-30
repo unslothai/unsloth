@@ -6,7 +6,12 @@ import {
   rememberedSdxlCheckpoints,
   rememberSdxlCheckpoints,
 } from "../lib/sdxl-checkpoints";
-import { imageCheckpointSelection, type ImageCheckpointFile } from "../download-manager/required-assets";
+import {
+  formatDownloadBytes,
+  imageCheckpointSelection,
+  type ImageCheckpointFile,
+} from "../download-manager/required-assets";
+import { MediaDownloadChoices } from "./media-download-choices";
 import { useHubDownloadPlan, useHubQueue } from "../download-manager/use-hub-download-queue";
 import { HubPlanProgress } from "../download-manager/hub-plan-progress";
 import { useRequiredAssetsDownload, type AssetRuntime } from "./use-required-assets-download";
@@ -24,6 +29,8 @@ import type { ModelInventoryFormat } from "../inventory";
 import {
   groupForRepoId,
   IMAGE_CATALOG,
+  loadSpecFor,
+  VIDEO_CATALOG,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import { bumpInventoryVersion } from "../stores/inventory-events";
 import { fetchModelSize, type ModelSizeInfo } from "../lib/dataset-size";
@@ -37,6 +44,7 @@ import {
   DeleteConfirmDialog,
   DownloadActionButton,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
   useConfigureIntent,
 } from "./download-card";
@@ -80,10 +88,12 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
   onConfigure,
   configureIntent,
   onRunCheckpoint,
+  onRunPlanned,
   runPending = false,
   onChange,
   assetRuntime,
@@ -103,10 +113,13 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: () => void;
   onConfigure?: () => void;
   configureIntent?: number;
   onRunCheckpoint?: (filename: string) => void;
+  /** Run for a model whose download plan has nothing left. */
+  onRunPlanned?: () => void;
   runPending?: boolean;
   onChange?: () => void;
   assetRuntime?: AssetRuntime;
@@ -158,16 +171,24 @@ export function SafetensorsDownloadCard({
   useEffect(() => {
     if (activeFilename) setPicked({ key: sizeKey, filename: activeFilename });
   }, [sizeKey, activeFilename]);
+  const builtIn = loadSpecFor(repoId, VIDEO_CATALOG);
+  const planFilename =
+    checkpoint?.filename ?? (builtIn?.kind === "single_file" ? builtIn.filename : undefined);
   const discovering = discoverCheckpoints && online && info === undefined;
   const assets = useRequiredAssetsDownload({
     repoId,
-    filename: checkpoint?.filename,
+    filename: planFilename,
     runtime: discovering ? undefined : assetRuntime,
     modelLabel: checkpoint?.filename,
   });
-  const installed = checkpoint ? assets.checkpointInstalled : isDownloaded;
-  const partial = !checkpoint && isPartial;
-  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun;
+  // Image, video and audio models fetch what this computer needs, not the repository.
+  const planned = assetRuntime && !discovering ? assets.plan : null;
+  const plannedBytes = planned?.required_bytes ? planned.total_bytes : null;
+  const installed = checkpoint
+    ? assets.checkpointInstalled
+    : isDownloaded || plannedBytes === 0;
+  const partial = !checkpoint && isPartial && plannedBytes !== 0;
+  const run = checkpoint ? onRunCheckpoint?.bind(null, checkpoint.filename) : onRun ?? (plannedBytes === 0 ? onRunPlanned : undefined);
   const modelTotalBytes =
     knownBytes && knownBytes > 0
       ? knownBytes
@@ -245,8 +266,25 @@ export function SafetensorsDownloadCard({
     partialResumable,
     partialsResumable,
   });
-  const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
-  const displayBytes = checkpoint ? checkpoint.bytes : modelTotalBytes;
+  const hubPlan = useHubDownloadPlan(repoId, planFilename);
+  const repositoryBytes = info?.weightsBytes ?? null;
+  const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
+  const ownBytes = checkpoint
+    ? checkpoint.bytes
+    : assetRuntime && installed
+      ? knownTotalBytes || knownBytes || plannedHere
+      : modelTotalBytes;
+  const unplanned = Boolean(assetRuntime) && !discovering && !installed;
+  const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
+  const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
+  // Without a plan the size of the download is not known; the repository's would be wrong.
+  const sizeLabel = unplanned && !planned
+    ? planned === null ? "Size not known" : null
+    : !installed && plannedBytes
+      ? formatDownloadBytes(plannedBytes)
+      : unplanned && !checkpoint && ownSize
+        ? `Whole repository, ${ownSize}`
+        : ownSize;
   const showDownloadAction = !hubPlan && (
     !installed || downloading || cancelling || downloadAction.starting);
   const showRunAction = !hubPlan &&
@@ -286,7 +324,13 @@ export function SafetensorsDownloadCard({
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !installed ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloading ? progress : null}
         dialogs={
@@ -303,11 +347,7 @@ export function SafetensorsDownloadCard({
               <>
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
-                and its downloaded files
-                {modelTotalBytes && modelTotalBytes > 0
-                  ? ` (${formatBytes(modelTotalBytes)})`
-                  : ""}{" "}
-                from disk. You can re-download it later.
+                and its downloaded files from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
               </>
             }
@@ -348,10 +388,8 @@ export function SafetensorsDownloadCard({
             {!checkpoint && (
               <DotTag tone={formatModelTone(modelFormat)} label={formatModelLabel(modelFormat)} />
             )}
-            {displayBytes && displayBytes > 0 && (
-              <span className="tabular-nums">
-                {formatBytes(displayBytes)}
-              </span>
+            {sizeLabel && (
+              <span className="tabular-nums">{sizeLabel}</span>
             )}
           </span>
           <div className="ml-auto flex items-center gap-0.5">
@@ -394,6 +432,40 @@ export function SafetensorsDownloadCard({
             }}
             className={repoPeerActive ? "opacity-70" : undefined}
           />
+        )}
+        {assetRuntime && !checkpoint && showDownloadAction && !downloading && (
+          planned === null || (plannedBytes && repositoryBytes && repositoryBytes > plannedBytes) ? (
+          <MediaDownloadChoices
+            repoId={repoId}
+            disabled={downloadAction.disabled || assets.checking}
+            needed={plannedBytes ? {
+              label: "What this PC needs",
+              hint: "The files the model runs with here",
+              bytes: plannedBytes,
+              start: () => void assets.request(downloadAction.onClick),
+            } : null}
+            readDense={assetRuntime === "audio" || !plannedBytes ? null : async () => {
+              const dense = await assets.readDensePlan();
+              return dense.total_bytes > plannedBytes
+                ? {
+                    label: "16-bit files",
+                    hint: "For the model precision Off (bf16)",
+                    bytes: dense.total_bytes,
+                    start: () => void assets.request(downloadAction.onClick, true),
+                  }
+                : null;
+            }}
+            repository={{
+              label: "Whole repository",
+              hint: "Every weight file, also those Studio does not read",
+              bytes: repositoryBytes,
+              start: downloadAction.onClick,
+            }}
+          />
+          ) : (
+            // Keeps Download in place while the sizes come in.
+            <span aria-hidden="true" className="mr-1 size-7 shrink-0" />
+          )
         )}
         {hubPlan && <span className="px-3 text-ui-12 text-muted-foreground">Downloading…</span>}
         {showRunAction && run && (

@@ -21,6 +21,7 @@ from .utils import (
     get_lora_master_parameters_bias,
     Float8Tensor,
     _lora_fused_ok,
+    _torchao_weight_without_transpose,
     matmul_lora,
     torch_amp_custom_fwd,
     torch_amp_custom_bwd,
@@ -81,9 +82,12 @@ def _has_activation_fake_quantizer(proj):
     # A plain nn.Linear after merge_and_unload() has no lora_A / lora_B: check the layer itself.
     forward_fake_quant_linears = _forward_fake_quant_linears()
     modules = proj._modules
+    base_layer = modules.get("base_layer", proj)
+    if _torchao_weight_without_transpose(base_layer._parameters.get("weight")):
+        return True
     lora_A, lora_B = modules.get("lora_A"), modules.get("lora_B")
     for module in (
-        modules.get("base_layer", proj),
+        base_layer,
         *(() if lora_A is None else lora_A.values()),
         *(() if lora_B is None else lora_B.values()),
     ):
@@ -757,7 +761,13 @@ def _mlp_output_unobserved(layer, mlp):
         return False
     if "_hf_hook" in layer_slots or "_old_forward" in layer_slots:
         return False
-    return not layer_slots.get("_forward_hooks")
+    if not layer_slots.get("_forward_hooks"):
+        return True
+    try:
+        from unsloth_zoo.gradient_checkpointing import forward_hooks_read_output
+    except ImportError:
+        return False
+    return not forward_hooks_read_output(layer)
 
 
 def arm_mlp_output_unread(layer, mlp):

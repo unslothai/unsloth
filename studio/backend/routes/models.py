@@ -12,9 +12,9 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from pydantic import BaseModel
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
 
 # Dependency-light leaf (PEP 562 package init): no llama.cpp / torch import chain.
@@ -23,7 +23,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
-from core.inference.diffusion_prequant import cached_prequant_stands_in
+from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
@@ -898,11 +898,12 @@ def _build_browse_allowlist(
     return deduped
 
 
-def _normalize_browse_request_path(path: Optional[str]) -> str:
+def _normalize_browse_request_path(path: Optional[str], exact: bool = False) -> str:
     if path is None or not path.strip():
         return os.path.normpath(str(Path.home()))
 
-    expanded = os.path.expanduser(path.strip())
+    # A picked folder is exact: "sample " and "sample" can both exist.
+    expanded = os.path.expanduser(path if exact else path.strip())
     drive, tail = os.path.splitdrive(expanded)
     if drive.endswith(":") and not tail:
         # Windows reads a bare "C:" as the folder last used on that drive.
@@ -932,7 +933,11 @@ def _browse_relative_parts(requested_path: str, root: Path) -> Optional[list[str
     return parts
 
 
-def _match_browse_child(current: Path, name: str) -> Optional[Path]:
+def _match_browse_child(
+    current: Path,
+    name: str,
+    exact: bool = False,
+) -> Optional[Path]:
     folded = name.casefold()
     loose: list[Path] = []
     try:
@@ -952,16 +957,23 @@ def _match_browse_child(current: Path, name: str) -> Optional[Path]:
             status_code = 500,
             detail = f"Could not read {os.path.basename(str(current))}",
         ) from exc
+    # Where case matters, "app" is not the "App" that was picked.
+    if exact and not os.path.exists(current / name):
+        return None
     return loose[0] if len(loose) == 1 else None
 
 
-def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Path:
+def _resolve_browse_target(
+    path: Optional[str],
+    allowed_roots: list[Path],
+    exact: bool = False,
+) -> Path:
     from storage.studio_db import (
         contains_sensitive_path_component,
         is_denied_system_path,
     )
 
-    requested_path = _normalize_browse_request_path(path)
+    requested_path = _normalize_browse_request_path(path, exact)
     resolved_roots: list[Path] = []
     seen_roots: set[str] = set()
     for root in sorted(allowed_roots, key = lambda p: len(str(p)), reverse = True):
@@ -992,7 +1004,7 @@ def _resolve_browse_target(path: Optional[str], allowed_roots: list[Path]) -> Pa
 
         current = root
         for part in parts:
-            child = _match_browse_child(current, part)
+            child = _match_browse_child(current, part, exact)
             if child is None:
                 raise HTTPException(
                     status_code = 404,
@@ -2263,6 +2275,16 @@ def _scan_model_remote_code_sync(
         )
 
 
+@router.post("/gguf-review/approve")
+def approve_gguf_review(
+    fingerprint: str = Body(..., embed = True, pattern = r"^[0-9a-f]{64}$"),
+    current_subject: str = Depends(get_current_subject),
+):
+    from utils.security.gguf_scan import approve
+    approve(fingerprint)
+    return {"approved": True}
+
+
 @router.post("/discard-remote-code")
 async def discard_remote_code_download(
     model_name: str = Body(..., embed = True), current_subject: str = Depends(get_current_subject)
@@ -2526,6 +2548,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
@@ -2537,7 +2563,7 @@ async def scan_diffusion_loras(
     """
     from core.inference import diffusion_lora
 
-    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family, task = h3_task)
     # Two-expert video models take only high/low-noise pairs, others only single adapters.
     two_expert = diffusion_lora.two_expert_family(family)
     entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
@@ -3077,6 +3103,7 @@ async def delete_finetuned_model(
                 else []
             )
             held += list(getattr(backend, "loaded_repo_ids", tuple)())
+            held += list(getattr(backend, "loaded_files", tuple)())
             if any(h and _loaded_model_matches_deleted_path(str(h), target_path) for h in held):
                 raise HTTPException(
                     status_code = 400,
@@ -3084,7 +3111,10 @@ async def delete_finetuned_model(
                 )
             if any(
                 _loading_model_matches_deleted_path(lid, target_path)
-                for lid in getattr(backend, "loading_repo_ids", tuple)()
+                for lid in (
+                    *getattr(backend, "loading_repo_ids", tuple)(),
+                    *getattr(backend, "loading_files", tuple)(),
+                )
             ):
                 raise HTTPException(
                     status_code = 409,
@@ -3864,7 +3894,7 @@ async def get_kv_cache_estimate(
                 except Exception as e:
                     logger.debug(f"auto sidecar probe failed for '{repo_id}' {quant}: {e}")
 
-            projector = None
+            projector = mmproj = None
             if not disable_vision:
                 try:
                     from core.inference.llama_cpp import LlamaCppBackend as _Be
@@ -3913,12 +3943,14 @@ async def get_kv_cache_estimate(
                         _extract_model_size_b,
                         _is_mtp_model_name,
                         _mla_mtp_auto_enabled,
+                        _small_mtp_stands_down,
+                        _trained_drafter_sidecar,
                     )
+                    from routes.inference import _estimate_sees_a_gpu
 
                     drafter_path, drafter_bytes = _resolve_mtp_drafter(
                         path, search_root = repo_id if is_local else None
                     )
-                    # Auto declines MTP on a sub-3B embedded head (per-token cost regresses); separate drafter exempt
                     _mode = (speculative_type or "").lower()
 
                     _binary_lacks_mtp = not (be.probe_server_capabilities() or {}).get("mtp_token")
@@ -3944,7 +3976,22 @@ async def get_kv_cache_estimate(
                         or _auto_mode_drops_mtp(
                             _mode,
                             _extract_model_size_b(repo_id),
-                            has_separate_drafter = bool(drafter_path),
+                            # The launch keeps a head that the user trained at every size.
+                            has_separate_drafter = bool(drafter_path)
+                            or _trained_drafter_sidecar(path)[1],
+                            small_pays = not tensor_parallel
+                            and not _small_mtp_stands_down(None)
+                            and be._small_mtp_pays(repo_id, gpus = _estimate_sees_a_gpu())
+                            and be._small_mtp_fits(
+                                path,
+                                mmproj if projector else None,
+                                n_ctx,
+                                _effective_cache_type,
+                                n_parallel,
+                                n_ubatch,
+                                draft_n_max = spec_draft_n_max,
+                                draft_cache_type = spec_draft_cache_type,
+                            ),
                         )
                     ):
                         pass
@@ -4827,7 +4874,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
                     # A cached prequant supplies the denoiser only for loads by repo id, not pinned snapshot paths.
-                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
+                    and not (
+                        model_load_id is None
+                        and cached_hosted_files_are_the_model(repo_id, selected)
+                    )
                 )
                 # A partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (
@@ -4909,7 +4959,7 @@ async def delete_cached_model(
     from hub.services.models import deletion
 
     # API-key callers can only name a copy by reference; omitting it acts on the active root.
-    return await deletion.delete_cached_model_response(
+    return await deletion.delete_model_and_its_parts_response(
         repo_id, variant, hf_token, resolve_host_path_reference(cache_path) or cache_path
     )
 

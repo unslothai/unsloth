@@ -29,6 +29,8 @@ mod desktop_updater;
 mod diagnostics;
 mod elevated_file_picker;
 #[cfg(target_os = "linux")]
+mod frame_memory;
+#[cfg(target_os = "linux")]
 mod gdk_refresh_rate;
 mod gpu_rendering;
 mod install;
@@ -2677,6 +2679,7 @@ fn main() {
             native_intents::pick_native_model,
             native_intents::pick_hugging_face_cache_dir,
             native_intents::pick_native_model_folder,
+            native_intents::pick_native_working_folder,
             native_intents::pick_native_document_folder,
             native_intents::consume_native_path_token,
             native_intents::register_artifact_path,
@@ -2759,8 +2762,9 @@ fn main() {
             if let Err(error) = desktop_backend_owner::ensure_installed_studio_root_id() {
                 warn!("Desktop backend ownership id unavailable: {error}");
             }
-            // After the staged-update reconcile, so the preflight's `-h` overlaps the webview load.
-            preflight::start_launch_cli_probe();
+            preflight::start_launch_cli_probe(commands::start_backend_at_launch(
+                app.handle().clone(),
+            ));
             #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
             {
                 use tauri_plugin_deep_link::DeepLinkExt;
@@ -2776,6 +2780,10 @@ fn main() {
             appimage_webkit::list_plugins_in_background();
             #[cfg(target_os = "linux")]
             keep_resizable_across_first_configure(app)?;
+            #[cfg(target_os = "linux")]
+            if let Some(Ok(window)) = app.get_webview_window("main").map(|w| w.gtk_window()) {
+                frame_memory::reuse_frames(&window);
+            }
             #[cfg(all(windows, not(debug_assertions)))]
             setup_windows_browser_guards(app)?;
             #[cfg(any(target_os = "linux", windows))]

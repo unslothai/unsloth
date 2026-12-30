@@ -15,7 +15,6 @@ import {
   loraUnavailableNote,
   nativeLoadAdvanced,
   nativeReloadTarget,
-  offersCompiledLoraReload,
   offersNativeLoraReload,
   reapplyChangesEngine,
   reapplyTarget,
@@ -24,6 +23,7 @@ import {
   residentReloadTarget,
   rememberLoadedEngine,
   sendsEngine,
+  unusedOnNativeEngine,
   withEngineChoice,
 } from "../src/features/images/lib/engine-choice.ts";
 import { formatResolvedValue, resolvedBadge } from "../src/lib/resolved-precision.ts";
@@ -93,15 +93,6 @@ test("the loaded build's select value follows the backend's engine provenance", 
   assert.equal(loadedEngineChoice({ loaded: false, resolved: { engine: { source: "explicit", requested: "sd_cpp" } } }), "auto");
 });
 
-test("the LoRA note offers a plain reload once Speed=Auto compiled LoRA off", () => {
-  const compiled = { loaded: true, engine: "diffusers", supports_lora: false, lora_after_reload: true };
-  assert.equal(offersCompiledLoraReload(compiled), true);
-  assert.equal(offersCompiledLoraReload({ ...compiled, lora_after_reload: false }), false);
-  assert.equal(offersCompiledLoraReload({ ...compiled, supports_lora: true }), false);
-  assert.equal(offersCompiledLoraReload({ loaded: true, supports_lora: false }), false);
-  assert.equal(offersCompiledLoraReload({ loaded: false, lora_after_reload: true }), false);
-});
-
 test("the LoRA note offers a native reload only where it would turn LoRA on", () => {
   assert.equal(offersNativeLoraReload(ggufOnDiffusers), true);
   assert.equal(offersNativeLoraReload({ ...ggufOnDiffusers, lora_via_native: false }), false);
@@ -116,7 +107,6 @@ test("the LoRA slot names why LoRA is off when no reload note applies", () => {
   assert.equal(loraUnavailableNote(noNative), reason);
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, engine_forced: "diffusers", lora_unavailable_reason: reason }), reason);
   assert.equal(loraUnavailableNote({ ...ggufOnDiffusers, lora_unavailable_reason: reason }), null);
-  assert.equal(loraUnavailableNote({ loaded: true, supports_lora: false, lora_after_reload: true }), null);
   assert.match(loraUnavailableNote({ loaded: true, supports_lora: false }) ?? "", /cannot be applied/);
   assert.equal(loraUnavailableNote({ loaded: true, supports_lora: true }), null);
   assert.equal(loraUnavailableNote({ loaded: false }), null);
@@ -164,7 +154,7 @@ test("the native reload targets the resident GGUF, not a stale page load another
 
 test("a refused load reseeds the Engine select from the resident build", () => {
   const source = readSrc("features/images/images-page.tsx");
-  assert.match(source, /setEngineSeed\(""\);[\s\S]{0,80}dismissLoadToast\(\);\s*(?:if \(!offerLoadAnywayFor\(err\)\) )?reportLoadFailure\(err, "Failed to start load"\)/);
+  assert.match(source, /setEngineSeed\(""\);[\s\S]{0,80}dismissLoadToast\(\);\s*(?:\/\/[^\n]*\n\s*const cancelledHere = [^\n]*\n\s*)?(?:if \((?:!cancelledHere && )?!offerLoadAnywayFor\(err\)\) )?reportLoadFailure\(err, "Failed to start load"\)/);
 });
 
 test("a staged pick snapshots its resolved engine for both the plan and the load", () => {
@@ -376,3 +366,53 @@ test("the Images page renders and sends the engine through the host filter", () 
   assert.match(source, /engineRequestField\(hostEngineChoice\(target && target === key \? choice : stored\[target\], hostStatus\)\)/);
   assert.doesNotMatch(source, /options=\{ENGINE_OPTIONS\}/);
 });
+
+const unusedList = { attention_backend: { sage: "The native engine (sd.cpp) does not use this setting." } };
+const nativeAuto = {
+  ...ggufOnDiffusers,
+  engine: "sd_cpp",
+  gguf_diffusers_allowed: true,
+  native_unused_settings: unusedList,
+  resolved: { engine: { source: "auto", requested: null } },
+};
+const nativePicked = { ...nativeAuto, resolved: { engine: { source: "explicit", requested: "sd_cpp" } } };
+
+test("settings are greyed only for a load that runs on the native engine", () => {
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto"), unusedList);
+  assert.equal(unusedOnNativeEngine(nativePicked, "sd_cpp"), unusedList);
+  // Choosing the other engine frees them at once, and choosing native takes them away.
+  assert.equal(unusedOnNativeEngine(nativePicked, "diffusers"), null);
+  const onPyTorch = { ...nativeAuto, engine: "diffusers" };
+  assert.equal(unusedOnNativeEngine(onPyTorch, "auto"), null);
+  assert.equal(unusedOnNativeEngine(onPyTorch, "sd_cpp"), unusedList);
+  // Back to Auto: the host chooses again.
+  assert.equal(unusedOnNativeEngine(nativePicked, "auto"), null);
+  assert.equal(unusedOnNativeEngine({ ...nativePicked, gguf_diffusers_allowed: false }, "diffusers"), unusedList);
+});
+
+test("a server pin decides, another model's load does not take the loaded one's list", () => {
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, engine_forced: "sd_cpp" }, "diffusers"), unusedList);
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, engine: "diffusers", engine_forced: "diffusers" }, "sd_cpp"), null);
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto", { otherModel: true }), null);
+  assert.equal(unusedOnNativeEngine(nativeAuto, "auto", { otherModel: true, withoutPyTorch: true }), unusedList);
+});
+
+test("with nothing loaded the server's list counts, and older servers grey nothing", () => {
+  assert.equal(unusedOnNativeEngine({ loaded: false, native_unused_settings: unusedList }, "auto"), unusedList);
+  assert.equal(unusedOnNativeEngine({ loaded: false }, "auto"), null);
+  assert.equal(unusedOnNativeEngine({ ...nativeAuto, native_unused_settings: undefined }, "auto"), null);
+  assert.equal(unusedOnNativeEngine(null, "auto"), null);
+});
+
+for (const path of ["features/images/images-page.tsx", "features/video/video-page.tsx"]) {
+  test(`${path}: every setting on the server's list is greyed and let go`, () => {
+    const src = readSrc(path);
+    const names = ["speed_mode", "attention_backend", "int8_attention", "transformer_cache"];
+    if (path.includes("images")) names.push("lora_fuse");
+    for (const name of names) {
+      assert.match(src, new RegExp(`withPrecisionDenials\\([^;]{0,400}unusedSettings\\?\\.${name},?\\s*\\)`), name);
+      assert.match(src, new RegExp(`useOfferedPrecision\\([^;]*, unusedSettings\\?\\.${name}(?:, asideFor)?\\);`), name);
+    }
+    assert.match(src, /const encoderDenials = unusedSettings\?\.text_encoder_quant \?\? activeEncoderDenials\(/);
+  });
+}
