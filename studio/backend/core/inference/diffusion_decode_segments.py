@@ -81,13 +81,29 @@ def _setter(torch: Any) -> Any:
     )
 
 
+def _vmm_refused(torch: Any) -> bool:
+    """NVIDIA vGPU guests refuse the driver calls behind expandable segments (issue 1446)."""
+    arena = None
+    try:
+        from .diffusion_stable_arena import VmmArena
+        arena = VmmArena(1, torch.cuda.current_device())
+        arena.map()
+    except Exception as exc:  # noqa: BLE001
+        return "(CUresult 801)" in str(exc)  # CUDA_ERROR_NOT_SUPPORTED
+    finally:
+        with contextlib.suppress(Exception):
+            if arena is not None:
+                arena.close()
+    return False
+
+
 def _decide(torch: Any) -> bool:
     if not _platform_ok() or is_rocm_torch(torch):
         return False
     if _setter(torch) is None:
         return False
     try:
-        return torch.cuda.memory.get_allocator_backend() == "native"
+        return torch.cuda.memory.get_allocator_backend() == "native" and not _vmm_refused(torch)
     except Exception:  # noqa: BLE001
         return False
 

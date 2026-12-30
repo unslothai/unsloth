@@ -67,6 +67,7 @@ def fresh(monkeypatch):
     monkeypatch.setattr(D, "_usable", None)
     monkeypatch.setattr(D, "_depth", 0)
     monkeypatch.setattr(D, "_platform_ok", lambda: True)
+    monkeypatch.setattr(D, "_vmm_refused", lambda torch: False)
     for name in D._ALLOC_CONF_VARS + (D.DECODE_EXPANDABLE_ENV,):
         monkeypatch.delenv(name, raising = False)
 
@@ -247,6 +248,36 @@ def test_refused_setting_disables_for_the_process(fresh):
     with D.expandable_decode(vae, _cuda_z()):
         ran.append(1)
     assert ran == [1] and D._usable is False
+
+
+@pytest.mark.parametrize("failing", ["cuMemAddressReserve", "cuMemCreate"])
+@pytest.mark.parametrize("code, engages", [(801, False), (2, True)])
+def test_vgpu_driver_that_refuses_virtual_memory_never_engages(monkeypatch, failing, code, engages):
+    from core.inference import diffusion_stable_arena as A
+
+    class _Arena:
+        def __init__(self, nbytes, index):
+            if failing == "cuMemAddressReserve":
+                A._check(code, failing)
+
+        def map(self):
+            A._check(code, failing)
+
+        def close(self):
+            raise RuntimeError("teardown")
+
+    monkeypatch.setattr(A, "VmmArena", _Arena)
+    monkeypatch.setattr(D, "_usable", None)
+    monkeypatch.setattr(D, "_depth", 0)
+    monkeypatch.setattr(D, "_platform_ok", lambda: True)
+    for name in D._ALLOC_CONF_VARS + (D.DECODE_EXPANDABLE_ENV,):
+        monkeypatch.delenv(name, raising = False)
+    fake = _FakeTorch()
+    fake.cuda.current_device = lambda: 0
+    monkeypatch.setattr(D, "_torch", lambda: fake)
+    _decode(_vae(), fake)
+    assert bool(fake.calls) is engages
+    assert D._usable is engages
 
 
 def test_platform_gate(monkeypatch):
