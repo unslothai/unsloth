@@ -14,9 +14,12 @@ import unsloth
 from unsloth.models import loader_utils
 
 ROOT = Path(__file__).resolve().parents[1]
-pytestmark = pytest.mark.skipif(
-    getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads adapters its own way"
-)
+pytestmark = [
+    pytest.mark.xdist_group("test_lora_load_hub_requests"),
+    pytest.mark.skipif(
+        getattr(unsloth, "_IS_MLX", False), reason = "the MLX loader reads adapters its own way"
+    ),
+]
 
 
 @pytest.fixture(scope = "module")
