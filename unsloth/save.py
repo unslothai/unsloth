@@ -5958,7 +5958,7 @@ def _assert_merge_has_adapter_layers(model):
 
 
 # Calls that differ in these write different files, so one never stands for the other.
-_EXPORT_OPTIONS = ("save_method", "quantization_method", "quantization_type", "outtype")
+_EXPORT_OPTIONS = ("save_method", "quantization_method", "quantization_type", "outtype", "variant")
 
 
 def _ddp_export_once(method):

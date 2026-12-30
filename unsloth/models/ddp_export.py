@@ -86,13 +86,24 @@ def _transformers_writes_here(rank):
             setattr(PreTrainedModel, name, own)
 
 
+def _keep_configs(model):
+    """A torchao export of a QAT model writes its scheme into the config of the live model."""
+    found = {}
+    for module in getattr(model, "modules", list)():
+        config = vars(module).get("config")
+        for c in (config, getattr(config, "text_config", None)):
+            if hasattr(c, "to_dict"):
+                found[id(c)] = (c, dict(vars(c)))
+    return list(found.values())
+
+
 def _write(store, base, what, call, model):
     from . import tp_replica
     from .qat_expert_stacks import bake_out_of_place
 
     payload = ("error", "it did not finish")
     # The replicas that wait keep their model, so this one gets its own back after an export that changes it.
-    kept = tp_replica._keep_tree(model)
+    kept, configs = tp_replica._keep_tree(model), _keep_configs(model)
     tp_replica._ACTIVE.append(what)
     try:
         with bake_out_of_place(), _transformers_writes_here(tp_replica._rank()):
@@ -105,6 +116,9 @@ def _write(store, base, what, call, model):
     finally:
         tp_replica._ACTIVE.pop()
         tp_replica._restore_tree(kept)
+        for config, values in configs:
+            vars(config).clear()
+            vars(config).update(values)
         try:
             store.set(base + "/result", _store_codec.encode(payload))
             # This process may hold the store and exit now: let those who already wait read the result first.
