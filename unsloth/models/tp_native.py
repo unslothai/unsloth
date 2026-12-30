@@ -3896,7 +3896,21 @@ def _tp_lora_first(self, base, W, x, bias, rows):
     if local is not None:
         packed = True
         add = getattr(local, "_unsloth_lora_add", None)
-    elif "_unsloth_tp_packed4" in base.__dict__ or "_unsloth_tp_fp8" in base.__dict__:
+    elif "_unsloth_tp_packed4" in base.__dict__:
+        packed = True
+        P, S = _packed4_operands(base)
+        shard = types.SimpleNamespace(
+            weight_packed = P,
+            weight_scale = S,
+            in_features = P.shape[1] * 2,
+            compute_dtype = getattr(base, "compute_dtype", None),
+        )
+        if base.__dict__["_unsloth_tp_packed4"][0] == "nvfp4":
+            shard.weight_global_scale = _frozen_local(base.weight_global_scale)
+            shard._unsloth_nvfp4_dtype = base.__dict__.get("_unsloth_nvfp4_dtype", torch.bfloat16)
+        add = getattr(type(base), "_unsloth_lora_add", None)
+        add = None if add is None else functools.partial(add, shard)
+    elif "_unsloth_tp_fp8" in base.__dict__:
         return None
     elif _is_params4bit(W):
         from ..kernels.bnb_override import _nf4_lora_add
