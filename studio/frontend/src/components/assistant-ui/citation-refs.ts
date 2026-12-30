@@ -221,6 +221,16 @@ const ENGLISH = /\b(?:the|and|are|has|have|with|from|costs?|(?:month|year|day|ho
 const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|exceeds?)\b/i;
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
+/** $540 per year does not contradict $45 per month. */
+const PERIODS = [/\b(?:year|annual)/i, /\bmonth/i, /\bweek/i, /\bda(?:y|ily)/i, /\bhour/i];
+function otherPeriod(a: string, b: string): boolean {
+  const named = (text: string) => PERIODS.filter((period) => period.test(text));
+  const [first, second] = [named(a), named(b)];
+  return first.length > 0 && second.length > 0 && !first.some((period) => second.includes(period));
+}
+
+const singular = (term: string): string => term.replace(/s$/, "");
+
 /** "$", "%" or "hour" for each amount: 100 API calls say nothing about a price. */
 const units = (text: string): string[] =>
   [...text.matchAll(AMOUNT)].map(([, sign, unit = ""]) => sign ?? terms(unit)[0] ?? unit);
@@ -305,21 +315,24 @@ function givesAnotherNumber(
       words.filter((term) => found.has(term)).length * 2 >= words.length &&
       amounts().units.includes(unit!) &&
       !amounts().before(amount) &&
-      ENGLISH.test(sentence),
+      ENGLISH.test(sentence) &&
+      !otherPeriod(claim, sentence),
   );
   const lead = wanted.slice(0, wanted.indexOf(number!));
   if (!other || !lead.some((term) => other.found.has(term))) return false;
-  const owner = subject(claim);
+  const name = subject(claim);
+  const owner = name.map(singular);
+  const known = new Set([...NO_NAME, ...wanted.map(singular)]);
   return !sentences.some(({ sentence, found, amounts }) => {
     const before = amounts().before(amount);
     if (!before) return false;
-    if (found.has(owner[0]!) || REFERS_BACK.test(sentence)) return true;
-    if (owner.includes(amounts().subject[0]!)) return true;
+    if (found.has(name[0]!) || REFERS_BACK.test(sentence)) return true;
+    if (owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
     return !before.some((phrase) =>
       phrase
-        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(term))))
-        .some((term) => !wanted.includes(term) && !NO_NAME.has(term)),
+        .slice(0, Math.max(0, phrase.findIndex((term) => owner.includes(singular(term)))))
+        .some((term) => !known.has(singular(term))),
     );
   });
 }
