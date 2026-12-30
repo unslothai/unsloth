@@ -1792,8 +1792,21 @@ def _h3_load_released_gb(fam: Any, target: Any, **request: Any) -> Optional[floa
     try:
         if not _h3_released_floor_applies(target.torch_device):
             return None
+        from .diffusion_memory import staying_programs_mib
+        from .video_minimax_h3 import H3_RELEASED_CARD_OTHER_GB, H3_RELEASED_SET_MIN_GB
+
         card_gb = _h3_streamed_load_card_gb(fam, target, **request)
-        return None if card_gb is None else _h3_kept_at_load_gb(card_gb)
+        if card_gb is None:
+            return None
+        # Other programs stay on the card; a desktop's share is taken off later.
+        staying_gb = (staying_programs_mib() << 20) / 1e9 - H3_RELEASED_CARD_OTHER_GB
+        if staying_gb <= 0:
+            return _h3_kept_at_load_gb(card_gb)
+        kept = _h3_kept_at_load_gb(card_gb - staying_gb)
+        if kept is not None and 0 <= kept - H3_RELEASED_SET_MIN_GB < 1:
+            # The load finds a little less on the card, and just below this line it needs less RAM.
+            return H3_RELEASED_SET_MIN_GB - 0.01
+        return kept
     except Exception:  # noqa: BLE001
         return None
 
@@ -13923,6 +13936,61 @@ class VideoBackend:
                 result["incompatible_code"] = UNIFIED_OVERSIZE_REFUSAL_CODE
         return result
 
+    def _modular_shortfall_before_download(
+        self,
+        fam: Any,
+        *,
+        base: Optional[str],
+        scheme: str,
+        text_encoder_quant: Optional[str],
+        memory_mode: Optional[str],
+        gpu_ordinal: Optional[int],
+        before_eviction: bool,
+    ) -> Optional[str]:
+        """MiniMax-H3 on a Ryzen: the load's own refusal, when not even the empty pool holds the smallest plan."""
+        try:
+            from .video_minimax_h3_te import h3_te_read_layers_gb
+            with diffusion_device_scope(gpu_ordinal):
+                target = (
+                    resolve_diffusion_device_target()
+                    if gpu_ordinal is None
+                    else resolve_diffusion_device_target(ordinal = gpu_ordinal)
+                )
+                now = snapshot_device_memory(target)
+                if now.memory_kind != "unified_memory" or None in (now.total_mib, now.free_mib):
+                    return None
+                te_scheme = self._h3_te_quant_scheme(fam, text_encoder_quant, base, target)
+                transformer_gb, te_gb, vae_gb = fam.bf16_components_gb
+                # Without the pipeline: the smaller of the two bf16 encoders it can build.
+                least = dataclasses.replace(
+                    fam, bf16_components_gb = (transformer_gb, h3_te_read_layers_gb(te_gb), vae_gb)
+                )
+                message = None
+                # The reserve can be smaller now than for an empty pool: refused only when both are too small.
+                for memory, outgoing_mib in (
+                    (unified_capacity_memory(now), 0),
+                    (now, self._outgoing_device_mib(target, before_eviction)),
+                ):
+                    try:
+                        self._raise_on_modular_unified_shortfall(
+                            least,
+                            target = target,
+                            dtype = None,
+                            device = target.device,
+                            memory_mode = memory_mode,
+                            scheme = scheme,
+                            te_scheme = te_scheme,
+                            device_memory = memory,
+                            outgoing_mib = outgoing_mib,
+                        )
+                        return None
+                    except UnifiedMemoryShortfallError as exc:
+                        message = message or str(exc)
+                return message
+        except Exception as exc:  # noqa: BLE001 -- failed sizing must not refuse a load
+            logger.debug("video.memory: size check before the download skipped: %r", exc)
+            return None
+
     def _shortfall_before_download(
         self,
         fam: Any,
@@ -13941,8 +14009,20 @@ class VideoBackend:
         before_eviction: bool = False,
     ) -> Optional[str]:
         """The load's unified-memory refusal, given before any fetch; never stricter than the load: unknown sizes pass."""
-        if fam is None or getattr(fam, "modular_workflow", None):
+        if fam is None:
             return None
+        if getattr(fam, "modular_workflow", None):
+            if kind != "pipeline" or scheme is None or sys.platform != "linux":
+                return None
+            return self._modular_shortfall_before_download(
+                fam,
+                base = base,
+                scheme = scheme,
+                text_encoder_quant = text_encoder_quant,
+                memory_mode = memory_mode,
+                gpu_ordinal = gpu_ordinal,
+                before_eviction = before_eviction,
+            )
         # Unlisted (offline, a local folder): the stored denoiser may be smaller than the family's bf16 one.
         known = {
             "gguf": checkpoint_bytes > 0,
@@ -17913,6 +17993,7 @@ class VideoBackend:
         pipe: Any = None,
         te_in_memory: bool = False,
         before_weights: Optional[Callable[[Any], Any]] = None,
+        outgoing_mib: int = 0,
     ) -> bool:
         """Refuse H3 loads that exceed unified memory; True means read the conditioner from its file per prompt."""
         components = getattr(fam, "bf16_components_gb", None)
@@ -17941,7 +18022,7 @@ class VideoBackend:
             device_memory = settled_snapshot_device_memory(target)
 
         def _plan(weights_gb: float) -> Any:
-            return plan_diffusion_memory(
+            plan = plan_diffusion_memory(
                 target = target,
                 device_memory = device_memory,
                 model_dense_mib = int(weights_gb * dtype_scale * mib_per_gb),
@@ -17952,6 +18033,12 @@ class VideoBackend:
                 ),
                 requested_mode = normalize_memory_mode(memory_mode),
             )
+            if outgoing_mib:
+                left = plan.estimates["model_dense_mib"] - outgoing_mib
+                plan = dataclasses.replace(
+                    plan, estimates = {**plan.estimates, "model_dense_mib": left}
+                )
+            return plan
 
         family = getattr(fam, "name", None)
         plan = _plan(transformer_gb + text_encoder_gb + vae_gb)
