@@ -2180,11 +2180,7 @@ def _load_mode_of(state: tuple[bool, bool, bool, bool]) -> Optional[str]:
 def old_load_mode_as_load_mode(
     argv: Iterable[str], env: Mapping[str, str], known_flags: Optional[Iterable[str]]
 ) -> Optional[tuple[list[str], dict[str, str]]]:
-    """(argv, env) with --mlock, --mmap, --no-mmap and --direct-io written as the --load-mode they mean, or None.
-
-    llama.cpp removed them on 2026-09-09: the options stop the server, the variables do nothing.
-    A server that still knows a name gets it unchanged.
-    """
+    """Removed --mlock/--mmap/--no-mmap/--direct-io (flags and env) as --load-mode, or None."""
     known = frozenset(known_flags or ())
     if "--load-mode" not in known:
         return None

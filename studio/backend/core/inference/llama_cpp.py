@@ -50997,7 +50997,6 @@ class LlamaCppBackend:
 
     @staticmethod
     def _with_known_load_mode(cmd: list[str], env: dict, caps: Mapping) -> tuple[list[str], dict]:
-        """--mlock, --mmap, --no-mmap and --direct-io for a llama-server that only knows --load-mode."""
         found = old_load_mode_as_load_mode(cmd, env, caps.get("flags"))
         if found is None:
             return cmd, env
@@ -67073,7 +67072,6 @@ class LlamaCppBackend:
                     and not _as_auto_mode
                     and not memory_env_selects_load_mode(_mem_env)
                     and not extra_args_select_load_mode(extra_args)
-                    # A typed --mlock stays the user's own lock.
                     and not _extra_args_set_any_flag(extra_args, ("--mlock", "-mlock"))
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     # CUDA may not lock host memory where the GPU uses the CPU's page tables (Grace Hopper).

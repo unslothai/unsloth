@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-"""llama.cpp removed --mlock, --mmap, --no-mmap and --direct-io: a typed one stopped every model."""
-
 import sys
 from pathlib import Path
 
@@ -35,7 +33,6 @@ FORMS = [
     (["-ndio"], "none"),
     (["--no-mmap", "--mlock"], "mlock"),
     (["--load-mode", "none", "--mlock"], "mlock"),
-    # The last one decides, as it did in llama.cpp.
     (["--mlock", "--no-mmap"], "none"),
     (["--no-mmap", "--load-mode", "mmap"], "mmap"),
     (["--no-mmap", "-lm", "dio"], "dio"),
@@ -49,7 +46,6 @@ def test_an_old_option_becomes_the_load_mode_it_means(typed, mode):
     new, env = translate(argv, {"PATH": "x"}, NOW)
     assert new == ["llama-server", "-m", "m.gguf", "--load-mode", mode, "--jinja"]
     assert env == {"PATH": "x"}
-    # Everything that plans RAM reads the same meaning before and after.
     assert resolve_effective_load_state(new) == resolve_effective_load_state(argv)
 
 

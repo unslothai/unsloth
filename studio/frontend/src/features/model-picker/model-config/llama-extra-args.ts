@@ -611,7 +611,6 @@ const KEEP_RESIDENT_STRIPPED_FLAGS: Record<string, TranslationKey> = {
   "-ndio": "settings.resources.modelMemory.keepResident",
 };
 
-// llama.cpp removed these; Studio passes the --load-mode they mean.
 const OLD_LOAD_MODE_FLAGS = new Set(
   Object.keys(KEEP_RESIDENT_STRIPPED_FLAGS).filter((flag) => flag !== "--load-mode" && flag !== "-lm"),
 );
