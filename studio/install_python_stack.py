@@ -8867,6 +8867,43 @@ def _no_torch_pair(
         cap = [f"unsloth<{version}"]
 
 
+def _read_newest_unsloth() -> "str | None":
+    argv = ["uv", "pip", "compile", "--python", sys.executable, "--no-deps"]
+    argv += ["--resolution", "highest", "--no-header", "--no-annotate", "--quiet"]
+    argv += ["--refresh-package", "unsloth", "--refresh-package", "unsloth-zoo"]
+    try:
+        with tempfile.TemporaryDirectory() as scratch:
+            out = Path(scratch) / "probe.txt"
+            result = subprocess.run(
+                [*argv, "--output-file", str(out), "-"],
+                input = "unsloth\nunsloth-zoo\n",
+                env = {**os.environ, "UV_HTTP_RETRIES": "1"},
+                stdout = subprocess.DEVNULL,
+                stderr = subprocess.DEVNULL,
+                text = True,
+                timeout = 8,
+                **_windows_hidden_subprocess_kwargs(),
+            )
+            if result.returncode != 0:
+                return None
+            found = re.search(r"(?m)^unsloth==([0-9][0-9A-Za-z.+!-]*)", out.read_text("utf-8"))
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return found.group(1) if found else None
+
+
+def _warn_if_unsloth_stayed_behind(newest: "str | None") -> None:
+    installed = newest and install_manifest.installed_version_probe("unsloth")[0]
+    numbers = lambda version: [int(n) for n in re.findall("[0-9]+", version.split("+")[0])]  # noqa: E731
+    if not installed or numbers(installed) >= numbers(newest):
+        return
+    _note(
+        f"[WARN] unsloth {newest} is out, but {installed} stays installed: a package that the newer version needs "
+        'is not available for this setup yet. Run "unsloth studio update" again later.',
+        _warn,
+    )
+
+
 def _desktop_unsloth_spec(package_name: str) -> "tuple[str, str]":
     zoo_spec = "unsloth-zoo"
     desktop_min_ver = os.environ.get("UNSLOTH_DESKTOP_BACKEND_VERSION", "").strip()
@@ -11126,6 +11163,8 @@ def install_python_stack() -> int:
         _GFX906_BNB_ABSENT_BEFORE_BASE = not _bitsandbytes_installed()
 
     # 3. Core packages: unsloth-zoo + unsloth (or custom package name)
+    released_core = not skip_base and not local_repo and package_name == "unsloth"
+    newest_unsloth = _read_newest_unsloth() if released_core and USE_UV else None
     if skip_base:
         pass
     elif NO_TORCH:
@@ -11192,6 +11231,7 @@ def install_python_stack() -> int:
                 zoo_spec,
             )
 
+    _warn_if_unsloth_stayed_behind(newest_unsloth)
     # Raise to release the pass lock before the new installer runs.
     if _installer_replaced():
         raise _InstallerReplaced

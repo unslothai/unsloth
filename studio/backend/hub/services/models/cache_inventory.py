@@ -1765,9 +1765,10 @@ def artifact_folder_bytes(*repo_paths: Path) -> int:
 def artifact_mirror_delete_id(repo_id: str, cache_path: Optional[str]) -> Optional[str]:
     try:
         from core.inference.diffusion_families import mirror_repo
+        from hub.utils.model_files_here import holds_one_file_model
 
         mirror = mirror_repo(repo_id)
-        if not mirror or not _hosts_artifacts(mirror):
+        if not mirror or not (_hosts_artifacts(mirror) or holds_one_file_model(mirror)):
             return None
         target = None
         if cache_path:
