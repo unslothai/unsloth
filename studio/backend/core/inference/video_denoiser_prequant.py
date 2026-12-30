@@ -102,14 +102,21 @@ def denoiser_prequant_sources(
 def cached_denoisers_stand_in(repo_id: str, *, cache_dir: Optional[str]) -> bool:
     """Whether every denoiser of a video model lies in the cache as FP8 / INT8 file. Asked by model-list scans: no Hub."""
     from .diffusion_families import canonical_base
-    from .diffusion_prequant import cached_checkpoint_path, candidate_filenames_of
+    from .diffusion_prequant import (
+        _hosted_repo_on_disk,
+        cached_checkpoint_path,
+        candidate_filenames_of,
+    )
     from .video_families import detect_video_family
 
     fam = detect_video_family(repo_id)
     if fam is None:
         return False
-    schemes = [row[0] for row in fam.prequant_repos] + [
-        row[1] for row in fam.prequant_variant_repos
+    # Checked first: judging loadability imports torchao, taking seconds.
+    schemes = [
+        row[-2]
+        for row in (*fam.prequant_repos, *fam.prequant_variant_repos)
+        if _hosted_repo_on_disk(row[-1], (cache_dir, None))
     ]
     for scheme in dict.fromkeys(schemes):
         sources = denoiser_prequant_sources(fam, scheme, canonical_base(repo_id))

@@ -18,8 +18,27 @@ QWEN = "unsloth/Qwen-Image-2.1"
 QWEN_FP8 = "unsloth/Qwen-Image-2.1-FP8"
 WAN = "Wan-AI/Wan2.2-TI2V-5B-Diffusers"
 WAN_FP8 = "unsloth/Wan2.2-TI2V-5B-FP8"
-QWEN_INDEX = '{"_class_name": "QwenImagePipeline", "transformer": ["diffusers", "QwenImageTransformer2DModel"], "vae": ["diffusers", "AutoencoderKL"]}'
-WAN_INDEX = '{"_class_name": "WanPipeline", "transformer": ["diffusers", "WanTransformer3DModel"], "vae": ["diffusers", "AutoencoderKLWan"]}'
+WAN14 = "Wan-AI/Wan2.2-T2V-A14B-Diffusers"
+WAN14_FP8 = "unsloth/Wan2.2-T2V-A14B-FP8"
+QWEN_INDEX = '{"_class_name": "QwenImage21Pipeline", "text_encoder": ["transformers", "Qwen3VLForConditionalGeneration"], "transformer": ["diffusers", "QwenImage21Transformer2DModel"], "vae": ["diffusers", "AutoencoderKLQwenImage21"]}'
+WAN_INDEX = '{"_class_name": "WanPipeline", "text_encoder": ["transformers", "UMT5EncoderModel"], "transformer": ["diffusers", "WanTransformer3DModel"], "transformer_2": [null, null], "vae": ["diffusers", "AutoencoderKLWan"]}'
+QWEN_SETTINGS = {
+    "model_index.json": QWEN_INDEX,
+    "transformer/config.json": "{}",
+    "vae/config.json": "{}",
+}
+QWEN_HOSTED = {
+    "Qwen-Image-2.1-INT8.safetensors": 9000,
+    "Qwen-Image-2.1-text_encoder-INT8-ConvRot.safetensors": 5000,
+    "vae/qwen_image_2.1_vae_bf16.safetensors": 700,
+}
+WAN_SETTINGS = {
+    "model_index.json": WAN_INDEX,
+    "transformer/config.json": "{}",
+    "vae/config.json": "{}",
+    "vae/diffusion_pytorch_model.safetensors": 700,
+}
+WAN_TEXT_ENCODER = {"Wan2.2-TI2V-5B-text_encoder-FP8.safetensors": 5000}
 
 
 @pytest.fixture
@@ -74,35 +93,89 @@ def hub(monkeypatch, tmp_path):
 
 
 def test_a_model_of_settings_alone_is_listed_once_its_hosted_files_are_here(hub):
-    hub.add(QWEN, {"model_index.json": QWEN_INDEX, "transformer/config.json": "{}"})
+    hub.add(QWEN, QWEN_SETTINGS)
     assert QWEN not in hub.rows()
-    hub.add(
-        QWEN_FP8, {"Qwen-Image-2.1-INT8.safetensors": 9000, "text_encoder-INT8.safetensors": 5000}
-    )
+    hub.add(QWEN_FP8, QWEN_HOSTED)
     row = hub.rows()[QWEN]
     assert not row["partial"] and not row["companion"] and row["load_id"] == QWEN
 
 
-def test_a_model_without_its_text_encoder_is_not_listed(hub):
-    hub.add(QWEN, {"model_index.json": QWEN_INDEX, "transformer/config.json": "{}"})
-    hub.add(QWEN_FP8, {"Qwen-Image-2.1-INT8.safetensors": 9000})
+@pytest.mark.parametrize("missing", QWEN_HOSTED)
+def test_a_model_without_one_of_its_hosted_files_is_not_listed(hub, missing):
+    hub.add(QWEN, QWEN_SETTINGS)
+    hub.add(QWEN_FP8, {k: v for k, v in QWEN_HOSTED.items() if k != missing})
     assert QWEN not in hub.rows()
 
 
-def test_a_video_model_with_a_hosted_denoiser_is_no_partial_download(hub):
-    hub.add(
-        WAN,
-        {
-            "model_index.json": WAN_INDEX,
-            "transformer/config.json": "{}",
-            "vae/diffusion_pytorch_model.safetensors": 700,
-        },
-    )
-    row = hub.rows()[WAN]
-    assert row["partial"] or row["companion"]
-    hub.add(WAN_FP8, {"Wan2.2-TI2V-5B-INT8.pt": 9000})
+@pytest.mark.parametrize("gone", QWEN_HOSTED)
+def test_a_file_that_went_away_unlists_the_model(hub, gone):
+    hub.add(QWEN, QWEN_SETTINGS)
+    hub.add(QWEN_FP8, QWEN_HOSTED)
+    (hub.repos[-1].revisions[0].snapshot_path / gone).unlink()
+    assert QWEN not in hub.rows()
+
+
+def test_an_encoder_left_in_an_older_revision_does_not_complete_the_model(hub, tmp_path):
+    hub.add(QWEN, QWEN_SETTINGS)
+    hub.add(QWEN_FP8, QWEN_HOSTED)
+    folder = tmp_path / f"models--{QWEN_FP8.replace('/', '--')}"
+    newer = folder / "snapshots" / "rev2"
+    newer.mkdir()
+    (newer / "Qwen-Image-2.1-INT8.safetensors").write_bytes(b"x")
+    (folder / "refs" / "main").write_text("rev2")
+    assert QWEN not in hub.rows()
+
+
+def test_a_video_model_with_hosted_files_is_no_partial_download(hub):
+    hub.add(WAN, WAN_SETTINGS)
+    assert hub.rows()[WAN]["partial"]
+    hub.add(WAN_FP8, {"Wan2.2-TI2V-5B-INT8.pt": 9000, **WAN_TEXT_ENCODER})
     row = hub.rows()[WAN]
     assert not row["partial"] and not row["companion"] and row["load_id"] == WAN
+
+
+def test_a_video_model_without_its_text_encoder_stays_partial(hub):
+    hub.add(WAN, WAN_SETTINGS)
+    hub.add(WAN_FP8, {"Wan2.2-TI2V-5B-INT8.pt": 9000})
+    assert hub.rows()[WAN]["partial"]
+
+
+@pytest.mark.parametrize("experts", [1, 2])
+def test_a_two_expert_model_needs_both(hub, experts):
+    index = WAN_INDEX.replace("[null, null]", '["diffusers", "WanTransformer3DModel"]')
+    hub.add(WAN14, {**WAN_SETTINGS, "model_index.json": index, "transformer_2/config.json": "{}"})
+    hub.add(WAN_FP8, WAN_TEXT_ENCODER)
+    names = ["Wan2.2-T2V-A14B-INT8.pt", "Wan2.2-T2V-A14B-INT8-2.pt"][:experts]
+    hub.add(WAN14_FP8, dict.fromkeys(names, 9000))
+    assert hub.rows()[WAN14]["partial"] is (experts == 1)
+
+
+def test_moss_base_needs_the_encoder_in_the_other_moss_repo(hub):
+    index = '{"_class_name": "MOSSImagePipeline", "text_encoder": ["transformers", "Qwen3_5Model"], "transformer": ["pipeline_moss_image", "MOSSImageTransformer"]}'
+    mirror, base = "unsloth/MOSS-Image-Base-FP8", "OpenMOSS-Team/MOSS-Image-Base"
+    hub.add(
+        mirror,
+        {
+            "model_index.json": index,
+            "transformer/config.json": "{}",
+            "MOSS-Image-Base-INT8.safetensors": 6000,
+        },
+    )
+    assert base not in hub.rows()
+    hub.add(
+        "unsloth/MOSS-Image-SFT-FP8", {"MOSS-Image-SFT-text_encoder-INT8-ConvRot.safetensors": 9000}
+    )
+    assert not hub.rows()[base]["partial"]
+
+
+def test_a_scan_without_hosted_video_files_judges_no_checkpoint(hub, monkeypatch):
+    from core.inference import video_denoiser_prequant
+
+    monkeypatch.setattr(
+        video_denoiser_prequant, "denoiser_prequant_sources", lambda *_a: pytest.fail("probed")
+    )
+    hub.add(WAN, WAN_SETTINGS)
+    assert hub.rows()[WAN]["partial"]
 
 
 def test_deleting_a_model_listed_from_its_fp8_repo_names_what_goes_and_who_needs_it(
@@ -111,10 +184,11 @@ def test_deleting_a_model_listed_from_its_fp8_repo_names_what_goes_and_who_needs
     from hub.services.models import companion_cleanup
     from hub.utils import hf_cache_state
 
-    index = '{"_class_name": "MossImagePipeline", "transformer": ["diffusers", "MossImageTransformer2DModel"]}'
+    index = '{"_class_name": "MOSSImagePipeline", "text_encoder": ["transformers", "Qwen3_5Model"], "transformer": ["pipeline_moss_image", "MOSSImageTransformer"], "vae": ["diffusers", "AutoencoderKLFlux2"]}'
     settings = {
         "model_index.json": index,
         "transformer/config.json": "{}",
+        "vae/config.json": "{}",
         "vae/diffusion_pytorch_model.safetensors": 200,
     }
     sft, base = "unsloth/MOSS-Image-SFT-FP8", "unsloth/MOSS-Image-Base-FP8"

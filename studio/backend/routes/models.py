@@ -23,7 +23,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
-from core.inference.diffusion_prequant import cached_prequant_stands_in
+from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
@@ -4843,7 +4843,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
                     # A cached prequant supplies the denoiser only for loads by repo id, not pinned snapshot paths.
-                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
+                    and not (
+                        model_load_id is None
+                        and cached_hosted_files_are_the_model(repo_id, selected)
+                    )
                 )
                 # A partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (

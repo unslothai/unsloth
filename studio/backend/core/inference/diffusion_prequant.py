@@ -2191,20 +2191,57 @@ def cached_prequant_stands_in(repo_id: str) -> bool:
     return False
 
 
-def cached_hosted_files_are_the_model(repo_id: str) -> bool:
-    """Whether a base repo without one weight file of its own (Qwen-Image-2.1) is complete all the same: denoiser and
-    text encoder lie in its FP8 / INT8 repo."""
+def cached_hosted_files_are_the_model(repo_id: str, snapshot: Any) -> bool:
+    """Whether a load by this name finds every weight on disk: the denoiser in its FP8 / INT8 repo, the rest there or
+    in ``snapshot``."""
     if not cached_prequant_stands_in(repo_id):
         return False
-    from .diffusion_families import detect_family
+    local_only = _LOCAL_FILES_ONLY.set(True)
+    try:
+        return _other_weights_cached(repo_id, snapshot)
+    except Exception:  # noqa: BLE001 - a failed probe keeps the snapshot partial
+        return False
+    finally:
+        _LOCAL_FILES_ONLY.reset(local_only)
 
-    fam = detect_family(repo_id)
-    return fam is not None and any(
-        "text_encoder" in name and name.endswith(".safetensors")
-        for row in fam.te_prequant_repos
-        for snapshot in _cached_snapshot_dirs(row[2])
-        for name in os.listdir(snapshot)
-    )
+
+_DENOISER_COMPONENTS = ("transformer", "transformer_2", "unet")
+
+
+def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
+    import json
+    from pathlib import Path
+
+    from .diffusion_families import detect_family
+    from .diffusion_hosted_vae import hosted_vae_enabled, hosted_vae_source
+    from .diffusion_te_prequant import _dense_component_cached, hosted_text_encoder_cached
+    from .media_locality import _component_present
+    from .video_families import detect_video_family
+
+    index = Path(snapshot) / "model_index.json"
+    if not index.is_file():
+        # Modular manifests name components in other repos: only the denoiser is judged.
+        return True
+    fam = detect_family(repo_id) or detect_video_family(repo_id)
+    for name, entry in json.loads(index.read_text(encoding = "utf-8-sig")).items():
+        if not isinstance(entry, list) or len(entry) != 2 or not entry[1]:
+            continue
+        if name in _DENOISER_COMPONENTS or not ("encoder" in name or "vae" in name):
+            continue
+        if _component_present(Path(snapshot) / name):
+            continue
+        if name == "vae":
+            source = hosted_vae_source(fam, repo_id) if hosted_vae_enabled() else None
+            if source is not None and any(
+                _cached_in_root(PrequantSource("repo", source[0], source[1]), root)
+                for root in _twin_cache_roots(None)
+            ):
+                continue
+        elif hosted_text_encoder_cached(fam, repo_id, name):
+            continue
+        if not _dense_component_cached(repo_id, name, twins = True):
+            return False
+    return True
 
 
 def cached_checkpoint_path(
