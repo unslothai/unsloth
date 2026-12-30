@@ -1772,7 +1772,7 @@ type GenerateForm = {
   loras: LoraSpecInput[];
   initImage: string | null;
   initSourceId: string | null;
-  maskImage: string | null;
+  maskImage: PaintedLayer | null;
   referenceImages: string[];
   strength: number;
   inpaintStrength: number;
@@ -1785,7 +1785,7 @@ type GenerateForm = {
   matchResolution: number;
   referenceResolution: number | null;
   pickedLocalizedMode: LocalizedEditMode | null;
-  localizedLayer: string | null;
+  localizedLayer: PaintedLayer | null;
   maskBlur: number;
   inpaintOnlyMasked: boolean;
   inpaintPadding: number;
