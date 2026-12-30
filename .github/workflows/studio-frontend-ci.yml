@@ -627,29 +627,41 @@ jobs:
           done
           exit "$failed"
 
-      # Fixed-wait hover and pointer checks. The tooltip one uses a third of a core for 50 s, so the other two run beside it.
-      - name: Browser checks for tooltips, the reply stats card and the non-modal dropdown wrapper
+      # Fixed-wait pointer checks, two at a time: the tooltip one uses a third of a core. More beside them could flip them.
+      - name: Browser checks for tooltips, the reply stats card and dropdown menus
         working-directory: ${{ github.workspace }}
-        timeout-minutes: 8
+        timeout-minutes: 15
         run: |
           mkdir -p logs
-          log=logs/playwright-tooltip-switch.log
-          trap 'echo "::group::tooltip_switch"; cat "$log"; echo "::endgroup::"' EXIT
-          # Its own Vite cache: two servers must not write one.
-          VITE_TEST_CACHE_DIR="$RUNNER_TEMP/vite-frontend-render" timeout --kill-after=30s 3m \
-            python3 tests/studio/playwright_tooltip_switch.py chromium > "$log" 2>&1 &
-          tooltips=$!
-          failed=0
-          check() {
-            local name=$1 status=0
-            shift
-            "$@" || status=$?
+          trap 'cat logs/playwright-pointer-a.log logs/playwright-pointer-b.log' EXIT
+          run_check() {
+            local name=$1 bound=$2 status=0
+            shift 2
+            echo "::group::$name"
+            timeout --kill-after=30s "$bound" "$@" || status=$?
             echo "$name: exit $status"
-            [ "$status" -eq 0 ] || { echo "::error title=Browser check $name::$name exited $status"; failed=1; }
+            echo "::endgroup::"
+            [ "$status" -eq 0 ] || { echo "::error title=Browser check $name::$name exited $status"; group_failed=1; }
           }
-          check message_timing_card timeout --kill-after=30s 5m python3 tests/studio/playwright_message_timing_card.py
-          check nonmodal_menus timeout --kill-after=30s 5m python3 tests/studio/playwright_nonmodal_menus.py
-          check tooltip_switch wait "$tooltips"
+          (
+            group_failed=0
+            # Not the other group's Vite cache: two servers must not write one.
+            export VITE_TEST_CACHE_DIR="$RUNNER_TEMP/vite-frontend-render"
+            run_check tooltip_switch 3m python3 tests/studio/playwright_tooltip_switch.py chromium
+            run_check nonmodal_menus 5m python3 tests/studio/playwright_nonmodal_menus.py
+            exit "$group_failed"
+          ) > logs/playwright-pointer-a.log 2>&1 &
+          group_a=$!
+          (
+            group_failed=0
+            unset VITE_TEST_CACHE_DIR
+            run_check message_timing_card 5m python3 tests/studio/playwright_message_timing_card.py
+            run_check dismiss_guard 8m python3 tests/studio/probe_dismiss_guard.py --label ci --engine chromium
+            exit "$group_failed"
+          ) > logs/playwright-pointer-b.log 2>&1 &
+          failed=0
+          wait "$group_a" || failed=1
+          wait "$!" || failed=1
           exit "$failed"
 
       # None of these times the page, so they share the 4 cores once the background lanes are collected.
@@ -775,10 +787,6 @@ jobs:
           SMOKE_HEAVY_REPEATS: '1'
           PW_ART_DIR: logs/playwright_heavy_thread
         run: python3 tests/studio/playwright_heavy_thread.py
-
-      - name: Browser check for non-modal menu dismissal
-        working-directory: ${{ github.workspace }}
-        run: python3 tests/studio/probe_dismiss_guard.py --label ci --engine chromium
 
       # Reports, does not gate: budgets come from a developer machine and would flake on a shared runner.
       - name: Browser smoke for chat stream pacing

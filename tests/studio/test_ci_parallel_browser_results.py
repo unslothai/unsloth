@@ -343,19 +343,26 @@ def test_linux_long_thread_window_runs_after_the_background_lanes():
     assert window[0] > collected, "beside the unit tests it can use up its whole time limit"
 
 
-HOVER = ["message_timing_card", "nonmodal_menus", "tooltip_switch"]
+POINTER = ["tooltip_switch", "nonmodal_menus", "message_timing_card", "probe_dismiss_guard"]
 
 
 @pytest.mark.skipif(os.name == "nt", reason = "Linux workflow uses POSIX tools")
-@pytest.mark.parametrize("failing", ["", *HOVER])
-def test_linux_hover_checks_all_run_and_each_gates(tmp_path, failing):
+@pytest.mark.parametrize("failing", ["", *POINTER])
+def test_linux_pointer_checks_all_run_and_each_gates(tmp_path, failing):
     steps = yaml.safe_load(WORKFLOW.read_text(encoding = "utf-8"))["jobs"]["build"]["steps"]
     (script,) = [s["run"] for s in steps if "playwright_tooltip_switch.py" in s.get("run", "")]
     env = {**_linux_stubs(tmp_path), "FAIL_CHECK": failing}
     result = _run_tree(script, tmp_path, env)
     assert result.returncode == bool(failing), result.stdout + result.stderr
-    for name in HOVER:
-        assert f"{name}: exit {7 if name == failing else 0}" in result.stdout
-        record = json.loads((tmp_path / f"{name}.json").read_text())
-        assert ("VITE_TEST_CACHE_DIR" in record["env"]) == (name == "tooltip_switch")
-    assert "::group::tooltip_switch\ntooltip_switch\n" in result.stdout
+    order = (tmp_path / "order.log").read_text().splitlines()
+    assert sorted(order) == sorted(POINTER)
+    assert [name for name in order if name in POINTER[:2]] == POINTER[:2]
+    assert [name for name in order if name in POINTER[2:]] == POINTER[2:]
+    for name in POINTER:
+        label = name.removeprefix("probe_")
+        assert f"{label}: exit {7 if name == failing else 0}" in result.stdout
+        assert (f"::error title=Browser check {label}::" in result.stdout) == (name == failing)
+        cache = json.loads((tmp_path / f"{name}.json").read_text())["env"].get(
+            "VITE_TEST_CACHE_DIR"
+        )
+        assert cache == (str(tmp_path / "vite-frontend-render") if name in POINTER[:2] else None)
