@@ -851,6 +851,21 @@ if os.environ.get("MPLBACKEND", "").lower() == "agg":
     sys.meta_path.insert(0, _AfterImportFinder("matplotlib.pyplot", _save_shown_charts))
 
 
+def _show_all_columns(config_init):
+    options = config_init.cf
+    if options.get_option("display.max_columns") == 0 and "pytest" not in sys.modules:
+        options.set_option("display.width", 160, "display.max_columns", 50)
+
+
+# Not pandas itself: that misses the chat's own packages and overwrites the code's options on a reload.
+sys.meta_path.insert(0, _AfterImportFinder("pandas.core.config_init", _show_all_columns))
+
+
+_lazy = [n for n in ("json", "pathlib") if n not in sys.modules]
+if _lazy:
+    sys.meta_path.insert(0, _StdlibLazyFinder(_lazy))
+
+
 def _win_folder(csidl, name, env, default):
     # pip asks the shell, not %APPDATA% / %ProgramData%, which the sandbox repoints.
     override = os.environ.get(f"WIN_PD_OVERRIDE_{name}", "").strip()
