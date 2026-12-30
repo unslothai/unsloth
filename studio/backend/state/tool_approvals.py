@@ -218,7 +218,7 @@ def note_host_access(approval_id, tool_name, arguments) -> None:
             slot["host_access"] = bool(grants)
 
 
-def sandbox_paths_for_card(tool_name, arguments, session_id, sandbox_level) -> "dict | None":
+def sandbox_paths_for_card(tool_name, arguments, session_id, sandbox_level):
     if str(sandbox_level or "high").lower() != "high":
         return None
     from core.inference.tools import approval_sandbox_paths

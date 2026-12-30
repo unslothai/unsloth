@@ -227,3 +227,25 @@ def test_backends_never_receive_a_root_home_or_ancestor_grant(tmp_path, monkeypa
     named = str(home / "Documents")
     kept = os_sandbox._never_broad_grants((os.sep, str(home), str(home.parent), named, "relative"))
     assert kept == (named,)
+
+
+@pytest.mark.parametrize("kind", ["python", "terminal"])
+def test_scoped_approval_requires_isolated_launch(host, monkeypatch, kind):
+    path = os.path.join(host["data"], "sales.csv")
+    call = ("python", f"open({path!r})") if kind == "python" else ("terminal", f"cat {path}")
+    plan = ToolLaunchPlan(
+        argv = ("true",), workdir = str(host["workdir"]), env = {}, execution_kind = kind
+    )
+
+    def unavailable(plan):
+        raise os_sandbox.SandboxUnavailableError("unavailable")
+
+    monkeypatch.setattr(os_sandbox, "prepare_tool_launch", unavailable)
+    with pytest.raises(os_sandbox.SandboxUnavailableError):
+        tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
+    monkeypatch.setattr(
+        os_sandbox, "prepare_tool_launch",
+        lambda plan: tools._software_safeguards_launch(plan, "test"),
+    )
+    with pytest.raises(os_sandbox.SandboxBuildError, match = "Scoped file access"):
+        tools._prepare_tool_launch(plan, host_access_approved = True, host_paths = call)
