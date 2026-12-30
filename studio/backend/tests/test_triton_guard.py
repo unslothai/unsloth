@@ -548,6 +548,162 @@ def test_real_torchao_with_mslk_imports_once_triton_is_off(tmp_path, why):
     assert got["failed"] == {}
 
 
+_NO_TRITON = """
+import importlib.machinery
+finder = importlib.machinery.PathFinder
+found = finder.find_spec
+finder.find_spec = staticmethod(
+    lambda name, *a, **k: None if name.split(".")[0] == "triton" else found(name, *a, **k))
+for name in [n for n in sys.modules if n.split(".")[0] == "triton"]:
+    del sys.modules[name]
+if {broken}:
+    def halfway(name, *a, **k):
+        if name == "triton":
+            raise ImportError("libtriton.so: undefined symbol")
+        return found(name, *a, **k)
+    finder.find_spec = staticmethod(halfway)
+from torch.utils import _triton as torch_asks
+torch_asks.has_triton_package.cache_clear()
+if not CARD:  # what torch does for a compile on a card
+    from torch._inductor import exc, scheduler
+    def create_backend(*a, **k):
+        raise exc.TritonMissing(sys._getframe())
+    scheduler.Scheduler.create_backend = create_backend
+"""
+
+
+@pytest.mark.parametrize("broken", [False, True], ids = ["not_installed", "broken"])
+@pytest.mark.parametrize("backend", ["image", "video"])
+def test_a_load_without_the_triton_package_never_compiles(backend, broken):
+    """torch.compile on a card raised TritonMissing at the first call, and the picture ended with HTTP 500."""
+    pytest.importorskip("torch.utils._triton")
+    got = _run(
+        _NO_TRITON.format(broken = broken)
+        + _LOAD_THEN_RENDER.format(backend = backend).replace(
+            "load.join()", "load.join()\ntorch.cuda.is_available = lambda: CARD"
+        )
+        + "from core import _triton_guard\nout(**json.loads(json.dumps(dict(result = [add, compiled, bmm], "
+        "have_triton = bias._HAVE_TRITON, compile = torch_compile_runtime_available(), **_triton_guard.slower_status()))))\n",
+        {"TORCHDYNAMO_DISABLE": ""},
+    )
+    assert got["result"] == [64.0, 96.0, 54.0]
+    assert got["have_triton"] is False and got["compile"] is False
+    told = [line for line in got.get("printed", []) if "cannot build GPU kernels" in line]
+    assert len(told) == 1, got
+    assert "pip install" in told[0] and "Pictures and videos still work" in told[0]
+    assert ("cannot be imported" if broken else "is not installed") in told[0]
+    assert ("cannot be imported" if broken else "is not installed") in got["slower_notice"]
+    assert "pip install" in got["slower_command"] and sys.executable in got["slower_command"]
+    assert got["slower_command"] in got["slower_notice"]
+    assert ("--force-reinstall" in got["slower_command"]) is broken
+
+
+def test_no_hint_without_a_card():
+    pytest.importorskip("torch.utils._triton")
+    got = _run(
+        _NO_TRITON.format(broken = False) + "torch.cuda.is_available = lambda: False\n"
+        "from core import _triton_guard as guard\n"
+        "out(builds = guard.ensure_triton_builds(), off = guard.triton_off_reason(), **guard.slower_status())\n"
+    )
+    assert got == {"builds": True, "off": None, "slower_notice": None, "slower_command": None}
+
+
+@pytest.mark.parametrize(
+    "torch_version, asks, want",
+    [
+        ("2.14.1", "triton~=3.8.0", ["triton~=3.8.0"]),
+        ("2.11.0+cu130", "triton==3.6.0", ["triton==3.6.0"]),
+        (
+            "2.14.1+rocm7.2",
+            "triton-rocm~=3.8.0",
+            ["--index-url", "https://download.pytorch.org/whl/rocm7.2", "triton-rocm~=3.8.0"],
+        ),
+        (
+            "2.9.1+rocm6.4",
+            "pytorch-triton-rocm==3.5.1",
+            [
+                "--index-url",
+                "https://download.pytorch.org/whl/rocm6.4",
+                "pytorch-triton-rocm==3.5.1",
+            ],
+        ),
+        (
+            "2.9.1+rocm7.2.0.lw.git7e1940d4",
+            "triton==3.5.1+rocm7.2.0.gita272dfa8",
+            [
+                "--find-links",
+                "https://repo.radeon.com/rocm/manylinux/rocm-rel-7.2/",
+                "triton==3.5.1+rocm7.2.0.gita272dfa8",
+            ],
+        ),
+    ],
+)
+def test_the_command_names_the_package_and_index_of_the_installed_torch(
+    monkeypatch, torch_version, asks, want
+):
+    from core import _triton_guard as guard
+
+    monkeypatch.setattr(guard.sys, "platform", "linux")
+    monkeypatch.setattr(guard.importlib.metadata, "version", lambda name: torch_version)
+    monkeypatch.setattr(
+        guard.importlib.metadata,
+        "requires",
+        lambda name: ["numpy", f'{asks}; platform_system == "Linux"'],
+    )
+    assert guard._package_specs() == want
+
+
+@pytest.mark.parametrize("space", [False, True])
+@pytest.mark.parametrize("uv", ["on_path", "elsewhere", None])
+def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_path, uv, space):
+    """In PowerShell, < in a version is a redirection."""
+    from core import _triton_guard as guard
+    from unsloth_pwsh_runner import run_pwsh
+    from utils import mlx_repair
+
+    home = tmp_path / ("Jo Li" if space else "jo")
+    home.mkdir()
+    windows = sys.platform == "win32"
+
+    def program(name):
+        path = home / (f"{name}.ps1" if windows else name)
+        path.write_text(
+            f"'{name} ' + ($args -join ' ')\n" if windows else f'#!/bin/sh\necho {name} "$@"\n',
+            encoding = "utf-8",
+        )
+        path.chmod(0o755)
+        return str(path)
+
+    tool, python = program("uv"), program("python")
+    monkeypatch.setattr(mlx_repair, "_uv_executable", lambda: tool if uv else None)
+    monkeypatch.setattr(
+        guard.shutil, "which", lambda name: tool if uv == "on_path" and name == "uv" else None
+    )
+    monkeypatch.setattr(guard.importlib.util, "find_spec", lambda name: object())
+    monkeypatch.setattr(guard.sys, "executable", python)
+    spec = "triton-windows>=3.8,<3.9"
+    monkeypatch.setattr(guard, "_package_specs", lambda: [spec])
+    line = guard._install_command("--force-reinstall")
+    monkeypatch.undo()
+    env = dict(os.environ)
+    if uv == "on_path":
+        env["PATH"] = os.pathsep.join([str(home), env["PATH"]])
+    shell = (
+        ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command"]
+        if windows
+        else ["sh", "-c"]
+    )
+    run = run_pwsh if windows else subprocess.run
+    done = run([*shell, line], capture_output = True, text = True, env = env, timeout = 120)
+    assert done.returncode == 0, (line, done.stderr)
+    said = done.stdout.replace('"', "").strip()
+    assert said == (
+        f"uv pip install --python {python} --force-reinstall {spec}"
+        if uv
+        else f"python -m pip install --force-reinstall {spec}"
+    ), line
+
+
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
     got = _run(
         _STUB_TRITON

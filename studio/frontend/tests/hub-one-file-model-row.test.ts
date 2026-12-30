@@ -8,9 +8,13 @@ import { readSrc, registerStoreStubResolver } from "./helpers/kit.ts";
 
 registerStoreStubResolver();
 
-const { buildLocalInventoryRows } = await import("../src/features/hub/inventory/view-models.ts");
+const { buildCachedInventoryRow, buildLocalInventoryRows } = await import(
+  "../src/features/hub/inventory/view-models.ts",
+);
 const { inventoryItemSize } = await import("../src/features/hub/catalog/inventory-sort.ts");
-const { partialSetFromRows } = await import("../src/features/hub/inventory/inventory-dedupe.ts");
+const { dedupeSameSourceHubCacheRows, partialSetFromRows } = await import(
+  "../src/features/hub/inventory/inventory-dedupe.ts",
+);
 const { buildDiscoverRows, discoveryInventorySignature } = await import(
   "../src/features/hub/lib/view-models.ts"
 );
@@ -54,6 +58,81 @@ test("the list and the card of such a model show its full size", () => {
   const rows = readSrc("features/hub/catalog/models-catalog-rows.tsx");
   assert.match(rows, /row\.kind === "cache" \|\| \(row\.totalBytes && row\.repoId\) \?/);
   const view = readSrc("features/hub/hooks/use-selected-model-view.ts");
-  assert.match(view, /cachedTotalBytes: \(selectedCachedRow \?\? selectedLocalRow\)\?\.totalBytes/);
-  assert.match(view, /cachedTotalBytes: selectedLocalRow\.totalBytes/);
+  assert.equal(view.match(/cachedTotalBytes: .*oneFileBytes\(selectedLocalRow\)/g)?.length, 2);
+  assert.match(view, /row\?\.totalBytes \?\? \(row\?\.oneFileReady \? /);
+});
+
+test("the Video page lists a one-file model that is whole, once and with its full size", async () => {
+  const { oneFileModelRepos } = await import(
+    "../src/features/model-picker/inventory/one-file-models.ts"
+  );
+  const { artifactForRepoId, loadSpecFor, VIDEO_CATALOG } = await import(
+    "../src/features/model-picker/components/model-selector/model-catalog.ts"
+  );
+  const listed = (...models: object[]) =>
+    oneFileModelRepos(buildLocalInventoryRows(models as never)).map((repo) => [
+      repo.repo_id,
+      repo.total_size_bytes ?? repo.size_bytes,
+      repo.partial,
+      repo.cache_path,
+    ]);
+  const video = { task: "text-to-video", active_cache: true };
+  const path = "/hub/models--unsloth--LTX-2.5-GGUF";
+  const whole = {
+    ...single({ ...video, path, one_file_ready: true, size_bytes: 71.1e9 }),
+    id: "Lightricks/LTX-2.5",
+    model_id: "Lightricks/LTX-2.5",
+  };
+  assert.deepEqual(listed({ ...ready, ...video }, whole), [
+    [LTX, 61.4e9, false, ready.path],
+    ["Lightricks/LTX-2.5", 71.1e9, false, path],
+  ]);
+  assert.deepEqual(
+    listed(
+      single(video),
+      { ...ready, ...video, active_cache: false },
+      { ...ready, ...video, source: "custom" },
+    ),
+    [],
+  );
+  for (const id of [LTX, "Lightricks/LTX-2.5"]) {
+    assert.ok(artifactForRepoId(id, VIDEO_CATALOG));
+    assert.equal(loadSpecFor(id, VIDEO_CATALOG)?.kind, "single_file");
+  }
+  assert.match(
+    readSrc("features/model-picker/inventory/use-chat-picker-inventory.ts"),
+    /oneFileModelRepos\(inventory\.localRows\)/,
+  );
+});
+
+test("a repository that only lends its text encoder has one row", () => {
+  const repo = "unsloth/LTX-2-FP8";
+  const lent = { size_bytes: 15e9, partial: true, companion_prefetch: true };
+  const cached = buildCachedInventoryRow({ repo_id: repo, ...lent }, "safetensors");
+  const local = buildLocalInventoryRows([
+    { ...single(lent), id: repo, model_id: repo, inventory_id: `hf_cache:unknown:${repo}` },
+    ready,
+  ]);
+  const rows = dedupeSameSourceHubCacheRows({ cachedRows: [cached], localRows: local });
+  assert.deepEqual(
+    [...rows.cachedRows, ...rows.localRows].map((row) => row.repoId),
+    [repo, LTX],
+  );
+});
+
+test("the card of a whole one-file model says so without a download plan", async () => {
+  const { modelDownloadState } = await import(
+    "../src/features/hub/catalog/model-download-state.ts"
+  );
+  const state = (view: object) => {
+    const { isDownloaded, isPartial } = modelDownloadState(view as never);
+    return [isDownloaded, isPartial];
+  };
+  const view = { isDownloaded: false, isPartial: true };
+  assert.deepEqual(state({ ...view, oneFileReady: true }), [true, false]);
+  assert.deepEqual(state(view), [false, true]);
+  assert.match(
+    readSrc("features/hub/catalog/model-inspector.tsx"),
+    /onRun=\{runAction \?\? \(model\.oneFileReady \? plannedRunAction : undefined\)\}/,
+  );
 });
