@@ -1733,7 +1733,7 @@ def _slim_artifact(
         if llama_sms:
             sms = [sm for sm in sms if sm in _core.normalize_compute_caps(llama_sms)]
         if not set(visible) <= set(sms):
-            why = "the small one is not as fast on this graphics card"
+            why = "the small one is not known to be as fast on this graphics card"
         elif _core.glibc_below(row.get("min_os")):
             why = f"the small one needs {row['min_os']}"
         elif not _core.valid_sha256(row.get("sha256")):

@@ -289,9 +289,9 @@ MISFITS = {
     "other runtime line": (dict(runtime_line = "cuda12"), {}, "not made for this PC"),
     "other processor": (dict(arch = "arm64"), {}, "not made for this PC"),
     "not a small one": (dict(install_kind = "full"), {}, "not made for this PC"),
-    "card not in fast_sms": (dict(fast_sms = ["75"]), {}, "not as fast on this graphics card"),
-    "no card proven": (dict(fast_sms = []), {}, "not as fast on this graphics card"),
-    "one of two cards": ({}, dict(sms = ["75", "89"]), "not as fast on this graphics card"),
+    "card not in fast_sms": (dict(fast_sms = ["75"]), {}, "not known to be as fast"),
+    "no card proven": (dict(fast_sms = []), {}, "not known to be as fast"),
+    "one of two cards": ({}, dict(sms = ["75", "89"]), "not known to be as fast"),
     "card not read": ({}, dict(sms = []), "could not be read"),
     "missing soname": (dict(requires_ggml_sonames = ["libggml-base.so.1"]), {}, "libggml-base.so.1"),
     "no checksum": (dict(sha256 = None), {}, "no checksum"),
@@ -496,6 +496,37 @@ def test_a_new_card_and_a_new_pin_replace_the_small_package(host, monkeypatch, c
     assert host.kind == "slim"
     monkeypatch.setattr(M, "DEFAULT_TAG", "master-999-0000000-u0000000")
     assert M.install_is_stale(host.root)
+
+
+def test_studio_repairs_updates_and_upgrades_it(host, monkeypatch):
+    """The same through the backend, which decides when the installer runs."""
+    bk = sd_cpp_backend
+    monkeypatch.setattr(
+        bk, "_server_binary_runnable", lambda b: Path(b).read_text() in ("slim", "full cuda13")
+    )
+    monkeypatch.setattr(bk, "_failed_pin_upgrades", set())
+    monkeypatch.setattr(bk, "_failed_accelerator_upgrades", set())
+    monkeypatch.setattr(sd_cpp_engine, "host_cuda_runtime_major", lambda: "13")
+    host.publish_slim()
+
+    def ensure():
+        host.new_process()
+        cli = bk.ensure_sd_cpp_binary(accelerator = "cuda")
+        assert cli and Path(cli).read_text() == ("slim" if host.kind == "slim" else "full cuda13")
+        assert bk.ensure_sd_server_binary(accelerator = "cuda")
+        return host.kind, len(host.requests)
+
+    assert ensure() == ("slim", 2)
+    assert ensure() == ("slim", 0)
+    host.bin(M._binary_names()[0]).write_text("damaged")
+    assert ensure() == ("slim", 2), "repaired"
+    host.llama_cpp(tree = OTHER_TREE, tag = "b14000", text = "newer ")
+    assert ensure() == ("slim", 0), "an update of llama.cpp changes nothing"
+    new = "master-999-0000000-u0000000"
+    monkeypatch.setattr(M, "DEFAULT_TAG", new)
+    host.release["tag_name"] = new
+    assert ensure() == ("full", 2), "a new pin without a small package yet"
+    assert host.record["tag"] == new and ensure() == ("full", 0)
 
 
 def test_files_of_the_user_survive(host):
