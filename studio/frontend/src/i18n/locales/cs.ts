@@ -1241,6 +1241,10 @@ export const cs = {
     title: "Model je zpomalený",
     description:
       "Paměť grafické karty používá jiný program. Zavřete ho a model poběží zase plnou rychlostí.",
+    ownDescription:
+      "Jiný model Unsloth, například hlasový model, používá paměť grafické karty. Uvolněte ho z paměti nebo ho spusťte na procesoru a pak znovu načtěte model chatu.",
+    reloadDescription:
+      "Paměť grafické karty je opět volná, ale část modelu je stále v paměti RAM. Načtěte model znovu, aby běžel plnou rychlostí.",
   },
   chatMenu: {
     more: "Možnosti chatu",
@@ -1502,6 +1506,8 @@ export const cs = {
       translate: "Překlad",
       characters: "Postavy",
       monitor: "Monitor",
+      usage: "Využití",
+      usageDetails: "Zobrazit podrobnosti využití",
       assistants: "Asistenti",
       imagesDescription: "Generovat obrázky",
       videoDescription: "Generovat videa",
@@ -3620,15 +3626,18 @@ export const cs = {
         descriptionCpu:
           "Lehká instalace (GGUF). Nebyla nalezena podporovaná GPU, takže úplná instalace přidává trénování na CPU.",
         action: "Upgradovat na úplnou instalaci",
-        confirmTitle: "Upgradovat na úplnou instalaci?",
+        confirmTitle: "Je potřeba nainstalovat PyTorch",
         confirmDescription:
-          "Tato lehká instalace spouští modely GGUF. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
-        confirmDescriptionMlx:
-          "Tato lehká instalace spouští modely GGUF/MLX. Úplná instalace přidává PyTorch pro GPU tohoto počítače, což umožňuje trénování, export, video, modely safetensors a další funkce generování obrázků. Stáhne několik gigabajtů (potřeba je alespoň 5 GB místa na disku) a restartuje server. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Trénování, export, video a rychlé generování obrázků potřebují PyTorch, který zabere 5 GB místa na disku.",
         confirmDescriptionCpu:
-          "Tato lehká instalace spouští modely GGUF. V tomto počítači nebyla nalezena podporovaná GPU, takže úplná instalace přidává PyTorch pro CPU, což umožňuje trénování na CPU. Trénování na CPU je mnohem pomalejší než na GPU. Je potřeba alespoň 5 GB místa na disku a server se restartuje. Chaty, modely a nastavení zůstanou zachovány. Může to trvat několik minut.",
+          "Trénování na procesoru tohoto počítače potřebuje PyTorch, který zabere 5 GB místa na disku. Je mnohem pomalejší než na grafické kartě.",
         runCommand: "Ukončete Unsloth a pak na počítači, kde je nainstalovaný, spusťte:",
-        confirmAction: "Upgradovat",
+        modelTitle: "Tento model potřebuje PyTorch",
+        modelDescription: "PyTorch zabere 5 GB místa na disku. Verze GGUF funguje bez něj.",
+        modelDescriptionNoGguf:
+          "PyTorch zabere 5 GB místa na disku. Tento model nemá verzi GGUF.",
+        useGguf: "Použít GGUF",
+        installPyTorch: "Nainstalovat PyTorch",
         keywords:
           "úplná instalace upgrade typ instalace pouze chat gguf přidat trénování trénovat doladění fine-tune pytorch torch export video generování obrázků safetensors full install training",
       },
@@ -4074,6 +4083,15 @@ export const cs = {
       monitorWindowOff: "Vypnuto",
       monitorRefresh: "Frekvence obnovování",
       monitorRefreshDescription: "Pomalejší frekvence spotřebuje méně CPU a síťového přenosu přes vzdálené připojení.",
+      monitorHistoryShort: "Zaznamenávat historii",
+      monitorHistory: "Zaznamenávat historii na pozadí",
+      monitorHistoryDescription: "Každých {seconds} sekund uloží měření, dokud Unsloth běží, i když není otevřený žádný monitor, a uchová je {days} dní. Mírně zatěžuje CPU a u některých notebooků může bránit uspání GPU.",
+      monitorHistorySaved: "Uložená historie",
+      monitorHistorySavedDescription: "{size} od {date}",
+      monitorHistoryClear: "Vymazat",
+      monitorHistoryClearTitle: "Vymazat uloženou historii?",
+      monitorHistoryClearDescription: "Všechna zaznamenaná měření se smažou. Tuto akci nelze vrátit zpět.",
+      monitorHistoryError: "Historii monitoru se nepodařilo aktualizovat",
       monitorWindowUnit: "min",
       showFloatingWindow: "Zobrazit plovoucí okno",
       showFloatingWindowDescription:
@@ -4138,6 +4156,8 @@ export const cs = {
         title: "Zařízení GPU",
         memory: "Paměť GPU",
         sharedWithSystemRam: "Sdíleno se systémovou RAM",
+        noGgufKernels:
+          "Modely GGUF tuto kartu nepoužívají: nainstalovaný engine llama.cpp pro ni nemá kód.",
         estimatedAvailable: "Odhadem k dispozici: {value}",
         alsoSystemRam: "Může si navíc půjčit až {value} systémové RAM",
         llamaCppBuild: "Unsloth optimized llama.cpp, sestavení {backend}",
@@ -7735,6 +7755,7 @@ export const cs = {
     selectItem: "Vybrat: {name}",
     selection: {
       startChat: "Zahájit chat",
+      joinClips: "Spojit klipy",
       move: "Přesunout",
       selectAll: "Vybrat vše",
       countOfTotal: "Vybráno {count} z {total}",
@@ -7746,6 +7767,7 @@ export const cs = {
       chatWithModel: "Chatovat s tímto modelem",
       editImage: "Upravit obrázek",
       makeVideo: "Vytvořit video",
+      joinBefore: "Spojit s předchozím klipem",
       addToFavorites: "Přidat do oblíbených",
       regenerateTitle: "Znovu vygenerovat název",
       removeFromFavorites: "Odebrat z oblíbených",

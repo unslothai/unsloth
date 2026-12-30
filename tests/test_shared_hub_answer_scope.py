@@ -157,6 +157,9 @@ def _run(*flags):
     return json.loads(found[-1].removeprefix("RESULT "))
 
 
+pytestmark = pytest.mark.xdist_group("test_shared_hub_answer_scope")
+
+
 @pytest.fixture(scope = "module")
 def seen():
     import unsloth

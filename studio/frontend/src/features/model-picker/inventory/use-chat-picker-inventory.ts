@@ -44,6 +44,7 @@ function toCachedGgufRepo(row: CachedInventoryRow): CachedGgufRepo {
     repo_id: row.repoId,
     load_id: row.loadId,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
     cache_path: row.cachePath ?? "",
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     has_vision: row.capabilities.supportsVision,
@@ -64,6 +65,7 @@ function toCachedModelRepo(row: CachedInventoryRow, opaqueKind?: FamilyOverrideA
     // Else the delete hits the active cache.
     cache_path: row.cachePath,
     size_bytes: row.bytes,
+    total_size_bytes: row.totalBytes,
     opaque: taskOpaqueArtifactSupportsFamilyOverride(row.task, row.artifact, opaqueKind),
     last_modified: epochMillisecondsToSeconds(row.lastModified),
     partial: row.partial,

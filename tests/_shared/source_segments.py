@@ -33,3 +33,27 @@ def cached_source_segment(source, node):
     if None in span:
         return _STANDARD(source, node)
     return _segment_at(source, *span)
+
+
+@lru_cache(maxsize = 16)
+def _spans(source):
+    """Only the positions are kept: the tree of a long module takes 100 MB."""
+    spans = []
+    for node in ast.parse(source).body:
+        if isinstance(node, (ast.FunctionDef, ast.ClassDef)):
+            name = node.name
+        elif isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name):
+            name = node.targets[0].id
+        else:
+            continue
+        spans.append((name, (node.lineno, node.col_offset, node.end_lineno, node.end_col_offset)))
+    return spans
+
+
+@lru_cache(maxsize = 1024)
+def _code_at(source, span):
+    return compile(_segment_at(source, *span), "<string>", "exec", dont_inherit = True)
+
+
+def top_level_code(source, names):
+    return [(name, _code_at(source, span)) for name, span in _spans(source) if name in names]

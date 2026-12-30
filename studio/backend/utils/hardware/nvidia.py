@@ -644,6 +644,31 @@ def get_compute_capabilities() -> dict[int, tuple[int, int]]:
     return capabilities
 
 
+def cards_with_capability(floor: tuple[int, int]) -> list[int]:
+    """Physical ids of the visible cards at or above ``floor``, in mask order; [] when that is all of them, none,
+    or unknown."""
+    from utils.hardware import mig
+
+    caps = get_compute_capabilities()
+    if len(caps) < 2 or mig.visible_devices(listing = True) is not None:
+        return []
+    mask = os.environ.get("CUDA_VISIBLE_DEVICES")
+    if mask is None:
+        visible = sorted(caps)
+    else:
+        tokens = [token.strip() for token in mask.split(",") if token.strip()]
+        if not all(token.isdecimal() for token in tokens):
+            visible = resolve_uuid_mask(mask.strip()) or []
+        elif os.environ.get("CUDA_DEVICE_ORDER") == "PCI_BUS_ID":
+            visible = [int(token) for token in tokens]
+        else:
+            return []
+    if any(i not in caps for i in visible):
+        return []
+    kept = [i for i in visible if caps[i] >= floor]
+    return kept if len(kept) < len(visible) else []
+
+
 def get_card_identities() -> dict[int, tuple[str, ...]]:
     identities: dict[int, tuple[str, ...]] = {}
     for parts in query_rows("index,name,memory.total,compute_cap,clocks.max.sm") or ():

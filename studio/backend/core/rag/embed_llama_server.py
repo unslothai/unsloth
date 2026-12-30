@@ -706,6 +706,7 @@ class LlamaServerBackend:
                 LlamaCppBackend._emit_child_gpu_visibility(
                     env, ",".join(str(i) for i in _pinned), prefer_rocr = True
                 )
+                LlamaCppBackend._leave_out_old_cuda_cards(env, binary)
                 logger.info("pinning the embed server to arch-supported GPU(s) %s", _pinned)
         # Not else: a macOS CPU start still has to blank the devices.
         if not use_gpu:

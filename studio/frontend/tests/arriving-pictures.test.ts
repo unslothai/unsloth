@@ -52,6 +52,7 @@ function arriving(onLost?: () => void) {
     },
     "@/lib/image-fit": { MAX_UPLOAD_IMAGE_SIDE: 4096 },
     "@/lib/toast": { toast: { error: () => {} } },
+    "@/lib/utils": {},
   });
   const view = () => {
     at = 0;
@@ -278,45 +279,218 @@ test("a Generate that waits is told when a picture fails or all are cancelled, n
   assert.equal(lost, 2);
 });
 
-test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
-  const drawn: unknown[] = [];
+test("a slot emptied while its picture is read forgets the press, one that got its picture keeps it", async () => {
+  let lost = 0;
+  const { view, pick, answer, got } = arriving(() => lost++);
+  void pick("start", file("a"));
+  view().drop("end");
+  await answer("a");
+  view().drop("start");
+  assert.deepEqual([lost, got], [0, ["start:a"]]);
+  void pick("start", file("b"));
+  view().drop("start");
+  await answer("b");
+  assert.deepEqual([lost, got, view().busy], [1, ["start:a"], false]);
+});
+
+const IMAGES = "features/images/images-page.tsx";
+
+function imagesPress(toQueue: boolean) {
+  const runs: unknown[] = [];
   const page: Record<string, unknown> = {
-    pressedForm: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] },
+    pressed: { form: { prompt: "a red kite", steps: 4, workflow: "create", initImage: null, referenceImages: [] }, toQueue },
     prompt: "the next one",
     pictureComing: true,
     busy: null,
+    canQueue: true,
+    queueWaiting: false,
+    compareRun: null,
     workflow: "reference",
     initImage: "photo",
     initSourceId: "id",
     maskImage: null,
     localizedLayer: null,
     referenceImages: ["second"],
-    setPressedForm: (next: unknown) => (pressed = next),
-    startGenerate: (form: unknown) => drawn.push(form),
+    inputCount: 1,
+    inputsBefore: { current: 0 },
+    pageMode: "create",
+    dropPress: () => (pressed = null),
+    startGenerate: (form: unknown) => runs.push(["generate", form]),
+    handleQueue: (form: unknown) => runs.push(["queue", form]),
   };
-  let pressed = page.pressedForm;
-  const draw = () => {
-    page.pressedForm = pressed;
-    effect("features/images/images-page.tsx", "if (!pressedForm || pictureComing", page)();
+  let pressed = page.pressed;
+  const draw = (next: Record<string, unknown> = {}) => {
+    Object.assign(page, next, { pressed });
+    effect(IMAGES, "if (!pressed || pictureComing", page)();
   };
+  return { runs, draw, held: () => pressed };
+}
+
+const pressedImage = {
+  prompt: "a red kite",
+  steps: 4,
+  workflow: "reference",
+  initImage: "photo",
+  initSourceId: "id",
+  maskImage: null,
+  localizedLayer: null,
+  referenceImages: ["second"],
+};
+
+test("Images: Generate pressed while a picture is read draws once, as pressed, with that picture", () => {
+  const { runs, draw } = imagesPress(false);
   draw();
-  page.pictureComing = false;
-  page.busy = "unloading";
+  draw({ pictureComing: false, busy: "unloading" });
+  assert.deepEqual(runs, []);
+  draw({ busy: null });
   draw();
-  assert.deepEqual(drawn, []);
-  page.busy = null;
+  assert.deepEqual(runs, [["generate", pressedImage]]);
+});
+
+test("Images: Queue pressed while a picture is read queues once with it, or starts when the run is over", () => {
+  for (const [after, way] of [
+    [{ busy: "generating" }, "queue"],
+    [{ busy: null, queueWaiting: true }, "queue"],
+    [{ busy: null }, "generate"],
+  ] as const) {
+    const { runs, draw } = imagesPress(true);
+    draw({ busy: "generating" });
+    assert.deepEqual(runs, []);
+    draw({ pictureComing: false, ...after });
+    draw();
+    assert.deepEqual(runs, [[way, pressedImage]]);
+  }
+});
+
+test("Images: the Queue arrow remembers one press while a picture is read", () => {
+  const calls: unknown[] = [];
+  const queue = (scope: Record<string, unknown>) =>
+    handler<() => void>(IMAGES, "queueAnother", {
+      isSecondClick: () => false,
+      startedAt: { current: 0 },
+      canQueueNow: true,
+      generateForm: "form",
+      press: (kept: unknown) => calls.push(kept),
+      handleQueue: () => calls.push("queued"),
+      ...scope,
+    })();
+  queue({ pictureComing: true });
+  queue({ pictureComing: true, canQueueNow: false });
+  queue({ pictureComing: false });
+  assert.deepEqual(calls, [{ form: "form", toQueue: true }, "queued"]);
+});
+
+const VIDEO = "features/video/video-page.tsx";
+
+function videoPage() {
+  const runs: unknown[] = [];
+  const page: Record<string, unknown> = {
+    arriving: { busy: true },
+    pressed: null,
+    pressModel: "wan",
+    runHeld: false,
+    measuringPicture: false,
+    inputCount: 0,
+    inputsBefore: { current: 0 },
+    pageMode: "create",
+    clipForm: { prompt: "a red kite" },
+    admitting: { current: false },
+    submittedAt: { current: 0 },
+    isSecondClick: () => false,
+    press: (next: unknown) => (pressed = next),
+    dropPress: () => (pressed = null),
+    handleGenerate: (confirmed: boolean, form: unknown) => runs.push([confirmed, form, page.size]),
+  };
+  let pressed: unknown = null;
+  const draw = (next: Record<string, unknown> = {}) => {
+    Object.assign(page, next, { pressed });
+    effect(VIDEO, "if (!pressed || arriving.busy", page)();
+  };
+  const press = () => handler<() => void>(VIDEO, "runOrRemember", page)();
+  return { runs, draw, press, held: () => pressed };
+}
+
+test("Video: Generate or Queue pressed while a picture is read runs once, as pressed, at the picture's size", () => {
+  const { runs, draw, press } = videoPage();
+  press();
+  draw({ clipForm: { prompt: "typed after the press" }, size: "chosen" });
+  draw({ arriving: { busy: false }, measuringPicture: true });
+  draw({ measuringPicture: false, runHeld: true });
+  draw({ runHeld: false });
+  assert.deepEqual(runs, [], "the size follows the picture one drawing later");
+  draw({ size: "the picture's" });
   draw();
+  assert.deepEqual(runs, [[false, { prompt: "a red kite" }, "the picture's"]]);
+});
+
+test("Video: a press is forgotten with its picture or when another model is loaded, and is not kept without a picture", () => {
+  const { runs, draw, press, held } = videoPage();
+  press();
+  draw({ arriving: { busy: false }, pressModel: "ltx" });
+  assert.deepEqual([held(), runs], [null, []]);
+  press();
+  assert.deepEqual([held(), runs.length], [null, 1]);
+});
+
+test("removing a picture that is already there forgets the press, another one landing keeps it", () => {
+  const video = videoPage();
+  video.press();
+  video.draw({ inputCount: 1 });
+  assert.notEqual(video.held(), null);
+  video.draw({ inputCount: 0 });
+  assert.equal(video.held(), null);
+  video.draw({ inputCount: 1, arriving: { busy: false } });
+  video.draw();
+  assert.deepEqual(video.runs, []);
+
+  const images = imagesPress(true);
+  images.draw({ inputCount: 2 });
+  assert.notEqual(images.held(), null);
+  images.draw({ inputCount: 1 });
+  images.draw({ inputCount: 2, pictureComing: false });
+  assert.deepEqual([images.held(), images.runs], [null, []]);
+});
+
+test("a picture removed while it is measured does not run the press", () => {
+  const { runs, draw, press, held } = videoPage();
+  press();
+  draw({ arriving: { busy: false }, inputCount: 1, measuringPicture: true });
+  draw({ inputCount: 0, measuringPicture: false });
   draw();
-  assert.deepEqual(drawn, [
-    {
-      prompt: "a red kite",
-      steps: 4,
-      workflow: "reference",
-      initImage: "photo",
-      initSourceId: "id",
-      maskImage: null,
-      localizedLayer: null,
-      referenceImages: ["second"],
-    },
-  ]);
+  assert.deepEqual([held(), runs], [null, []]);
+});
+
+test("Video: restoring any clip, a restyled one too, drops the pictures still read and the press", () => {
+  for (const clip of [{ conditioning: "restyle" }, { generator: "cloud" }]) {
+    const calls: string[] = [];
+    const nothing = () => {};
+    const restore = handler<(video: unknown) => void>(VIDEO, "restoreSettings", {
+      useCallback: (fn: unknown) => fn,
+      dropArriving: () => calls.push("dropped"),
+      restoredClip: {},
+      pickRecipeSuperseded: {},
+      connectedVideoForRestore: () => null,
+      connectedRestoreNote: () => "",
+      CONDITIONING_INPUTS: {},
+      toast: { success: () => calls.push("restored") },
+      ...Object.fromEntries(
+        "setRestyleRecipe setPageMode showComposer setNegativePrompt setConnectedSettings setHeldStart setFirstFrame setLastFrame"
+          .split(" ")
+          .map((name) => [name, nothing]),
+      ),
+    });
+    restore(clip);
+    assert.deepEqual(calls, ["dropped", "restored"]);
+  }
+});
+
+test("leaving Create for another tool drops the press on both pages", () => {
+  const video = videoPage();
+  video.press();
+  for (const page of [video, imagesPress(false)]) {
+    assert.notEqual(page.held(), null);
+    page.draw({ pageMode: "train" });
+    page.draw({ pageMode: "create", arriving: { busy: false }, pictureComing: false });
+    assert.deepEqual([page.held(), page.runs], [null, []]);
+  }
 });
