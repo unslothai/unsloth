@@ -35855,10 +35855,16 @@ class LlamaCppBackend:
     ) -> tuple[Optional[list[str]], str]:
         """For a refused launch: its argv with a q8_0 KV cache where that fits (and a notice), else what would fit."""
         room = self._windows_commit_room_mib()
-        at = cmd.index("-c") + 1 if "-c" in cmd else 0
-        if room is None or not at or not str(cmd[at]).isdigit():
+        raw = _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+        if room is None or not str(raw or "").isdigit():
             return None, ""
-        ctx = int(cmd[at])
+        ctx = int(raw) or int(getattr(self, "_context_length", 0) or 0)
+        sidecars = [_extra_args_mtp_draft_path(cmd, env = env)]
+        sidecars.append(_last_flag_value(cmd, frozenset({"--mmproj", "-mm"})))
+        sidecar_mib = (
+            sum(self._gguf_read_bytes(path, lenient = True) or 0 for path in sidecars if path)
+            // 1024**2
+        )
 
         def need_mib(argv: list[str]) -> Optional[int]:
             # Windows charges GPU memory to commit too. The free memory read here is already net of other programs.
@@ -35869,7 +35875,7 @@ class LlamaCppBackend:
             priced = self._windows_launch_commit_bytes(
                 argv, gpus, env, auto_unmapped = auto_unmapped, price_gpu = True
             )
-            return priced and sum(priced) // 1024**2 + _WINDOWS_SERVER_COMMIT_MIB
+            return priced and sum(priced) // 1024**2 + sidecar_mib + _WINDOWS_SERVER_COMMIT_MIB
 
         def fits(argv: list[str]) -> bool:
             need = need_mib(argv)
@@ -35879,7 +35885,15 @@ class LlamaCppBackend:
         typed = _extra_args_set_any_flag(cmd, _CACHE_TYPE_K_FLAGS | _CACHE_TYPE_V_FLAGS) or any(
             env.get(name) for name in ("LLAMA_ARG_CACHE_TYPE_K", "LLAMA_ARG_CACHE_TYPE_V")
         )
-        if _kv_step_enabled() and not typed and _flash_attn_enabled_from_args(cmd, env = env):
+        # llama.cpp cannot start a quantized KV cache with a tensor split or odd head sizes.
+        if (
+            _kv_step_enabled()
+            and not typed
+            and _flash_attn_enabled_from_args(cmd, env = env)
+            and _kv_offload_from_args(cmd, env = env)
+            and _extra_args_split_mode(cmd, env) != "tensor"
+            and self._kv_step_head_dims_ok()
+        ):
             q8 = _KV_STEP_TYPES[0]
             small = [*cmd, "--cache-type-k", q8, "--cache-type-v", q8]
             if fits(small):
@@ -35889,9 +35903,7 @@ class LlamaCppBackend:
                 )
         note, shorter = "", ctx // 2 // 256 * 256
         while shorter >= _FIT_MIN_CTX:
-            argv = list(small or cmd)
-            argv[at] = str(shorter)
-            if fits(argv):
+            if fits([*(small or cmd), "-c", str(shorter)]):
                 note = f" A context of {shorter:,} tokens would fit."
                 break
             shorter = shorter // 2 // 256 * 256
@@ -66247,7 +66259,9 @@ class LlamaCppBackend:
                         cmd, _win_commit_msg = _q8_cmd, None
                         self._effective_cache_type_kv = _KV_STEP_TYPES[0]
                         self._cache_type_kv_auto_stepped = True
-                        self._amend_load_warning(_advice)
+                        self._last_load_warning = (
+                            f"{self._last_load_warning or ''}{_advice}".strip()
+                        )
                         self._record_memory_state(cmd, env)
                         _mem_policy_for_cmd = _snapshot_policy_for_cmd()
                     else:

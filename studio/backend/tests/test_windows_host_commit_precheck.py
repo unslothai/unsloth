@@ -540,6 +540,8 @@ class TestWayOut:
         others_mib = 0,
         env = None,
         ctx = 524288,
+        head_dim = 128,
+        sidecar_gb = 0,
     ):
         monkeypatch.setattr(sys, "platform", "win32")
         monkeypatch.setattr(
@@ -550,6 +552,11 @@ class TestWayOut:
         )
         backend = _backend(model_gb = 16)
         backend._amd_others_fit_mib = others_mib
+        backend._context_length = 524288
+        backend._kv_key_length = backend._kv_value_length = head_dim
+        backend._gguf_read_bytes = lambda path, **_: int(
+            (16 if path == "model.gguf" else sidecar_gb) * _GB
+        )
         backend._windows_commit_room_mib = lambda: int(room_gb * _MIB)
         backend._estimate_compute_buffer_bytes = lambda **k: 0
         backend._compute_buffer_ctx_bytes = lambda *a, **k: 0
@@ -598,6 +605,29 @@ class TestWayOut:
     def test_a_kv_type_the_user_set_stays(self, monkeypatch, extra, env):
         (cmd, note), _ = self._run(monkeypatch, 17.8, *extra, env = env)
         assert cmd is None and "tokens would fit" in note and "page file" in note
+
+    @pytest.mark.parametrize(
+        "extra, env, head_dim",
+        [
+            (("--split-mode", "tensor"), {}, 128),
+            ((), {"LLAMA_ARG_SPLIT_MODE": "tensor"}, 128),
+            (("--no-kv-offload",), {}, 128),
+            ((), {}, 100),
+        ],
+    )
+    def test_q8_0_is_not_used_where_the_planner_would_not(self, monkeypatch, extra, env, head_dim):
+        (cmd, _), refused = self._run(monkeypatch, 17.8, *extra, env = env, head_dim = head_dim)
+        assert refused and cmd is None
+
+    @pytest.mark.parametrize("flag", ["--mmproj", "--model-draft"])
+    def test_the_projector_and_the_drafter_count_too(self, monkeypatch, flag):
+        assert self._run(monkeypatch, 17.8, flag, "side.gguf")[0][0] is not None
+        assert self._run(monkeypatch, 17.8, flag, "side.gguf", sidecar_gb = 2)[0][0] is None
+
+    def test_the_context_llama_cpp_reads_is_the_one_named(self, monkeypatch):
+        assert "524,288-token" in self._run(monkeypatch, 17.8, ctx = 0)[0][1]
+        (cmd, note), _ = self._run(monkeypatch, 17, "-c", "524288", ctx = 8192)
+        assert cmd is None and "context of 262,144 tokens would fit" in note
 
     def test_the_switch_keeps_f16(self, monkeypatch):
         monkeypatch.setenv(llama_cpp_module._KV_STEP_ENV, "off")
