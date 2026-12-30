@@ -6698,6 +6698,7 @@ class _LaunchFacts(NamedTuple):
     draft_kind: str = ""
     argv: tuple[str, ...] = ()
     load_mode: Optional[str] = None
+    flash_attn_auto_is_on: bool = False
 
     @classmethod
     def read(
@@ -6707,6 +6708,7 @@ class _LaunchFacts(NamedTuple):
         resident: bool,
         experts: Optional[float] = None,
         drafter_declined: bool = False,
+        flash_attn_auto_is_on: bool = False,
     ) -> "_LaunchFacts":
         cache = _last_flag_value(argv, frozenset({"--moe-cache-mib"}))
         types = _effective_main_cache_types(argv, env)
@@ -6740,6 +6742,7 @@ class _LaunchFacts(NamedTuple):
             load_mode = _normalized_load_mode(
                 _last_flag_value(argv, frozenset({"--load-mode", "-lm"}))
             ),
+            flash_attn_auto_is_on = flash_attn_auto_is_on,
         )
 
     def same_but_for_switches(self, own: "_LaunchFacts") -> bool:
@@ -6873,7 +6876,12 @@ class _AsAutoPlan(Exception):
                 and self.now.draft_depth in (None, auto.draft_depth)
             )
             and (not self.now.auto_load or auto.load_mode == own.load_mode)
-            and args_repeat(self.now.extra_args, auto.argv, _server_thread_count())
+            and args_repeat(
+                self.now.extra_args,
+                auto.argv,
+                _server_thread_count(),
+                auto.flash_attn_auto_is_on,
+            )
         )
 
     def _repeats_auto(self, auto: _LaunchFacts, same: bool) -> bool:
@@ -6925,9 +6933,10 @@ class _AsAutoPlan(Exception):
         same = ctx <= 0 or auto.ctx == ctx
         same_kv = not kv_type or auto.kv_types == (kv_type, kv_type)
         rest = self.tries[1:]
-        named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _extra_args_n_ubatch(
+        # A batch size alone names no micro-batch, although it can cap one.
+        named_ubatch = (self.now.auto_batch and not self.now.blank_ubatch) or _named_batch_sizes(
             self.now.extra_args, {}
-        )
+        )[3]
         if (
             named_ubatch
             and not self.now.ubatch_cap
@@ -6935,7 +6944,7 @@ class _AsAutoPlan(Exception):
         ):
             raise self.again(tries = (self.now._replace(ubatch_cap = own.ubatch), *rest))
         if self.now.extra_args and not args_repeat(
-            self.now.extra_args, auto.argv, _server_thread_count()
+            self.now.extra_args, auto.argv, _server_thread_count(), auto.flash_attn_auto_is_on
         ):
             raise self.again(tries = tuple(t for t in rest if t.own_settings or not t.extra_args))
         if self.now.only_args:
@@ -67654,6 +67663,10 @@ class LlamaCppBackend:
                                 _experts_on_gpu,
                                 _spec_dropped_moe_spill
                                 or self._spec_fallback_reason == "drafter_moe_spill",
+                                # "cuda" also covers a host without a card: the CPU has the kernel too.
+                                not _spawn_cpu_only
+                                and self._mtp_draft_gpu_backend(binary) == "cuda"
+                                and not _architecture_forces_flash_attn_off(self._architecture),
                             )
                             if _as_auto_silent:
                                 raise _AsAutoFacts(_facts)

@@ -71,8 +71,10 @@ _DISPLAY_NAME_SUFFIX = re.compile(r"-npu\d*$", re.IGNORECASE)
 # Names the lemond install whose NPU passed `flm validate`, so a restart needs no new Enable.
 _VALIDATED_MARKER = "npu_validated.json"
 
-# Unservable: embeddings/transcription (no chat), single-turn, decision models (refuse plain `flm serve`).
-_EXCLUDED_LABELS = frozenset({"embeddings", "transcription", "single-turn", "decision"})
+# Not servable: no chat endpoint, or plain `flm serve` refuses them.
+_EXCLUDED_LABELS = frozenset(
+    {"embeddings", "transcription", "reranking", "single-turn", "decision"}
+)
 # FastFlowLM 1.0.13 *-oga-hipep models run on the GPU, not the NPU.
 _GPU_FAMILY_SUFFIX = "-oga-hipep"
 # From FastFlowLM v1.0.12 / v1.0.16 model cards and ROCm/FastFlowLM#1001; recheck on pin bumps.
