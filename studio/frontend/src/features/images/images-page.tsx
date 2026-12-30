@@ -381,6 +381,7 @@ import {
   diffusionPipelineLoadTarget,
   canChooseImageEncoder,
   diffusionStagingEntries,
+  pinnedPipelinePath,
   stagedDownloadLabel,
 } from "@/lib/diffusion-pipeline-load-target";
 import {
@@ -4687,6 +4688,7 @@ export function ImagesPage({
       opts: ImageLoadOptions,
       picked: LoadAdvanced,
       displayRepoId?: string,
+      pinnedPath?: string,
     ) => {
       // Normalised as handleLoad does, so the plan matches the load.
       const advanced = nativeLoadAdvanced(
@@ -4699,6 +4701,7 @@ export function ImagesPage({
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
+        ...(pinnedPath ? { pinned_path: pinnedPath } : {}),
         gguf_filename: opts.filename,
         base_repo: opts.baseRepo,
         model_kind: opts.kind,
@@ -4807,7 +4810,9 @@ export function ImagesPage({
         const plan = await withSettledVramBudget(() =>
           retiredSnapshot
             ? requestDownloadPlan(repoId, opts, advanced, opts.displayRepoId)
-            : requestDownloadPlan(localPipeline ? repoId : opts.displayRepoId ?? repoId, opts, advanced),
+            : localPipeline
+              ? requestDownloadPlan(repoId, opts, advanced)
+              : requestDownloadPlan(opts.displayRepoId ?? repoId, opts, advanced, undefined, pinnedPipelinePath(repoId, opts)),
         );
         // A retired snapshot needs every returned file; a pinned one only its companions.
         const entries = retiredSnapshot

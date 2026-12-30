@@ -98,6 +98,7 @@ from .diffusion_families import (
     generation_params_with_grid,
     detect_family_for_pick,
     excluded_model_reason,
+    pinned_copy_of,
     prefer_ungated_mirror,
     mirror_hosts_artifacts,
     prequant_only_repo_ids,
@@ -11796,6 +11797,7 @@ class DiffusionBackend:
                 check_own_file_request(
                     own,
                     fam,
+        pinned_path: Optional[str] = None,
                     transformer_quant = load_kwargs.get("transformer_quant"),
                     has_lora = _has_active_lora(load_kwargs.get("loras")),
                     component_files = bool(
@@ -11831,6 +11833,9 @@ class DiffusionBackend:
         if (
             discover_text_encoders
             and not load_kwargs.get("text_encoder_files")
+        # The base the load names when it decides on hosted files.
+        load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
+        load_base = load_base or base
             and not load_kwargs.get("vae_file")
         ):
             load_kwargs["text_encoder_files"] = (
@@ -11912,7 +11917,7 @@ class DiffusionBackend:
         te_fp16_pick, te_fp16_supplied = (
             self._te_fp16_pick(
                 fam,
-                base,
+                load_base,
                 kind,
                 {**load_kwargs, "repo_id": repo_id, "hf_token": hf_token},
                 te_quant_planned,
@@ -11936,7 +11941,7 @@ class DiffusionBackend:
                         te_quant_planned,
                         hf_token,
                         load_kwargs.get("gpu_ordinal"),
-                        base_repo = base,
+                        base_repo = load_base,
                         reused_out = reused_encoders,
                     ).items()
                     if c not in replaced
@@ -11988,7 +11993,7 @@ class DiffusionBackend:
                 hf_token,
                 {
                     **load_kwargs,
-                    "base_repo": base,
+                    "base_repo": load_base,
                     "_pipeline_prequant_planned": pipeline_planned,
                 },
                 plan_failures,

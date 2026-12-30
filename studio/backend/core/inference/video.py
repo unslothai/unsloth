@@ -13461,6 +13461,7 @@ class VideoBackend:
         text_encoder_quant: Optional[str] = None,
         h3_task: Optional[str] = None,
         allow_device_probe: bool = True,
+        pinned_path: Optional[str] = None,
         **load_kwargs: Any,
     ) -> dict[str, Any]:
         """Must read text_encoder_quant, transformer_quant and h3_task, not swallow them in load_kwargs."""
@@ -13729,12 +13730,17 @@ class VideoBackend:
                         ],
                         revision = getattr(extras_info, "sha", None),
                     )
+            from .diffusion_families import pinned_copy_of
+
+            # The base the load names when it decides on hosted files.
+            load_base = pinned_copy_of(pinned_path, repo_id) if kind == "pipeline" else None
+            load_base = load_base or base
             # Only a pre-cast encoder that really resolves may drop the dense shards.
             te_sources = self._te_prequant_sources(
                 fam,
                 te_planned,
                 load_kwargs.get("gpu_ordinal"),
-                base = base,
+                base = load_base,
             )
             te_files = self._te_prequant_hub_files(te_sources, api)
             from .diffusion_te_prequant import te_prequant_unmirrored
@@ -13757,7 +13763,7 @@ class VideoBackend:
             dq_repo, dq_files = self._denoiser_prequant_hub_files(
                 fam,
                 transformer_quant,
-                base,
+                load_base,
                 api,
                 h3_task,
                 readable = dq_readable,

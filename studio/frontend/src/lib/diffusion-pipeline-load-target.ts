@@ -63,6 +63,14 @@ export function stagedDownloadRepoId(
   return largest?.repoId ?? fallback;
 }
 
+/** The snapshot a pipeline loads from although the plan is asked by Hub id. */
+export function pinnedPipelinePath(
+  repoId: string,
+  opts: { kind?: string | null; displayRepoId?: string },
+): string | undefined {
+  return opts.kind === "pipeline" && opts.displayRepoId && opts.displayRepoId !== repoId ? repoId : undefined;
+}
+
 /** A pinned snapshot is already on disk, so only companions and a hosted denoiser download. */
 export function diffusionStagingEntries(
   entries: readonly {

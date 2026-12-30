@@ -2355,3 +2355,36 @@ def test_an_explicit_int8_on_turing_still_fails_closed_when_it_declines(fake_run
             _pipeline_prequant_planned = None,
             _pipeline_prequant_skipped = (),
         )
+
+
+@needs_torchao
+@pytest.mark.parametrize(
+    "folder, hosted",
+    [
+        (None, True),
+        ("models--Tongyi-MAI--Z-Image-Turbo", False),
+        ("models--unsloth--Z-Image-Turbo", False),
+        # Not a copy of this model: the plan stays the one of the Hub id.
+        ("models--someone--Other", True),
+    ],
+)
+def test_a_load_from_a_pinned_snapshot_plans_no_hosted_file_it_would_refuse(
+    monkeypatch, hub, folder, hosted
+):
+    monkeypatch.setattr(
+        pqmod,
+        "hosted_prequant_refusal",
+        lambda *_a, base = None, **_k: None if pqmod._same_base_model(Z_IMAGE_REPO, base) else "base",
+    )
+    backend = _plan_backend(monkeypatch, planned = "fp8")
+    encoder_bases = []
+    monkeypatch.setattr(
+        DiffusionBackend,
+        "_te_prequant_plan_files",
+        lambda *_a, base_repo = None, **_k: encoder_bases.append(base_repo) or {},
+    )
+    pinned = folder and f"/old/hub/{folder}/snapshots/{'c' * 40}"
+    plan = backend.download_plan(Z_IMAGE_REPO, model_kind = "pipeline", pinned_path = pinned)
+    entries = {entry["repo_id"]: entry for entry in plan["entries"]}
+    assert (PREQUANT_REPO in entries) is hosted
+    assert encoder_bases == [Z_IMAGE_REPO if hosted else pinned]
