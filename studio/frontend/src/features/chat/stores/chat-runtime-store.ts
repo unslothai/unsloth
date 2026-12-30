@@ -1126,6 +1126,19 @@ function defaultChatApps(
   return ids;
 }
 
+/** Lists a draft started with because its project has its own apps. */
+const projectAppLists = new WeakSet<string[]>();
+
+function holdsProjectApps(state: ChatRuntimeStore): boolean {
+  return state.mcpChatServerIds !== undefined && projectAppLists.has(state.mcpChatServerIds);
+}
+
+function projectAppsStart(projectIds: readonly string[]): Partial<ChatRuntimeStore> {
+  const ids = boundedMcpServerIds(projectIds);
+  projectAppLists.add(ids);
+  return { ...changedPills("mcpEnabledForChat", ids.length > 0), mcpChatServerIds: ids };
+}
+
 function hasPickedApps(state: ChatRuntimeStore): boolean {
   return state.mcpChatServerIds !== undefined && !defaultAppLists.has(state.mcpChatServerIds);
 }
@@ -1137,12 +1150,15 @@ function temporaryChatHoldsPill(state: ChatRuntimeStore, key: string): boolean {
 }
 
 function saveDefaultChatApps(enabled: boolean, ids?: string[]): void {
-  const { incognito, mcpEnabledForChat, deepResearchEnabled, params } = useChatRuntimeStore.getState();
+  const { incognito, mcpEnabledForChat, deepResearchEnabled, params, projectMcpServerIds } =
+    useChatRuntimeStore.getState();
   const defaults = changedPills("mcpEnabledForChat", enabled);
   if (incognito) {
     for (const key of Object.keys(defaults)) temporaryPillEdits.add(key);
     return;
   }
+  // New chats here start with the project's apps, so a pick here is not the default elsewhere.
+  if (projectMcpServerIds) return;
   const raw = ids && MCP_SERVER_IDS_SETTING.encode(ids);
   const idsChanged = raw !== undefined && raw !== readStorageValue(CHAT_MCP_SERVER_IDS_KEY);
   // First: other windows read the list when the switch below publishes.
@@ -1167,7 +1183,7 @@ function appSelectionOwnsPill(state: ChatRuntimeStore, key: string): boolean {
     (key === "mcpEnabledForChat" || (key === "deepResearchEnabled" && state.mcpEnabledForChat));
 }
 
-function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeStore> {
+function clearDraftChatSettings(state: ChatRuntimeStore, toDraft: boolean): Partial<ChatRuntimeStore> {
   const cleared: Partial<ChatRuntimeStore> = {
     codexFastMode: false,
     mcpChatServerIds: defaultChatApps(),
@@ -1181,6 +1197,9 @@ function clearDraftChatSettings(state: ChatRuntimeStore): Partial<ChatRuntimeSto
       !isPillClampedOff(state, "deepResearchEnabled") &&
       !createImageHoldsResearch() &&
       (remembered?.deepResearchEnabled ?? installationPill(checkpoint, "deepResearchEnabled"));
+  }
+  if (toDraft && threadScopedSettingsThreadId === null && state.projectMcpServerIds) {
+    Object.assign(cleared, projectAppsStart(state.projectMcpServerIds));
   }
   return cleared;
 }
@@ -3650,6 +3669,8 @@ type ChatRuntimeStore = {
   mcpEnabledForChat: boolean;
   mcpChatServerIds?: string[];
   mcpChatEpoch: number;
+  /** The shown project's own apps: null if it has none, undefined until read. */
+  projectMcpServerIds: string[] | null | undefined;
   selectMcpServers: (ids: string[]) => void;
   includeMcpServer: (id: string) => boolean;
   ragEnabled: boolean;
@@ -3913,6 +3934,8 @@ type ChatRuntimeStore = {
   ) => void;
   giveUpDraft: () => void;
   setActiveProjectId: (projectId: string | null) => void;
+  /** `draftEpoch` is the mcpChatEpoch of the draft these were read for, null for a saved chat. */
+  setProjectMcpServers: (projectId: string, ids: string[] | null, draftEpoch: number | null) => void;
   setIncognito: (incognito: boolean) => void;
   setDraftMemoryOff: (off: boolean, pairId?: string) => void;
   setSettingsPanelOpen: (open: boolean) => void;
@@ -5998,7 +6021,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       get().applyThreadScopedSettings(null, null);
     }
     temporaryPillEdits.clear();
-    set(clearDraftChatSettings);
+    set((state) => clearDraftChatSettings(state, true));
   },
   mcpEnabledForChat: loadBool(CHAT_MCP_ENABLED_KEY, false),
   mcpChatServerIds: defaultChatApps(),
@@ -6059,6 +6082,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
   activeThreadId: null,
   activeThreadEpoch: 0,
   mcpChatEpoch: 0,
+  projectMcpServerIds: undefined,
   queuedSettingsEpoch: 0,
   draftEpoch: 0,
   activeProjectId: null,
@@ -6910,7 +6934,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         activeThreadId,
         ...(carryAutoCompact ? { chatAutoCompactThreadId: activeThreadId } : {}),
         ...(activeThreadId !== state.activeThreadId && !options?.draftMaterialized
-          ? clearDraftChatSettings(state)
+          ? clearDraftChatSettings(state, activeThreadId === null)
           : {}),
         chatFullAccessPendingRunId: null,
         ...(activeThreadId || state.activeThreadId
@@ -7184,6 +7208,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         nextState.deepResearchEnabled = false;
         applied.deepResearchEnabled = false;
       }
+      if (threadId === null && state.activeThreadId === null && state.projectMcpServerIds) {
+        Object.assign(nextState, projectAppsStart(state.projectMcpServerIds));
+      }
       const researching = nextState.deepResearchEnabled ?? state.deepResearchEnabled;
       if (researching) applied.researchOverTools = true;
       if (hasKeys(paramsPatch)) {
@@ -7231,7 +7258,32 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     if (threadId !== null) restoreSavedChatFullAccess(threadId, savedFullAccess, options?.fromRemote);
     else applyRememberedModelPills(get());
   },
-  setActiveProjectId: (activeProjectId) => set({ activeProjectId }),
+  setActiveProjectId: (activeProjectId) =>
+    set((state) => {
+      if (state.activeProjectId === activeProjectId) return { activeProjectId };
+      const next = { activeProjectId, projectMcpServerIds: undefined };
+      return state.activeThreadId === null && holdsProjectApps(state)
+        ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
+        : next;
+    }),
+  setProjectMcpServers: (projectId, ids, draftEpoch) =>
+    set((state) => {
+      if (state.activeProjectId !== projectId || JSON.stringify(ids) === JSON.stringify(state.projectMcpServerIds)) return state;
+      const next = { projectMcpServerIds: ids };
+      const picked = hasPickedApps(state) && !holdsProjectApps(state);
+      if (draftEpoch !== state.mcpChatEpoch || picked) return next;
+      if (!ids) {
+        return state.activeThreadId === null && holdsProjectApps(state)
+          ? { ...clearDraftChatSettings({ ...state, ...next }, true), ...next }
+          : next;
+      }
+      const start = projectAppsStart(ids);
+      // The first message may already have saved this draft as a chat.
+      captureThreadScopedEdit("mcpChatServerIds", null, start.mcpChatServerIds);
+      captureThreadScopedEdit("mcpEnabledForChat", null, start.mcpEnabledForChat);
+      if (start.mcpEnabledForChat) captureThreadScopedEdit("deepResearchEnabled", null, false);
+      return { ...next, ...start, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 };
+    }),
   setDraftMemoryOff: (off, pairId = "") =>
     set((state) => ({
       draftMemoryOff: [
