@@ -7554,9 +7554,9 @@ class FastBaseModel:
         refuse_training_host_tables(
             model, modules_to_save, target_modules, kwargs.get("trainable_token_indices")
         )
-        _embedding_names = ("embed_tokens", _own_embedding_names(model)[0])
+        _embedding_name = _own_embedding_names(model)[0] or "embed_tokens"
         if any(
-            str(m).split(".")[-1] == "embed_tokens" or m in _embedding_names
+            str(m).split(".")[-1] == "embed_tokens" or f".{_embedding_name}".endswith(f".{m}")
             for m in (modules_to_save or ())
         ):
             if restore_input_embedding(model):

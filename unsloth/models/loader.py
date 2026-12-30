@@ -833,10 +833,10 @@ def _adapter_vocab_rows(
     model = None,
     **hub_kwargs,
 ):
-    from ._utils import _own_embedding_names
-
-    names = _own_embedding_names(model)[:2] if isinstance(model, torch.nn.Module) else ()
-    suffixes = _ADAPTER_VOCAB_SUFFIXES + tuple(f"{name}.weight" for name in names if name)
+    suffixes = _ADAPTER_VOCAB_SUFFIXES
+    if isinstance(model, torch.nn.Module):
+        from ._utils import _own_embedding_names
+        suffixes += tuple(f"{name}.weight" for name in _own_embedding_names(model)[:2] if name)
     rows = []
     for key, shape in (_adapter_weight_shapes(adapter_name, **hub_kwargs) or {}).items():
         if len(shape) != 2:
