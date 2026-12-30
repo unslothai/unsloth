@@ -3571,6 +3571,7 @@ class _VideoLoadState:
     bg_compile: Any = None
     load_notice: Optional[str] = field(default_factory = take_damaged_file_notice)
     processor_notice: Optional[str] = None
+    engine_build: Optional[dict] = None
 
 
 @dataclass(frozen = True)
@@ -11296,6 +11297,8 @@ class VideoBackend:
             ensure_h3_sd_cpp_binary,
             accelerator_runtime_failed,
             fallback_accelerator_for,
+            cuda_build_lacks_card,
+            engine_build_info,
             h3_install_accelerator,
             windows_rocm_build_skipped,
             note_accelerator_runtime_failure,
@@ -11379,7 +11382,9 @@ class VideoBackend:
             else None
         )
         accelerator = preferred_accelerator(requested_accelerator, selected_card)
-        if accelerator != requested_accelerator:
+        if accelerator != requested_accelerator and not cuda_build_lacks_card(
+            requested_accelerator
+        ):
             logger.warning(
                 "video.sd_cpp_accelerator_recorded_fallback: using the %s stable-diffusion.cpp build, "
                 "not %s, because this host recorded the %s build as unable to run; %s",
@@ -11994,6 +11999,7 @@ class VideoBackend:
                         attention_backend = "sage" if h3_sage else "auto" if timed_attn else "flash",
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         processor_notice = card_notice,
+                        engine_build = engine_build_info(requested_accelerator, binary),
                         resolved = build_resolved_record(
                             {
                                 "family_override": _family_override_resolved(family_override, fam),
@@ -24458,6 +24464,7 @@ class VideoBackend:
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
             "processor_notice": getattr(state, "processor_notice", None),
+            "engine_build": getattr(state, "engine_build", None),
         }
 
 

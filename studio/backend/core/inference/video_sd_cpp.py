@@ -141,6 +141,12 @@ def processor_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     return notice(image_install_accelerator("cpu"), binary, card, what = "clips")
 
 
+def engine_build(binary: str) -> Optional[dict]:
+    from .diffusion_engine_router import image_install_accelerator
+    from .sd_cpp_backend import engine_build_info
+    return engine_build_info(image_install_accelerator("cpu"), binary)
+
+
 def failed_card_notice(binary: str, card: Optional[str] = None) -> Optional[str]:
     """MiniMax-H3 leaves some working cards on purpose: only a recorded failure is worth a word."""
     return processor_notice(binary, card) if _native_accelerator() == "cpu" else None
@@ -609,6 +615,7 @@ def run_load(
                         }
                     ),
                     processor_notice = processor_notice(binary, card),
+                    engine_build = engine_build(binary),
                 )
                 host.commit_load_budget_fraction("video")
             finally:

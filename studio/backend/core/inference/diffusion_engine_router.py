@@ -323,6 +323,21 @@ def _hardware_vulkan_driver(vendors) -> bool:
         return False
 
 
+def nvidia_runs_vulkan_build() -> bool:
+    """Whether our Vulkan sd.cpp build can draw on this PC's NVIDIA card."""
+    if (sys.platform, platform.machine().lower()) not in _VULKAN_SD_CPP_PLATFORMS:
+        return False
+    if "nvidia" in _masked_vendors():
+        cards = [
+            d
+            for d in _physical_inventory().get("devices") or ()
+            if isinstance(d, dict) and d.get("vendor") == "nvidia"
+        ]
+        if len(cards) != 1:
+            return False
+    return _hardware_vulkan_driver({"nvidia"}) and _vulkan_loader_loads()
+
+
 def _nvidia_adapter_present() -> bool:
     """Hidden NVIDIA cards still count as Vulkan devices; unanswerable counts as present."""
     if sys.platform == "win32":
