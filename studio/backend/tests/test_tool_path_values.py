@@ -157,7 +157,6 @@ _GRANTS = [
         f"modes = ['r', 'rb']\nfor i, p in enumerate(['{_A}', '{_B}']):\n    open(p, modes[i % 2])",
         {(_A, False), (_B, False)},
     ),
-    # Which mode goes with which file is lost here: it asks, and opens nothing for writing.
     (
         f"class F:\n    def __init__(self, p, mode):\n        self.p, self.mode = p, mode\n"
         f"    def go(self):\n        open(self.p, self.mode)\nF('{_A}', 'w').go()\nF('{_B}', 'r').go()",

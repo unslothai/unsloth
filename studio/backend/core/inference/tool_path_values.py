@@ -46,7 +46,6 @@ class _Update(_Pairs):
     __slots__ = ()
 
 
-# A list whose order isn't known here.
 class _Mixed(tuple):
     __slots__ = ()
 
@@ -61,7 +60,6 @@ class _PathText(str):
 
 
 def _identity(value):
-    # Tuple and str equality alone erase ordering and uncertainty markers.
     return type(value), tuple(map(_identity, value)) if isinstance(value, tuple) else value
 
 
@@ -78,7 +76,6 @@ class _Scope:
         )
         self.names: "set[str]" = set()
         self.hidden: dict = {}
-        # name -> {what filled it: (position, values)}. Names filled together have lists that line up.
         self.held: dict = {}
         self.defaults: dict = {}
         self.rows: list = []
@@ -86,7 +83,6 @@ class _Scope:
         self.indices: dict = {}
         self.readers: dict = {}
         self.steps: list = []
-        # Outermost only: the stretches in which a later value reaches an earlier line.
         self.loops: list = []
 
 
@@ -235,7 +231,6 @@ def _spread(targets, items) -> list:
     return got + [None] * (len(targets) - len(got))
 
 
-# A function that lists what it returns itself would nest forever.
 def _too_big(value) -> bool:
     left, level = _MAX_ITEMS, [value]
     for _depth in range(_MAX_DEPTH + 1):
@@ -306,7 +301,6 @@ class _Values:
         self._waiting = dict(self._run)
         self._follow()
 
-    # Decorated, `__enter__`-like, or called by a base class from elsewhere, as `Thread` calls `run`.
     def _runs_unasked(self, scope) -> bool:
         node = scope.node
         if not isinstance(node, (*_FUNCTIONS, ast.Lambda)):
@@ -389,7 +383,6 @@ class _Values:
                     stack.append((value, inner, stop, conditional))
                 elif isinstance(value, list) and value and isinstance(value[-1], ast.AST):
                     around = scope if field in ("decorator_list", "bases") else inner
-                    # A with-block always runs, so what it assigns counts after it too.
                     block = isinstance(value[-1], ast.stmt) and not isinstance(node, _WITHS)
                     last = _end(value[-1]) if block else stop
                     stack.extend(
@@ -402,7 +395,6 @@ class _Values:
             for lines in (self._changed, self._shrunk)[: 1 + drops]:
                 lines.setdefault((home, _name_of(part)), []).append(at)
         for scope in self._scopes.values():
-            # A call passes its values on before the assignment around it reads what comes back.
             scope.steps.sort(key = lambda step: (step[0], step[1] != self._pass_on))
             for stretches in (scope.loops, *scope.hidden.values()):
                 stretches.sort()
@@ -426,7 +418,6 @@ class _Values:
             left -= 1 + len(scope.steps)
             self._seen = {}
             for at, act, node, inner in scope.steps:
-                # One line it can't follow doesn't cost the others.
                 with contextlib.suppress(Exception):
                     act(node, inner, at)
 
@@ -560,7 +551,6 @@ class _Values:
         if self._is_among(self._shrunk.get(key), since, until):
             out = [_maybe(value) if isinstance(value, (_Mixed, _Pairs)) else value for value in out]
         if len(out) > 3 * _MAX_VALUES:
-            # Cut lists no longer line up with those of other names.
             out = list(map(_maybe, self._kept(out)))
         return out
 
@@ -577,7 +567,6 @@ class _Values:
                 if isinstance(value, _Scope) and value.takes_self:
                     self._put_self(value, owner)
             if found:
-                # Instances share a scope, not necessarily the same writable field.
                 return list(map(_maybe, found)) if len(set(found)) > 1 else found
             if cls not in visited:
                 visited.add(cls)
@@ -753,7 +742,6 @@ class _Values:
         scope,
         depth = 0,
     ) -> bool:
-        # Equal numbers of branches and callers do not establish an order.
         if depth > _MAX_DEPTH:
             return False
         if isinstance(expr, ast.Name):
@@ -804,7 +792,6 @@ class _Values:
             groups.setdefault(key, {})[part] = values
         if len(groups) - (None in groups) < 2:
             return pieces
-        # Each loop contributes a row, not one independent choice per unpacked name.
         order = [part for group in groups.values() for part in group]
         choices = itertools.product(
             *(_rows(group.values()) or [(None,) * len(group)] for group in groups.values())
@@ -838,7 +825,7 @@ class _Values:
             known = {id(part): text for part, text in zip(pieces, row) if text is not None}
             try:
                 text = _gate._folded_path(node, None, self._ctors, self._joins, known)
-            except Exception:  # noqa: BLE001 - folding is best effort
+            except Exception:  # noqa: BLE001
                 text = None
             whole = text and "\x00" not in text and "\x02" not in text
             if whole and path_object:
@@ -1026,7 +1013,6 @@ class _Values:
             for part, column in zip(parts, columns[1:])
         )
         if at and not sure:
-            # Each of the files may be the one that is written.
             columns[at] = ["w"]
         elif at:
             columns[at] = [str(mode) if isinstance(mode, str) else mode for mode in columns[at]]

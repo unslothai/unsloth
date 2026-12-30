@@ -1862,7 +1862,6 @@ _INLINE_SEEN: "contextvars.ContextVar[dict | None]" = contextvars.ContextVar(
 )
 
 
-# Scripts nested in scripts are read once each, or every level would double the work.
 def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
     seen = _INLINE_SEEN.get()
     if seen is None:
@@ -1874,7 +1873,7 @@ def _inline_code_operands(source: str) -> "list[tuple[str, bool]]":
     if source not in seen:
         try:
             seen[source] = _python_followed_operands(ast.parse(source))
-        except Exception:  # noqa: BLE001 - not python, or not parseable: the token scan still applies
+        except Exception:  # noqa: BLE001 - the token scan still applies
             seen[source] = []
     return list(seen[source])
 
@@ -2733,7 +2732,6 @@ _WINDOWS_OWN_ROOTS = tuple(
 )
 
 
-# Windows' own folders: only a Windows host can reach them.
 def _windows_folder_elsewhere(text: str) -> bool:
     return os.sep == "/" and text.replace("/", "\\").lower().startswith(_WINDOWS_OWN_ROOTS)
 
@@ -3249,7 +3247,7 @@ def _python_followed_operands(tree) -> "list[tuple[str, bool]]":
             if any(writing and _path_needs_approval(path, writing = True) for path, writing in more):
                 found.append(("/**", False))
         return found
-    except Exception:  # noqa: BLE001 - the calls as they are written still get checked
+    except Exception:  # noqa: BLE001
         return _python_path_operands(tree)
 
 
