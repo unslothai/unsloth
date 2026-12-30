@@ -29,7 +29,6 @@ export function reasoningChoice(
   }
   if (!Array.isArray(parsed) || parsed.length !== 3) return null;
   const [enabled, effort, preserve] = parsed;
-  // An effort-only request can omit the level and run the launch default.
   const option =
     enabled === false
       ? "off"

@@ -18,7 +18,7 @@ export function ReasoningPrefixNotice({
   const { changed, notice } = useReasoningPrefixNotice();
   if (!changed) return null;
 
-  // The live region mounts before the count arrives, so the notice is announced without taking focus.
+  // Keep the live region mounted: the notice is announced without taking focus.
   return (
     <div role="status" aria-atomic="true">
       {notice && (

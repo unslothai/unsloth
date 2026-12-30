@@ -52788,8 +52788,7 @@ def _reasoning_reprocess_tokens(
         )
         return prompts[0]
 
-    # A trailing reply renders as it was generated, so this is what the cache holds.
-    # Its settings were chosen before that reply existed.
+    # The cache holds the trailing reply as generated, under settings chosen before it existed.
     cached = render(before, asked = messages[:-1])
 
     def uncached_tokens(request) -> int:
