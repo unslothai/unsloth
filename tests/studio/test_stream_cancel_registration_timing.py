@@ -549,7 +549,6 @@ def _steps_generator_off_loop(fn) -> bool:
         if not isinstance(sub, ast.Call):
             continue
         f = sub.func
-        # stepper() gives a sync generator a ThreadStepper: see test_gen_stepper.py.
         if isinstance(f, ast.Name) and f.id in ("ThreadStepper", "stepper"):
             return True
         if (
@@ -647,7 +646,6 @@ def test_generate_stream_cancels_backend_on_stream_cancelled_error():
             if not isinstance(call, ast.Call):
                 continue
             fn_expr = call.func
-            # close_generator() closes a sync generator in a thread: see test_gen_stepper.py.
             if ast.unparse(call) == "close_generator(gen)":
                 return True
             if not (
