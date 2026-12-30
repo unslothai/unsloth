@@ -47,7 +47,7 @@ const isTold = (word: string) =>
   /^\p{Lo}/u.test(word) &&
   (NOT_LABELS.has(word) || (/^[وفו]/u.test(word) && NOT_LABELS.has(word.slice(1))));
 
-function labelOf(line: string): { label: string; name: string; alone: boolean } | null {
+export function labelOf(line: string): { label: string; name: string; alone: boolean } | null {
   const match = LABEL.exec(line) ?? CAPS.exec(line);
   const alone = match ? null : CAPS_ALONE.exec(line);
   const found = match ?? alone;

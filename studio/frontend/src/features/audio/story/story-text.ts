@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 
-import { type Block, blocksOf } from "./story-blocks.ts";
+import { type Block, blocksOf, labelOf } from "./story-blocks.ts";
 import {
   DETERMINERS,
   HE,
@@ -771,7 +771,9 @@ export function readStory(source: string, choices: StoryChoices = {}, added: rea
           const line = spans.find((span) => span.said);
           const changed = Boolean(line && chosenFor(line.key));
           if (line?.speaker && (changed || (!block.label && changedCue))) {
-            const name = people.get(line.speaker)?.name ?? "Narrator";
+            const known = people.get(line.speaker)?.name ?? "Narrator";
+            // A cue needs capitals: "Alice smith: " would be read aloud.
+            const name = labelOf(`${known}: `) ? known : known.replace(/(?<!\S)\p{Ll}/gu, (letter) => letter.toUpperCase());
             if (block.label) {
               // "IRIS. " and "小明:" are only cues in capitals or before Chinese, so end the new one with ": ".
               const cue = block.label.replace(block.name, () => name).replace(/(?<!：.*)[.:]?((?:\*\*|__)?)\s*$/, ":$1 ");

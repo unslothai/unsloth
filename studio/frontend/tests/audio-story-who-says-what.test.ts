@@ -115,6 +115,15 @@ test("a corrected cue is still read as a cue in every way a script can write one
   }
 });
 
+test("a typed name without capitals is still written as a cue", () => {
+  const source = "Iris: Hello.\nWalter: Thanks.\nIris: Bye.\nWalter: Later.";
+  const { key } = readStory(source).chapters[0].paragraphs[0].spans.find(({ said }) => said)!;
+  const [{ prompt }] = partsOf(readStory(source, { [key]: "Alice smith" }));
+  assert.equal(spoken(prompt)[0], "Alice Smith: Hello.");
+  const [{ prompt: kept }] = partsOf(readStory(source, { [key]: "Ludwig van Beethoven" }));
+  assert.equal(spoken(kept)[0], "Ludwig van Beethoven: Hello.");
+});
+
 test("a stage direction does not carry a speaker correction into the next line", () => {
   const source = "Iris: Hello.\n(He sits.)\nAre you well?\nWalter: Fine.\nIris: Good.";
   const said = readStory(source).chapters[0].paragraphs.flatMap((p) => p.spans.filter((s) => s.said));
