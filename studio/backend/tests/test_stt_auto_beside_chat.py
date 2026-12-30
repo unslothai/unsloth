@@ -14,6 +14,7 @@ from core.inference import stt_ggml_sidecar as ggml
 from core.inference import stt_mtmd_sidecar as mtmd
 from core.inference import stt_sidecar as transformers_stt
 from routes import training_vram
+from _sparse_file import extend_sparse
 from test_audio_cpp_models import _gguf_bytes, _put, _snapshot, hub  # noqa: F401
 
 _VOICE_MIB = 640
@@ -69,8 +70,8 @@ def card(monkeypatch):
 @pytest.fixture(params = ["audio.cpp", "whisper.cpp", "llama-server", "transformers"])
 def voice(request, card, monkeypatch, tmp_path):
     weights = tmp_path / "voice.gguf"
-    weights.write_bytes(b"0")
-    os.truncate(weights, _VOICE_MIB << 20)
+    with weights.open("wb") as handle:
+        extend_sparse(handle, _VOICE_MIB << 20)
     started = []
 
     if request.param == "audio.cpp":
@@ -210,8 +211,8 @@ def test_the_timestamp_aligner_needs_room_too(
 ):
     _, sidecar, started = voice
     aligner = tmp_path / "aligner.gguf"
-    aligner.write_bytes(b"0")
-    os.truncate(aligner, _VOICE_MIB << 20)
+    with aligner.open("wb") as handle:
+        extend_sparse(handle, _VOICE_MIB << 20)
     session = {audiocpp.QWEN3_ALIGNER.session_option: str(aligner)}
     monkeypatch.setattr(audiocpp, "_ALIGNED_FAMILIES", {"moonshine_asr"})
     monkeypatch.setattr(sidecar, "_ensure_aligner_downloaded", lambda *args: None)
