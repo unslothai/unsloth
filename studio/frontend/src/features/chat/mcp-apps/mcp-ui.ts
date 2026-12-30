@@ -83,19 +83,13 @@ export function toolApprovalScope(
   return threadId ? `${session}:${threadId}` : session;
 }
 
-export const MAX_REVIEW_ARGS_CHARS = 1_000_000;
-
 export function toolArgsForReview(args: Record<string, unknown>): string {
   if (Object.keys(args).length === 0) return "";
-  let text: string;
   try {
-    text = forReview(JSON.stringify(args, null, 2));
+    return forReview(JSON.stringify(args, null, 2));
   } catch {
     return "(the arguments cannot be shown)";
   }
-  if (text.length <= MAX_REVIEW_ARGS_CHARS) return text;
-  const hidden = text.length - MAX_REVIEW_ARGS_CHARS;
-  return `${text.slice(0, MAX_REVIEW_ARGS_CHARS)}\n… ${hidden.toLocaleString()} more characters are sent but not shown`;
 }
 
 export function toolResultParams(

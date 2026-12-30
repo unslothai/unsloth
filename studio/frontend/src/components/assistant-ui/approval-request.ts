@@ -108,7 +108,9 @@ function describeRequest(toolName: string, toolLabel: string, args: unknown): Ap
       ? { ...generic, kind: "edit", subject: args.path }
       : { kind: "edit", subject: args.path, details: diff, rest: without(args, "edits", ...(fitsInline(args.path) ? ["path"] : [])), diff: true };
   }
-  if (toolName === "web_search" || toolName === "browser_navigate") {
+  // Without a scheme, browser_navigate may open a workspace file instead of a site.
+  const opensSite = toolName === "browser_navigate" && isText(args.url) && /^\s*https?:\/\//i.test(args.url);
+  if (toolName === "web_search" || opensSite) {
     if (isText(args.url) && args.url.trim()) {
       const host = hostOf(args.url);
       return {

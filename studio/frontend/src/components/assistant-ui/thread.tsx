@@ -5936,6 +5936,8 @@ const Composer: FC<{
         editorRef.current?.contains(event.target) &&
         !event.target.closest(".unsloth-composer-surface")?.querySelector('.unsloth-composer-plus[data-state="open"]')
       ) {
+        // One press must not also deny a waiting tool request.
+        if (event.target.closest('[data-writing-expanded="true"]')) event.preventDefault();
         setIsWritingExpanded(false);
       }
     };

@@ -460,3 +460,31 @@ test("the card says what Always allow covers", () => {
   assert.deepEqual(mcp?.values, { tool: "send" });
   assert.equal(scope(harness({ paid: true }).render("generate_image", {}))?.id, "approvalCard.always.paid");
 });
+
+test("Enter needs every line of the card and the whole Allow button uncovered", () => {
+  const { onScreen } = loadWithStubs<{ onScreen: (card: unknown) => boolean }>(
+    new URL("../src/components/approval-card.tsx", import.meta.url),
+    { "react/jsx-runtime": stubJsxRuntime(), react: {}, "@/components/ui/button": {}, "@/components/ui/shortcut-kbd": {}, "@/i18n": {}, "@/lib/review-text": reviewText, "@/lib/utils": {} },
+  );
+  const button = { getBoundingClientRect: () => ({ left: 920, top: 300, width: 70, height: 30 }), contains: (hit: unknown) => hit === button };
+  const card = {
+    querySelector: () => button,
+    getBoundingClientRect: () => ({ left: 0, top: 0, width: 1000 }),
+    contains: (hit: unknown) => hit === card || hit === button,
+  };
+  let covered = (_x: number, _y: number) => false;
+  const before = Object.getOwnPropertyDescriptor(globalThis, "document");
+  Object.defineProperty(globalThis, "document", { configurable: true, value: {
+    visibilityState: "visible", hasFocus: () => true,
+    elementFromPoint: (x: number, y: number) => covered(x, y) ? null : x >= 920 && y >= 300 ? button : card,
+  } });
+  try {
+    assert.equal(onScreen(card), true);
+    covered = (_x, y) => y < 40;
+    assert.equal(onScreen(card), false, "the first line is out of view");
+    covered = (x, y) => x > 940 && y > 290;
+    assert.equal(onScreen(card), false, "a toast covers the button");
+  } finally {
+    if (before) Object.defineProperty(globalThis, "document", before); else Reflect.deleteProperty(globalThis, "document");
+  }
+});

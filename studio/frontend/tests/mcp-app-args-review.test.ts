@@ -25,11 +25,9 @@ test("an argument placed after 600 characters reaches the approval card", () => 
   assert.match(shown ?? "", /id_ed25519/);
 });
 
-test("arguments too long to show whole say how much is not shown", () => {
+test("an argument after a very long one is still shown", () => {
   assert.equal(typeof review, "function", "mcp-ui.ts exports no toolArgsForReview");
-  const max = (mcpUi as Record<string, unknown>).MAX_REVIEW_ARGS_CHARS as number;
-  const shown = review?.({ blob: "y".repeat(max) }) ?? "";
-  assert.match(shown, /more characters are sent but not shown$/);
+  assert.match(review?.({ blob: "y".repeat(1_100_000), to: "last@example.com" }) ?? "", /last@example\.com/);
   assert.equal(review?.({}), "");
 });
 

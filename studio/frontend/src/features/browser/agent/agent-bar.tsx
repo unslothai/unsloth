@@ -29,6 +29,10 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
   const running = working || (!!runKey && stoppedRun !== runKey);
   const [readId, setReadId] = useState<number | null>(null);
   const script = question?.ask === "script";
+  const site = (script && normalizeSitePattern(question.host)) || question?.host || "";
+  const siteRule = useBrowserAgentStore((state) => state.permissions.sites[site]);
+  // A rule from Settings also covers subdomains; one saved here does not.
+  const scope = script && siteRule && !siteRule.hostOnly ? `${site}, *.${site}` : site;
   const unread = Boolean(question && (script || question.text) && readId !== question.id);
   const doing =
     working && step && (step.detail || !NAMED_STEPS.has(step.kind))
@@ -36,7 +40,7 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
       : t("browser.agent.working");
   if (!question && !(running && tabId === activeTabId)) return null;
   const stop = (
-    <Button type="button" size="xs" variant={question ? "ghost" : "outline"} onClick={() => stopBrowserAgent(chat)}>
+    <Button type="button" size="xs" className={question ? "-my-1" : undefined} variant={question ? "ghost" : "outline"} onClick={() => stopBrowserAgent(chat)}>
       {t("browser.agent.stop")}
     </Button>
   );
@@ -104,7 +108,7 @@ export function AgentBar({ activeTabId }: { activeTabId: string | null }) {
                       ? "approvalCard.always.history"
                       : "approvalCard.always.browser"
                 }
-                values={{ host: script ? normalizeSitePattern(question.host) ?? question.host : question.host }}
+                values={{ host: scope }}
               />
             </p>
           ) : null}

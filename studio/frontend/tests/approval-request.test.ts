@@ -58,6 +58,7 @@ test("the title names the host that is really fetched", () => {
   const open = (url: string) => approvalRequest("web_search", "", { url });
   assert.equal(open("https://good.example@evil.example/x").subject, "evil.example");
   assert.equal(approvalRequest("browser_navigate", "", { url: "https://good.example@evil.example/x" }).subject, "evil.example");
+  assert.equal(approvalRequest("browser_navigate", "browser_navigate", { url: "out/report.html" }).kind, "tool");
   assert.equal(open("//evil.example:8443/x").subject, "evil.example:8443");
   assert.equal(open("docs.example.com/x").subject, "docs.example.com");
   assert.equal(open("https://docs.example.com").lookalike, false);

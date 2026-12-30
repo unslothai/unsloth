@@ -97,7 +97,7 @@ export function ApprovalCard({
       <div className="flex items-start gap-2 text-ui-12p5 text-muted-foreground [&_svg]:mt-px [&_svg]:size-4 [&_svg]:shrink-0">
         {icon}
         <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{context}</span>
-        {aside ? <span className="-my-1 shrink-0 tabular-nums">{aside}</span> : null}
+        {aside ? <span className="shrink-0 tabular-nums">{aside}</span> : null}
       </div>
       <div className="flex flex-col gap-1">
         {/* The run waits for this answer, so it is read out at once. */}
@@ -203,7 +203,7 @@ export function ApprovalDetails({
 /** Faint while the key would do nothing; never removed, so buttons stay put under the pointer. */
 export function ApprovalKey({ label, live }: { label: string | null; live: boolean }) {
   return label ? (
-    <span aria-hidden={true} className={cn("inline-flex transition-opacity", !live && "opacity-35")}>
+    <span aria-hidden={true} className={cn("-my-1 inline-flex transition-opacity", !live && "opacity-35")}>
       <ShortcutKbd className="text-ui-11">{label}</ShortcutKbd>
     </span>
   ) : null;
@@ -230,12 +230,15 @@ export const ARM_DELAY_MS = 800;
 const HIT_STEP_PX = 16;
 
 /** The whole request, from its first line to the button. */
-function onScreen(card: HTMLElement | null): boolean {
+export function onScreen(card: HTMLElement | null): boolean {
   const button = card?.querySelector("[data-approve]");
   if (!card || !button || document.visibilityState !== "visible" || !document.hasFocus()) return false;
   const { left, top, width } = card.getBoundingClientRect();
-  const { top: buttonTop, height } = button.getBoundingClientRect();
+  const { left: buttonLeft, top: buttonTop, width: buttonWidth, height } = button.getBoundingClientRect();
   const end = buttonTop + height / 2;
+  for (const x of [0.1, 0.5, 0.9]) {
+    if (!button.contains(document.elementFromPoint(buttonLeft + buttonWidth * x, end))) return false;
+  }
   // Hit tests from the first line to the button also catch what covers the card, such as a toast.
   for (let y = Math.min(top + HIT_STEP_PX, end); ; y = Math.min(y + HIT_STEP_PX, end)) {
     for (const x of [0.1, 0.5, 0.9]) {

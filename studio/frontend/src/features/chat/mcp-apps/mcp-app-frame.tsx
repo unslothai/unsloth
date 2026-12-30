@@ -121,6 +121,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
   const latest = useRef({ props, theme });
   latest.current = { props, theme };
   const pendingRef = useRef<PendingToolCall[]>([]);
+  const answered = useRef(0);
   const portRef = useRef<MessagePort | null>(null);
   const initializedRef = useRef(false);
 
@@ -455,6 +456,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
     if (!asking) return;
     const rest = pendingRef.current.filter((call) => call !== asking);
     pendingRef.current = rest;
+    answered.current += 1;
     setPendingCalls(rest);
     if (allow && asking.link) openLink(asking.link);
     asking.decide(allow, always);
@@ -489,7 +491,7 @@ export function McpAppFrame(props: McpAppFrameProps) {
           }
         >
           {asking.link || asking.argsPreview ? (
-            <ApprovalDetails key={pendingCalls.length} text={asking.link ?? asking.argsPreview} />
+            <ApprovalDetails key={answered.current} text={asking.link ?? asking.argsPreview} />
           ) : null}
           {asking.link && isLookalikeHost(new URL(asking.link).host) ? (
             <ApprovalWarning>{t("approvalCard.lookalike")}</ApprovalWarning>
