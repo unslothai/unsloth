@@ -4493,13 +4493,11 @@ _MEASURED_FILES = {
 }
 
 
-def _measured_file_name(path: str) -> Optional[str]:
+def _measured_file_name(path: str, size: int) -> Optional[str]:
     from utils.models.gguf_metadata import read_gguf_architecture
-
-    size = _gguf_set_bytes(Path(path))
     for name, (arch, sizes) in _MEASURED_FILES.items():
-        # Other quants are at least 0.27 % away; a new chat template moves a file by less than 0.001 %.
-        if any(abs(size - s) * 2000 <= s for s in sizes) and read_gguf_architecture(path) == arch:
+        # Room for another chat template; Inkling 2 Mini IQ4_NL and NVFP4 are only 1.8 MB from UD-Q4_K_XL.
+        if any(abs(size - s) <= 512 * 1024 for s in sizes) and read_gguf_architecture(path) == arch:
             return name
     return None
 
@@ -4511,7 +4509,8 @@ def _model_file_name(path: Optional[str]) -> str:
         return name
     from utils.models.gguf_metadata import _cached
 
-    return _cached(_measured_file_name, path) or name
+    # The size is in the key: a missing part may arrive later, and the first part does not change then.
+    return _cached(_measured_file_name, path, _gguf_set_bytes(Path(path))) or name
 
 
 def _is_measured_file(path: Optional[str], name: str) -> bool:
@@ -29023,7 +29022,7 @@ class LlamaCppBackend:
         if _auto_dflash_mode() != "spill" or not model_path:
             return False
         try:
-            if not _is_qwen4_family((*model_names, _model_file_name(model_path)), ()):
+            if not _is_qwen4_family((*model_names, model_path, _model_file_name(model_path)), ()):
                 return False
             if self._mtp_draft_gpu_backend(binary) != "cuda":
                 return False
@@ -29143,7 +29142,7 @@ class LlamaCppBackend:
 
             if not _auto_dflash_only_drafter_enabled(read_gguf_architecture(model_path) or ""):
                 return False
-            if _is_qwen4_family((*model_names, _model_file_name(model_path)), ()):
+            if _is_qwen4_family((*model_names, model_path, _model_file_name(model_path)), ()):
                 return False
             kind = self._dflash_draft_gpu_backend(binary)
             if kind not in _AUTO_DFLASH_ONLY_DRAFTER_BACKENDS:
@@ -49760,7 +49759,13 @@ class LlamaCppBackend:
                             (read_gguf_nextn_predict_layers(model_path) or 0) > 0
                             or _is_mtp_model_name(model_identifier, model_path)
                             or _is_qwen4_family(
-                                (model_identifier, hf_repo, _model_file_name(model_path)), ()
+                                (
+                                    model_identifier,
+                                    hf_repo,
+                                    model_path,
+                                    _model_file_name(model_path),
+                                ),
+                                (),
                             )
                         )
                     except Exception:
@@ -49839,7 +49844,7 @@ class LlamaCppBackend:
                     _spec_canon_requested == "auto"
                     and not _auto_dflash_enabled()
                     and _is_qwen4_family(
-                        (model_identifier, hf_repo, _model_file_name(model_path)), ()
+                        (model_identifier, hf_repo, model_path, _model_file_name(model_path)), ()
                     )
                     and _auto_dflash_wanted()
                 )
