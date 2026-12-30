@@ -1140,12 +1140,12 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
         text, code = template[end:start], template[start + 2 : close]
         end = close + 2
         code = code.removeprefix("-").removesuffix("-").strip()
-        assignment = re.match(r"(\$\w+)\s*:?=", code)
+        assignment = re.match(r"(?:(with|if)\s+)?(\$\w+)\s*:?=", code)
         if assignment:
             code = code[assignment.end() :].strip()
         if aliases:
             code = re.sub(r"\$\w+", lambda m: aliases.get(m[0], m[0]), code)
-        code = re.sub(r"\bindex\s+\$?\.Messages\s+0\b", ".FirstMessage", code)
+        code = re.sub(r"\bindex\s+(?:\$?\.Messages|\.)\s+0\b", ".FirstMessage", code)
         code = re.sub(r"\(\s*\$?\.(FirstMessage|Messages|Tools)\s*\)", r".\1", code)
         active = "skip" not in blocks
         if (
@@ -1153,20 +1153,22 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
             and assignment
             and code.removeprefix("$") in (".FirstMessage", ".Messages", ".Tools")
         ):
-            aliases[assignment[1]] = code.removeprefix("$")
+            aliases[assignment[2]] = code.removeprefix("$")
+        if "first" in blocks:
+            code = re.sub(r"(?<!\w)\.Role\b", ".SystemRole", code)
         code = code.replace(".FirstMessage.Role", ".SystemRole")
         system = re.search(_GO_SYSTEM, code, re.IGNORECASE)
         prose = any(is_prose(part) for part in _GO_STRING_RE.findall(code))
         if active and assignment and (system or prose):
             # Never expand the literal itself: a template can repeatedly double a variable.
             value = ".System" if system else '"prompt"'
-            if aliases.setdefault(assignment[1], value) != value:
+            if aliases.setdefault(assignment[2], value) != value:
                 return True
         if active and system and prose and re.search(r"\bor\s", code):
             return True
         if active and ("none" in blocks or "maybe" in blocks) and (is_prose(text) or prose):
             return True
-        terms = code.split(maxsplit = 1)
+        terms = [assignment[1], code] if assignment and assignment[1] else code.split(maxsplit = 1)
         chained = bool(terms and terms[0] == "else" and blocks)
         if chained:
             blocks[-1] = {"none": "some", "some": "none", "take": "skip", "skip": "take"}.get(
@@ -1186,6 +1188,8 @@ def _go_template_has_a_prompt(template: Any, tools: bool = False) -> bool:
             indexed = keyword == "range" and _MESSAGE_RANGE.fullmatch(condition)
             if indexed:
                 blocks.append(indexed[1])
+            elif keyword == "with" and condition == ".FirstMessage":
+                blocks.append("first")
             elif tool_check:
                 blocks.append("skip" if tools == bool(tool_check[1]) else "take")
             elif _GO_NO_SYSTEM_RE.search(condition):

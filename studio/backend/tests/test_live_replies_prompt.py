@@ -207,6 +207,22 @@ _OWN_PROMPT_TEMPLATE = (
             None,
         ),
         ('{{ if ne (index .Messages 0).Role "system" }}You are a tutor.{{ end }}', None),
+        (
+            '{{ with index .Messages 0 }}{{ if ne .Role "system" }}Use German.{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ with .Messages }}{{ with index . 0 }}{{ $r := .Role }}{{ if eq $r "user" }}Use German.{{ end }}{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ with $m := index $.Messages 0 }}{{ if ne $m.Role "system" }}Use German.{{ end }}{{ end }}',
+            None,
+        ),
+        (
+            '{{ with index .Messages 0 }}{{ .Content }}{{ end }}{{ range .Messages }}{{ if eq .Role "user" }}User: {{ .Content }}{{ end }}{{ end }}',
+            "",
+        ),
         ('{{ $m := .Messages }}{{ if ne (index $m 0).Role "system" }}Tutor.{{ end }}', None),
         (
             '{{ $m := $.Messages }}{{ $n := $m }}{{ if eq (index $n 0).Role "user" }}Tutor.{{ end }}',
