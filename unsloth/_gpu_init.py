@@ -1106,6 +1106,12 @@ except Exception:
     pass
 
 try:
+    from ._full_clock import install_full_clock
+    install_full_clock()
+except Exception:
+    pass
+
+try:
     from .models._batch_prefetch import install as _install_batch_prefetch
     _install_batch_prefetch()
 except Exception:
