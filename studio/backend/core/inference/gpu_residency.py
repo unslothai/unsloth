@@ -486,11 +486,12 @@ def media_load_need_mib(kind: str, request: Any, gpu_ordinal: Optional[int]) -> 
 
 def _cached_pick(repo: str, filename: Optional[str]) -> Optional[str]:
     from pathlib import Path
+    from utils.paths.path_utils import names_own_place
 
     local = Path(repo).expanduser()
     if local.is_file():
         return str(local)
-    if not filename or Path(filename).is_absolute() or ".." in Path(filename).parts:
+    if not filename or names_own_place(filename) or ".." in Path(filename).parts:
         return None
     if local.is_dir():
         return str(local / filename) if (local / filename).is_file() else None
