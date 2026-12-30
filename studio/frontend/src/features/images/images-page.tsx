@@ -10,7 +10,7 @@ import {
 import { cardForRow } from "@/lib/media-load-cards";
 import { modelErrorToast } from "@/lib/model-error-toast";
 import { generationFailureLogsAction } from "@/features/settings/lib/view-logs-action";
-import { isRetiredCopySnapshot, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
+import { isRetiredCopySnapshot, loadedElsewhere, readImageModel, retiredSnapshotAsLoaded, rememberImageModel, matchesRememberedModel, componentFilesMatch, componentFieldsOwnerAfterLoad, componentFilesForModel, forgetStaleImageComponents, forgetStaleResidentComponents, recalledComponentFiles, reconcileRememberedComponents, rememberLoadedImageComponents, recoveredComponentFields, seedImageComponents, rememberPendingImageLoad, clearPendingImageLoad, finishedLoadTarget, type ImageComponentFiles, type ImageModelKey, type RememberedImageModel } from "./image-model-recall";
 import { componentFileFields, splitComponentFileList } from "./component-files";
 import { LoraAddMenu } from "./lora-add-menu";
 import type { CompareContext } from "./compare/compare-axes";
@@ -65,6 +65,7 @@ import {
   useNativeDropTarget,
 } from "@/features/native-intents";
 import { useImageCrop } from "@/hooks/use-image-crop";
+import { useOnReturn } from "@/hooks/use-on-return";
 import { usePendingReload } from "@/hooks/use-pending-reload";
 import { useRestoredPrecision } from "@/hooks/use-restored-precision";
 import { GuidedTour, useGuidedTourController } from "@/features/tour";
@@ -397,7 +398,7 @@ import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot 
 import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
-import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl } from "@/lib/image-fit";
+import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 import {
   DEFAULT_GEN,
@@ -442,9 +443,11 @@ import {
   type ReferenceRaise,
   resolveEditSize,
   restoreInputsNote,
+  processorEditNote,
   seedMatchResolution,
   seedReferenceResolution,
   sizeAfterReference,
+  smallEditStart,
   withLocalizedHint,
   withTransparencyPrompt,
 } from "./edit-conditioning";
@@ -1412,12 +1415,12 @@ async function buildOutpaint(
     const sw = Math.max(1, Math.round(nw * scale));
     const sh = Math.max(1, Math.round(nh * scale));
     return {
-      image: scaleToCanvas(ic, sw, sh).toDataURL("image/png"),
+      image: uploadDataUrl(scaleToCanvas(ic, sw, sh)),
       mask: scaleToCanvas(mc, sw, sh).toDataURL("image/png"),
     };
   }
 
-  return { image: ic.toDataURL("image/png"), mask: mc.toDataURL("image/png") };
+  return { image: uploadDataUrl(ic), mask: mc.toDataURL("image/png") };
 }
 
 function RecipeRow({
@@ -2177,6 +2180,7 @@ export function ImagesPage({
   const lastLoad = useRef<LastLoad | null>(null);
   const [canReapply, setCanReapply] = useState(false);
   const seededResident = useRef<string | null>(null);
+  const seededModel = useRef<{ ref: string | null; loadingHere?: boolean; restored?: string | null }>({ ref: null });
 
   const [busy, setBusy] = useState<Busy>(null);
   // A reload stops the backend upsampler; this re-warms it.
@@ -2584,7 +2588,8 @@ export function ImagesPage({
         heldLoraRecipe.current = null;
         return;
       }
-      pickDefaults.current = recommended;
+      // Saved settings are the user's own: no loaded file corrects them.
+      pickDefaults.current = saved ? null : recommended;
       pickAwaitsSize.current = true;
       // A form still at the loaded model's start size is not a user choice.
       if (!sizeChosen.current && loadedStartSize.current && sameSize(formSize.current, loadedStartSize.current)) {
@@ -3611,6 +3616,8 @@ export function ImagesPage({
     const restored = restoredRecipe.current;
     if (!restored || !restoredModelLanded(restored, loaded, ggufQuantLabel)) return;
     restoredRecipe.current = null;
+    // Also when another window or device loaded it.
+    seededModel.current.restored = loaded.model_ref;
     const { recipe, shown } = restored;
     // Its LoRAs are this family's, so the family change must not drop them.
     prevLoraFamilyRef.current = loaded.family ?? null;
@@ -3655,6 +3662,8 @@ export function ImagesPage({
       }, STATUS_RETRY_MS);
     }
   }, [setStatusIfNewest]);
+
+  useOnReturn(active && pageMode !== "train" && busy === null, refreshStatus);
 
   const leftForTrain = useRef(false);
   useEffect(() => {
@@ -3792,6 +3801,7 @@ export function ImagesPage({
         if (lastLoad.current) rememberFinishedLoad(lastLoad.current, loaded, finished !== started);
         setBusy(null);
         // Without the family recipe, a fallback pick can run SDXL at 9 steps, CFG 0.
+        const picked = pickDefaults.current ?? DEFAULT_GEN;
         const loadedRecipe = loadedRecipeFor(
           pickDefaults.current,
           residentDefaultsKey(
@@ -3801,12 +3811,16 @@ export function ImagesPage({
             loaded.gguf_filename,
           ),
           loaded.generation_defaults,
+          loaded.generation_defaults_from_header,
         );
         pickDefaults.current = null;
         if (restoredRecipe.current?.step === "passed") restoredRecipe.current = null;
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
-          setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
-          setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+          if (heldLoraRecipe.current) heldLoraRecipe.current.model = loadedRecipe;
+          else {
+            setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
+            setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
+          }
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -4081,8 +4095,18 @@ export function ImagesPage({
   // Without the resident model's recipe, flux.1-dev generates garbage at 9 steps.
   const residentSeeded = useRef(false);
   useEffect(() => {
+    if (busy === "loading") seededModel.current.loadingHere = true;
     const repoId = status?.loaded ? status.repo_id : null;
-    if (!repoId) return;
+    const { ref, loadingHere, restored } = seededModel.current;
+    if (!status || !repoId || external || (ref && busy !== null)) return;
+    seededModel.current = { ref: status.model_ref ?? null };
+    const own = lastLoad.current;
+    if (loadedElsewhere(ref, status.model_ref, Boolean(loadingHere) || (own !== null && matchesRememberedModel(own, status)))) {
+      // Its own steps and guidance, as after a reload of the page.
+      lastLoad.current = null;
+      seededResident.current = null;
+      residentSeeded.current = true;
+    }
     if (lastLoad.current) return;
     const seedKey = `${repoId}\0${residentDefaults}\0${residentSteps}\0${residentGuidance}`;
     if (seededResident.current === seedKey) return;
@@ -4097,6 +4121,10 @@ export function ImagesPage({
       component_files: status?.component_files,
     });
     if (resident) lastLoad.current = resident;
+    if (restored && restored === status.model_ref) {
+      residentSeeded.current = true;
+      return;
+    }
     // A stored recipe is the user's choice, so it outranks resident defaults on the first seed.
     if (!residentSeeded.current) {
       residentSeeded.current = true;
@@ -4125,6 +4153,9 @@ export function ImagesPage({
     residentDefaults,
     residentSteps,
     residentGuidance,
+    busy,
+    external,
+    status?.model_ref,
     status?.display_repo_id,
     status?.loaded,
     status?.repo_id,
@@ -5635,7 +5666,7 @@ export function ImagesPage({
       }
       setMatchResolution(
         seedMatchResolution(
-          tier,
+          smallEditStart(status) ?? tier,
           status.conditioning?.edit_output_resolution,
           sizeLimitsFrom(status.conditioning ?? null).maxSide,
         ),
@@ -5723,6 +5754,17 @@ export function ImagesPage({
       ),
     [editSizing, sourceDims, matchResolution, width, height, sizeLimits, loadedFamily],
   );
+  const processorNote =
+    !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
+      ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
+      : null;
+  const processorNotesSaid = useRef(new Set<string>());
+  useEffect(() => {
+    const note = `${buildKey}|${processorNote?.description}`;
+    if (!active || !processorNote || processorNotesSaid.current.has(note)) return;
+    processorNotesSaid.current.add(note);
+    toast.info(processorNote.title, { id: "images-edit-on-processor", description: processorNote.description, duration: 12_000 });
+  }, [active, buildKey, processorNote]);
   const officialPresets = useMemo(
     () => familyPresetsWithin(loadedFamily, sizeLimits),
     [loadedFamily, sizeLimits],
@@ -5951,6 +5993,7 @@ export function ImagesPage({
       ? "Checking the connected model…"
       : null;
   const runsHere = externalModelId === null;
+  const modelShown = status?.loaded ? status.model_ref : null;
   const handleGenerate = useCallback(async (toQueue = false) => {
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
@@ -6205,9 +6248,10 @@ export function ImagesPage({
     usedPrompts.current = { ...usedPrompts.current, [workflow]: prompt };
     if (toQueue && !compare && !external) {
       try {
-        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i))).id);
+        for (let i = 0; i < runs; i++) queuedHere.current.add((await enqueueDiffusionImage(requestFor(i), modelShown)).id);
       } catch (err) {
         toast.error(err instanceof Error ? err.message : "Could not queue the generation");
+        void refreshStatus();
       }
       return;
     }
@@ -6290,7 +6334,7 @@ export function ImagesPage({
         const pending = createGalleryIdleRefresh<GalleryImage>(refreshLoadedGallery);
         pendingGallery.current = pending;
         try {
-          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 });
+          const sent = generateDiffusionImage(requestFor(i), { id: sequenceId, more: i < runTotal - 1 }, external ? null : modelShown);
           const order = external
             ? followOrder(sent, (reason) =>
                 // Same id: it replaces the notice that promised the image.
@@ -6422,7 +6466,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {

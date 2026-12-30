@@ -12,6 +12,7 @@ import {
   readImageModel,
   recalledComponentFiles,
   rememberImageModel,
+  loadedElsewhere,
 } from "../src/features/images/image-model-recall.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
 import { restoredPrecisionOver } from "./helpers/restored-precision.ts";
@@ -359,4 +360,14 @@ test("a new model pick cancels recalled generation and retires the staged load",
   assert.equal(scope.pendingLoadEntries.current, null);
   assert.equal(scope.stagedLoadDeferred.current, false);
   assert.equal(scope.stagedQuantRevert.current, null);
+});
+
+test("only a model that this page did not load counts as loaded elsewhere", () => {
+  const klein = "black-forest-labs/FLUX.2-klein-4B";
+  const base = "black-forest-labs/FLUX.2-klein-base-4B";
+  assert.equal(loadedElsewhere(klein, base, false), true);
+  assert.equal(loadedElsewhere(klein, base, true), false);
+  assert.equal(loadedElsewhere(klein, klein, false), false);
+  assert.equal(loadedElsewhere(null, base, false), false);
+  assert.equal(loadedElsewhere(klein, null, false), false);
 });

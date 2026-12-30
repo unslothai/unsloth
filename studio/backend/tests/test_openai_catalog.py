@@ -50,7 +50,7 @@ def _no_host_default_hf_cache(monkeypatch, tmp_path):
     monkeypatch.setattr(local_inventory, "_local_inventory_sources", lambda: sources)
     monkeypatch.chdir(tmp_path)
     # Clears module state an earlier test may leave.
-    monkeypatch.setattr(inf, "_MEDIA_PICK_CACHE", {"at": None, "picks": {}})
+    monkeypatch.setattr(inf, "_MEDIA_PICK_CACHE", {})
     monkeypatch.setattr(inf, "_resident_media_status", lambda task: None)
 
 
