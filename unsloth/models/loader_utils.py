@@ -6228,7 +6228,31 @@ def _prepare_compressed_tensors_full_finetuning(model):
     return moved
 
 
+def _is_offloaded_by_accelerate(module):
+    hook = getattr(module, "_hf_hook", None)
+    return any(getattr(part, "offload", False) for part in getattr(hook, "hooks", None) or (hook,))
+
+
+def _convert_offload_before_unpacking(model):
+    """compressed-tensors 0.15 to 0.18 unpacks layers that accelerate offloaded into garbage; 0.19 converts them first."""
+    try:
+        from importlib.metadata import version as installed_version
+        version = Version(installed_version("compressed-tensors"))
+        if not Version("0.15") <= version < Version("0.19"):
+            return
+    except Exception:
+        return
+    if any(
+        getattr(module, "quantization_scheme", None) is not None
+        and _is_offloaded_by_accelerate(module)
+        for module in model.modules()
+    ):
+        from compressed_tensors.offload import from_accelerate
+        from_accelerate(model)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _convert_offload_before_unpacking(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
         _decompress_compressed_tensors_model(model)
