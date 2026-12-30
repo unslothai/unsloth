@@ -19,6 +19,7 @@ needs_uv = pytest.mark.skipif(UV is None, reason = "needs uv")
 
 # name, version, requirements. The order in unsloth matters: uv takes the newest xformers before it looks at torch.
 INDEX = [
+    ("torch", "2.3.0", []),
     ("torch", "2.8.1", []),
     ("torch", "2.9.1+rocm6.4", []),
     ("torch", "2.11.0+cu128", []),
@@ -143,9 +144,12 @@ def test_a_torch_that_fits_runs_the_same_command_as_before(update):
 
 
 @needs_uv
-def test_a_torch_that_nothing_fits_moves_as_before(update):
-    # Never by way of an unsloth so old that it asks for no xformers.
-    specs, after = update("torch==2.8.1", "unsloth==1.0")
+@pytest.mark.parametrize(
+    "torch", ["2.3.0", "2.8.1"], ids = ["below the floor of unsloth", "no xformers"]
+)
+def test_a_torch_that_nothing_fits_moves_as_before(update, torch):
+    # Never by way of an unsloth so old that it asks for neither.
+    specs, after = update(f"torch=={torch}", "unsloth==1.0")
     assert specs == [] and after["torch"] == "2.16.0" and after["unsloth"] == "2.0"
 
 
