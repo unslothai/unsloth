@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 checkpoints with the names Transformers 5.4.0 to 5.5.4 wrote, through the real loaders."""
-
 import json
 import sys
 from pathlib import Path
@@ -87,7 +85,6 @@ def _load(
     )[0]
 
 
-# 5.5.0 moved all parts, once more with every save, and 5.5.4 only the vision tower. A merge by an older Unsloth kept the names under a new version.
 @pytest.mark.parametrize(
     "version, whole", [("5.5.4", 0), ("5.5.0", 1), ("5.5.0", 2), ("5.27.1", 0)]
 )
@@ -121,7 +118,6 @@ def test_every_weight_is_read(tmp_path, monkeypatch, how, version, whole):
             ]
 
 
-# A caller who already repairs these names: with the loader's renames on top, one level too many would go.
 @pytest.mark.parametrize(
     "own", [{r"^model\.language_model\.": "model."}, {r"^other\.": "another."}]
 )

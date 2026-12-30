@@ -106,7 +106,6 @@ def test_the_fp8_copy_holds_every_weight_of_the_text_model(on_cpu, tmp_path, fam
 
 @pytest.mark.parametrize("version", ["5.5.0", "5.5.4"])
 def test_the_fp8_copy_of_a_qwen3_5_with_nested_names_holds_its_weights(on_cpu, tmp_path, version):
-    """Transformers 5.4.0 to 5.5.4 saved these names; a copy made without renaming them holds random weights."""
     import json
 
     import transformers

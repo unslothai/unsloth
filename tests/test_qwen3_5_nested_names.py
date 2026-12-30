@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Qwen3.5 checkpoints saved by Transformers 5.4.0 to 5.5.4 load every weight."""
-
 import importlib.util
 import os
 import re
