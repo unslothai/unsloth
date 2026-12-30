@@ -1034,7 +1034,14 @@ def _begin_two_card_render(state: Any, guidance: Any) -> None:
         guided = _request_guided(state.pipe, state.family, float(guidance))
     except Exception:  # noqa: BLE001 - unknown: the first step finds out
         guided = None
-    begin_image_render(state.pipe, guided, lambda: load_key(state))
+
+    def model() -> str:
+        loras = sorted(
+            str(n) for n, _path, w in getattr(state.pipe, "_unsloth_loras", ()) or () if w
+        )
+        return f"{load_key(state)}|{loras}"
+
+    begin_image_render(state.pipe, guided, model)
 
 
 def _note_multigpu_default_request(
@@ -24819,7 +24826,11 @@ class DiffusionBackend:
         need_mib: Optional[int] = None,
     ) -> int:
         """Lend an idle model's resident text encoders to another load; MiB freed, 0 while the slot is held."""
-        if not self._generate_lock.acquire(blocking = False):
+        from .diffusion_multigpu import timing_a_step
+
+        state = self._state
+        waits = timing_a_step(getattr(state, "pipe", None))
+        if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if waits else 0):
             return 0
         try:
             state = self._state
@@ -24836,12 +24847,13 @@ class DiffusionBackend:
         pipe = getattr(self._state, "pipe", None)
         if pipe is None or not _copy_armed(pipe):
             return False
-        idle = batch_idle_race.running()
+        from .diffusion_multigpu import release_idle_copy, timing_a_step
+
+        idle = batch_idle_race.running() or timing_a_step(pipe)
         batch_idle_race.activity()
         if not self._generate_lock.acquire(timeout = _COPY_RELEASE_WAIT_S if idle else 0):
             return False
         try:
-            from .diffusion_multigpu import release_idle_copy
             return release_idle_copy(pipe, reason, wanted, logger)
         finally:
             self._generate_lock.release()

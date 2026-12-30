@@ -178,7 +178,7 @@ def time_when_idle(
 ) -> Optional[threading.Thread]:
     """Times the last picture's step both ways once nobody uses Studio, so no picture has steps of both kinds. Every
     step runs under ``lock``; a request, an unload or a chat stops it after the step under way."""
-    if getattr(router, "timing_owed", None) is None or getattr(router, "timing", False):
+    if router.timing_owed is None or router.timing or router.timing_failed:
         return None
     from core.rag.conversation_archive import inference_holders
 
@@ -197,14 +197,18 @@ def time_when_idle(
     def step() -> bool:
         if not lock.acquire(blocking = False):
             return False
+        timed = owner()
         try:
-            timed = owner()
+            if timed is not None:
+                timed.timing_step = True
             # stoppable: this hold of the render lock does not itself read as a busy Studio
             with stoppable(stopped):
                 return timed is None or timed.time_one_step(stopped)
         except CheckStopped:
             return False
         finally:
+            if timed is not None:
+                timed.timing_step = False
             lock.release()
 
     def run() -> None:
@@ -219,7 +223,7 @@ def time_when_idle(
         except Exception as exc:  # noqa: BLE001 - both cards stay in use
             timed = owner()
             if timed is not None:
-                timed.timing_owed = None
+                timed.timing_owed, timed.timing_failed = None, True
             if logger is not None:
                 logger.info("diffusion.multigpu: one card's step was not timed (%s)", exc)
         finally:

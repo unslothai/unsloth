@@ -5016,11 +5016,12 @@ class CfgParallelRouter:
         # why this load's calls are never split by tokens (set once a split failed), else None
         self.sequence_split_off: Optional[str] = None
         self.step_trial = card_trial.StepTrial()
-        # Image loads: a picture shares every step, and one card's step is timed after it (time_between_pictures).
+        # Image loads: a picture shares every step, and one card's step is timed after it (time_one_step).
         self.between_pictures = False
-        self.kept_times: Any = None
         self.timing_owed: Optional[dict] = None
         self.timing = False
+        self.timing_step = False
+        self.timing_failed = False
         self._split_choice: dict = {}
         # This request's guidance, None if the caller did not say.
         self.expect_single: Optional[bool] = None
@@ -5148,7 +5149,7 @@ class CfgParallelRouter:
         self._split_choice.clear()
 
     def new_trial(self) -> None:
-        self.step_trial = card_trial.StepTrial(self.kept_times)
+        self.step_trial = card_trial.StepTrial()
         self.timing_owed = None
 
     def _note_refusal(self, exc: BaseException) -> None:
@@ -7248,6 +7249,7 @@ def invalidate_cfg_replica(
         return False
     # before the replica check: a size that lost has none
     router.new_trial()
+    router.between_pictures = False  # the next request looks up the times kept for the new weights
     if router.replica is None:
         return False
     if logger is not None:
@@ -7439,18 +7441,19 @@ def begin_image_render(pipe: Any, guided: Optional[bool], model: Callable[[], st
         return
     if router is None:
         return
-    from .diffusion_cfg_batch import PIPELINE_BATCHED
+    from .diffusion_cfg_batch import PIPELINE_BATCHED, compiled_denoiser
 
+    if compiled_denoiser(router.module_ref()) is not None:
+        return
     if guided is not None:
         batched = type(router.module_ref()).__name__ in PIPELINE_BATCHED
         router.expect_single = batched or not guided
     if not router.between_pictures and card_trial.applies(router.primary):
         router.between_pictures = True
-        with contextlib.suppress(Exception):  # no card identity: times stay with this load
-            router.kept_times = card_trial.KeptTimes(
-                (router.primary.index, router.secondary.index), model()
-            )
         router.new_trial()
+        with contextlib.suppress(Exception):  # no card identity: times stay with this load
+            kept = card_trial.KeptTimes((router.primary.index, router.secondary.index), model())
+            router.step_trial = card_trial.StepTrial(kept)
 
 
 def time_steps_when_idle(
@@ -7464,6 +7467,15 @@ def time_steps_when_idle(
         return
     if router is not None and router.timing_owed is not None:
         card_trial.time_when_idle(pipe, router, lock, logger)
+
+
+def timing_a_step(pipe: Any) -> bool:
+    """The render lock is held by time_when_idle, which soon gives it back, not by a picture."""
+    try:
+        router = _CFG_ROUTERS.get(pipe) if pipe is not None else None
+    except TypeError:
+        return False
+    return router is not None and router.timing_step
 
 
 def end_cfg_render(pipe: Any) -> None:
