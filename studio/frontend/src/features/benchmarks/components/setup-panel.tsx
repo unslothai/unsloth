@@ -394,7 +394,7 @@ export function SetupPanel({
         </Field>
       ) : (
         <p className="text-ui-12 leading-relaxed text-muted-foreground">
-          {SWEEP_BLURB.tune} A simpler setting within 3% of the fastest wins.
+          {SWEEP_BLURB.tune} A simpler setting that ties the fastest wins.
         </p>
       )}
 
