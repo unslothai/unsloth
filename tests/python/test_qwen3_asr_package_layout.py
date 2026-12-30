@@ -159,3 +159,67 @@ def test_fast_model_applies_and_drops_the_mapping():
     assert "_convert_qwen3_asr_package_config(model_config)" in source
     assert "if user_config is None and not fast_inference:" in source
     assert "_drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)" in source
+
+
+# chat_template.json of Qwen/Qwen3-ASR-0.6B and 1.7B, shortened: it writes no assistant turn.
+_PACKAGE_TEMPLATE = (
+    "{%- set ns = namespace(system_text='') -%}"
+    "{%- for m in messages if m.role == 'system' -%}{%- set ns.system_text = m.content -%}{%- endfor -%}"
+    "{%- set ns2 = namespace(audio_tokens='') -%}"
+    "{%- for m in messages if m.content is not string -%}{%- for c in m.content if c.type == 'audio' -%}"
+    "{%- set ns2.audio_tokens = ns2.audio_tokens + '<|audio_start|><|audio_pad|><|audio_end|>' -%}"
+    "{%- endfor -%}{%- endfor -%}"
+    "{{- '<|im_start|>system\n' + ns.system_text + '<|im_end|>\n' -}}"
+    "{{- '<|im_start|>user\n' + ns2.audio_tokens + '<|im_end|>\n' -}}"
+    "{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\n' -}}{%- endif -%}"
+)
+
+
+def _add_turns():
+    tree, ns = ast.parse(UTILS_PATH.read_text(encoding = "utf-8")), {}
+    wanted = {
+        "_QWEN3_ASR_GENERATION_PROMPT",
+        "_QWEN3_ASR_ASSISTANT_TURNS",
+        "_add_qwen3_asr_assistant_turns",
+    }
+    nodes = [n for n in tree.body if getattr(n, "name", None) in wanted]
+    nodes += [
+        n
+        for n in tree.body
+        if isinstance(n, ast.Assign) and any(getattr(t, "id", None) in wanted for t in n.targets)
+    ]
+    exec(compile(ast.Module(nodes, []), str(UTILS_PATH), "exec"), ns)
+    return ns["_add_qwen3_asr_assistant_turns"]
+
+
+@pytest.mark.parametrize("parts", [True, False])
+def test_the_transcript_is_in_the_training_text(parts):
+    from types import SimpleNamespace
+
+    render = pytest.importorskip("transformers.utils.chat_template_utils").render_jinja_template
+    transcript = "language English<asr_text>the cat sat on the mat."
+    prompt = "<|im_start|>system\n<|im_end|>\n<|im_start|>user\n<|audio_start|><|audio_pad|><|audio_end|><|im_end|>\n"
+    chat = [
+        {"role": "user", "content": [{"type": "audio", "audio": "clip.wav"}]},
+        {
+            "role": "assistant",
+            "content": [{"type": "text", "text": transcript}] if parts else transcript,
+        },
+    ]
+    processor = SimpleNamespace(chat_template = _PACKAGE_TEMPLATE)
+    assert render([chat], chat_template = _PACKAGE_TEMPLATE)[0][0] == prompt  # the defect
+    _add_turns()(processor)
+    fixed = processor.chat_template
+    text, spans = render([chat], chat_template = fixed, return_assistant_tokens_mask = True)
+    assert text[0] == prompt + f"<|im_start|>assistant\n{transcript}<|im_end|>\n"
+    ((start, end),) = spans[0]
+    assert text[0][start:end] == f"{transcript}<|im_end|>\n"
+    asked = render([chat[:1]], chat_template = fixed, add_generation_prompt = True)[0][0]
+    assert asked == prompt + "<|im_start|>assistant\n"
+    _add_turns()(processor)
+    assert processor.chat_template == fixed  # a template with the turn, as in the -hf repos, stays
+
+
+def test_fast_model_adds_the_assistant_turn():
+    source = LOADER_PATH.read_text(encoding = "utf-8")
+    assert "_add_qwen3_asr_assistant_turns(tokenizer)" in source

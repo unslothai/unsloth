@@ -3456,6 +3456,32 @@ def _convert_qwen3_asr_package_config(config):
     return new, dict(_QWEN3_ASR_PACKAGE_KEY_MAPPING)
 
 
+# The package's chat template renders no assistant turn; this adds the turn of the -hf repos' template.
+_QWEN3_ASR_GENERATION_PROMPT = "{%- if add_generation_prompt -%}"
+_QWEN3_ASR_ASSISTANT_TURNS = (
+    "{%- for m in messages if m.role == 'assistant' -%}"
+    "{{- '<|im_start|>assistant\n' -}}{% generation %}"
+    "{%- if m.content is string -%}{{- m.content -}}{%- else -%}"
+    "{%- for c in m.content if c.type == 'text' and c.text is defined -%}{{- c.text -}}{%- endfor -%}"
+    "{%- endif -%}"
+    "{{- '<|im_end|>\n' -}}{% endgeneration %}"
+    "{%- endfor -%}"
+)
+
+
+def _add_qwen3_asr_assistant_turns(processor):
+    template = getattr(processor, "chat_template", None)
+    if (
+        isinstance(template, str)
+        and "assistant'" not in template.split(_QWEN3_ASR_GENERATION_PROMPT)[0]
+    ):
+        processor.chat_template = template.replace(
+            _QWEN3_ASR_GENERATION_PROMPT,
+            _QWEN3_ASR_ASSISTANT_TURNS + _QWEN3_ASR_GENERATION_PROMPT,
+            1,
+        )
+
+
 def _apply_text_only_key_mapping(kwargs, parent_config, text_config):
     mapping = _get_text_only_key_mapping(parent_config, text_config)
     if not mapping:

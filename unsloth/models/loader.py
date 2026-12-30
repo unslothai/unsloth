@@ -275,6 +275,7 @@ from ._utils import (
     _nested_qwen3_5_key_mapping,
     _qwen3_5_split_experts,
     _convert_qwen3_asr_package_config,
+    _add_qwen3_asr_assistant_turns,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
     _adapter_fits_text_model,
@@ -4814,6 +4815,8 @@ class FastModel(FastBaseModel):
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
+        if _qwen3_asr_key_mapping:
+            _add_qwen3_asr_assistant_turns(tokenizer)
         _drop_text_only_key_mapping(model, _nested_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
