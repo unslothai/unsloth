@@ -39,6 +39,8 @@ def _copy(mapping):
     return {name: list(dists) for name, dists in mapping.items()}
 
 
+# Older Pythons also name what a RECORD lists and the disk does not have.
+_SKIPS_MISSING = sys.version_info >= (3, 12)
 _NAME = re.compile(r"^name:[ \t]*([\w.-]+)[ \t]*$", re.IGNORECASE)
 
 
@@ -62,10 +64,10 @@ class _Distribution:
         seen, files = set(), []
         for row in csv.reader(record.splitlines()):
             folder, inside, rest = row[0].partition("/")
-            kind = (folder, os.path.splitext(rest)[1]) if inside else row[0]
+            kind = (folder, os.path.splitext(rest)[1]) if inside and folder != "." else row[0]
             if kind not in seen:
                 path = _metadata.PackagePath(row[0])
-                if self._dist.locate_file(path).exists():
+                if not _SKIPS_MISSING or self._dist.locate_file(path).exists():
                     seen.add(kind)
                     files.append(path)
         return files

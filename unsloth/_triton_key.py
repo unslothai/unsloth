@@ -16,6 +16,7 @@ __all__ = ["install"]
 
 # Defined in triton.compiler.compiler before Triton 3.3.
 _TARGETS = ("triton.runtime.cache", "triton.compiler.compiler")
+_ENDS = 4096
 
 
 def _signature(triton, version):
@@ -33,12 +34,23 @@ def _signature(triton, version):
                 if entry.name != "__pycache__":
                     folders.append(entry.path)
                 continue
-            # The change time as well: pip and uv may give a new file the size and date of the old one.
-            stat = os.stat(entry.path)
+            code = entry.name.endswith(".py")
+            if code or os.path.basename(os.path.dirname(entry.path)) == "_C":
+                # Not the stat alone: Windows, read-only images and network drives may repeat it for another file. The
+                # start of a library holds its build id. Opening first also refreshes the stat of a network drive.
+                with open(entry.path, "rb") as file:
+                    stat = os.fstat(file.fileno())
+                    content = file.read() if code else file.read(_ENDS)
+                    if not code and stat.st_size > _ENDS:
+                        file.seek(-_ENDS, os.SEEK_END)
+                        content += file.read()
+            else:
+                stat, content = os.stat(entry.path), b""
             line = (
-                f"{entry.path} {stat.st_size} {stat.st_mtime_ns} {stat.st_ctime_ns} {stat.st_ino}\n"
+                f"{entry.path} {stat.st_size} {stat.st_mtime_ns} {stat.st_ctime_ns} {stat.st_ino} "
             )
             digest.update(line.encode("utf-8", "surrogatepass"))
+            digest.update(hashlib.sha256(content).digest())
     return digest.hexdigest()
 
 
@@ -66,7 +78,9 @@ def _keep_key(module):
             pass
         key = stock()
         try:
-            write_json(path, dict(signature = signature, key = key))
+            # An update that ran while the key was computed: this key may be of both versions.
+            if _signature(triton, getattr(module, "__version__", "")) == signature:
+                write_json(path, dict(signature = signature, key = key))
         except Exception:
             pass
         return key

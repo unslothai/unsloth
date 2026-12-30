@@ -80,7 +80,7 @@ def test_repeat_call_reuses_the_scan_and_matches_it(cache_module, counted):
 
 def test_the_cheap_scan_answers_as_python_does(cache_module, tmp_path, monkeypatch):
     if not hasattr(metadata, "_top_level_inferred"):
-        pytest.skip("this Python reads top_level.txt only")
+        pytest.skip(reason = "Python 3.10 reads top_level.txt only, so nothing is inferred")
     site = tmp_path / "site"
     site.mkdir()
     _write_dist(site, "declared", "declared_a\ndeclared_b")
@@ -111,8 +111,15 @@ def test_the_cheap_scan_answers_as_python_does(cache_module, tmp_path, monkeypat
     inferred("missing", ["gone/a.py", "gone/b.py", "half/a.py", "half/b.py"], ["half/b.py"])
     inferred(
         "odd",
-        ["odd/data.json", "../../bin/odd", '"with,comma/x.py"', "a.b/c.py"],
-        ["odd/data.json", "with,comma/x.py", "a.b/c.py"],
+        [
+            "odd/data.json",
+            "../../bin/odd",
+            '"with,comma/x.py"',
+            "a.b/c.py",
+            "./dot_a/x.py",
+            "./dot_b/x.py",
+        ],
+        ["odd/data.json", "with,comma/x.py", "a.b/c.py", "dot_a/x.py", "dot_b/x.py"],
     )
     inferred("no-record", None, ["no_record/a.py"])
     inferred("shouting", ["shout/a.py"], ["shout/a.py"], header = "NAME:   {}\n")
@@ -128,10 +135,10 @@ def test_the_cheap_scan_answers_as_python_does(cache_module, tmp_path, monkeypat
     token = cache_module.install()
     assert metadata.packages_distributions() == stock
     cache_module.uninstall(token)
-    assert {"declared_a", "many", "single_file", "half", "shout"} <= set(
-        stock
-    ) and "gone" not in stock
-    assert sum("many" in x.parts for x in looked) == 1, "one file stands for the 200 of its folder"
+    assert {"declared_a", "many", "single_file", "half", "shout", "dot_a", "dot_b"} <= set(stock)
+    skips = sys.version_info >= (3, 12)
+    assert ("gone" in stock) is not skips
+    assert sum("many" in x.parts for x in looked) == skips, "one file stands for its folder"
 
 
 def test_callers_get_independent_copies(cache_module, counted):

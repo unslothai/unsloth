@@ -97,7 +97,7 @@ def test_a_package_installed_meanwhile_is_found(stats, site):
 
 
 def test_folders_outside_the_installed_packages_are_read_again(stats, tmp_path, monkeypatch):
-    # The working folder: caches of compiled models are written and imported there.
+    # The working folder: compiled models are written and imported there.
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.syspath_prepend(str(work))
@@ -106,6 +106,9 @@ def test_folders_outside_the_installed_packages_are_read_again(stats, tmp_path, 
     (work / "stat_written_now.py").write_text("VALUE = 1\n")
     os.utime(work, ns = (1, 1))
     assert importlib.util.find_spec("stat_written_now") is not None
+    (work / "stat_written_now.py").write_text("VALUE = 22\n")
+    asked = sys.modules["_frozen_importlib_external"]._path_stat
+    assert asked(str(work / "stat_written_now.py")).st_size == len("VALUE = 22\n")
     stats.uninstall(token)
 
 

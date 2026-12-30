@@ -72,7 +72,7 @@ def install(owner = None):
         if file in compiled and folder.startswith(inside):
             listed = last[
                 0
-            ]  # one pair, so another importing thread cannot swap the listing in between
+            ]  # one pair: another importing thread cannot swap the listing in between
             if listed[0] != folder:
                 try:
                     listed = last[0] = folder, os.listdir(folder)
@@ -84,11 +84,9 @@ def install(owner = None):
         found = files.pop(path, None) or folders.get(path)
         if found is None:
             found = original(path)
-            if stat.S_ISREG(found.st_mode):
-                files[path] = found
             # Installed packages only. After importlib.invalidate_caches() Python lists the folder again anyway.
-            elif path in installed or path.startswith(inside):
-                folders[path] = found
+            if path in installed or path.startswith(inside):
+                (files if stat.S_ISREG(found.st_mode) else folders)[path] = found
         return found
 
     _path_stat._unsloth_original = original

@@ -59,9 +59,8 @@ def _run(
     env = dict(
         os.environ,
         PYTHONPATH = str(triton.parent),
-        XDG_CACHE_HOME = str(tmp_path / "cache"),
         PYTHONDONTWRITEBYTECODE = "1",
-        **env,
+        **{"XDG_CACHE_HOME": str(tmp_path / "cache"), **env},
     )
     out = subprocess.run(
         [sys.executable, "-c", script, str(UNSLOTH)],
@@ -91,6 +90,57 @@ def test_a_new_library_gives_a_new_key_even_with_the_old_size_and_date(triton, t
     os.replace(fresh, library)
     other, hashed, _ = _run(triton, tmp_path)
     assert hashed == 1 and other != key
+
+
+@pytest.mark.parametrize("file", ["_C/libtriton.so", "language/core.py"])
+def test_a_file_system_that_repeats_every_stat_still_gives_a_new_key(triton, tmp_path, file):
+    # Windows has no change time, read-only images number their files anew: only the content differs.
+    script = (
+        "import os\n"
+        "same = lambda real: lambda *a, **k: (lambda s: type('S', (), dict(st_mode = s.st_mode, st_size = s.st_size, "
+        "st_mtime_ns = 1, st_ctime_ns = 1, st_ino = 1)))(real(*a, **k))\n"
+        "os.stat, os.fstat = same(os.stat), same(os.fstat)\n"
+    ) + _SCRIPT.replace("import importlib,", "import functools, hashlib, importlib,", 1)
+    (triton / file).write_bytes(b"# one" + b" " * 9000)
+    assert _run(triton, tmp_path, script)[1] == 1
+    assert _run(triton, tmp_path, script)[1] == 0
+    (triton / file).write_bytes(b"# two" + b" " * 9000)
+    assert _run(triton, tmp_path, script)[1] == 1
+
+
+def test_an_update_while_the_key_is_computed_is_not_kept(triton, tmp_path):
+    cache = triton / "runtime" / "cache.py"
+    cache.write_text(
+        _CACHE.replace(
+            "    hashed.append(1)\n",
+            "    hashed.append(1)\n    open(os.path.join(os.path.dirname(__file__), 'new.py'), 'a').close()\n",
+        )
+    )
+    assert _run(triton, tmp_path)[1] == 1
+    assert not list((tmp_path / "cache").rglob("*.json"))
+    assert _run(triton, tmp_path)[1] == 1 and _run(triton, tmp_path)[1] == 0
+
+
+def test_many_processes_at_once_and_nothing_private_is_written(triton, tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    with ThreadPoolExecutor(8) as pool:
+        keys = {x[0] for x in pool.map(lambda _: _run(triton, tmp_path), range(8))}
+    assert len(keys) == 1
+    (stored,) = (tmp_path / "cache" / "unsloth" / "import_index").iterdir()
+    text = stored.read_text()
+    kept = json.loads(text)
+    assert set(kept) == {"signature", "key"} and len(kept["signature"]) == 64
+    assert tmp_path.name not in text and "triton" not in text.replace(kept["key"], "")
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "Windows finds the home folder without HOME")
+def test_without_a_home_nothing_is_written_to_the_working_folder(triton, tmp_path):
+    script = "import os\nos.path.expanduser = lambda path: path\n" + _SCRIPT
+    work = tmp_path / "work"
+    work.mkdir()
+    assert _run(triton, work, script, XDG_CACHE_HOME = "")[1] == 1
+    assert not list(work.iterdir())
 
 
 @pytest.mark.parametrize("content", ["", "[]", '{"signature": 1, "key": 2}', "\x00"])
