@@ -80,14 +80,26 @@ def _to_rgb(lab: Any) -> Any:
     )
 
 
+def on_white(picture: Any) -> Any:
+    """RGB with clear areas white, as the image viewer lays a picture out before notes are drawn."""
+    from PIL import Image
+
+    if picture.mode == "RGB":
+        return picture
+    rgba = picture.convert("RGBA")
+    return Image.alpha_composite(Image.new("RGBA", rgba.size, "white"), rgba).convert("RGB")
+
+
 def without_marks(output: Any, marked: Any, clean: Any) -> Any:
     """`output` with the clean pixels wherever it copied a note drawn on `marked`."""
     import numpy as np
     from PIL import Image, ImageFilter
 
-    if output.size != marked.size or output.size != clean.size:
+    if clean.size != marked.size or not _same_shape(output.size, clean.size):
         return output
-    out, noted, own = (np.asarray(im.convert("RGB"), np.float32) for im in (output, marked, clean))
+    if output.size != clean.size:
+        marked, clean = (im.resize(output.size, Image.LANCZOS) for im in (marked, clean))
+    out, noted, own = (np.asarray(on_white(im), np.float32) for im in (output, marked, clean))
     note = np.abs(noted - own)
     left = np.abs(out - noted).mean(-1)
     copied = (
@@ -99,8 +111,12 @@ def without_marks(output: Any, marked: Any, clean: Any) -> Any:
         return output
     # Wider than the mark itself: its softened edge is not an exact copy.
     cover = Image.fromarray((copied * 255).astype(np.uint8)).filter(ImageFilter.MaxFilter(9))
-    result = output.convert("RGB")
-    result.paste(clean.convert("RGB"), mask = cover)
+    if output.mode == "RGBA":
+        result = output.copy()
+        result.paste(clean.convert("RGBA"), mask = cover)
+    else:
+        result = output.convert("RGB")
+        result.paste(on_white(clean), mask = cover)
     return result
 
 

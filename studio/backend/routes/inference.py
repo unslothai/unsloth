@@ -61794,8 +61794,6 @@ def _picture_before_marks(request: DiffusionGenerateRequest) -> Any:
     """The picture init_image's notes were drawn on."""
     import base64
 
-    from PIL import Image
-
     from core.inference import image_gallery
     from core.inference.diffusion import decode_b64_image
     from core.inference.image_color import condition_srgb
@@ -61804,11 +61802,7 @@ def _picture_before_marks(request: DiffusionGenerateRequest) -> Any:
         image_gallery.owned_image_path(request.source_image_id) if request.source_image_id else None
     )
     data = base64.b64encode(path.read_bytes()).decode() if path else request.source_image
-    if not data:
-        return None
-    picture = condition_srgb(decode_b64_image(data, mode = "RGBA"), in_place = True)
-    # The image viewer lays a clear background on white before it draws the notes.
-    return Image.alpha_composite(Image.new("RGBA", picture.size, "white"), picture).convert("RGB")
+    return condition_srgb(decode_b64_image(data, mode = "RGBA"), in_place = True) if data else None
 
 
 def _snapback_edit(
@@ -61823,6 +61817,7 @@ def _snapback_edit(
             if clean is not None:
                 marked = decode_b64_image(request.init_image, mode = "RGB")
                 image = image_snapback.without_marks(image, marked, clean)
+                clean = image_snapback.on_white(clean)
         except Exception as exc:  # noqa: BLE001 -- the finished edit is worth more than the clean-up
             logger.warning("images.marks: left as drawn (%s)", exc)
             clean = None
