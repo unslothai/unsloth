@@ -558,7 +558,6 @@ _MEDIA_PROMPT_CHARS = 500
 
 
 def prompt_key(line: str) -> dict:
-    """Tells a prompt as long as a tile's cut from others with the same beginning."""
     if len(line) < _MEDIA_PROMPT_CHARS:
         return {}
     return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}

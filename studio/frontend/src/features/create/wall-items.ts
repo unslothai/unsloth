@@ -61,7 +61,7 @@ export const wallPrompt = (item: LibraryItem): string =>
 
 const CUT_LENGTH = 500;
 
-// An older backend sends no key, and a cut prompt without one must not match another.
+// A cut prompt without a key must not match another.
 export function promptIdentity({ media }: LibraryItem): string | undefined {
   if (media?.promptKey) return media.promptKey;
   if (media?.promptCut && [...media.prompt].length >= CUT_LENGTH) return undefined;
