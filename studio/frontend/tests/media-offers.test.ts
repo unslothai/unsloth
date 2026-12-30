@@ -128,6 +128,24 @@ test("a start card takes the best build that fits", () => {
   assert.equal(choice(NO_CARD, 0, []), "unsloth/Qwen-Image-2.1-GGUF");
 });
 
+test("a start card keeps the FP8 repository of a model whose offers do not name it", () => {
+  const entry = {
+    model: "nvidia/Cosmos3-Nano",
+    scope: "video",
+    files: [
+      { repoId: "nvidia/Cosmos3-Nano-FP8", downloadBytes: 21.1e9 },
+      { repoId: "nvidia/Cosmos3-Nano", downloadBytes: 35e9 },
+    ],
+  };
+  const choice = chooseStarter(entry as never, { image: IMAGE_CATALOG, video: VIDEO_CATALOG, starters: [], settings: [] } as never, {
+    ...host("dense-quant", row(["full"], ["nvidia/cosmos3-nano"])),
+    budgetKnown: true,
+    isMac: false,
+    budget: { gpuGb: 24, systemRamGb: 32, denseQuantSchemes: ["int8"] },
+  });
+  assert.equal(choice?.id, "nvidia/Cosmos3-Nano-FP8");
+});
+
 test("the last answer for the same PC stands in until Studio has measured it again", () => {
   const store = new Map<string, string>();
   (globalThis as { localStorage?: unknown }).localStorage = {

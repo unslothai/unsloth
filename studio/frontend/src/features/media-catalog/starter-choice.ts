@@ -203,7 +203,8 @@ function chooseFromGroup(
   );
   while (left.length) {
     // The best build for this PC first; a build that is already here goes before it.
-    const known = !left.some((a) => isDownloaded(a.repoId)) && offersOf(host.mediaOffers, group.canonicalId, left[0].repoId);
+    // The offers say nothing of an FP8 checkpoint of its own (Cosmos3), so they do not order its group.
+    const known = left.every((a) => !isDownloaded(a.repoId) && offersOf(host.mediaOffers, a.repoId));
     const best = known ? inOfferOrder(left, group, host.mediaOffers)[0] : undefined;
     const artifact = best ?? pickDefaultArtifact({ ...group, artifacts: left }, { ...host.budget, isDownloaded });
     const { repoId } = artifact;
