@@ -40,7 +40,6 @@ def test_every_cached_repo_is_searched_for_audio_once(cache, monkeypatch):
     for n in range(12):
         rows |= _add(cache, f"Someone/Chat-{n}-GGUF", chat = chat)
     rows |= _add(cache, "Ann/Voice-GGUF", kokoro = voice)
-    # Cached in another folder: this one does not hold them.
     rows |= {
         f"else/chat-{n}": {"repo_id": f"Else/Chat-{n}", "capabilities": {"can_chat": True}}
         for n in range(4)
