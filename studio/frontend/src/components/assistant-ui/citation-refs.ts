@@ -246,7 +246,7 @@ const BOUND = /\b(?:than|under|below|over|above|up to|at (?:least|most)|within|e
 const INEXACT = /\p{Sm}|\?|[-–(]\s*\p{Sc}?\s*\p{N}|\p{Sc}\s?[\p{N}.,]+\s?[kmb]n?\b/iu;
 const COST = /\b(?:cost|price)s?\b/i;
 /** Any other word can change an amount: "$45 more", "if", "will", "from $45". */
-const HARMLESS = new Set("a an the is are of at s cost costs price prices".split(" "));
+const HARMLESS = new Set("a an the is are of at cost costs price prices".split(" "));
 const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{Sc}(?!\s?\p{N})|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
@@ -300,7 +300,18 @@ function phrases(text: string): string[][] {
   return out.filter((phrase) => phrase.length);
 }
 
+/** The words as written, with "#" for the amount. */
+const wording = (text: string): string =>
+  text
+    .normalize("NFKC")
+    .replace(/\p{N}+(?:[.,]\p{N}+)*/gu, "#")
+    .split(/\s+/)
+    .map((word) => word.replace(/^["'“‘]+|[.,;:!…"'”’]+$/gu, "").replace(/['’]s$/, ""))
+    .filter((word) => word && !HARMLESS.has(word.toLowerCase()))
+    .join(" ");
+
 type Amounts = {
+  wording: () => string;
   units: readonly string[];
   subject: readonly string[];
   /** The words before the amount, or undefined when the sentence does not give it. */
@@ -313,15 +324,17 @@ function indexAmounts(sentence: string, found: ReadonlySet<string>): Amounts {
   for (const term of found)
     if (HAS_NUMBER.test(term) && !written.has(plainNumber(term))) written.set(plainNumber(term), term);
   const seen = new Map<string, string[][]>();
+  let words: string | undefined;
   return {
+    wording: () => (words ??= wording(sentence)),
     units: units(sentence),
     subject: subject(sentence),
     before: (amount) => {
       const term = written.get(amount);
       if (term === undefined) return undefined;
-      const words = seen.get(term) ?? phrases(plain.slice(0, plain.indexOf(term)));
-      seen.set(term, words);
-      return words;
+      const before = seen.get(term) ?? phrases(plain.slice(0, plain.indexOf(term)));
+      seen.set(term, before);
+      return before;
     },
   };
 }
@@ -400,21 +413,16 @@ function canReplace(claim: string, wanted: readonly string[], passage: IndexedPa
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
   const [unit] = units(claim);
   if (!SIGN.test(unit!)) return false;
-  const said = (text: string) =>
-    (text.normalize("NFKC").match(/[\p{L}\p{M}]+(?:-[\p{L}\p{M}]+)*\p{Sc}?|\p{N}[\p{N}.,]*/gu) ?? [])
-      .filter((word) => !HARMLESS.has(word.toLowerCase()))
-      .map((word) => (HAS_NUMBER.test(word) ? "#" : word))
-      .join(" ");
-  const ours = said(claim);
+  const ours = wording(claim);
   return passage.sentences().some(({ sentence, amounts }) => {
+    if (sentence.length > 2 * claim.length) return false;
     const given = amounts();
     return (
       given.units.length === 1 &&
       given.units[0] === unit &&
       given.before(amount) !== undefined &&
-      !INEXACT.test(sentence) &&
       COST.test(sentence) === COST.test(claim) &&
-      said(sentence) === ours
+      given.wording() === ours
     );
   });
 }
