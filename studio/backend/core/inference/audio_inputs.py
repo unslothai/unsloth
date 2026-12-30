@@ -22,7 +22,7 @@ from typing import Any, AsyncIterable, Optional
 from core.inference import audio_gallery
 from loggers import get_logger
 from utils.account_context import OWNER, AccountContext, is_owner_context, run_as
-from utils.audio_resampler import AudioResampler, freed_encoders
+from utils.audio_resampler import AudioResampler, freed_encoders, not_quite_silent
 from utils.code_integrity import refused_library_message
 from utils.media_tracks import UnreadableTrack, sound_track as default_audio_stream
 from utils.paths.storage_roots import account_path
@@ -372,6 +372,8 @@ def encode_file(
 
             def mux(frames) -> None:
                 for frame in frames:
+                    if fmt == "aac" and frame is not None:
+                        frame = not_quite_silent(av, frame)
                     for packet in stream.encode(frame):
                         dst.mux(packet)
 

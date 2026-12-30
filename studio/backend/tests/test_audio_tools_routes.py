@@ -8,6 +8,7 @@ import io
 import json
 import os
 import sys
+import threading
 import time
 import wave
 from pathlib import Path
@@ -117,6 +118,25 @@ def _leftovers(account = ALICE) -> list[str]:
 def client():
     with _client() as made:
         yield made
+
+
+def test_a_clip_that_starts_silent_is_saved_as_aac(tmp_path):
+    source, done = tmp_path / "in.wav", []
+
+    def save():
+        for extra in range(0, 1024, 128):
+            tone = np.sin(np.arange(24000) / 24000 * 2 * np.pi * 440) * 4000
+            samples = np.concatenate([np.zeros(24000 + extra), tone]).astype("<i2")
+            with wave.open(str(source), "wb") as out:
+                out.setparams((1, 2, 24000, 0, "NONE", None))
+                out.writeframes(samples.tobytes())
+            audio_inputs.encode_file(str(source), io.BytesIO(), "aac", to_keep = True)
+            done.append(extra)
+
+    saving = threading.Thread(target = save, daemon = True)
+    saving.start()
+    saving.join(60)
+    assert len(done) == 8
 
 
 def test_a_kept_mp3_is_not_the_encoders_32_kbit_default(tmp_path):

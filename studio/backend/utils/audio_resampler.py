@@ -10,6 +10,18 @@ import gc
 from typing import Any
 
 
+def not_quite_silent(av: Any, frame: Any) -> Any:
+    # FFmpeg 9's AAC encoder can loop forever on a track that starts with only zeros.
+    samples = frame.to_ndarray()
+    if samples.any():
+        return frame
+    quiet = av.AudioFrame.from_ndarray(
+        samples + samples.dtype.type(1e-6), format = frame.format.name, layout = frame.layout.name
+    )
+    quiet.sample_rate, quiet.pts, quiet.time_base = frame.sample_rate, frame.pts, frame.time_base
+    return quiet
+
+
 def free_resampler(owner: Any) -> None:
     for held in gc.get_referents(owner):
         kind = type(held).__name__
