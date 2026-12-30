@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import sys
 import types
 from pathlib import Path
@@ -290,22 +291,25 @@ def test_planner_keeps_the_dense_shards_when_the_plan_offloads(planner_host):
 
 
 @pytest.mark.parametrize(
-    "free_mib, loaded, on_disk, integrated, seeded",
+    "free_mib, settled_mib, loaded, on_disk, integrated, seeded",
     [
-        (13_033, False, False, False, True),
-        (13_032, False, False, False, False),
-        (13_032, True, False, False, True),  # Studio's own model goes before the load
-        (13_032, False, True, False, True),  # nothing to download
-        (13_032, False, False, True, True),
+        (13_033, 13_033, False, False, False, True),
+        (13_032, 13_032, False, False, False, False),
+        (2_000, 15_900, False, False, False, True),  # Studio's chat model left after the first read
+        (13_032, 13_032, True, False, False, True),  # Studio's own model goes before the load
+        (13_032, 13_032, False, True, False, True),  # nothing to download
+        (13_032, 13_032, False, False, True, True),
     ],
 )
 def test_the_file_is_not_fetched_for_a_card_that_other_programs_fill(
-    planner_host, monkeypatch, free_mib, loaded, on_disk, integrated, seeded
+    planner_host, monkeypatch, free_mib, settled_mib, loaded, on_disk, integrated, seeded
 ):
     from core.inference import gpu_arbiter, host_pinning
 
     memory = D.DeviceMemory("rocm", "cuda", "discrete_vram", free_mib = free_mib, total_mib = 16_304)
+    settled = dataclasses.replace(memory, free_mib = settled_mib)
     monkeypatch.setattr(D, "snapshot_device_memory", lambda target: memory)
+    monkeypatch.setattr(D, "settled_snapshot_device_memory", lambda target: settled)
     monkeypatch.setattr(D, "denoiser_prequant_cached", lambda *a, **k: on_disk)
     monkeypatch.setattr(host_pinning, "device_integrated_status", lambda *a: integrated)
     monkeypatch.setattr(gpu_arbiter, "residents", lambda: {})

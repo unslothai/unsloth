@@ -5672,7 +5672,8 @@ def _memory_beside_other_programs(
             or arbiter._media_status(arbiter.DIFFUSION) is not None
         ):
             return None
-        return memory
+        # Not ``memory``: it may count a model that has left since.
+        return settled_snapshot_device_memory(target)
     except Exception as exc:  # noqa: BLE001 -- unreadable: planned on the whole card, as before
         logger.debug("diffusion.memory_beside_other_programs: not read: %s", exc)
         return None
@@ -11213,32 +11214,28 @@ class DiffusionBackend:
             )
             if planned is None or not plan_keeps_transformer_resident(planned):
                 return None
-            free_now = _memory_beside_other_programs(target, memory, self)
+            with rocm_native_read_scope(target, TQ_INT8):
+                on_disk = denoiser_prequant_cached(
+                    fam,
+                    TQ_INT8,
+                    base_repo = base,
+                    path_override = transformer_prequant_path,
+                    cache_dir = hub_cache_dir(),
+                )
+            free_now = None if on_disk else _memory_beside_other_programs(target, memory, self)
             if free_now is not None:
-                with rocm_native_read_scope(target, TQ_INT8):
-                    on_disk = denoiser_prequant_cached(
-                        fam,
-                        TQ_INT8,
-                        base_repo = base,
-                        path_override = transformer_prequant_path,
-                        cache_dir = hub_cache_dir(),
-                    )
-                live = (
-                    None
-                    if on_disk
-                    else self._seeded_pipeline_plan(
-                        TQ_INT8,
-                        target,
-                        base or repo_id or "",
-                        fam,
-                        memory_mode,
-                        cpu_offload,
-                        repo_id = repo_id or "",
-                        base_local_dir = None,
-                        fetch_base = fetch_base,
-                        device_memory_override = free_now,
-                        text_encoder_quant = text_encoder_quant,
-                    )
+                live = self._seeded_pipeline_plan(
+                    TQ_INT8,
+                    target,
+                    base or repo_id or "",
+                    fam,
+                    memory_mode,
+                    cpu_offload,
+                    repo_id = repo_id or "",
+                    base_local_dir = None,
+                    fetch_base = fetch_base,
+                    device_memory_override = free_now,
+                    text_encoder_quant = text_encoder_quant,
                 )
                 if live is not None and not plan_keeps_transformer_resident(live):
                     logger.info(
