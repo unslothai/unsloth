@@ -1542,6 +1542,10 @@ def test_unsloth_import_keeps_a_link_without_its_original_tool_call(other, monke
     assert (
         studio_db.list_chat_messages(tid)[-1]["metadata"]["responseDetails"]["sessionId"] == session
     )
+    ids = iter(f"local-{i}" for i in range(4))
+    studio_db.fork_chat_thread(tid, None, "local-copy", 45, lambda: next(ids))
+    studio_db.delete_chat_threads([tid])
+    assert studio_db.sandbox_is_referenced_elsewhere(tid)
 
 
 def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch):
@@ -1558,13 +1562,25 @@ def test_unsloth_sync_separates_a_local_file_of_the_same_name(other, monkeypatch
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         result = {"sessionId": "t2", "files": [{"name": local.name}]}
         call = {"type": "tool-call", "toolName": "python", "toolCallId": "a", "result": result}
-        studio_db.sync_chat_messages(
-            "t2", [_msg("t2", 3, "t2-m2", "assistant", [call])], prune_missing = False
-        )
+        late = {"type": "tool-call", "toolName": "python", "toolCallId": "b"}
+        message = _msg("t2", 3, "t2-m2", "assistant", [call, late])
+        studio_db.sync_chat_messages("t2", [message], prune_missing = False)
     run_import(unsloth.SOURCE, home = other)
     saved = studio_db.list_chat_messages(tid)[-1]["content"][0]["result"]
     assert (Path(tools.reply_workdir(saved["sessionId"])) / local.name).read_bytes() == b"remote"
     assert local.read_bytes() == b"local"
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        (source.parent / "late.txt").write_bytes(b"late")
+        late["result"] = {"sessionId": "t2", "files": [{"name": "late.txt"}]}
+        studio_db.sync_chat_messages("t2", [message], prune_missing = False)
+    summary = run_import(unsloth.SOURCE, home = other)
+    first, second = studio_db.list_chat_messages(tid)[-1]["content"]
+    assert first["result"] == saved
+    assert not summary.missing_documents
+    assert (
+        Path(tools.reply_workdir(second["result"]["sessionId"])) / "late.txt"
+    ).read_bytes() == b"late"
 
 
 @pytest.mark.parametrize(

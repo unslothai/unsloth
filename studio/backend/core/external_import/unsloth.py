@@ -493,13 +493,17 @@ def _copy_chat_files(
 
     previous = {}
     used = {}
+    local_refs = set()
     if stored:
         by_id = {message["id"]: message for message in stored}
         for message in original:
             saved = by_id.get(message["id"])
             if not saved:
                 continue
-            local = {i: ref["sessionId"] for i, ref, _, _ in _file_refs(saved)}
+            local = {}
+            for i, ref, _, _ in _file_refs(saved):
+                local[i] = ref["sessionId"]
+                local_refs.add(id(ref))
             for i, result, names, _ in _file_refs(message):
                 if (
                     names
@@ -552,6 +556,9 @@ def _copy_chat_files(
 
     for message in messages:
         for index, result, names, fallback in _file_refs(message):
+            # Late tool results share completed cards and metadata with the stored row.
+            if id(result) in local_refs:
+                continue
             old = remap(result, fallback)
             if old:
                 if index is None:

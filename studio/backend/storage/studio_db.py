@@ -275,16 +275,19 @@ def sandbox_is_referenced_elsewhere(
     conn = get_connection()
     try:
         # LIKE only narrows, on the JSON-escaped id; every hit is parsed and must be a sessionId value, since a short id is a substring of ordinary prose.
-        escaped = json.dumps(session_id)[1:-1]
+        pattern = f"%{_like_escape(json.dumps(session_id)[1:-1])}%"
         rows = conn.execute(
             """
-            SELECT content_json FROM chat_messages
-            WHERE (? IS NULL OR thread_id != ?) AND content_json LIKE ? ESCAPE '\\'
+            SELECT content_json, metadata_json FROM chat_messages
+            WHERE (? IS NULL OR thread_id != ?)
+              AND (content_json LIKE ? ESCAPE '\\' OR metadata_json LIKE ? ESCAPE '\\')
             """,
-            (exclude_thread_id, exclude_thread_id, f"%{_like_escape(escaped)}%"),
+            (exclude_thread_id, exclude_thread_id, pattern, pattern),
         )
         for row in rows:
-            if _mentions_session(row["content_json"], session_id):
+            if _mentions_session(row["content_json"], session_id) or _mentions_session(
+                row["metadata_json"], session_id
+            ):
                 return True
         return False
     except sqlite3.Error:
