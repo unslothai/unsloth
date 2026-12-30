@@ -617,6 +617,13 @@ def test_a_new_download_of_either_copy_loads_again(client, engine, monkeypatch):
     assert _named(client, engine, FP8)[0] == 3
 
 
+def test_a_lower_case_official_name_reads_both_copies_too(client, engine, monkeypatch):  # noqa: F811
+    here = {"unsloth/sdxl-turbo": ("mirror",)}
+    monkeypatch.setattr(same_media_load, "_on_disk", lambda name, *_rest: here.get(name))
+    assert _named(client, engine, "unsloth/sdxl-turbo")[0] == 1
+    assert _named(client, engine, "stabilityai/sdxl-turbo")[0] == 1
+
+
 def test_two_names_of_one_folder_stay_two_loads(tmp_path):
     def key(shown):
         request = DiffusionLoadRequest(model_path = str(tmp_path), display_repo_id = shown)

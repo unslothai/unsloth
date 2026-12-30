@@ -37,11 +37,15 @@ class LoadKey:
     shown: str = ""
 
 
+def _is_hub_id(path: str) -> bool:
+    return path.count("/") == 1 and not Path(path).expanduser().exists()
+
+
 def _same_model_name(request: Any, video: bool) -> str:
     from core.inference.diffusion_families import canonical_base
 
     path = request.model_path
-    if path.count("/") != 1 or Path(path).expanduser().exists():
+    if not _is_hub_id(path):
         return path
     from core.inference.media_auto_switch import DIFFUSION, VIDEO, _full_model_name
 
@@ -53,7 +57,7 @@ def _asked_settings(request: Any, model: str, video: bool) -> str:
 
     left_out = {*_NOT_COMPARED, "model_path"}
     shown = request.display_repo_id
-    if shown and model != request.model_path:
+    if shown and _is_hub_id(request.model_path):
         from core.inference.diffusion_families import canonical_base
         full = _full_model_name(VIDEO if video else DIFFUSION, shown)
         if canonical_base(full).lower() == model:
@@ -65,16 +69,16 @@ def _asked_settings(request: Any, model: str, video: bool) -> str:
     return f"{model} {request.model_dump_json(exclude = left_out, exclude_none = True)}"
 
 
-def _model_files(request: Any, model: str, family: Any) -> dict[str, Optional[tuple]]:
-    names = [request.model_path]
-    if model != request.model_path:
+def _model_files(request: Any, family: Any) -> dict[str, Optional[tuple]]:
+    names, hub = [request.model_path], _is_hub_id(request.model_path)
+    if hub:
         from core.inference.diffusion_families import canonical_base, mirror_repo
         official = canonical_base(request.model_path)
         names = [official, mirror_repo(official), *names]
     more = () if family is None else (family,)
     found: dict[str, Optional[tuple]] = {}
     for name in filter(None, names):
-        key = name if model == request.model_path else name.lower()
+        key = name.lower() if hub else name
         if found.get(key) is None:
             found[key] = _on_disk(name, request.gguf_filename, *more)
     return found
@@ -234,7 +238,7 @@ def load_key(
             env = {k: v for k, v in os.environ.items() if k.startswith("UNSLOTH_")},
             files = {
                 **{asked: _on_disk(*ref) for asked, ref in refs.items()},
-                **_model_files(request, model, video_family),
+                **_model_files(request, video_family),
             },
             ordinal = ordinal,
             others_mib = _others_mib(ordinal),
