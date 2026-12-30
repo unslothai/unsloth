@@ -396,34 +396,6 @@ def _usage_owner(conn, source: str):
     ).fetchone()
 
 
-def _profile_metadata(metadata: dict) -> dict:
-    """Count the delivered synthesis alongside any handoff on the same assistant row."""
-    report = metadata.get("researchUsage")
-    if not isinstance(report, dict):
-        return metadata
-
-    def fields(key):
-        value = metadata.get(key)
-        return value if isinstance(value, dict) else {}
-
-    prompt, completion, total, cached = _token_counts(
-        fields("contextUsage"), fields("serverTimings"), fields("timing")
-    )
-    report_prompt, report_completion, report_total, _ = _token_counts(report, {}, {})
-    return {
-        **metadata,
-        # responseDetails belongs to the handoff. Attribute this row to the delivered answer.
-        "responseDetails": {},
-        "contextUsage": {
-            "modelId": report.get("modelId"),
-            "promptTokens": prompt + report_prompt,
-            "completionTokens": completion + report_completion,
-            "totalTokens": total + report_total,
-            "cachedTokens": cached,
-        },
-    }
-
-
 def _usage_json(raw: Optional[str]) -> Optional[str]:
     try:
         metadata = json.loads(raw) if raw else None
@@ -458,6 +430,34 @@ def _token_counts(usage, server, timing):
     total = _as_int(usage.get("totalTokens")) or prompt + completion
     cached = _as_int(usage.get("cachedTokens")) or _as_int(server.get("cache_n"))
     return prompt, completion, total, cached
+
+
+def _profile_metadata(metadata: dict) -> dict:
+    """Count the delivered synthesis alongside any handoff on the same assistant row."""
+    report = metadata.get("researchUsage")
+    if not isinstance(report, dict):
+        return metadata
+
+    def fields(key):
+        value = metadata.get(key)
+        return value if isinstance(value, dict) else {}
+
+    prompt, completion, total, cached = _token_counts(
+        fields("contextUsage"), fields("serverTimings"), fields("timing")
+    )
+    report_prompt, report_completion, report_total, _ = _token_counts(report, {}, {})
+    return {
+        **metadata,
+        # responseDetails belongs to the handoff. Attribute this row to the delivered answer.
+        "responseDetails": {**fields("responseDetails"), "responseModelId": report.get("modelId")},
+        "contextUsage": {
+            "modelId": report.get("modelId"),
+            "promptTokens": prompt + report_prompt,
+            "completionTokens": completion + report_completion,
+            "totalTokens": total + report_total,
+            "cachedTokens": cached,
+        },
+    }
 
 
 def _better_usage(first, second):
