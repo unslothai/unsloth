@@ -651,6 +651,21 @@ class _PPTableStub(nn.Module):
         return f"layer {self._pp_index}, owned by another pipeline stage"
 
 
+def _read_from_files(table):
+    """Drop the RAM or GPU copy of a file-backed table's rows: another stage looks them up, only a save reads them."""
+    store = getattr(table, "frozen_table_store", None)
+    if getattr(store, "planes", None):
+        planes = {name: plane.locations for name, plane in store.planes.items()}
+        try:
+            table.frozen_table_store = type(store)(
+                planes, decode = store.decode, mode = "disk", reader = store.reader, name = store.name
+            )
+        except OSError:
+            pass  # the files moved since the load: its open mapping still reads them
+        table._memo = []
+    return table
+
+
 def _model_adapter(decoder):
     from .inkling2 import inkling2_pipeline_adapter
     return inkling2_pipeline_adapter(decoder)
@@ -2912,7 +2927,7 @@ class PipelineParallel:
             p.requires_grad for p in model.parameters()
         )
         self._unsplit = []
-        self._file_tables = []  # global rank 0: (ModuleDict, key, table) of other stages' layers
+        self._file_tables = []  # pp rank 0: (ModuleDict, key, table) of other stages' layers
         self._tied_keys = ()
         self._tied_differ = False
         self._tied_grad_sent = False
@@ -4409,8 +4424,9 @@ def apply_pipeline_parallel(
             if int(key) not in owned:
                 stub = _PPTableStub(int(key))
                 if rank == 0 and pp_stage.full_finetuning and not _has_params(tables[key]):
-                    # Read from the checkpoint's files, in no state dict: the save reads its rows there again.
-                    pp_stage._file_tables.append((tables, key, tables[key]))
+                    # In no stage's state dict, so save_model puts it back.
+                    table = tables[key] if kept is not None else _read_from_files(tables[key])
+                    pp_stage._file_tables.append((tables, key, table))
                 if kept is not None:
                     kept.append((tables, key, tables[key], stub))
                 tables[key] = stub

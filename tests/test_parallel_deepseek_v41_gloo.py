@@ -381,7 +381,13 @@ def _case_parity(
     return {"ref": ref, "losses": losses, "grads": grads, "saved": saved, "info": info}
 
 
-def _case_full_save(rank, world, tmp):
+def _case_full_save(
+    rank,
+    world,
+    tmp,
+    table_mode = None,
+):
+    """table_mode: how a table loaded from files is kept; None: tables given as tensors."""
     import torch.distributed as dist
     from safetensors.torch import load_file
     from torch.distributed.device_mesh import init_device_mesh
@@ -392,12 +398,39 @@ def _case_full_save(rank, world, tmp):
     if rank == 0:
         model.save_pretrained(alone)
     dist.barrier()
+    if table_mode:
+        os.environ["UNSLOTH_FROZEN_TABLE"] = table_mode
+        model = dsv41.DeepseekV41ForCausalLM.from_pretrained(alone, dtype = torch.float32)
+        stores = [table.frozen_table_store for table in model.model.engram_tables.values()]
+        assert {store.mode for store in stores} == {"gpu" if table_mode == "auto" else table_mode}
+        del stores
     mesh = init_device_mesh("cpu", (world,), mesh_dim_names = ("pp",))["pp"]
     pp = ppn.apply_pipeline_parallel(model, mesh, n_microbatches = 2)
-    kinds = [type(table).__name__ for table in model.model.engram_tables.values()]
+    before = dict(model.model.engram_tables.items())
+    kinds = [type(table).__name__ for table in before.values()]
+
+    def check_training_state():
+        assert before == dict(model.model.engram_tables.items())
+        for _, _, table in pp._file_tables if table_mode else ():
+            store = table.frozen_table_store
+            assert store.mode == "disk" and not store._device_planes and not table._memo
+
+    check_training_state()
+    cls, save = type(model), type(model).save_pretrained
+
+    def full_disk(self, *args, **kwargs):
+        assert not any(isinstance(t, ppn._PPTableStub) for t in self.model.engram_tables.values())
+        raise OSError("disk full")
+
+    cls.save_pretrained = full_disk
+    try:
+        with pytest.raises(RuntimeError, match = "failed to write"):
+            pp.save_model(saved)
+    finally:
+        cls.save_pretrained = save
+    check_training_state()
     pp.save_model(saved)
-    # The tables of other stages are read for the save only.
-    assert kinds == [type(table).__name__ for table in model.model.engram_tables.values()]
+    check_training_state()
     if rank:
         return {"kinds": kinds}
     one, got = (load_file(os.path.join(path, "model.safetensors")) for path in (alone, saved))
@@ -550,7 +583,7 @@ def _spawn(
     allow_failure = False,
     **kwargs,
 ):
-    if kwargs.get("mode") == "pp":
+    if kwargs.get("mode") == "pp" or case == "full_save":
         try:
             ppn._check_torch_pipelining()
         except RuntimeError as exc:
@@ -716,8 +749,13 @@ def test_deepseek_v41_parallel_matches_one_process(cell):
         assert any(".mlp.experts." in n for n in ref["trainable"])
 
 
-def test_a_pipeline_saves_the_engram_tables_of_every_stage():
-    results = _spawn("full_save", 2)
+@pytest.mark.parametrize("table_mode", [None, "auto", "ram", "disk"])
+def test_a_pipeline_saves_the_engram_tables_of_every_stage(table_mode):
+    if table_mode:
+        store = pytest.importorskip("unsloth_zoo.frozen_table_store")
+        if not hasattr(store, "copy_missing_tables"):
+            pytest.skip("this unsloth_zoo leaves file-backed tables out of a gathered save")
+    results = _spawn("full_save", 2, table_mode = table_mode)
     assert all("error" not in r for r in results), results
     assert [r["kinds"].count("_PPTableStub") for r in results] == [1, 1]
     one, got = results[0]["names"]
