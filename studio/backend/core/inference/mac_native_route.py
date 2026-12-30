@@ -282,7 +282,6 @@ def _mlx_draws(fam: DiffusionFamily) -> bool:
 
 
 def _native_engine_allowed() -> bool:
-    """As the engine router: a pin wins over the native engine's own switch."""
     from core.inference import diffusion_engine_router as router
 
     forced, sd_cpp, _mps = router._engine_config()

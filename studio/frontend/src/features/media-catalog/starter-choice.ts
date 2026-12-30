@@ -33,7 +33,7 @@ export interface StarterHost {
   budgetKnown: boolean;
   budget: DeviceBudget & {
     hostPooledMemory?: boolean;
-    /** The server's size limit per repo, lower case. */
+    /** Keyed by lower-case repo id. */
     mediaGgufMaxGb?: Readonly<Record<string, number>>;
   };
   isMac: boolean;
