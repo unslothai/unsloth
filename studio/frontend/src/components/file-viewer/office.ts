@@ -233,8 +233,12 @@ function parseXml(text: string): Document | null {
   return doc.getElementsByTagName("parsererror").length ? null : doc;
 }
 
+// Loops, not Array.from: a deck calls these many times for every shape.
 function all(node: Document | Element, name: string): Element[] {
-  return Array.from(node.getElementsByTagNameNS("*", name));
+  const found = node.getElementsByTagNameNS("*", name);
+  const out: Element[] = [];
+  for (let element = found.item(0); element; element = found.item(out.length)) out.push(element);
+  return out;
 }
 
 function first(node: Document | Element, name: string): Element | undefined {
@@ -242,7 +246,11 @@ function first(node: Document | Element, name: string): Element | undefined {
 }
 
 function children(node: Element, name: string): Element[] {
-  return Array.from(node.children).filter((child) => child.localName === name);
+  const out: Element[] = [];
+  for (let child = node.firstElementChild; child; child = child.nextElementSibling) {
+    if (child.localName === name) out.push(child);
+  }
+  return out;
 }
 
 function relationshipList(files: Unzipped, part: string): { id: string; type: string; path: string }[] {
