@@ -177,7 +177,6 @@ def test_pickle_guards_installed_on_both_routes(guard):
 
 
 def test_peft_guard_installed_after_peft_import_shims():
-    # PEFT shims must run first: the guard silently returns if save_and_load can't import.
     for filename, shims in (
         (
             "_gpu_init.py",
