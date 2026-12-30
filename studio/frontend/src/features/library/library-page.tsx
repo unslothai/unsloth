@@ -47,8 +47,7 @@ import {
   downloadLibraryItem,
   downloadLibraryItems,
 } from "./actions";
-import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, LibraryFileTooLarge, errorMessage } from "./api";
-import { readLimitedBlob } from "@/lib/read-limited-blob";
+import { type LibraryFolder, type LibraryItem, type LibraryUploadBatch, errorMessage } from "./api";
 import {
   type LibraryTypeFilter,
   fileKind,
@@ -66,7 +65,6 @@ import { useFavoriteChatMatches } from "./chats/favorites";
 import { useChatFavoritesStore } from "./chats/favorites-store";
 import { CardSelectionProvider } from "./components/card-selection";
 import { removeExamples } from "@/features/create/example-marks";
-import { downloadExample } from "@/features/create/example-viewer";
 import { LibraryExamples, exampleSelectKey, useLibraryExamples } from "@/features/create/library-examples";
 import { FolderGrid, ItemCard, Masonry, cardRatio } from "./components/library-cards";
 import { ConfirmDestructiveDialog } from "@/components/confirm-destructive-dialog";
@@ -1057,17 +1055,7 @@ function LibraryView({
   const bulkDownload = () => {
     const files = selectedFiles();
     setSelection(new Set());
-    void downloadLibraryItems(files, selectedExamples.map((example) => ({
-      sizeBytes: example.bytes,
-      download: () => downloadExample(example),
-      read: async (budget) => {
-        const response = await fetch(example.src);
-        if (!response.ok) throw new Error(t("library.toast.downloadFailed", { name: example.name }));
-        const blob = await readLimitedBlob(response, budget);
-        if (!blob) throw new LibraryFileTooLarge(example.name);
-        return new File([blob], `${example.id}.webp`, { type: blob.type });
-      },
-    })));
+    void downloadLibraryItems(files, selectedExamples);
   };
   const bulkMove = (destination: string | null) => {
     void moveAll(selectedTargets(), destination);
