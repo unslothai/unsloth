@@ -6607,7 +6607,7 @@ def test_metal_prompt_kernels_of_a_mac_launch_leave_out_flash_next(
 
     def value(env = {}, ids = None):
         got = backend._pin_opt_in_spawn_env(cmd, env, ids) or env
-        (one,) = {got.get(kernel) for kernel in METAL}  # all of them or none
+        (one,) = {got.get(kernel) for kernel in METAL}
         return one
 
     assert value() == ("1" if qwen4 else None)
