@@ -12,6 +12,7 @@ import random
 import subprocess
 import sys
 import threading
+import time
 from collections import Counter
 from pathlib import Path
 
@@ -86,7 +87,7 @@ def test_scans_of_different_lists_run_in_turn():
 
 
 def test_a_scan_that_hangs_holds_up_the_others_only_for_a_while(monkeypatch):
-    monkeypatch.setattr(inventory_scan, "_SCAN_TURN_SECONDS", 0.05, raising = False)
+    monkeypatch.setattr(inventory_scan, "_SCAN_TURN_SECONDS", 0.05)
 
     async def main():
         forever = asyncio.Event()
@@ -104,6 +105,124 @@ def test_a_scan_that_hangs_holds_up_the_others_only_for_a_while(monkeypatch):
 
     asyncio.run(main())
     assert inventory_scan._last_scan_turn == {}
+
+
+def test_several_scans_that_hang_hold_up_a_waiting_one_only_once(monkeypatch):
+    monkeypatch.setattr(inventory_scan, "_SCAN_TURN_SECONDS", 0.5)
+
+    async def main():
+        forever = asyncio.Event()
+
+        async def quick():
+            return "ready"
+
+        stuck = [asyncio.create_task(_scan(name, forever.wait)) for name in "abcd"]
+        await asyncio.sleep(0)
+        started = time.monotonic()
+        assert await asyncio.wait_for(_scan("models", quick), 9) == "ready"
+        assert time.monotonic() - started < 1.2
+        assert not any(task.done() for task in stuck)
+        # All of them have had their turn by now, so a later request waits for none.
+        started = time.monotonic()
+        assert await asyncio.wait_for(_scan("gguf", quick), 9) == "ready"
+        assert time.monotonic() - started < 0.4
+        forever.set()
+        await asyncio.gather(*stuck)
+
+    asyncio.run(main())
+    assert inventory_scan._last_scan_turn == {} == inventory_scan._flight_turns
+
+
+def test_a_scan_that_is_cancelled_lets_the_next_one_go():
+    async def main():
+        forever = asyncio.Event()
+
+        async def quick():
+            return "ready"
+
+        flights: dict = {}
+        running = asyncio.create_task(inventory_scan.shared_scan(flights, ("a",), forever.wait))
+        await asyncio.sleep(0)
+        waiting = asyncio.create_task(inventory_scan.shared_scan(flights, ("b",), forever.wait))
+        await asyncio.sleep(0)
+        last = asyncio.create_task(_scan("models", quick))
+        await asyncio.sleep(0)
+        for flight in list(flights.values()):
+            flight.cancel()
+        assert await asyncio.wait_for(last, 2) == "ready"
+        await asyncio.gather(running, waiting, return_exceptions = True)
+
+    asyncio.run(main())
+    assert inventory_scan._last_scan_turn == {} == inventory_scan._flight_turns
+
+
+def test_a_request_that_joins_a_waiting_scan_sees_what_changed_before_it_asked(tmp_path):
+    path = tmp_path / "config.json"
+    path.write_bytes(b"old")
+
+    async def main():
+        flights: dict = {}
+        go = asyncio.Event()
+
+        async def first():
+            scan_listing.scan_bytes(path)
+            await go.wait()
+
+        async def second():
+            return scan_listing.scan_bytes(path)
+
+        async def ask(name, factory):
+            with scan_memo():
+                return await inventory_scan.shared_scan(flights, (name,), factory)
+
+        tasks = [asyncio.create_task(ask("a", first)), asyncio.create_task(ask("b", second))]
+        await asyncio.sleep(0.05)
+        path.write_bytes(b"newer")
+        tasks.append(asyncio.create_task(ask("b", second)))
+        await asyncio.sleep(0.05)
+        go.set()
+        return await asyncio.gather(*tasks)
+
+    assert asyncio.run(main())[1:] == [b"newer", b"newer"]
+    assert scan_memo_module._shared == {} and scan_memo_module._open_scopes == 0
+
+
+def test_accounts_that_ask_at_once_each_get_their_own_lists(hub, monkeypatch, tmp_path):
+    from auth import policy
+    from hub.services.models import account_access as access
+    from utils.account_context import OWNER, AccountContext, arun_as, run_as
+
+    monkeypatch.setenv("UNSLOTH_STUDIO_HOME", str(tmp_path / "studio"))
+    monkeypatch.setattr(policy, "installation_is_multi_user", lambda: True)
+    monkeypatch.setattr(access, "_public_repos", {})
+    monkeypatch.setattr(access, "repo_is_public", lambda *a: False)
+    alice, bob = AccountContext("a" * 32, "alice"), AccountContext("b" * 32, "bob")
+    for name in ("Alice", "Bob"):
+        _repo(hub, name)
+        with open(_repo(hub, f"{name}-GGUF") / "model-Q4_K_M.gguf", "wb") as weights:
+            weights.write(b"GGUF" + bytes(64))
+    for account, name in ((alice, "Alice"), (bob, "Bob")):
+        run_as(account, access.record_model_grant, f"org/{name}")
+        run_as(account, access.record_model_grant, f"org/{name}-GGUF")
+
+    async def main():
+        lists = (
+            cache_inventory.list_cached_models_response,
+            cache_inventory.list_cached_gguf_response,
+        )
+        return await asyncio.gather(
+            *(arun_as(who, ask()) for ask in lists for who in (alice, bob, OWNER))
+        )
+
+    models, gguf = [], []
+    for index, answer in enumerate(asyncio.run(main())):
+        (models if index < 3 else gguf).append({row["repo_id"] for row in answer["cached"]})
+    assert [names & {"org/Alice", "org/Bob"} for names in models] == [
+        {"org/Alice"},
+        {"org/Bob"},
+        {"org/Alice", "org/Bob"},
+    ]
+    assert gguf == [{"org/Alice-GGUF"}, {"org/Bob-GGUF"}, {"org/Alice-GGUF", "org/Bob-GGUF"}]
 
 
 def test_a_scan_that_fails_lets_the_next_one_go():

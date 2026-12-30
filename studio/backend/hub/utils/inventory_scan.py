@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
@@ -42,7 +43,7 @@ from utils.scan_listing import (
     scan_text,
     tree_entries,
 )
-from utils.scan_memo import in_scan_memo, invalidate_scan_memos
+from utils.scan_memo import in_scan_memo, invalidate_scan_memos, scan_asked, scan_memo
 
 logger = get_logger(__name__)
 
@@ -107,40 +108,38 @@ _hf_cache_scans_epoch: int = 0
 _T = TypeVar("_T")
 
 
-# How long one scan may keep the next one waiting: a dead network folder must not block every list.
+# The longest any scan waits for others: a dead network folder must not block every list.
 _SCAN_TURN_SECONDS = 3.0
 
 
 class _ScanTurn:
     def __init__(self, kind: Hashable) -> None:
         self.kind = kind
-        self.started_at = 0.0
-        self.started = asyncio.Event()
+        self.asked = scan_asked()
+        self.started_at: Optional[float] = None
         self.ended = asyncio.Event()
 
 
 _last_scan_turn: dict[asyncio.AbstractEventLoop, _ScanTurn] = {}
+_flight_turns: dict[asyncio.Task, _ScanTurn] = {}
 
 
-async def _in_turn(kind: Hashable, factory: Callable[[], Awaitable[_T]]) -> _T:
+async def _in_turn(turn: _ScanTurn, factory: Callable[[], Awaitable[_T]]) -> _T:
     """Scans that run at once fight for the interpreter lock: together they take twice as long as in turn."""
     loop = asyncio.get_running_loop()
-    before, turn = _last_scan_turn.get(loop), _ScanTurn(kind)
+    before = _last_scan_turn.get(loop)
     _last_scan_turn[loop] = turn
     try:
         # A new scan of the same list replaces one that a change on disk has made worthless.
-        if before is not None and before.kind != kind:
-            await before.started.wait()
-            left = before.started_at + _SCAN_TURN_SECONDS - time.monotonic()
-            try:
-                await asyncio.wait_for(before.ended.wait(), max(left, 0))
-            except asyncio.TimeoutError:
-                pass
+        if before is not None and before.kind != turn.kind:
+            now = time.monotonic()
+            running = 0.0 if before.started_at is None else now - before.started_at
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(before.ended.wait(), max(_SCAN_TURN_SECONDS - running, 0))
         turn.started_at = time.monotonic()
-        turn.started.set()
-        return await factory()
+        with scan_memo(fresh = True, asked = turn.asked):
+            return await factory()
     finally:
-        turn.started.set()
         turn.ended.set()
         if _last_scan_turn.get(loop) is turn:
             del _last_scan_turn[loop]
@@ -154,16 +153,22 @@ async def shared_scan(
     flight_key = (asyncio.get_running_loop(), key)
     flight = flights.get(flight_key)
     if flight is None or flight.done():
-        flight = asyncio.create_task(_in_turn((id(flights), key[:1]), factory))
+        turn = _ScanTurn((id(flights), key[:1]))
+        flight = asyncio.create_task(_in_turn(turn, factory))
         flights[flight_key] = flight
+        _flight_turns[flight] = turn
 
         def clear(task: asyncio.Task[_T]) -> None:
+            _flight_turns.pop(task, None)
             if flights.get(flight_key) is task:
                 flights.pop(flight_key, None)
             if not task.cancelled():
                 task.exception()
 
         flight.add_done_callback(clear)
+    elif flight in _flight_turns:
+        # A scan still waiting for its turn must be new enough for whoever joins it.
+        _flight_turns[flight].asked = scan_asked()
     return await asyncio.shield(flight)
 
 

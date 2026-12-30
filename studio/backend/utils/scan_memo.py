@@ -33,15 +33,19 @@ def invalidate_scan_memos() -> None:
     _shared.clear()
 
 
+def scan_asked() -> tuple[int, int]:
+    return time.time_ns(), time.perf_counter_ns()
+
+
 @contextmanager
-def scan_memo(*, fresh: bool = False) -> Iterator[None]:
+def scan_memo(*, fresh: bool = False, asked: Optional[tuple[int, int]] = None) -> Iterator[None]:
     """fresh: for a task that outlives its caller, whose inherited scope would close mid-scan."""
     current = _scope.get()
     if not fresh and current is not None and _CLOSED not in current:
         yield
         return
     global _open_scopes
-    memo: dict = {_STARTED: time.time_ns(), _ASKED: time.perf_counter_ns()}
+    memo: dict = dict(zip((_STARTED, _ASKED), asked or scan_asked()))
     token = _scope.set(memo)
     with _shared_lock:
         _open_scopes += 1
