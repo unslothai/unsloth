@@ -857,7 +857,12 @@ def test_unsloth_import_leaves_out_an_assistant_picture_that_is_not_an_image(oth
     assert characters_db.read_avatar("characters", own_id) is None
 
 
-def _add_source_documents(other, documents, *, start = 0):
+def _add_source_documents(
+    other,
+    documents,
+    *,
+    start = 0,
+):
     from core.rag import store
     from storage import rag_db
 
@@ -997,7 +1002,6 @@ def test_unsloth_reimport_points_new_replies_at_the_copied_documents(
 
 def _cite_uploads(other, monkeypatch, tid, turn, *numbers):
     from core.inference.tools import RAG_SOURCES_SENTINEL
-
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         sources = [{"documentId": f"old-doc-{n}"} for n in numbers]
@@ -1009,7 +1013,6 @@ def _cite_uploads(other, monkeypatch, tid, turn, *numbers):
 
 def _cited_uploads(reply):
     from core.inference.tool_loop_controller import _split_rag_sources
-
     return [source["documentId"] for source in _split_rag_sources(reply["content"][0]["result"])[1]]
 
 
@@ -1047,7 +1050,9 @@ def test_unsloth_sync_indexes_new_citations_without_reviving_deletions(
     sync.set_auto_sync(automatic)
 
     def update():
-        return sync.sync_all()["unsloth"] if automatic else sync.import_source("unsloth", home = other)
+        return (
+            sync.sync_all()["unsloth"] if automatic else sync.import_source("unsloth", home = other)
+        )
 
     assert list(update().indexing_documents.values()) == ["lease.txt", "lease.txt"]
     for row, scope, text in ((t1, project, "New notice."), (t2, chat, "Chat notice.")):
@@ -1095,7 +1100,10 @@ def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, s
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         _add_source_documents(
             other,
-            [("lost.txt", None, {"project_id": "p1"}), ("retry.txt", "Retry.", {"project_id": "p1"})],
+            [
+                ("lost.txt", None, {"project_id": "p1"}),
+                ("retry.txt", "Retry.", {"project_id": "p1"}),
+            ],
         )
     _cite_uploads(other, monkeypatch, "t1", 3, 0, 1)
 

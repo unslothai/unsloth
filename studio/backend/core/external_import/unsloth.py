@@ -372,7 +372,6 @@ def _save_scene(db: Path, thread_id: str, scene: dict) -> None:
 def _cited_documents(value):
     if isinstance(value, str):
         from core.inference.tool_loop_controller import _split_rag_sources
-
         value = _split_rag_sources(value)[1]
     if isinstance(value, dict):
         if isinstance(value.get("documentId"), str):
@@ -395,7 +394,6 @@ def _added_since_last_import(document):
 def _document_here(scope, document, previous):
     """Return a live copy and whether the previous attempt failed and can be retried."""
     from core.rag import ingestion, store
-
     with closing(ingestion.rag_db.get_connection()) as conn:
         local = store.get_document(conn, previous) if previous else None
         failed = local and local["scope"] == scope and local["status"] == "failed"
