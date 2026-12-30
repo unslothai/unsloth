@@ -225,6 +225,7 @@ const AMOUNT = /(\p{Sc})?\s?\p{N}[\p{N}.,]*\s?(%|\p{L}+)?/gu;
 
 /** "45 API calls" does not give a price of $45, nor the other way round. */
 const SIGN = /\p{Sc}/u;
+const CURRENCY = /\p{Sc}|\b(?:usd|eur|gbp|dollars?|euros?)\b/iu;
 const MONEY = /\p{Sc}|\b(?:usd|eur|gbp|dollar|euro|pound|pric|cost|fee|rate|pa(?:y|id)|charge|bill|earn)/iu;
 
 /** $540 per year does not contradict $45 per month. */
@@ -252,9 +253,9 @@ const units = (text: string): string[] =>
       sign ?? WRITTEN_UNITS.find(([name]) => name.test(unit))?.[1] ?? terms(unit)[0] ?? unit,
   );
 
-/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100. */
+/** 45.50 is 45.5, 1,200 is 1200, and 100Mbps is 100, but 45K is not 45. */
 function plainNumber(term: string): number | string {
-  const digits = term.replace(/(?<=\p{N})\p{L}+$/u, "");
+  const digits = term.replace(/(?<=\p{N})(?![kmb]n?$)\p{L}+$/u, "");
   const value = Number(digits.replace(/,(?=\d{3}(?!\d))/g, "").replace(",", "."));
   return Number.isNaN(value) ? term : value;
 }
@@ -311,14 +312,14 @@ function subject(text: string): string[] {
 }
 
 /** Whether a sentence gives the amount of the claim, and not to something else.
- *  `strict` wants the subject named, and no other name before the amount or inside its own. */
+ *  `strict` wants the subject before the amount, and no other name there or inside its own. */
 function givesTo(
   claim: string,
   wanted: readonly string[],
   strict = false,
 ): (sentence: IndexedSentence) => boolean {
   const amount = plainNumber(wanted.find((term) => HAS_NUMBER.test(term))!);
-  const price = SIGN.test(units(claim)[0]!);
+  const price = CURRENCY.test(claim);
   const name = subject(claim);
   const owner = name.map(singular);
   const known = new Set([...NO_NAME, ...wanted.map(singular)]);
@@ -326,7 +327,7 @@ function givesTo(
     const before = amounts().before(amount);
     if (!before) return false;
     if (price ? !MONEY.test(sentence) : amounts().units.every((unit) => SIGN.test(unit))) return false;
-    if (strict ? !found.has(name[0]!) : found.has(name[0]!) || REFERS_BACK.test(sentence)) return !strict;
+    if (strict ? !before.flat().includes(name[0]!) : found.has(name[0]!) || REFERS_BACK.test(sentence)) return !strict;
     if (!strict && owner.includes(singular(amounts().subject[0] ?? ""))) return true;
     // "Family plan" stands where the claim has "Basic plan".
     return !before.some((phrase) => {
