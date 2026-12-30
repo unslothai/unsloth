@@ -175,7 +175,7 @@ def _case_slices(rank, world, tmp, ckpt):
     whole = {k: v.detach().clone() for k, v in ref.named_parameters() if "magnitude" in k}
     with tpn.sharded_loading(mesh):
         new, old = _load(ckpt), _load(ckpt)
-    new, old = fresh(new), PeftModel.from_pretrained(old, saved).eval()
+    new, old = fresh(new), PeftModel.from_pretrained(old, saved, torch_device = "cpu").eval()
     try:
         new.save_pretrained(os.path.join(tmp, f"early{rank}"))
         refused = None
