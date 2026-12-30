@@ -163,7 +163,12 @@ def test_a_card_without_python_headers_keeps_its_kernels(tmp_path, backend):
     cc = _cc(tmp_path, "exit 1\n")
     got = _run(
         _REAL_TRITON + _LOAD_THEN_RENDER.format(backend = backend),
-        {"CC": cc, "TRITON_CACHE_DIR": str(tmp_path / "cache"), "UNSLOTH_TRITON_HELPER": ""},
+        {
+            "CC": cc,
+            "TRITON_CACHE_DIR": str(tmp_path / "cache"),
+            "UNSLOTH_TRITON_HELPER": "",
+            "PYTHONPATH": str(_BACKEND.parents[1]),
+        },
     )
     assert got["result"] == [64.0, 96.0, 54.0]
     assert got["compile"] is True and got["have_triton"] is True
@@ -255,7 +260,11 @@ def test_triton_stays_on_without_its_compiled_helper(error, refused, check, swit
 from core import _msvc_env as env
 out(on = {check}, refused = guard.refused_before(), warnings = records)
 """,
-        {"UNSLOTH_TRITON_HELPER": switch, "UNSLOTH_TRITON_REFUSED": ""},
+        {
+            "UNSLOTH_TRITON_HELPER": switch,
+            "UNSLOTH_TRITON_REFUSED": "",
+            "PYTHONPATH": str(_BACKEND.parents[1]),  # this copy of unsloth, installed or not
+        },
     )
     if switch == "compiled":
         assert got["on"] is False and got["refused"] is refused
