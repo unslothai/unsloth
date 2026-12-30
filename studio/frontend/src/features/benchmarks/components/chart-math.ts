@@ -13,6 +13,8 @@ export const AXIS_H = 48;
 export const FOOT_LINE = 17;
 export const FONT = "Inter Variable, ui-sans-serif, system-ui, sans-serif";
 export const GROUP_H = 32;
+/** The first heading starts this much higher: no rows above it to stand clear of. */
+export const HEAD_LIFT = 14;
 const BAR_FONT = 12.5;
 
 /** SVG text never wraps: break long footer lines on their " · " joins, about 160 chars at 11px. */
@@ -118,7 +120,7 @@ export function layoutBars(
   const count = groups.reduce((n, g) => n + g.rows, 0) + pending;
   const stacked = width < STACK_BELOW;
   const { rowH, barH, fontSize } = stacked ? STACKED : barDensity(count);
-  let y = TOP;
+  let y = groups[0]?.labelled ? TOP - HEAD_LIFT : TOP;
   const headTops: (number | null)[] = [];
   const rowTops: number[][] = [];
   for (const g of groups) {
