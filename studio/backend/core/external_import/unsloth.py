@@ -383,10 +383,11 @@ def _cited_documents(value):
         yield from _cited_documents(part)
 
 
-def _added_since_last_import(document):
+def _added_since_legacy_import(document):
     from core.external_import import sync
 
-    last = (sync.source_states().get(SOURCE.key) or {}).get("lastImportedAt")
+    state = sync.source_states().get(SOURCE.key) or {}
+    last = state.get("documentsCutoff") or state.get("lastImportedAt")
     added = str(document.get("created_at") or "")
     return bool(last) and added > datetime.fromtimestamp(last / 1000, timezone.utc).isoformat()
 
@@ -457,7 +458,7 @@ def copy_documents(
             if "rag.db" not in summary.missing_documents:
                 summary.missing_documents.append("rag.db")
             return
-    copies = {}
+    copies, retried = {}, {}
     marks, updated = studio_db.get_external_import_states("unsloth:documents")[1], []
     for old_scope, scope, thread_id, project_id, is_new in scopes:
         # Keep a revision per destination scope, even when the first import had no uploads.
@@ -476,12 +477,17 @@ def copy_documents(
                     match, failed = _document_here(scope, document, previous)
                 except Exception:
                     logger.warning("external_import_document_lookup_failed", exc_info = True)
-                    known.setdefault(old, None)
+                    if previous:
+                        copies[old] = previous
+                    elif not mark and not _added_since_legacy_import(document):
+                        known[old] = None
+                    elif old not in known and old in summary.cited_documents:
+                        summary.missing_documents.append(document["filename"])
                     continue
                 if match:
                     copies[old] = known[old] = match
                     continue
-                if not mark and not _added_since_last_import(document):
+                if not mark and not _added_since_legacy_import(document):
                     # An older importer left no IDs. Baseline unmatched uploads as removed.
                     known[old] = None
                     continue
@@ -512,6 +518,8 @@ def copy_documents(
                 known[old] = copies[old]
                 if previous:  # Repair references to a failed indexing attempt too.
                     copies[previous] = copies[old]
+                    if project_id:
+                        retried[previous] = copies[old]
         revision = json.dumps(known)
         if not mark or mark[1] != revision:
             updated.append(
@@ -522,6 +530,10 @@ def copy_documents(
             studio_db._record_external_import_mark(conn, mark)
     for thread_id in threads.values():
         studio_db.remap_chat_thread_document_ids(thread_id, copies)
+    if retried:
+        for path in project.sessions:
+            if path not in chats:
+                studio_db.remap_chat_thread_document_ids(thread_id_for(SOURCE, path.name), retried)
 
 
 def _relative_routes(text, session, folder):

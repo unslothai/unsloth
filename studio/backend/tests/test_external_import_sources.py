@@ -1091,6 +1091,86 @@ def test_unsloth_sync_baselines_legacy_scopes(other, monkeypatch, stub_embedding
         assert list(_indexed_documents(project)) == ["new.txt"]
 
 
+def test_unsloth_sync_keeps_uploads_made_between_idle_syncs_after_a_legacy_import(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import store
+
+    sync.import_source("unsloth", home = other)
+    with studio_db.connection("BEGIN IMMEDIATE") as conn:
+        conn.execute("DELETE FROM external_import_sessions WHERE source = 'unsloth:documents'")
+    state = sync.source_states()["unsloth"]
+    state.pop("documentsCutoff", None)
+    studio_db.upsert_app_setting_map_entry(sync.SOURCES_KEY, "unsloth", state)
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+    for _ in range(2):
+        time.sleep(0.01)
+        assert sync.import_source("unsloth", home = other).messages == 0
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    sync.import_source("unsloth", home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    assert list(_indexed_documents(project)) == ["new.txt"]
+
+
+def test_unsloth_sync_retries_a_citation_after_a_failed_lookup(other, monkeypatch, stub_embeddings):
+    from core.rag import store
+
+    run_import(unsloth.SOURCE, home = other)
+    project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        _add_source_documents(other, [("new.txt", "New.", {"project_id": "p1"})])
+
+    def locked(*_):
+        raise sqlite3.OperationalError("database is locked")
+
+    _cite_uploads(other, monkeypatch, "t1", 3, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "document_by_hash", locked)
+        assert run_import(unsloth.SOURCE, home = other).missing_documents == ["new.txt"]
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["new.txt"]["id"]
+
+    _cite_uploads(other, monkeypatch, "t1", 5, 0)
+    with monkeypatch.context() as m:
+        m.setattr(store, "get_document", locked)
+        run_import(unsloth.SOURCE, home = other)
+    rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, "t1")["id"])
+    assert [_cited_uploads(reply) for reply in rows[-3:]] == [[here]] * 3
+
+
+def test_unsloth_sync_repairs_a_retried_document_in_unchanged_chats(
+    other, monkeypatch, stub_embeddings
+):
+    from core.rag import parsers, store
+
+    with monkeypatch.context() as m:
+        m.setenv("UNSLOTH_STUDIO_HOME", str(other))
+        chat = {**studio_db.get_chat_thread("t1"), "id": "t3", "title": "Chat t3"}
+        studio_db.upsert_chat_thread(chat)
+        _add_source_documents(other, [("retry.txt", "Retry.", {"project_id": "p1"})])
+    for tid in ("t1", "t3"):
+        _cite_uploads(other, monkeypatch, tid, 3, 0)
+
+    def fail(path):
+        raise OSError("Temporary read failure")
+
+    with monkeypatch.context() as m:
+        m.setattr(parsers, "parse", fail)
+        run_import(unsloth.SOURCE, home = other)
+        project = store.project_scope(_thread(unsloth.SOURCE, "t1")["projectId"])
+        assert _indexed_documents(project)["retry.txt"]["status"] == "failed"
+    _cite_uploads(other, monkeypatch, "t1", 4, 0)
+    run_import(unsloth.SOURCE, home = other)
+    here = _indexed_documents(project)["retry.txt"]["id"]
+    for tid in ("t1", "t3"):
+        rows = studio_db.list_chat_messages(_thread(unsloth.SOURCE, tid)["id"])
+        assert _cited_uploads(rows[-1]) == [here]
+
+
 def test_unsloth_sync_retries_missing_and_failed_citations(other, monkeypatch, stub_embeddings):
     from core.rag import parsers, store
 
