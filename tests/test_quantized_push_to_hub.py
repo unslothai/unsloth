@@ -5,6 +5,7 @@
 
 import os
 import pathlib
+import tempfile
 import types
 
 import pytest
@@ -17,20 +18,39 @@ import huggingface_hub  # noqa: E402
 
 import unsloth.save as save  # noqa: E402
 
+TOKEN = "not-a-token"
 CLOSE = {"atol": 2e-2, "rtol": 2e-2}
 
 
 class _Hub:
     def __init__(self, root):
         self.root = pathlib.Path(root)
+        self.private, self.commits, self.fails = {}, [], False
 
     def _repo(self, repo_id):
         huggingface_hub.utils.validate_repo_id(repo_id)
         return self.root / (repo_id if "/" in repo_id else f"me/{repo_id}")
 
-    def create_repo(self, repo_id, **kwargs):
+    def create_repo(
+        self,
+        repo_id,
+        private = None,
+        **kwargs,
+    ):
         self._repo(repo_id).mkdir(parents = True, exist_ok = True)
+        self.private.setdefault(self._repo(repo_id).name, bool(private))
         return types.SimpleNamespace(repo_id = self._repo(repo_id).relative_to(self.root).as_posix())
+
+    def repo_info(self, repo_id, **kwargs):
+        if self._repo(repo_id).name not in self.private:
+            response = types.SimpleNamespace(headers = {}, request = None, status_code = 404)
+            raise huggingface_hub.utils.RepositoryNotFoundError("none", response = response)
+        return types.SimpleNamespace(private = self.private[self._repo(repo_id).name])
+
+    def _commit(self, kwargs):
+        if self.fails:
+            raise ConnectionError("the Hub is away")
+        self.commits.append(kwargs)
 
     def _write(self, repo_id, name, data):
         path = self._repo(repo_id) / name
@@ -38,6 +58,7 @@ class _Hub:
         path.write_bytes(data)
 
     def create_commit(self, repo_id, operations, **kwargs):
+        self._commit(kwargs)
         for operation in operations:
             with operation.as_file() as file:
                 self._write(repo_id, operation.path_in_repo, file.read())
@@ -45,6 +66,7 @@ class _Hub:
 
     def upload_folder(self, repo_id, folder_path, **kwargs):
         assert "/" in repo_id
+        self._commit(kwargs)
         for path in pathlib.Path(folder_path).rglob("*"):
             if path.is_file():
                 self._write(repo_id, path.relative_to(folder_path).as_posix(), path.read_bytes())
@@ -61,7 +83,10 @@ def hub(tmp_path, monkeypatch):
     import transformers.utils.hub as transformers_hub
 
     hub = _Hub(tmp_path / "hub")
-    for name in ("create_repo", "create_commit", "upload_folder", "file_exists", "whoami"):
+    monkeypatch.setattr(tempfile, "tempdir", str(tmp_path / "tmp"))
+    (tmp_path / "tmp").mkdir()
+    names = ("create_repo", "repo_info", "create_commit", "upload_folder", "file_exists", "whoami")
+    for name in names:
         call = getattr(hub, name)
         monkeypatch.setattr(
             huggingface_hub.HfApi, name, lambda self, *a, _call = call, **k: _call(*a, **k)
@@ -95,11 +120,9 @@ def words(tmp_path):
     return transformers.AutoTokenizer.from_pretrained(tmp_path / "words")
 
 
-@pytest.mark.parametrize("name", ["Int8WeightOnlyConfig", "Int8DynamicActivationInt8WeightConfig"])
-def test_a_quantized_language_model_is_uploaded(hub, words, capsys, name):
-    config = getattr(pytest.importorskip("torchao.quantization"), name)()
+def _llama():
     torch.manual_seed(0)
-    model = transformers.LlamaForCausalLM(
+    return transformers.LlamaForCausalLM(
         transformers.LlamaConfig(
             vocab_size = 8,
             hidden_size = 64,
@@ -108,13 +131,37 @@ def test_a_quantized_language_model_is_uploaded(hub, words, capsys, name):
             num_attention_heads = 2,
         )
     )
+
+
+def _push_llama(
+    words,
+    config = None,
+    **kwargs,
+):
+    save.unsloth_save_pretrained_torchao(
+        _llama(),
+        "me/model",
+        tokenizer = words,
+        torchao_config = config or _int8(),
+        push_to_hub = True,
+        token = TOKEN,
+        **kwargs,
+    )
+
+
+@pytest.mark.parametrize("name", ["Int8WeightOnlyConfig", "Int8DynamicActivationInt8WeightConfig"])
+def test_a_quantized_language_model_is_uploaded(hub, words, capsys, name):
+    config = getattr(pytest.importorskip("torchao.quantization"), name)()
     ids = torch.tensor([[2, 5, 6, 7]])
-    want = model.eval()(input_ids = ids).logits.float()
+    want = _llama().eval()(input_ids = ids).logits.float()
     hub._write("me/model-torchao", "adapter_config.json", b"{}")
 
-    save.unsloth_save_pretrained_torchao(
-        model, "me/model", tokenizer = words, torchao_config = config, push_to_hub = True, token = "x"
-    )
+    # A local folder named like the repo belongs to the user.
+    os.mkdir("model-torchao")
+    pathlib.Path("model-torchao/config.json").write_text("mine")
+    _push_llama(words, config)
+    assert os.listdir("model-torchao") == ["config.json"]
+    assert pathlib.Path("model-torchao/config.json").read_text() == "mine"
     assert "me/model-torchao still holds a LoRA adapter" in capsys.readouterr().out
     old = hub._repo("me/model-torchao") / "adapter_config.json"
     assert old.read_bytes() == b"{}"
@@ -160,7 +207,21 @@ def sentence_model(words, tmp_path):
     return model
 
 
-@pytest.mark.parametrize("how", ["quantized", "merged", "merged with push_to_hub"])
+def _push_sentence(model, how, **kwargs):
+    if how == "quantized":
+        model.save_pretrained_torchao(
+            "me/model", torchao_config = _int8(), push_to_hub = True, token = TOKEN, **kwargs
+        )
+    elif how == "merged":
+        model.push_to_hub_merged("me/model", token = TOKEN, **kwargs)
+    else:
+        model.save_pretrained_merged("me/model", push_to_hub = True, token = TOKEN, **kwargs)
+
+
+HOW = ["quantized", "merged", "merged with push_to_hub"]
+
+
+@pytest.mark.parametrize("how", HOW)
 @pytest.mark.parametrize("old_adapter", [False, True])
 def test_a_sentence_model_is_uploaded_as_a_whole(hub, sentence_model, how, old_adapter, capsys):
     from sentence_transformers import SentenceTransformer
@@ -171,14 +232,7 @@ def test_a_sentence_model_is_uploaded_as_a_whole(hub, sentence_model, how, old_a
     want = model(dict(batch))["sentence_embedding"].float()
     if old_adapter:
         hub._write("me/model", "adapter_config.json", b"{}")
-    if how == "quantized":
-        model.save_pretrained_torchao(
-            "me/model", torchao_config = _int8(), push_to_hub = True, token = "x"
-        )
-    elif how == "merged":
-        model.push_to_hub_merged("me/model", token = "x")
-    else:
-        model.save_pretrained_merged("me/model", push_to_hub = True, token = "x")
+    _push_sentence(model, how)
     assert os.listdir() == []
     assert ("still holds a LoRA adapter" in capsys.readouterr().out) == old_adapter
     old = hub._repo("me/model") / "adapter_config.json"
@@ -189,3 +243,38 @@ def test_a_sentence_model_is_uploaded_as_a_whole(hub, sentence_model, how, old_a
     query = reloaded[0].auto_model.encoder.layer[0].attention.self.query.weight
     assert _is_quantized(query) == (how == "quantized")
     torch.testing.assert_close(reloaded(dict(batch))["sentence_embedding"].float(), want, **CLOSE)
+
+
+@pytest.mark.parametrize("how", ["language", *HOW])
+def test_a_private_upload_stays_private(hub, words, request, tmp_path, how):
+    if how == "language":
+        push, repo = (lambda **kwargs: _push_llama(words, **kwargs)), "model-torchao"
+    else:
+        model = request.getfixturevalue("sentence_model")
+        push, repo = (lambda **kwargs: _push_sentence(model, how, **kwargs)), "model"
+
+    hub.private[repo] = False
+    with pytest.raises(RuntimeError, match = "already exists and is public"):
+        push(private = True)
+    assert hub.commits == []
+
+    del hub.private[repo]
+    push(private = True)
+    assert hub.private == {repo: True} and hub.commits
+    files = [path for path in (hub.root / "me" / repo).rglob("*") if path.is_file()]
+    assert files and not [path for path in files if TOKEN.encode() in path.read_bytes()]
+
+    hub.fails = True
+    with pytest.raises(ConnectionError):
+        push(private = True)
+    assert os.listdir() == [] and os.listdir(tmp_path / "tmp") == []
+
+
+def test_a_sentence_model_goes_where_it_was_asked_to(hub, sentence_model):
+    where = {"revision": "dev", "create_pr": True, "commit_description": "why"}
+    sentence_model.save_pretrained_merged(
+        "model", push_to_hub = True, token = TOKEN, commit_message = "mine", **where
+    )
+    (commit,) = hub.commits
+    assert {name: commit[name] for name in where} == where and commit["commit_message"] == "mine"
+    assert (hub.root / "me" / "model" / "modules.json").is_file()

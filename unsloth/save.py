@@ -10915,13 +10915,27 @@ def unsloth_generic_push_to_hub_merged(
     _collect_garbage()
 
 
-def _push_torchao_model(model, tokenizer, repo_id, token):
-    # Transformers 5 has no `safe_serialization` here and saves like its save_pretrained, which ignores it.
-    keywords = (
-        {"safe_serialization": False} if _honours_safe_serialization(model.push_to_hub) else {}
-    )
-    model.push_to_hub(repo_id, token = token, **keywords)
-    tokenizer.push_to_hub(repo_id, token = token)
+def _refuse_public_torchao_push(repo_id, private, token):
+    if private:
+        repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
+        _refuse_private_push_to_public_repo(repo_id, private, token = token)
+
+
+def _push_torchao_model(
+    model,
+    tokenizer,
+    repo_id,
+    token,
+    private = None,
+):
+    for item in (model, tokenizer):
+        # Only Transformers 4 takes these, and without use_temp_dir it saves into a local folder named like the repo.
+        keywords = (
+            {"safe_serialization": False, "use_temp_dir": True}
+            if _honours_safe_serialization(item.push_to_hub)
+            else {}
+        )
+        item.push_to_hub(repo_id, token = token, private = private, **keywords)
     _say_if_a_lora_stays_on_the_hub(repo_id, token)
 
 
@@ -10931,6 +10945,7 @@ def _unsloth_save_torchao_with_attached_config(
     tokenizer,
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
+    private: Optional[bool] = None,
 ):
     if isinstance(model, (PeftModelForCausalLM, PeftModel)):
         # The LoRA merge cannot read in-place quantized int4 layers: merge in 16-bit, then quantize the reload.
@@ -10948,8 +10963,12 @@ def _unsloth_save_torchao_with_attached_config(
             push_to_hub = push_to_hub,
             token = token,
             untied_lm_head = untied_lm_head,
+            private = private,
         )
         return
+
+    if push_to_hub:
+        _refuse_public_torchao_push(save_directory, private, token)
 
     with keep_compile_settings():
         _convert_torchao_model(model)
@@ -10959,7 +10978,7 @@ def _unsloth_save_torchao_with_attached_config(
 
     with _torchao_hf_quantizer_attached(model):
         if push_to_hub:
-            _push_torchao_model(model, tokenizer, save_directory, token)
+            _push_torchao_model(model, tokenizer, save_directory, token, private)
         else:
             model.save_pretrained(save_directory, safe_serialization = safe_serialization)
             tokenizer.save_pretrained(save_directory)
@@ -11241,6 +11260,7 @@ def _unsloth_save_torchao_with_given_config(
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
     untied_lm_head = None,
+    private: Optional[bool] = None,
 ):
     """`torchao_config`: https://docs.pytorch.org/ao/main/api_ref_quantization.html#inference-apis-for-quantize"""
 
@@ -11257,6 +11277,8 @@ def _unsloth_save_torchao_with_given_config(
     del arguments["torchao_config"]
     del arguments["untied_lm_head"]
     torchao_save_directory = os.fspath(save_directory) + "-torchao"
+    if push_to_hub:
+        _refuse_public_torchao_push(torchao_save_directory, private, token)
 
     # Stage beside the output, not in TMPDIR: a tmpfs /tmp cannot hold the 16-bit merge.
     import tempfile
@@ -11347,7 +11369,9 @@ def _unsloth_save_torchao_with_given_config(
             safe_serialization = False
 
             if push_to_hub:
-                _push_torchao_model(quantized_model, tokenizer, torchao_save_directory, token)
+                _push_torchao_model(
+                    quantized_model, tokenizer, torchao_save_directory, token, private
+                )
             else:
                 quantized_model.save_pretrained(
                     torchao_save_directory, safe_serialization = safe_serialization
@@ -12380,6 +12404,7 @@ def unsloth_save_pretrained_torchao(
     torchao_config = None,
     push_to_hub: bool = False,
     token: Optional[Union[str, bool]] = None,
+    private: Optional[bool] = None,
 ):
     """Save a torchao quantized checkpoint. `torchao_config` is optional only for models trained with `qat_scheme`."""
     from .import_fixes import require_torchao
@@ -12408,6 +12433,7 @@ def unsloth_save_pretrained_torchao(
             torchao_config = torchao_config,
             push_to_hub = push_to_hub,
             token = token,
+            private = private,
         )
     else:
         assert has_qat_config, (
@@ -12421,6 +12447,7 @@ def unsloth_save_pretrained_torchao(
             tokenizer = tokenizer,
             push_to_hub = push_to_hub,
             token = token,
+            private = private,
         )
 
     if torchao_config is None and getattr(self._torchao_config, "_unsloth_builtin_recipe", False):

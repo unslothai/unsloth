@@ -513,6 +513,9 @@ def _upload_sentence_model(
     token = None,
     private = None,
     commit_message = "Upload model",
+    commit_description = None,
+    create_pr = False,
+    revision = None,
 ):
     """`write(folder)` saves the whole sentence model, which is then uploaded from a temporary folder."""
     from ..save import (
@@ -543,7 +546,12 @@ def _upload_sentence_model(
             folder_path = temp_dir,
             repo_id = repo_id,
             commit_message = commit_message,
-            ignore_patterns = ["README.md"] if _keep_hub_model_card(api, repo_id) else None,
+            commit_description = commit_description,
+            create_pr = create_pr,
+            revision = revision,
+            ignore_patterns = (
+                ["README.md"] if _keep_hub_model_card(api, repo_id, revision) else None
+            ),
         )
     _say_if_a_lora_stays_on_the_hub(repo_id, token, _encoder_dir(self, ""))
     print(f"Unsloth: Pushed to https://huggingface.co/{repo_id}")
@@ -557,11 +565,18 @@ def _push_to_hub_merged(
     save_method = "merged_16bit",
     **kwargs,
 ):
+    kwargs.pop("push_to_hub", None)
+    upload = {
+        name: kwargs.pop(name)
+        for name in ("private", "commit_message", "commit_description", "create_pr", "revision")
+        if name in kwargs
+    }
     _upload_sentence_model(
         self,
         str(repo_id),
         lambda folder: self.save_pretrained_merged(folder, tokenizer, save_method, **kwargs),
-        **{name: kwargs[name] for name in ("token", "private", "commit_message") if name in kwargs},
+        token = kwargs.get("token"),
+        **upload,
     )
 
 
@@ -573,6 +588,7 @@ def _save_pretrained_torchao(
     torchao_config = None,
     push_to_hub = False,
     token = None,
+    private = None,
 ):
     if push_to_hub:
         return _upload_sentence_model(
@@ -580,6 +596,7 @@ def _save_pretrained_torchao(
             str(save_directory),
             lambda folder: self.save_pretrained_torchao(folder, tokenizer, torchao_config),
             token = token,
+            private = private,
         )
     encoder_dir = _encoder_folder_without_lora(self, save_directory)
     self.save_pretrained(save_directory)
