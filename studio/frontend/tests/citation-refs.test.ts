@@ -296,6 +296,8 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan costs $45 per quarter.",
     "The Basic plan costs $45 per user per month.",
     "The Basic Plus plan costs $45 per month.",
+    "The Family subscription with Basic plan features costs $45 per month.",
+    "The Basic plan costs $45 as a one-time setup fee. Add-ons are billed per month.",
     "For $45 per month, the Family plan includes all that the Basic plan costs.",
     "The Basic plan includes 45 seats. The Basic plan costs $45K per month.",
     "The Family plan, an upgrade from the Basic plan, costs $45 per month.",
