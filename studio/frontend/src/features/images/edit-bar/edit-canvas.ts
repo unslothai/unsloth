@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import { pause } from "@/components/file-viewer/file-text";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitWithinMaxSide } from "@/lib/image-fit";
 import {
   type Box,
@@ -74,19 +75,23 @@ export async function croppedPicture(blob: Blob, ratio: number, center: Point): 
   return hasShape(width, height, ratio) ? null : drawPart(image, cropBox(width, height, ratio, center));
 }
 
-export const toPng = (canvas: HTMLCanvasElement): string => canvas.toDataURL("image/png");
-
-export const toBlob = (canvas: HTMLCanvasElement, type: string): Promise<Blob> =>
+export const toBlob = (canvas: HTMLCanvasElement, type: string, quality = 0.92): Promise<Blob> =>
   new Promise((resolve, reject) =>
-    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("This browser could not save the picture."))), type, 0.92),
+    canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error("This browser could not save the picture."))), type, quality),
   );
 
+/** The same bytes as `toDataURL`, which stops the page until a large picture is encoded. */
+const encoded = async (canvas: HTMLCanvasElement, type: string, quality?: number): Promise<string> =>
+  blobToDataUrl(await toBlob(canvas, type, quality));
+
+export const toPng = (canvas: HTMLCanvasElement): Promise<string> => encoded(canvas, "image/png");
+
 /** For a model: a very large picture goes lossy, as JPEG where the browser writes no WebP (Safari). */
-export function toDataUrl(canvas: HTMLCanvasElement): string {
-  const png = toPng(canvas);
+export async function toDataUrl(canvas: HTMLCanvasElement): Promise<string> {
+  const png = await toPng(canvas);
   if (png.length <= MAX_SENT_CHARS) return png;
-  const webp = canvas.toDataURL("image/webp", 0.95);
-  return webp.startsWith("data:image/webp") ? webp : onWhite(canvas).toDataURL("image/jpeg", 0.95);
+  const webp = await encoded(canvas, "image/webp", 0.95);
+  return webp.startsWith("data:image/webp") ? webp : encoded(onWhite(canvas), "image/jpeg", 0.95);
 }
 
 export async function originalUrl(blob: Blob, picture: HTMLCanvasElement): Promise<string> {
@@ -209,18 +214,25 @@ export interface Finished {
   redrawn: boolean;
 }
 
-export function erasedFrom(
+// The three last steps take seconds on a large picture: each pause lets the page answer in between.
+export async function erasedFrom(
   picture: HTMLCanvasElement,
   edited: HTMLCanvasElement,
   strokes: readonly Stroke[],
-): Finished {
+): Promise<Finished> {
   const canvas = onWhite(picture);
-  const made = resized(edited, picture);
-  const seen = resized(resized(canvas, edited), picture);
   const own = pixels(canvas);
+  await pause();
+  const made = pixelsOf(resized(edited, picture));
+  await pause();
+  const seen = pixelsOf(resized(resized(canvas, edited), picture));
+  await pause();
   const cover = areaOf(picture, strokes, ERASE_SPREAD * 1.15);
+  await pause();
   const ring = areaOf(picture, strokes, ERASE_SPREAD * 2);
-  if (!patchIn(own.data, pixelsOf(made), cover, ring, picture.width, pixelsOf(seen))) return { picture: edited, redrawn: true };
+  await pause();
+  if (!patchIn(own.data, made, cover, ring, picture.width, seen)) return { picture: edited, redrawn: true };
+  await pause();
   keepClear(own.data, pixelsOf(picture), cover);
   context(canvas).putImageData(own, 0, 0);
   return { picture: canvas, redrawn: false };
@@ -239,7 +251,11 @@ export function grown(picture: HTMLCanvasElement, box: Box): HTMLCanvasElement {
   return canvas;
 }
 
-export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasElement, box: Box): Finished | null {
+export async function extendedFrom(
+  picture: HTMLCanvasElement,
+  edited: HTMLCanvasElement,
+  box: Box,
+): Promise<Finished | null> {
   const canvas = grown(onWhite(picture), box);
   const { width, height } = canvas;
   const scale = grownScale(box);
@@ -251,10 +267,14 @@ export function extendedFrom(picture: HTMLCanvasElement, edited: HTMLCanvasEleme
     height: Math.min(height - top, Math.round(picture.height * scale)),
   };
   const { cover, ring } = grownArea(width, height, inner);
+  await pause();
   const own = pixels(canvas);
+  await pause();
   const made = pixelsOf(resized(edited, canvas));
   if (sideNotDrawn(made, own.data, width, height, inner)) return null;
+  await pause();
   const seen = pixelsOf(resized(resized(canvas, edited), canvas));
+  await pause();
   if (!patchIn(own.data, made, cover, ring, width, seen)) return { picture: edited, redrawn: true };
   context(canvas).putImageData(own, 0, 0);
   return { picture: canvas, redrawn: false };
@@ -281,28 +301,31 @@ export function cutFlatBackground(picture: HTMLCanvasElement): HTMLCanvasElement
   return canvas;
 }
 
-export function cutKeyBackground(
+export async function cutKeyBackground(
   picture: HTMLCanvasElement,
   edited: HTMLCanvasElement,
   key: KeyColor,
-): Finished | null {
+): Promise<Finished | null> {
   const { width, height } = edited;
   const [canvas, ctx] = copyOf(edited);
   const cut = pixels(canvas);
   if (!cutKey(cut.data, width, height, key)) return null;
   ctx.putImageData(cut, 0, 0);
+  await pause();
 
   const small = blankCanvas(width, height);
   const smallCtx = context(small);
   smallCtx.imageSmoothingQuality = "high";
   smallCtx.drawImage(picture, 0, 0, width, height);
   if (!linesUp(cut.data, pixels(small).data)) return { picture: canvas, redrawn: true };
+  await pause();
 
   const full = blankCanvas(picture.width, picture.height);
   const fullCtx = context(full);
   fullCtx.imageSmoothingQuality = "high";
   fullCtx.drawImage(canvas, 0, 0, full.width, full.height);
   const out = pixels(full);
+  await pause();
   const { data: own } = pixels(picture);
   // Edges keep the model's colours: the original's still hold the old background.
   for (let i = 0; i < out.data.length; i += 4) {

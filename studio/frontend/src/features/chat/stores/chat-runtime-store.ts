@@ -1332,6 +1332,10 @@ export function threadScopedOverride<K extends ThreadScopedSettingKey>(
   return activeThreadScopedSettings?.[key];
 }
 
+/** Values of sliders moved before the first message: also the defaults, but the chat keeps them. */
+const draftSamplingEdits = new Map<keyof typeof THREAD_SAMPLING_EDIT_MARKERS, number>();
+/** Set when the edited draft had an id (the first one after a launch): reopening it keeps its edits. */
+let draftEditsThreadId: string | null = null;
 const explicitlyEditedThreadFields = new Set<string>();
 type ModelPage = Pick<ChatRuntimeStore, "params" | "paramsByModel" | "rememberParamsPerModel">;
 type BegunChat = { state: ModelPage; typed: ThreadScopedSettings; resolved?: ThreadScopedSettings };
@@ -2578,6 +2582,26 @@ export function beginThreadScopedPairing(threadId: string): void {
         : globalThreadScopedDefaults;
   }
   openThreadScopedPairingGate(threadId);
+}
+
+function holdDraftSamplingEdits(saved: ThreadScopedSettings | null): void {
+  const state = useChatRuntimeStore.getState();
+  const modelToCome = state.modelLoading || !state.params.checkpoint;
+  const itsOwn = modelToCome ? modelMemory(state, modelOnPage(state)) : {};
+  const held: typeof heldThreadScopedEdits = [];
+  for (const [key, value] of draftSamplingEdits) {
+    const edited = state.presetEditedKeys.includes(key);
+    // Replaced since, or about to be by the model to come.
+    if (state.params[key] !== value || (itsOwn[key] ?? value) !== value) continue;
+    if (saved?.[key] !== undefined || (modelToCome && !edited)) continue;
+    held.push(
+      { field: THREAD_SAMPLING_EDIT_MARKERS[key], writeGlobal: null, value: edited },
+      { field: key, writeGlobal: null, value },
+    );
+  }
+  // First, as edits made since the send are newer.
+  heldThreadScopedEdits.unshift(...held);
+  draftSamplingEdits.clear();
 }
 
 function openThreadScopedPairingGate(threadId: string): void {
@@ -5966,6 +5990,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     set((state) => ({ codexFastMode, queuedSettingsEpoch: state.queuedSettingsEpoch + 1 }));
   },
   resetDraftChatSettings: () => {
+    draftSamplingEdits.clear();
     // Flush first: the pending write reads the live value this clears.
     flushThreadScopedSettingsWrite();
     if (ownsUnsentTemporaryChat()) {
@@ -6298,6 +6323,11 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       const effective = replayed
         ? restoreThreadScopedParams(nextParams)
         : nextParams;
+      if (!replayed && options?.fromThinkingMode !== true && !threadCapturesSampling()) {
+        for (const key of draftSamplingEdits.keys()) {
+          if (effective[key] !== state.params[key]) draftSamplingEdits.set(key, effective[key]);
+        }
+      }
       const changedParams = getChangedInferenceParams(
         nextParams,
         state.params,
@@ -6331,6 +6361,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         receivedTokenLimit = null;
       }
       if (fromPreset) {
+        draftSamplingEdits.clear();
         deferredPreset = null;
         presetForgottenKeys = presetPickForgetsKeys(state.params);
       }
@@ -6437,6 +6468,10 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         captureThreadScopedEdit(THREAD_SAMPLING_EDIT_MARKERS[chatKey], null, true);
         captureThreadScopedEdit(chatKey, null, get().params[chatKey]);
       }
+    } else if (editedKey && isThreadScopedParamKey(editedKey)) {
+      // The setParams that follows records the new value.
+      draftSamplingEdits.set(editedKey, get().params[editedKey]);
+      draftEditsThreadId = threadId;
     }
     const heldKey = chatKey ? undefined : editedKey;
     set((state) => {
@@ -6468,6 +6503,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
     }
   },
   releasePresetEditedKeys: (keys) => {
+    for (const key of draftSamplingEdits.keys()) {
+      if (keys.includes(key)) draftSamplingEdits.delete(key);
+    }
     const threadId = settingsChatId();
     if (threadId !== null && threadCapturesSampling()) {
       const edited = chatEditedSamplingKeys(threadId);
@@ -6857,6 +6895,9 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
         unsavedChatAutoCompact.set(activeThreadId, state.chatAutoCompactPercent);
       }
       if (activeThreadId !== state.activeThreadId) {
+        if (activeThreadId !== null && !options?.fromDraft && activeThreadId !== draftEditsThreadId) {
+          draftSamplingEdits.clear();
+        }
         sentFromDraft = options?.fromDraft && activeThreadId ? { threadId: activeThreadId, typed: {} } : null;
         if (threadSettingsWriteThreadId !== null) flushThreadScopedSettingsWrite();
       }
@@ -6943,6 +6984,7 @@ export const useChatRuntimeStore = create<ChatRuntimeStore>(withPillsPausedForRe
       let heldEffort: ReasoningEffort | undefined;
       const heldPills: Partial<Record<ClampedPillKey, boolean>> = {};
       if (threadId !== null && threadId === pendingPairingThreadId) {
+        holdDraftSamplingEdits(settings);
         for (const edit of heldThreadScopedEdits) {
           heldFields.add(edit.field);
           if (isThreadEditMarker(edit.field) && typeof edit.value === "boolean") {

@@ -371,6 +371,7 @@ patch_saving_functions._unsloth_deferred_shim = True
 
 
 from ..models.loader_utils import is_distributed
+from ..out_of_memory import out_of_memory_errors
 from unsloth_zoo.gradient_checkpointing import (
     unpatch_unsloth_gradient_checkpointing,
     unpatch_unsloth_smart_gradient_checkpointing,
@@ -3127,7 +3128,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                 prompt_pass,
             ):
                 return self._old_generate(*args, **kwargs)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not _generic_decode_graphs.redoable(self, kwargs, graphed = False):
                 raise
         finally:
@@ -3292,7 +3293,7 @@ def unsloth_base_fast_generate(self, *args, **kwargs):
                     output = _run(_eager_scope(), "eager")
                 else:
                     output = _run(_GraphDecodeSteps(self, kwargs), "graph")
-            except torch.cuda.OutOfMemoryError:
+            except out_of_memory_errors():
                 if not _generic_decode_graphs.redoable(self, kwargs, graphed = plan == "graph"):
                     raise
                 out_of_memory = True
@@ -5652,6 +5653,17 @@ class FastBaseModel:
             cache_dir = kwargs.get("cache_dir"),
             variant = kwargs.get("variant"),
         )
+        from .modelopt_fp8 import move_config_overrides_onto_config
+
+        if user_config is None and not auto_config_from_caller:
+            # flex_attention refuses dropout, so the attention choice below has to see it.
+            move_config_overrides_onto_config(
+                auto_config,
+                kwargs,
+                only = ("attention_dropout",)
+                if fast_inference
+                else ("attention_dropout", "text_config"),
+            )
         # Remote classes shadowing a native name can differ in attention flags.
         _builds_remote_class, _remote_class = resolve_remote_code_model_class(
             auto_model,
@@ -6415,6 +6427,8 @@ class FastBaseModel:
                 _cfg_val = kwargs.pop("max_position_embeddings", None)
                 if _cfg_val is not None:
                     setattr(model_config, "max_position_embeddings", _cfg_val)
+                if user_config is None and not auto_config_from_caller:
+                    move_config_overrides_onto_config(model_config, kwargs)
                 if "bailing_hybrid" in (model_types or ()):
                     from ..import_fixes import fix_transformers_bailing_hybrid_low_rank_query
                     fix_transformers_bailing_hybrid_low_rank_query()
@@ -6727,6 +6741,9 @@ class FastBaseModel:
 
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -8022,7 +8039,7 @@ class FastBaseModel:
         ):
             try:
                 model = _get_peft_model(model, lora_config)
-            except torch.OutOfMemoryError as error:
+            except out_of_memory_errors() as error:
                 raise_if_expert_lora_shortfall(model, error)
                 raise
         restore_embedding_for_trained_tokens(model)
