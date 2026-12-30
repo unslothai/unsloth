@@ -343,12 +343,14 @@ import {
   resolveInferenceCheckpointId,
   tryAdoptServerActiveModel,
 } from "../lib/apply-inference-status-to-store";
-import { isSpeechOnlyStatus } from "../lib/speech-only-status";
+import { isDisplacedChatSelection } from "../lib/displaced-chat-model";
+import { isIdleUnloadedStatus, isSpeechOnlyStatus } from "../lib/speech-only-status";
 import {
   beginServerModelWait,
   statusPollSignal,
 } from "../lib/server-model-wait";
 import {
+  readIdleUnloadArmed,
   syncInferenceStatusToStore,
   syncModelCapabilities,
 } from "../hooks/use-chat-model-runtime";
@@ -4993,6 +4995,29 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
   }
 }
 
+/** Another window, another device or the API can empty the server, and an open page is not told. */
+async function localModelIsGone(
+  { params: { checkpoint }, activeGgufVariant, loadedModels, modelLoading }: ChatRuntimeState,
+  signal: AbortSignal,
+): Promise<boolean> {
+  if (!checkpoint || modelLoading || isExternalModelId(checkpoint)) return false;
+  if (isDisplacedChatSelection(checkpoint, activeGgufVariant)) return false;
+  const status = await getInferenceStatus(
+    signal,
+    servedCheckpoint(loadedModels, checkpoint, activeGgufVariant),
+  ).catch(() => null);
+  if (!status || status.loading?.length) return false;
+  if (
+    status.active_model &&
+    !isSpeechOnlyStatus(status) &&
+    !isTranslationHeldSlot(status.active_model, checkpoint)
+  ) {
+    return false;
+  }
+  // After an idle unload the server loads the model again by itself.
+  return !isIdleUnloadedStatus(status, await readIdleUnloadArmed());
+}
+
 async function resolveQueuedEmptyLocalModel(abortSignal: AbortSignal, connectedPicked: () => boolean): Promise<{
   loaded: boolean;
   blockedByTrustRemoteCode: boolean;
@@ -5450,6 +5475,24 @@ export function createOpenAIStreamAdapter(
       if (queuedRunSettings) {
         runtime = { ...runtime, ...queuedRunSettings };
       }
+      if (!options.pairId && (await localModelIsGone(runtime, abortSignal))) {
+        const { checkpoint } = runtime.params;
+        const live = useChatRuntimeStore.getState();
+        if (live.params.checkpoint === checkpoint && !live.modelLoading) {
+          if (!live.loras.some((lora) => lora.id === checkpoint)) {
+            // The page can show a model that it did not load: reload that one, not an older pick.
+            recordLastLocalModelLoad({
+              id: checkpoint,
+              kind: live.loadedIsGguf ? "gguf" : "model",
+              ggufVariant: live.activeGgufVariant,
+            });
+          }
+          live.clearCheckpoint({ preserveChatRuns: true });
+        }
+        runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
+        if (queuedRunSettings) queuedRunSettings.params = runtime.params;
+      }
+      abortSignal.throwIfAborted();
       const threadAlreadyResearched = Boolean(
         resolvedThreadId &&
           useResearchRunStore.getState().claimedThreadIds[resolvedThreadId],

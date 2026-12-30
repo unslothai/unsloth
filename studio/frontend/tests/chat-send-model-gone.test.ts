@@ -1,0 +1,123 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
+
+import assert from "node:assert/strict";
+import { register } from "node:module";
+import test, { beforeEach } from "node:test";
+
+import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
+import ts from "./helpers/typescript.mjs";
+
+installLocalStorageFake().store.set("unsloth_chat_settings_imported_to_studio_db", "true");
+register("./thread-sampling-resolver.mjs", import.meta.url);
+await import("./helpers/store-stubs/settings-http.ts");
+await import("./helpers/store-stubs/chat-history-storage.ts");
+const { useChatRuntimeStore: store } = await import("../src/features/chat/stores/chat-runtime-store.ts");
+const { isExternalModelId } = await import("../src/features/chat/external-providers.ts");
+const { servedCheckpoint } = await import("../src/features/hub/lib/model-identity.ts");
+const displaced = await import("../src/features/chat/lib/displaced-chat-model.ts");
+const speech = await import("../src/features/chat/lib/speech-only-status.ts");
+const { isTranslationHeldSlot } = await import("../src/lib/translation-models.ts");
+
+const ADAPTER = readSrc("features/chat/api/chat-adapter.ts");
+const cut = (from: string, to: string) => {
+  const start = ADAPTER.indexOf(from);
+  const end = ADAPTER.indexOf(to, start);
+  assert.ok(start >= 0 && end > start, from);
+  return ADAPTER.slice(start, end);
+};
+const js = ts.transpileModule(
+  `${cut("async function localModelIsGone(", "async function resolveQueuedEmptyLocalModel(")}
+return async (options, queuedRunSettings) => {
+  const abortSignal = new AbortController().signal;
+  let runtime = useChatRuntimeStore.getState();
+  if (queuedRunSettings) runtime = { ...runtime, ...queuedRunSettings };
+  ${cut("      if (!options.pairId && (await localModelIsGone(", "      const threadAlreadyResearched")}
+  return runtime.params.checkpoint;
+};`,
+  { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } },
+).outputText;
+
+const SHOWN = "unsloth/shown-GGUF";
+const CLOUD = "external::provider::cloud";
+const EMPTY = { active_model: null, loading: [] };
+let status: Record<string, unknown> | null = EMPTY;
+let idleUnload = false;
+let asked: string[] = [];
+let recorded: unknown[] = [];
+const deps = {
+  ...displaced,
+  ...speech,
+  isExternalModelId,
+  isTranslationHeldSlot,
+  servedCheckpoint,
+  useChatRuntimeStore: store,
+  readIdleUnloadArmed: async () => idleUnload,
+  recordLastLocalModelLoad: (record: unknown) => recorded.push(record),
+  getInferenceStatus: async (_signal: AbortSignal, model: string) => {
+    asked.push(model);
+    if (!status) throw new Error("server away");
+    return status;
+  },
+};
+const send = new Function(...Object.keys(deps), js)(...Object.values(deps)) as (
+  options: { pairId?: string },
+  queued?: { params: { checkpoint: string } },
+) => Promise<string>;
+const shown = () => store.getState().params.checkpoint;
+
+beforeEach(() => {
+  [status, idleUnload, asked, recorded] = [EMPTY, false, [], []];
+  displaced.clearChatModelDisplaced();
+  store.getState().setCheckpoint(SHOWN, "Q4_K_M");
+  store.setState({ modelLoading: false, loadedIsGguf: true, loras: [] });
+});
+
+test("a model unloaded elsewhere is loaded again by the next message", async () => {
+  assert.equal(await send({}), "", "an empty name takes the path that loads the last used model");
+  assert.equal(shown(), "");
+  assert.deepEqual(recorded, [{ id: SHOWN, kind: "gguf", ggufVariant: "Q4_K_M" }]);
+});
+
+test("also when a voice model took its place", async () => {
+  status = { active_model: "unsloth/orpheus-3b", is_audio: true, audio_type: "snac", loading: [] };
+  assert.equal(await send({}), "");
+});
+
+test("a queued message drops the name it was queued with", async () => {
+  const queued = { params: { ...store.getState().params } };
+  assert.equal(await send({}, queued), "");
+  assert.equal(queued.params.checkpoint, "");
+});
+
+test("a LoRA is not kept as the last used model", async () => {
+  store.setState({ loras: [{ id: SHOWN }] as never });
+  assert.equal(await send({}), "");
+  assert.deepEqual(recorded, []);
+});
+
+for (const [name, change] of Object.entries({
+  "a chat model is loaded": () => void (status = { active_model: SHOWN, loading: [] }),
+  "another chat model is loaded": () => void (status = { active_model: "unsloth/other", loading: [] }),
+  "a load is running on the server": () => void (status = { active_model: null, loading: [SHOWN] }),
+  "the server cannot be read": () => void (status = null),
+  "the server unloaded it for being idle": () => void (idleUnload = true),
+  "a character's model holds its place": () =>
+    displaced.markChatModelDisplaced({ checkpoint: SHOWN, variant: "Q4_K_M" } as never),
+})) {
+  test(`the shown model stays when ${name}`, async () => {
+    change();
+    assert.equal(await send({}), SHOWN);
+    assert.equal(shown(), SHOWN);
+  });
+}
+
+test("the server is not asked for a connected model, a compare pane or during a load", async () => {
+  await send({ pairId: "pair" });
+  store.setState({ modelLoading: true });
+  await send({});
+  store.setState({ modelLoading: false });
+  store.getState().setCheckpoint(CLOUD);
+  assert.equal(await send({}), CLOUD);
+  assert.deepEqual(asked, []);
+});
