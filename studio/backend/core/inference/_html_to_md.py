@@ -3579,12 +3579,17 @@ def _footer_lines(segment: str, site_links: SiteLinks) -> Iterator[tuple[str, bo
 
 _MAX_MICRODATA_CHARS = 512_000
 _JSON_LD_TAG = re.compile(
-    r"<!--|</?template(?=[\s/>])|<(?P<raw>script|style)(?=[\s/>])[^>]{0,2000}>", re.IGNORECASE
+    r"<!--|</?template(?=[\s/>])|<(?P<raw>script|style|textarea)(?=[\s/>])[^>]{0,2000}>",
+    re.IGNORECASE,
 )
 _JSON_LD_TYPE = re.compile(r"""\stype\s*=\s*["']?\s*application/ld\+json\b""", re.IGNORECASE)
-_RAW_END = {tag: re.compile(rf"</{tag}(?=[\s/>])", re.IGNORECASE) for tag in ("script", "style")}
+_RAW_END = {
+    tag: re.compile(rf"</{tag}(?=[\s/>])", re.IGNORECASE) for tag in ("script", "style", "textarea")
+}
 METADATA_RECORD = re.compile(r'\{"source": "(?:JSON-LD|microdata)", ')
 _PARTS = frozenset({"Offer", "AggregateOffer", "PostalAddress", "OpeningHoursSpecification"})
+# Markup in a textarea is text, but older Python versions parse it.
+_INERT_TAGS = frozenset({"template", "textarea"})
 _STRUCK_TAGS = frozenset({"del", "s", "strike"})
 
 
@@ -3648,7 +3653,7 @@ class _Microdata(HTMLParser):
             name = self.stack[i][0]
             if tag in _IMPLICIT_CLOSERS.get(name, ()):
                 self._pop_to(i)
-            elif name == "template" or name in barriers:
+            elif name in _INERT_TAGS or name in barriers:
                 break
 
     def handle_starttag(self, tag, attrs):
@@ -3656,7 +3661,7 @@ class _Microdata(HTMLParser):
             self._close_implicit(tag)
         if len(self.stack) >= 96 or self.fields >= 512 or self.scopes >= 256:
             raise ValueError("metadata budget")
-        if tag == "template" or any(row[0] == "template" for row in self.stack):
+        if tag in _INERT_TAGS or any(row[0] in _INERT_TAGS for row in self.stack):
             if tag not in _VOID_TAGS:
                 self.stack.append((tag, None, "", []))
             return

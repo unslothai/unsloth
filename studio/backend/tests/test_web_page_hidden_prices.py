@@ -408,8 +408,30 @@ def test_a_deep_page_keeps_the_metadata_read_before(scope):
 
 def test_metadata_that_is_not_part_of_the_page_is_not_read():
     old = _json_ld(_product("Old", 1))
-    out = _read(f"<!--{old}--><template>{old}</template>" + _json_ld(_product("Boots", 89)))
+    old += (
+        '<div itemscope itemtype="https://schema.org/Product"><b itemprop="name">Old</b>'
+        '<meta itemprop="priceCurrency" content="GBP"><b itemprop="price">1</b></div>'
+    )
+    out = _read(
+        f"<!--{old}--><template>{old}</template><textarea>{old}</textarea>"
+        + _json_ld(_product("Boots", 89))
+    )
     assert re.findall('"product": "(.*?)"', out) == ["Boots"]
+
+
+def test_a_page_of_only_metadata_is_quoted_whole(monkeypatch):
+    monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)
+    offers = [
+        _product(f"Zephyr {i} " + "n" * 100, "12345.67", sku = "s" * 110, color = "c" * 60)
+        for i in range(6)
+    ]
+    token = tools._REQUEST_TEXT.set("What does the Zephyr 5 cost?")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", _json_ld(offers)), 1_000)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    records = re.findall(r'\{"source".*', out)
+    assert records and all(record.endswith('"offer": "12345.67 GBP"}') for record in records)
 
 
 def test_metadata_far_into_a_long_page_is_read():
