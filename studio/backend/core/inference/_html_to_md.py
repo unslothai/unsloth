@@ -3637,6 +3637,7 @@ class _Microdata(HTMLParser):
     def _pop_to(self, i):
         for _, record, key, pieces in self.stack[i:]:
             if pieces:
+                # 89<sup>99</sup> is 89.99, so it must not read as 8999.
                 text = re.sub(r"(?<=\d)\0(?=\d)", " ", "\0".join(pieces))
                 self._put(record, key, _field(text.replace("\0", "")))
         del self.stack[i:]
@@ -3705,11 +3706,15 @@ class _Microdata(HTMLParser):
 
     def handle_data(self, data):
         if self.stack and self.stack[-1][1] and self.stack[-1][0] not in ("style", "script"):
-            for _, _, key, pieces in self.stack:
-                if key and len(pieces) < 16:
+            inner = False
+            for _, _, key, pieces in reversed(self.stack):
+                # A price must not take in the currency of an inner field.
+                if key and len(pieces) < 16 and not (inner and "price" in key.lower()):
                     pieces.append(data[:160])
+                    inner = True
 
 
+# Any other key makes it the price of a quantity, a period or a kind of customer.
 _PLAIN_PRICE_KEYS = frozenset(
     {"@type", "@id", "price", "priceCurrency", "priceType", "valueAddedTaxIncluded", "validThrough"}
 )

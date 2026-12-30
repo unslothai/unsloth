@@ -277,6 +277,34 @@ def test_the_last_field_of_a_page_without_end_tags_is_kept():
     assert '"hours": "Mo-Fr 09:00-17:00"' in out
 
 
+def test_a_name_with_an_inner_field_is_whole_and_a_price_stays_a_number():
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product">'
+        '<h2 itemprop="name">Phone <span itemprop="model">X</span></h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        '<span itemprop="price">89 <span itemprop="priceCurrency">GBP</span></span></div></div>'
+    )
+    assert '"product": "Phone X"' in out
+    assert '"offer": "89 GBP"' in out
+
+
+def test_an_excerpt_of_a_long_page_never_clips_a_metadata_record():
+    offer = {"@type": "Offer", "price": "12345.67", "priceCurrency": "USD", "sku": "s" * 100}
+    offer |= {"size": "large zephyr", "color": "c" * 80}
+    data = {"@type": "Product", "name": "Zephyr telescope " + "n" * 90, "offers": offer}
+    main = "".join(f"<p>{i}. {PROSE}</p>" for i in range(400))
+    page = f'<main>{main}</main><script type="application/ld+json">{json.dumps(data)}</script>'
+    token = tools._REQUEST_TEXT.set("What does the Zephyr telescope offer cost in USD?")
+    try:
+        out = tools._render_page(("html", "https://shop.example/", page), 16_000, 0)
+    finally:
+        tools._REQUEST_TEXT.reset(token)
+    assert tools._PAGE_READ_ON_RE.search(out)
+    for line in out.splitlines():
+        if '"source"' in line or '"offer"' in line:
+            assert '"offer": "12345.67 USD"' in line
+
+
 def test_an_empty_offer_does_not_hide_the_next_one():
     offer = '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
     out = _read(
