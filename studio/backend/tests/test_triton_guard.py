@@ -658,6 +658,7 @@ def test_the_command_names_the_package_and_index_of_the_installed_torch(
 def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_path, uv, space):
     """In PowerShell, < in a version is a redirection."""
     from core import _triton_guard as guard
+    from unsloth_pwsh_runner import run_pwsh
     from utils import mlx_repair
 
     home = tmp_path / ("Jo Li" if space else "jo")
@@ -692,7 +693,8 @@ def test_the_command_runs_in_a_shell_with_studios_own_python(monkeypatch, tmp_pa
         if windows
         else ["sh", "-c"]
     )
-    done = subprocess.run([*shell, line], capture_output = True, text = True, env = env, timeout = 120)
+    run = run_pwsh if windows else subprocess.run
+    done = run([*shell, line], capture_output = True, text = True, env = env, timeout = 120)
     assert done.returncode == 0, (line, done.stderr)
     said = done.stdout.replace('"', "").strip()
     assert said == (
