@@ -8435,7 +8435,6 @@ def _video_spare_worker_card(fam: Any, pipe: Any, plan: Any) -> Optional[int]:
         selection = current_selection()
         cards = same_model_secondaries(selection)
         if selection.automatic:
-            # A card with a chat model and room to spare is fine, one that computes for another job is not.
             busy = working_for_others(cards)
             cards = tuple(card for card in cards if card not in busy)
         return best_secondary(dataclasses.replace(selection, secondaries = cards)) if cards else None

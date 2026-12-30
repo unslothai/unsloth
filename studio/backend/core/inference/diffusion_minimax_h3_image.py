@@ -2434,7 +2434,6 @@ class StagedUploads:
             self.refused = True
             return None
         if size > locked:
-            # The word embeddings alone take 1.5 GB.
             out = torch.empty(host.shape, dtype = host.dtype, device = self.device)
             source, target = (t.view(-1).view(torch.uint8) for t in (host, out))
             for start in range(0, size, locked):

@@ -67,8 +67,8 @@ def test_the_encoder_gets_the_second_card_when_nothing_else_uses_it(host):
 @pytest.mark.parametrize(
     "util, automatic, card",
     [
-        ([90.0, 85.0], True, None),  # a training runs there
-        ([90.0, 0.0], True, 1),  # one burst, for example the end of a chat answer
+        ([90.0, 85.0], True, None),
+        ([90.0, 0.0], True, 1),
         ([None], True, 1),
         ([90.0, 90.0], False, 1),  # the user named the cards
     ],

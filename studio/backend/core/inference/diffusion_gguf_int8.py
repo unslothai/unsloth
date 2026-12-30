@@ -108,7 +108,6 @@ def _fold(text: Optional[str]) -> str:
 
 
 def _names_a_release(name: Optional[str]) -> bool:
-    """A repo or folder without a release (Qwen-Image-Edit-Rapid-AIO-GGUF) leaves the answer to the base."""
     return re.search(r"qwenimage[a-z]*2[5-9]\d\d", _fold(name)) is not None
 
 
