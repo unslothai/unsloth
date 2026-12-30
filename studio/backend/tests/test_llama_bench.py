@@ -3,6 +3,7 @@
 
 import os
 import sys
+import threading
 import time
 from concurrent.futures import Future
 from pathlib import Path
@@ -329,28 +330,42 @@ def test_chats_model_comes_back_after_a_stop_or_an_error(bench, monkeypatch, end
     assert len(client.reloads) == 1
 
 
-def test_a_reload_that_outlasts_the_wait_keeps_the_gpu_reserved(bench, monkeypatch):
+@pytest.mark.parametrize("failed", [None, RuntimeError("out of memory")])
+def test_a_reload_that_outlasts_the_wait_keeps_the_run_and_the_gpu_until_it_ends(
+    bench, monkeypatch, failed
+):
     client, _, _ = bench
     reload = Future()
+    waited = threading.Event()
 
     def timed_out(_snap, still_running):
         still_running(reload)
+        waited.set()
         return "TimeoutError"
 
     monkeypatch.setattr(llama_cpp_update, "_reload_after_update", timed_out)
+    monkeypatch.setattr("core.inference.llama_keepwarm.loaded_identity", lambda: None)
     assert client.post("/api/benchmarks/llama-bench/run", json = {}).status_code == 200
-    assert _wait(client)["status"] == "done"
+    assert waited.wait(10)
+    job = client.get("/api/benchmarks/llama-bench/status").json()["job"]
+    assert (job["status"], job["stage"]) == ("running", "Loading chat's model back")
     with pytest.raises(gpu_arbiter.BenchmarkRunningError):
         gpu_arbiter.refuse_during_benchmark()
     assert benchmarks_routes._loads_pending("other")
-    reload.set_result(None)
+    if failed:
+        reload.set_exception(failed)
+    else:
+        reload.set_result(None)
+    job = _wait(client)
+    # Only what the reload came to is told, not that it was slow.
+    assert job["status"] == "done"
+    assert ("out of memory" in job["notice"]) if failed else job["notice"] is None
     gpu_arbiter.refuse_during_benchmark()
     assert not benchmarks_routes._loads_pending("other")
 
 
 def test_the_reload_is_handed_over_only_while_it_still_runs(monkeypatch):
     import asyncio
-    import threading
 
     from core.inference import chat_media_swap
 

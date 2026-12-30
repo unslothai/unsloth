@@ -322,21 +322,20 @@ def _give_gpu_back(job: _Job, chat, had_model: bool) -> None:
         return
     gpu_arbiter.restore_chat_after_benchmark()
     release = hand_back(job.id)
-
-    def over(_reload = None) -> None:
-        gpu_arbiter.end_benchmark()
-        release()
-
     job.stage = "Loading chat's model back"
     unfinished: list = []
     try:
         error = _reload_after_update(chat, unfinished.append)
-    finally:
-        # One that outlasted the wait is still taking memory, so the GPU stays reserved until it ends.
+        # One that outlasted the wait is still taking memory, and may yet bring the model back.
         if unfinished:
-            unfinished[0].add_done_callback(over)
-        else:
-            over()
+            try:
+                unfinished[0].result()
+                error = None
+            except Exception as exc:
+                error = str(exc) or exc.__class__.__name__
+    finally:
+        gpu_arbiter.end_benchmark()
+        release()
     # Another model loaded first is the user's newer choice.
     if error and loaded_identity() is None:
         job.notice = f"Chat's model didn't load back: {error}"[:500]
