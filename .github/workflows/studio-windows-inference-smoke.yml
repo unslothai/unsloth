@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-# Only the install without Visual Studio; the other phases share one machine in studio-windows-ui-smoke.yml.
-
 name: Windows Unsloth GGUF CI
 
 on:

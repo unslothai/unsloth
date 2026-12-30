@@ -121,14 +121,10 @@ jobs:
           gh-token: ${{ secrets.GITHUB_TOKEN }}
           # Withheld on PR: this step runs checked-out PR code; public GGUF still downloads.
           hf-token: ${{ github.event_name != 'pull_request' && secrets.HF_TOKEN || '' }}
-
-      # Phase 4 starts from this list, as on a machine of its own.
       - name: List what the installer left in the Studio home
         id: home
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: bash .github/scripts/studio-home-as-installed.sh save
-
-      # Phases 1 and 3 only; phases 2 and 4 need no SDK.
       - name: Install OpenAI + Anthropic Python SDKs
         id: sdks
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
@@ -145,8 +141,6 @@ jobs:
           echo "STUDIO_PORT=18888" >> "$GITHUB_ENV"
           echo "STUDIO_LOG=logs/studio.log" >> "$GITHUB_ENV"
           echo "HF_HOME=${{ github.workspace }}/hf-cache" >> "$GITHUB_ENV"
-
-      # Phase 4 reads this model as well, so neither step waits for the SDKs.
       - name: Restore HF_HOME for ${{ env.GGUF_REPO }}
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         id: cache-hf

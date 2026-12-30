@@ -1,7 +1,5 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
-
-# Ends every process that runs from ~/.unsloth, then fails if one is left or a port still listens.
 param(
     [Parameter(Mandatory = $true)][string]$Phase,
     [Parameter(Mandatory = $true)][int[]]$Ports
