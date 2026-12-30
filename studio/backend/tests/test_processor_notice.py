@@ -86,6 +86,15 @@ def test_a_build_that_cannot_start_is_named_until_a_driver_update(pc, klass):
     assert fast.device == klass and fast.processor_notice is None
 
 
+def test_the_native_engine_says_nothing_of_a_missing_triton(pc, monkeypatch):
+    from core import _triton_guard
+
+    monkeypatch.setattr(_triton_guard, "_NOTICE", "Install it: pip install triton")
+    pc("cuda", dead = False).image()
+    status = pc.status()
+    assert status.loaded and status.slower_notice is None and status.slower_command is None
+
+
 def test_a_build_that_starts_without_finding_the_card_is_named(pc, monkeypatch):
     pc("vulkan", dead = False)
     _no_card_listed(monkeypatch)

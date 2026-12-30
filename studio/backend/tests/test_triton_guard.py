@@ -598,6 +598,17 @@ def test_a_load_without_the_triton_package_never_compiles(backend, broken):
     assert ("--force-reinstall" in got["slower_command"]) is broken
 
 
+def test_no_hint_without_a_card():
+    """A Mac and a processor-only install need no Triton."""
+    pytest.importorskip("torch.utils._triton")
+    got = _run(
+        _NO_TRITON.format(broken = False) + "torch.cuda.is_available = lambda: False\n"
+        "from core import _triton_guard as guard\n"
+        "out(builds = guard.ensure_triton_builds(), off = guard.triton_off_reason(), **guard.slower_status())\n"
+    )
+    assert got == {"builds": True, "off": None, "slower_notice": None, "slower_command": None}
+
+
 @pytest.mark.parametrize(
     "torch_version, asks, want",
     [
