@@ -248,6 +248,26 @@ def test_a_metadata_price_without_an_end_tag_stops_at_the_next_element(price):
     assert '"offer": "89 GBP"' in out
 
 
+@pytest.mark.parametrize(
+    "price",
+    [
+        '<span itemprop="price">89<template><span>123</span></template></span>',
+        '<span itemprop="price">89</span><template><b><meta itemprop="price" content="0"></b></template>',
+        '<table><tr><td itemprop="price">89<template><td itemprop="price">123</td></template></table>',
+        '<data itemprop="price" value="89">8<sup>9</sup>00</data>',
+        '<data itemprop="price" value="89" aria-label="8900">8900</data>',
+        '<ins itemprop="price" datetime="2026-12-01">89</ins>',
+    ],
+)
+def test_a_metadata_price_is_the_value_its_element_declares(price):
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+        f'<meta itemprop="priceCurrency" content="GBP">{price}</div></div>'
+    )
+    assert re.findall('"offer": "(.*?)"', out) == ["89 GBP"]
+
+
 @pytest.mark.parametrize("paragraphs", [0, 30])
 def test_metadata_records_stay_whole_across_reads(paragraphs, monkeypatch):
     monkeypatch.setattr(tools, "_loaded_context_tokens", lambda: None)

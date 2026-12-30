@@ -3604,7 +3604,7 @@ class _BusinessData(HTMLParser):
             name = self.stack[i][0]
             if tag in _IMPLICIT_CLOSERS.get(name, ()):
                 self._pop_to(i)
-            elif name in barriers:
+            elif name == "template" or name in barriers:
                 break
 
     def handle_starttag(self, tag, attrs):
@@ -3612,6 +3612,10 @@ class _BusinessData(HTMLParser):
             self._close_implicit(tag)
         if len(self.stack) >= 96 or self.fields >= 512 or len(self.microdata) >= 256:
             raise ValueError("metadata budget")
+        if tag == "template" or any(row[0] == "template" for row in self.stack):
+            if tag not in _VOID_TAGS:
+                self.stack.append((tag, None, "", []))
+            return
         attr = dict(attrs)
         parent = self.stack[-1][1] if self.stack else None
         record = parent
@@ -3647,7 +3651,11 @@ class _BusinessData(HTMLParser):
                 key = "previousPrice"
             if key:
                 self.fields += 1
-                value = attr.get("content") or attr.get("datetime") or attr.get("aria-label")
+                value = attr.get("value") if tag in ("data", "meter") else None
+                value = value or attr.get("content")
+                if not value and tag == "time":
+                    value = attr.get("datetime")
+                value = value or attr.get("aria-label")
                 if not value and tag == "link":
                     value = link
                 if value:
@@ -3666,7 +3674,7 @@ class _BusinessData(HTMLParser):
 
     def handle_data(self, data):
         if not self.reading and self.stack:
-            if self.stack[-1][0] not in ("style", "script", "template"):
+            if self.stack[-1][0] not in ("style", "script"):
                 for _, record, key, pieces in reversed(self.stack):
                     if record is not self.stack[-1][1]:
                         break
