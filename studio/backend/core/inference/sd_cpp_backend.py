@@ -3423,9 +3423,6 @@ def _install_kwargs(accelerator: str) -> dict[str, Any]:
         major = host_cuda_runtime_major()
         if major:
             kwargs["cuda_major"] = major
-    if cuda_ordinals_older_than_engine():
-        # The pick of a card then switches between the CUDA and the Vulkan build.
-        kwargs["keep_archives"] = True
     return kwargs
 
 
@@ -3458,7 +3455,9 @@ def _install_down_the_ladder(_install: Callable[..., Any], accelerator: str) -> 
                 raise _installer_module().UnrunnableBuildError(
                     known, accelerator = current, asset = "", tag = None
                 )
-            path = _install(**_install_kwargs(current))
+            # Beside an old card, the pick of a card switches between the CUDA and the Vulkan build.
+            keep = {"keep_archives": True} if cuda_ordinals_older_than_engine() else {}
+            path = _install(**_install_kwargs(current), **keep)
         except Exception as exc:  # noqa: BLE001
             if not _unrunnable_build(exc):
                 if refused:

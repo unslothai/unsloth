@@ -251,6 +251,19 @@ def test_other_pcs_keep_no_archive(changing, cards, monkeypatch):
     assert len(changing.downloads) == 2 and not kept.exists()
 
 
+@pytest.mark.parametrize("names", [(RTX,), (RTX, GTX)])
+def test_the_release_is_asked_the_same_way_beside_an_old_card(cards, monkeypatch, names):
+    cards(*names)
+    asked = []
+    for question in ("pinned_release_ships", "host_has_package", "pinned_arm64_cuda_shortfall"):
+        real = getattr(sdmod, question)
+        monkeypatch.setattr(sdmod, question, lambda _r = real, **k: (_r(**k), asked.append(k))[0])
+    bk.h3_gpu_build_expected(None, "cuda")
+    bk.native_package_missing("cuda")
+    bk.native_host_label("cuda")
+    assert len(asked) >= 3
+
+
 def _refused(ordinal):
     with pytest.raises(
         ValueError, match = f"GPU {ordinal} is too old .* Choose the newer NVIDIA card"
