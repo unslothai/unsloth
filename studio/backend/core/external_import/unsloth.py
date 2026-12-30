@@ -9,6 +9,7 @@ import hashlib
 import html
 import io
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -591,7 +592,6 @@ def _copy_chat_files(
     summary: ImportSummary,
 ) -> None:
     from core.inference import tools
-    from routes.inference import _sandbox_listing_names
 
     projects = {}
     prefix = tools.project_session_id("")
@@ -697,11 +697,7 @@ def _copy_chat_files(
                     target = f"{thread_id}@{stable_id('workspace', target, messages[0]['id'])}"
                 retained = used.get(old, set()) - downloads
                 if retained:
-                    carry = {
-                        name: folder
-                        for name in _sandbox_listing_names(str(folder))
-                        if name in retained
-                    }
+                    carry = dict.fromkeys(_present(folder, retained), folder)
         for record in records:
             record["sessionId"] = target
         if downloads:
@@ -789,20 +785,37 @@ def _download_folder(db: Path, session_id: str, project: Optional[dict]) -> tupl
     return home, folder
 
 
+def _present(folder: Path, names: set[str]) -> set[str]:
+    """The names the chat can download; looked up one by one, as a folder listing is capped."""
+    from core.backup.contents import is_plain_name
+    from core.inference.tools import _INTERNAL_SANDBOX_FILES, _servable_segment
+
+    def servable(name):
+        *folders, _ = parts = name.split("/")
+        return (
+            is_plain_name(name)
+            and name not in _INTERNAL_SANDBOX_FILES
+            and all(map(_servable_segment, parts))
+            and not any(part.startswith(".") for part in folders)
+        )
+
+    return {name for name in names if servable(name) and os.path.isfile(folder / name)}
+
+
 def _newer_in_source(
     db: Path, session_id: str, project: Optional[dict], chat: str, name: str, local: Path
 ) -> bool:
     from core import library
-    if not local.is_file():
+    try:
+        with library._open_regular(str(local)) as copy:
+            here = _sha256(copy)
+    except (OSError, LookupError):
         return True
     try:
         home, folder = _download_folder(db, session_id, project)
         versions = _saved_versions(home, folder, project, chat, {name})
-        with (
-            library._open_regular(str(local)) as copy,
-            _download_source(home, folder, versions, name) as source,
-        ):
-            return _sha256(copy) != _sha256(source)
+        with _download_source(home, folder, versions, name) as source:
+            return _sha256(source) != here
     except (OSError, RuntimeError, LookupError):
         return False
 
@@ -826,14 +839,12 @@ def _copy_downloads(
 ) -> None:
     from core.backup import contents, restore
     from core.inference.os_sandbox import TOOL_TEMP_DIRNAME
-    from routes.inference import _sandbox_listing_names
 
     try:
         home, folder = _download_folder(db, session_id, project)
         versions = _saved_versions(home, folder, project, chat, files)
         names = {name for name, digest in versions.items() if isinstance(digest, str)}
-        if files - names:
-            names.update(_sandbox_listing_names(str(folder)))
+        names |= _present(folder, files - names)
         include = contents.chat_file_filter(include_media = True)
         owner, workspace = studio_db.split_import_session(thread_id)
         destination = restore._chat_folder(owner) / workspace

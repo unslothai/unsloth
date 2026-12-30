@@ -1648,7 +1648,24 @@ def test_unsloth_import_keeps_a_linked_file_with_a_colon(other, monkeypatch, nam
     assert "/api/inference/" not in reply["content"][0]["text"]
 
 
-@pytest.mark.parametrize("case", ["deleted", "unlisted", "missing"])
+def test_unsloth_import_finds_a_file_beside_a_large_package_folder(other, monkeypatch):
+    from core.inference import tools
+    from routes import inference
+
+    monkeypatch.setattr(inference, "_MAX_SNAPSHOT_FILES", 3)
+    folder = other / "sandbox" / "t1"
+    for name in (*(f"node_modules/{i}.js" for i in range(5)), "reports/report.csv"):
+        (folder / name).parent.mkdir(parents = True, exist_ok = True)
+        (folder / name).write_bytes(b"kept")
+    result = {"sessionId": "t1", "files": [{"name": "reports/report.csv"}]}
+    call = {"type": "tool-call", "toolCallId": "n", "toolName": "python", "result": result}
+    _add_source_reply(other, monkeypatch, "t1-m2", [call])
+    assert run_import(unsloth.SOURCE, home = other).missing_documents == []
+    local = Path(tools.managed_workdir(thread_id_for(unsloth.SOURCE, "t1")))
+    assert (local / "reports/report.csv").read_bytes() == b"kept"
+
+
+@pytest.mark.parametrize("case", ["deleted", "unlisted", "missing", "replaced"])
 def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, case):
     from core.inference import tools
 
@@ -1673,6 +1690,15 @@ def test_unsloth_import_links_the_latest_version_of_a_file(other, monkeypatch, c
         rows = reply(n, [call])
     if case == "deleted":
         studio_db.sync_chat_messages(tid, rows[:-1], prune_missing = True)
+    elif case == "replaced":
+        session = rows[-1]["content"][0]["result"]["sessionId"]
+        local = Path(tools.reply_workdir(session)) / "report.csv"
+        local.rename(local.with_name("mine.csv"))
+        try:
+            local.symlink_to(local.with_name("mine.csv"))
+        except OSError:
+            pytest.skip("this system does not allow links")
+        (folder / "report.csv").write_bytes(b"third")
     else:
         # The file cards of a reply are capped, so only its link may name a rewritten file.
         (folder / "report.csv").write_bytes(b"third")
