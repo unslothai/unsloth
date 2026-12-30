@@ -309,8 +309,11 @@ async function writeGlobalPrompt(
     confirmed = await migratePrompt(snapshot.before, pending);
     assertAccount();
   }
-  if (confirmed && snapshot.current() && (!promptMigration || readPending().promptMigration)) {
-    if (pending && promptMigration) clearSent({ globalSystemPrompt: pending }, resetAt);
+  const now = readPending();
+  const migrating = promptMigration && now.promptMigration;
+  const newerReset = now.resetAt !== undefined && now.resetAt !== resetAt;
+  if (confirmed && pending && migrating) clearSent({ globalSystemPrompt: pending }, resetAt);
+  if (confirmed && !newerReset && migrating === promptMigration && snapshot.current()) {
     useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
   } else {
     await refreshGlobalPrompt(true);

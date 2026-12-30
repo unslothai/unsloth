@@ -918,6 +918,36 @@ test("a save in another window during a migration does not block later refreshes
   }
 });
 
+for (const other of ["reset", "reload"] as const) {
+  test(`a prompt save respects another window's ${other} before the reply`, async () => {
+    freshBrowser();
+    const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+    useGlobalSystemPromptStore.setState(original);
+    if (other === "reload") markPending(["globalSystemPrompt"], ["systemPrompt"], true);
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = async (_url, init) => {
+      if (init?.method === "PUT") {
+        if (other === "reset") {
+          // Its storage event has not arrived yet.
+          store.delete(GLOBAL_SYSTEM_PROMPT_KEY);
+          writePending({ ...readPending(), globalSystemPrompt: true, resetAt: 2 });
+        } else {
+          fireWindowEvent("storage", { key: GLOBAL_SYSTEM_PROMPT_KEY });
+          await elapse(1);
+        }
+      }
+      return Response.json({ ...empty, globalSystemPrompt: updated });
+    };
+    try {
+      assert.equal(await saveGlobalPrompt({ systemPrompt: "After" }, original), null);
+      assert.equal(store.has(GLOBAL_SYSTEM_PROMPT_KEY), other === "reload");
+      assert.equal(readPending().globalSystemPrompt, other === "reset");
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+}
+
 test("a migration discovered mid-save cannot mask the confirmed prompt", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
