@@ -15,6 +15,7 @@ import {
   previewSignature,
   hasEnhancedPrompt,
   parsePromptUpsamplerStatus,
+  upsamplerMemoryNote,
   PROMPT_UPSAMPLER_ROUTES,
   promptUpsamplerCapability,
   readEnhanceChoices,
@@ -297,4 +298,21 @@ test("the upsampler warms only while Enhance is on and its files are ready", () 
   const page = readSrc("features/images/images-page.tsx");
   assert.match(page, /modelKey=\{`\$\{status\?\.repo_id \?\? ""\}\|\$\{status\?\.gguf_filename \?\? ""\}\|\$\{loadEpoch\}`\}/);
   assert.match(page, /if \(wasLoading\.current && busy !== "loading"\) setLoadEpoch/);
+});
+
+test("too little free GPU memory is said before the download and after a picture", () => {
+  const short = { fits: false, needs_free_bytes: 5_010_000_000, free_bytes: 3_880_000_000 };
+  const status = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory: short });
+  const note = upsamplerMemoryNote(status);
+  assert.match(note ?? "", /needs about 5\.0 GB of free GPU memory and 3\.9 GB is free now/);
+  assert.equal(enhancementNotice("unavailable", status)?.description, note);
+  const roomy = parsePromptUpsamplerStatus({ supported: true, downloaded: true, memory: { ...short, fits: true } });
+  assert.equal(upsamplerMemoryNote(roomy), null);
+  assert.match(enhancementNotice("unavailable", roomy)?.description ?? "", /could not start/);
+  // An older server, an unknown reading, and a missing download that has its own notice.
+  for (const memory of [undefined, { fits: null }]) {
+    assert.equal(upsamplerMemoryNote(parsePromptUpsamplerStatus({ memory })), null);
+  }
+  assert.equal(enhancementNotice("unavailable", parsePromptUpsamplerStatus({ supported: true, memory: short })), null);
+  assert.equal(enhancementNotice("unavailable"), null);
 });

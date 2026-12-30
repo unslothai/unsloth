@@ -643,6 +643,7 @@ import {
   withEnhanceChoice,
 } from "./lib/prompt-enhance";
 import { EnhancedPromptRecipeRow, EnhancePromptControls } from "./prompt-enhance-panel";
+import { getPromptUpsamplerStatus } from "./prompt-upsampler-api";
 import { recipeTimeLabel } from "./lib/recipe-time";
 import { offersStagePicture, stripPickShowsOnly, toolTakesStage } from "./lib/tool-source";
 import { upscaledSize } from "./lib/upscale-size";
@@ -6360,8 +6361,15 @@ export function ImagesPage({
           setSessionSeed(runSeed);
         }
         if (enhanceOn && exact === null && upsamplerCapability.supported) {
-          const notice = enhancementNotice(res.images[0]?.prompt_enhancement);
-          if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+          const outcome = res.images[0]?.prompt_enhancement;
+          const tell = (notice: ReturnType<typeof enhancementNotice>) => {
+            if (notice) toast.info(notice.title, { id: "prompt-enhancement-notice", description: notice.description });
+          };
+          if (outcome === "unavailable") {
+            void getPromptUpsamplerStatus(undefined, status?.family)
+              .then((upsampler) => tell(enhancementNotice(outcome, upsampler)))
+              .catch(() => {});
+          } else tell(enhancementNotice(outcome));
         }
         if (res.images.some((image) => image.snapback === false)) {
           toast.info("Unchanged areas were not restored", {

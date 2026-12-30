@@ -461,15 +461,14 @@ def status() -> dict:
             if present is None
         ]
     )
+    size = size or ENHANCER_FILE_SIZES.get(model_name) or ENHANCER_FILE_SIZES[ENHANCER_MODEL_FILE]
     return {
         "supported": binary is not None,
         "downloaded": model is not None,
         "loaded": bool(binary and model) and pup.get_sidecar().serves(binary, model, None),
         "repo": ENHANCER_REPO,
         "filename": model_name,
-        "size_bytes": size
-        or ENHANCER_FILE_SIZES.get(model_name)
-        or ENHANCER_FILE_SIZES[ENHANCER_MODEL_FILE],
+        "size_bytes": size,
         "mmproj_filename": ENHANCER_MMPROJ_FILE,
         "mmproj_size_bytes": ENHANCER_FILE_SIZES[ENHANCER_MMPROJ_FILE],
         "mmproj_downloaded": mmproj is not None,
@@ -477,6 +476,7 @@ def status() -> dict:
         "current_downloaded": current_downloaded,
         "current_missing_bytes": sum(ENHANCER_FILE_SIZES.get(name, 0) for name in missing),
         "override": is_overridden,
+        "memory": pup.memory_status(size),
         "download": download_status(),
     }
 

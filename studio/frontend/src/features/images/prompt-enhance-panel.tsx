@@ -29,6 +29,7 @@ import {
 import {
   ENHANCE_PROMPT_LABEL,
   enhancePromptHint,
+  upsamplerMemoryNote,
   type PromptUpsamplerPreviewRequest,
   type PromptUpsamplerStatus,
   upsamplerDownloadBytes,
@@ -100,6 +101,7 @@ function UpsamplerDownloadNotice({
   const fraction = upsamplerDownloadFraction(download);
   const downloadBytes = upsamplerDownloadBytes(status);
   const size = downloadBytes > 0 ? formatBytes(downloadBytes) : null;
+  const memoryNote = status.downloaded ? null : upsamplerMemoryNote(status);
   const start = async () => {
     setBusy(true);
     try {
@@ -159,7 +161,7 @@ function UpsamplerDownloadNotice({
               ? `Prompts are enhanced with an earlier upsampler quant (${status.filename})${status.mmproj_downloaded ? "" : ", edits from the text alone"}. Download the current one${size ? ` (${size})` : ""} for better captions.`
               : status.downloaded
               ? `The prompt upsampler's vision projector${size ? ` (${size})` : ""} is not downloaded. Until it is, edits are enhanced from the text alone.`
-              : `The prompt upsampler${size ? ` (${size})` : ""} is not downloaded. Until it is, prompts run as typed.`}
+              : memoryNote ?? `The prompt upsampler${size ? ` (${size})` : ""} is not downloaded. Until it is, prompts run as typed.`}
           </span>
           {download.error && !download.cancelled ? (
             <span className="text-destructive">{download.error}</span>
@@ -174,7 +176,7 @@ function UpsamplerDownloadNotice({
               onClick={() => void start()}
             >
               {busy ? <Spinner className="size-3.5" /> : <HugeiconsIcon icon={Download01Icon} className="size-3.5" />}
-              {size ? `Download (${size})` : "Download"}
+              {`${memoryNote ? "Download anyway" : "Download"}${size ? ` (${size})` : ""}`}
             </Button>
           ) : (
             <span className="text-muted-foreground">Ask the owner of this Unsloth install to download it.</span>
@@ -276,7 +278,13 @@ export function EnhancePromptControls({
     }
   };
 
+  // What is free changes with the model on the GPU.
+  useEffect(() => {
+    if (modelKey) refresh();
+  }, [modelKey, refresh]);
+
   const needsDownload = enabled && status !== null && upsamplerNeedsDownload(status);
+  const memoryNote = enabled && status?.supported && status.downloaded ? upsamplerMemoryNote(status) : null;
   const canPreview = status === null || status.downloaded;
   const stale = preview !== null && preview.signature !== previewSignature(previewRequest());
 
@@ -305,6 +313,11 @@ export function EnhancePromptControls({
       </div>
       {needsDownload && status ? (
         <UpsamplerDownloadNotice status={status} family={family} onChanged={refresh} />
+      ) : null}
+      {memoryNote ? (
+        <p data-testid="prompt-upsampler-memory" className="text-ui-12 leading-snug text-muted-foreground">
+          {memoryNote}
+        </p>
       ) : null}
       {preview ? (
         <div
