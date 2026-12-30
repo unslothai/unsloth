@@ -4175,6 +4175,48 @@ def _keep_hub_model_card(
         return True
 
 
+def _say_if_a_lora_stays_on_the_hub(
+    repo_id,
+    token = None,
+    folder = "",
+):
+    """Called after merged weights were uploaded. Files of the user on the Hub are never deleted."""
+    try:
+        repo_id, _ = _determine_username(os.fspath(repo_id), None, token)
+        name = f"{folder}/adapter_config.json" if folder else "adapter_config.json"
+        if HfApi(token = token).file_exists(repo_id, name):
+            print(
+                f"Unsloth: {repo_id} still holds a LoRA adapter ({name}) from an earlier upload. Nothing was "
+                "deleted, but loading this repo can apply that LoRA on top of the merged weights, or load the base "
+                "model instead of them. Delete that file on the Hub, or push to a new repo."
+            )
+    except Exception:
+        pass  # Only a hint: the upload itself is done.
+
+
+def _checks_the_hub_for_an_old_lora(fn):
+    import inspect
+
+    signature = inspect.signature(fn)
+
+    @functools.wraps(fn)
+    def wrapper(*args, **kwargs):
+        result = fn(*args, **kwargs)
+        given = signature.bind(*args, **kwargs).arguments
+        repo_id = given.get("repo_id")
+        if repo_id is None and given.get("push_to_hub"):
+            repo_id = given["save_directory"]
+        if (
+            repo_id is not None
+            and given.get("is_main_process", True)
+            and not _is_adapter_save_method(given.get("save_method"))
+        ):
+            _say_if_a_lora_stays_on_the_hub(repo_id, given.get("token"))
+        return result
+
+    return wrapper
+
+
 def _hub_model_card_with(api, repo_id, revision, tags, datasets):
     # None: nothing to add, or the card cannot be read.
     added = {"tags": tags, "datasets": datasets}
@@ -10533,6 +10575,7 @@ def _fsdp2_merged_gather_options(model, args, kwargs):
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
+@_checks_the_hub_for_an_old_lora
 def unsloth_generic_save_pretrained_merged(
     self,
     save_directory: Union[str, os.PathLike],
@@ -10711,6 +10754,7 @@ def unsloth_generic_save_pretrained_merged(
     offload_to_cpu = lambda self, args, kwargs: _fsdp2_merged_offload(self, args, kwargs),
     gather_options = _fsdp2_merged_gather_options,
 )
+@_checks_the_hub_for_an_old_lora
 def unsloth_generic_push_to_hub_merged(
     self,
     repo_id: str,
@@ -10871,6 +10915,16 @@ def unsloth_generic_push_to_hub_merged(
     _collect_garbage()
 
 
+def _push_torchao_model(model, tokenizer, repo_id, token):
+    # Transformers 5 has no `safe_serialization` here and saves like its save_pretrained, which ignores it.
+    keywords = (
+        {"safe_serialization": False} if _honours_safe_serialization(model.push_to_hub) else {}
+    )
+    model.push_to_hub(repo_id, token = token, **keywords)
+    tokenizer.push_to_hub(repo_id, token = token)
+    _say_if_a_lora_stays_on_the_hub(repo_id, token)
+
+
 def _unsloth_save_torchao_with_attached_config(
     model,
     save_directory: Union[str, os.PathLike],
@@ -10905,8 +10959,7 @@ def _unsloth_save_torchao_with_attached_config(
 
     with _torchao_hf_quantizer_attached(model):
         if push_to_hub:
-            model.push_to_hub(save_directory, safe_serialization = safe_serialization, token = token)
-            tokenizer.push_to_hub(save_directory, token = token)
+            _push_torchao_model(model, tokenizer, save_directory, token)
         else:
             model.save_pretrained(save_directory, safe_serialization = safe_serialization)
             tokenizer.save_pretrained(save_directory)
@@ -11294,10 +11347,7 @@ def _unsloth_save_torchao_with_given_config(
             safe_serialization = False
 
             if push_to_hub:
-                quantized_model.push_to_hub(
-                    torchao_save_directory, safe_serialization = safe_serialization, token = token
-                )
-                tokenizer.push_to_hub(torchao_save_directory, token = token)
+                _push_torchao_model(quantized_model, tokenizer, torchao_save_directory, token)
             else:
                 quantized_model.save_pretrained(
                     torchao_save_directory, safe_serialization = safe_serialization
