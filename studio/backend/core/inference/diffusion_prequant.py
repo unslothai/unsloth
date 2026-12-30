@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import os
 import functools
@@ -10,7 +11,7 @@ import re as _re
 import threading as _threading
 from dataclasses import dataclass
 from collections.abc import Sequence
-from typing import Any, Optional
+from typing import Any, Iterator, Optional
 
 from .diffusion_load_stop import raise_if_load_stopped
 from .diffusion_nvfp4_flag import nvfp4_blocked
@@ -798,6 +799,19 @@ def with_declared_safetensors_twins(
 
 
 _LOCAL_FILES_ONLY = contextvars.ContextVar("unsloth_prequant_local_files_only", default = False)
+_DOWNLOAD_FOLLOWS = contextvars.ContextVar("unsloth_prequant_download_follows", default = False)
+
+
+@contextlib.contextmanager
+def download_follows() -> Iterator[None]:
+    """A load is about to fetch the file: a header question that got no answer is asked once more."""
+    token = _DOWNLOAD_FOLLOWS.set(True)
+    try:
+        yield
+    finally:
+        _DOWNLOAD_FOLLOWS.reset(token)
+
+
 _LOAD_HF_TOKEN: contextvars.ContextVar = contextvars.ContextVar(
     "unsloth_prequant_hf_token", default = None
 )
@@ -2001,9 +2015,15 @@ def hosted_prequant_refusal(
                 header, exists = read_hub_checkpoint_header(
                     source.location, candidate, token = hf_token
                 )
+                unread = header is None and is_safetensors_checkpoint(candidate)
+                if _DOWNLOAD_FOLLOWS.get() and unread and exists is not False:
+                    # Left unknown, the whole file is fetched first and refused after.
+                    header, exists = read_hub_checkpoint_header(
+                        source.location, candidate, token = hf_token, insist = True
+                    )
                 if exists is False:
                     continue
-                answered = exists is not None
+                answered = exists is not None and not (unread and header is None)
                 name = candidate
                 break
         reason = None
@@ -2464,18 +2484,19 @@ def load_prequantized_transformer(
             return None
 
         if source.kind == "repo":
-            refusal = hosted_prequant_refusal(
-                source,
-                scheme,
-                base = base,
-                min_features = min_features,
-                fast_accum = fast_accum,
-                component = component,
-                hf_token = hf_token,
-                cache_dir = cache_dir,
-                local_files_only = local_files_only,
-                logger = logger,
-            )
+            with download_follows():
+                refusal = hosted_prequant_refusal(
+                    source,
+                    scheme,
+                    base = base,
+                    min_features = min_features,
+                    fast_accum = fast_accum,
+                    component = component,
+                    hf_token = hf_token,
+                    cache_dir = cache_dir,
+                    local_files_only = local_files_only,
+                    logger = logger,
+                )
             if refusal is not None:
                 _LAST_FAILURE.text = _ABS_PATH.sub("", f"ValueError: {refusal}")[:300]
                 return None

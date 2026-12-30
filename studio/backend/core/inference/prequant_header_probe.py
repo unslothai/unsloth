@@ -185,15 +185,16 @@ def read_hub_checkpoint_header(
     token: Optional[str] = None,
     revision: Optional[str] = None,
     timeout_seconds: float = TIMEOUT_SECONDS,
+    insist: bool = False,
 ) -> tuple:
-    """(header or None, exists); exists is False only on a definite 404."""
+    """(header or None, exists); exists is False only on a definite 404. ``insist`` asks a slow Hub too."""
     try:
         from huggingface_hub import get_hf_file_metadata, hf_hub_url
         from huggingface_hub.utils import build_hf_headers
     except Exception:  # noqa: BLE001
         return None, None
     deadline = time.monotonic() + timeout_seconds
-    looks = only_looks.set(True)
+    looks = only_looks.set(not insist)
     try:
         meta = get_hf_file_metadata(
             hf_hub_url(repo_id, filename, revision = revision),
