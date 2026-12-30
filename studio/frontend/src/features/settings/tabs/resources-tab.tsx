@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
-import { ElectricitySettings } from "@/features/monitor/electricity-ui";
+import { ElectricitySettings } from "@/features/monitor/electricity-settings";
 import { SETTINGS_PAGE_HEADER } from "@/features/settings/components/settings-page-header";
 import {
   MONITOR_DETAIL_METRICS,

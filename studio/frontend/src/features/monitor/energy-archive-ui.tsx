@@ -62,8 +62,10 @@ function ArchiveRows({ archive, onDeleted }: { archive: Archive; onDeleted: () =
     setBusy(true);
     setError("");
     try {
-      const file = await archiveCsv(archive, range,
-        start => readArchive(archive, range, start, controller.signal, false));
+      const file = await archiveCsv(archive, range, async (start, remaining) => {
+        const page = await readArchive(archive, remaining, 0, controller.signal, false);
+        return { ...page, count: start + page.count };
+      });
       controller.signal.throwIfAborted();
       guardArchive(archive);
       await downloadBlobStreaming(file, "unsloth-energy-" + archive.currency + "-" + archive.id.slice(0, 8) + ".csv");

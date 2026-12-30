@@ -139,3 +139,23 @@ test("a damaged day on a later page flags earlier CSV rows without dropping them
   assert.ok(lines.every(row => row.split(",").length === 11));
   assert.ok(lines[1].endsWith(",false") && lines[101].endsWith(",true"));
 });
+
+
+test("CSV advances by date through sparse pages and rejects a reversed page", async () => {
+  const first = rows(0, 101);
+  first.days[99].day = "2024-03-01";
+  const last = rows(100, 101);
+  last.days[0].day = "2024-02-18";
+  const ranges: string[] = [];
+  const csv = await archiveCsv(archive, allDates, async (offset, remaining) => {
+    ranges.push(remaining.last);
+    return offset ? last : first;
+  });
+  assert.deepEqual(ranges, ["9999-12-31", "2024-02-29"]);
+  assert.equal((await csv.text()).trim().split("\r\n").length, 102);
+  await assert.rejects(archiveCsv(archive, allDates, async () => {
+    const page = rows(0, 2);
+    page.days.reverse();
+    return page;
+  }));
+});

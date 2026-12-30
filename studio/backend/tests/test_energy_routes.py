@@ -1,6 +1,8 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 from __future__ import annotations
 
+import json
+
 import pytest
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
@@ -150,7 +152,12 @@ def test_archive_access_and_revision_do_not_cross_accounts(api):
         assert c.get(path).status_code == status
         assert c.post(path + "/delete", json = change).status_code == status
     who[0] = first
+    url = "http://testserver/api/energy"
+    before = c.get(url, params = {"compact": "init"}).json()
     result = c.post(path + "/delete", json = change)
+    updated = c.get(url, params = {"compact": before["config"]}).json()
+    assert updated["revision"] == before["revision"]
+    assert updated["archives"][0]["revision"] == archive["revision"] + 1
     assert result.status_code == 200
     assert result.json()["plan"]["currency"] == "EUR"
     assert result.json()["archives"][0]["currency"] == "RUB"
@@ -388,3 +395,103 @@ def test_gap_log_is_owner_only_and_dates_and_revision_are_strict(api, tmp_path):
         assert "health" not in client.get("").json()
     who[0] = None
     assert client.get(path).status_code == 401
+
+
+@pytest.mark.parametrize(
+    "bad", [{"slots": []}, {"rates": ["-1"]}, {"slots": [{"start": "00:00", "zone": -1}]}]
+)
+def test_corrupt_stored_tariff_pauses_billing_and_can_be_repaired(api, tmp_path, bad):
+    from test_energy_host import OWNER, PLAN as valid, setup
+
+    client, who = api
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    hw, _, service, reopen = setup(tmp_path)
+    hw.step()
+    service.tick()
+    raw = json.dumps(dict(valid, **bad))
+    with service.store.batch() as db:
+        db.execute("UPDATE energy_meters SET plan=?", (raw,))
+    client.app.state.energy = service = reopen()
+    hw.step()
+    service.tick()
+    result = client.get("http://testserver/api/energy")
+    assert result.status_code == 200
+    snapshot = result.json()
+    assert snapshot["damagedPlan"] and not snapshot["plan"]["enabled"]
+    assert snapshot["rate"] is None
+    assert snapshot["totals"]["Today"]["seconds"] == 3
+    with service.store.batch() as db:
+        assert db.execute("SELECT plan FROM energy_meters").fetchone()[0] == raw
+    repaired = client.put("settings", json = dict(plan = valid, timezone = "UTC", expected = 1))
+    assert repaired.status_code == 200 and not repaired.json().get("damagedPlan")
+    hw.step()
+    service.tick()
+    assert reopen().view(OWNER)["totals"]["Today"]["seconds"] == 6
+
+
+def test_snapshot_lookup_error_is_not_a_missing_endpoint(api, monkeypatch):
+    client, _ = api
+
+    def broken(*args, **kwargs):
+        raise IndexError()
+
+    monkeypatch.setattr(client.app.state.energy, "view", broken)
+    assert client.get("http://testserver/api/energy").status_code == 503
+
+
+def test_compact_poll_only_fetches_config_on_change_and_usage_on_demand(api, tmp_path):
+    from test_energy_host import OWNER, PLAN as valid, setup
+
+    client, who = api
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    hw, people, service, reopen = setup(tmp_path)
+    hw.window("x", 1, 2, 100)
+    hw.step()
+    service.tick()
+    client.app.state.energy = service
+    calls = []
+    service.directory = lambda: calls.append(1) or people
+    url = "http://testserver/api/energy"
+    first = client.get(url, params = {"compact": "init"}).json()
+    assert "host" not in first and first["activity"] and first["plan"] == valid
+    params = {"compact": first["config"]}
+    again = client.get(url, params = params).json()
+    assert "plan" not in again and "archives" not in again and not calls
+    assert again["totals"]["Today"]["seconds"] == 3
+    assert client.get("usage?period=all").json()["rows"][0]["tokens"] == 100
+    assert client.get(url).json()["host"]["rows"][0]["label"] == "Alice"
+    service.configure(OWNER, dict(valid, rates = ["1", "2"]), "UTC", 1)
+    changed = client.get(url, params = params).json()
+    assert changed["plan"]["rates"] == ["1", "2"] and changed["config"] != first["config"]
+    client.app.state.energy = reopen()
+    assert "plan" in client.get(url, params = {"compact": changed["config"]}).json()
+    who[0] = AccountContext("x", "Alice", "user", "session")
+    member = client.get(url, params = params).json()
+    assert member["ownerOnly"] and not member["plan"]["enabled"]
+    assert not {"host", "health", "activity"}.intersection(member)
+    assert client.get("usage?period=all").status_code == 403
+
+
+def test_undecodable_tariff_preserves_history_across_explicit_repair(api, tmp_path):
+    from test_energy_host import OWNER, PLAN as valid, setup
+
+    client, who = api
+    who[0] = AccountContext(*OWNER, "owner", "session")
+    hw, _, service, reopen = setup(tmp_path)
+    hw.step()
+    service.tick()
+    with service.store.batch() as db:
+        db.execute("UPDATE energy_meters SET plan=CAST(x'ff' AS TEXT)")
+    client.app.state.energy = reopen()
+    result = client.get("http://testserver/api/energy")
+    assert result.status_code == 200
+    view = result.json()
+    assert view["damagedPlan"] and view["plan"]["currency"] == "XXX"
+    assert view["totals"]["Today"]["seconds"] == 3
+    repair = dict(plan = valid, timezone = "UTC", expected = 1)
+    # Older clients must not relabel settled amounts without requesting an archive.
+    assert client.put("settings", json = repair).status_code == 400
+    repaired = client.put("settings", json = dict(repair, archiveOnChange = True))
+    assert repaired.status_code == 200
+    archived = reopen().view(OWNER)["archives"]
+    assert len(archived) == 1 and archived[0]["currency"] == "XXX"

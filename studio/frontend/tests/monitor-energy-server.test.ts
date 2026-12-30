@@ -539,6 +539,33 @@ test("the server owns accounting, migration and revisions", async (t) => {
     assert.equal(state().revision,3);
     assert.equal(state().totals?.Today.tokens,135);
   });
+  await t.test("compact polling reuses only a matching configuration and requests activity on demand", async () => {
+    const {readUsage} = await import("../src/features/monitor/energy-collector.ts");
+    const snap = {...snapshot(31), activity:true, config:"page-one", archives:[]};
+    respond = () => Response.json(snap);
+    await advance();
+    assert.match(calls.at(-1)!.path, /compact=/);
+    const previous = state().plan;
+    const small = {...snap, plan:undefined, archives:undefined};
+    respond = () => Response.json({...small, rate:7});
+    await advance();
+    assert.match(calls.at(-1)!.path, /compact=page-one/);
+    assert.equal(state().plan, previous);
+    assert.equal(state().rate, 7);
+    assert.ok(state().host);
+    respond = () => Response.json({revision:31, today:snap.today, timezone:snap.timezone,
+      rows:[{kind:"user",label:"Ada",tokens:70,seconds:1}]});
+    const report = await readUsage(state().host!, {period:"all"}, new AbortController().signal);
+    assert.equal(report.rows[0].tokens,70);
+    assert.match(calls.at(-1)!.path,/usage\?period=all/);
+    respond = () => Response.json({...small, session:"other",rate:9});
+    await advance();
+    assert.ok(state().error);
+    assert.equal(state().rate,null);
+    respond = () => Response.json(snapshot(3));
+    await advance();
+    assert.doesNotMatch(calls.at(-1)!.path,/compact=page-one/);
+  });
   await t.test("a slow usage read survives changing counts but never a renamed account", async () => {
     const { readUsage } = await import("../src/features/monitor/energy-collector.ts");
     const snap = snapshot(3);

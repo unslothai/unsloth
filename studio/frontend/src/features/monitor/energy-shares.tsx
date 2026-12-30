@@ -10,9 +10,13 @@ import {
   allDates,
   validDates,
 } from "./energy-archive.ts";
-import { guardUsage, readArchive, readUsage, usePower } from "./energy-collector";
+import { type Activity, guardUsage, readArchive, readUsage, usePower } from "./energy-collector";
 import { reportReader } from "./energy-reports.ts";
 import { type UsageFilter, sameUsers, usageCsv } from "./energy-usage.ts";
+
+export const energyField =
+  "min-w-0 rounded-md border bg-background px-2 py-1.5 text-sm text-foreground";
+export const energyButton = `${energyField} hover:bg-muted disabled:opacity-40`;
 
 export const fmt = (x: number) =>
   x.toLocaleString(undefined, {
@@ -44,7 +48,7 @@ const periods = {
 
 type Props =
   | { archive: Archive; day: string; archived: true }
-  | { host: HostUsage; archived?: false };
+  | { host: Activity; archived?: false };
 
 export function UserActivity(props: Props) {
   const t = useT();
@@ -87,7 +91,7 @@ function ArchivedActivity({ archive, day }: { archive: Archive; day: string }) {
   return <ActivityTable {...detail} archived />;
 }
 
-function LiveActivity({ host }: { host: HostUsage }) {
+function LiveActivity({ host }: { host: Activity }) {
   const t = useT();
   const [open, setOpen] = useState(false);
   const [filter, setFilter] = useState<UsageFilter | null>({ period: "all" });
@@ -198,9 +202,9 @@ function LiveActivity({ host }: { host: HostUsage }) {
 function ActivityResults({
   host,
   filter,
-}: { host: HostUsage; filter: UsageFilter }) {
+}: { host: Activity; filter: UsageFilter }) {
   const t = useT();
-  const [result, setResult] = useState<{ host: HostUsage; data?: HostUsage }>();
+  const [result, setResult] = useState<{ host: Activity; data?: HostUsage }>();
   const reload = useRef<((input: HostUsage) => void) | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
@@ -208,18 +212,19 @@ function ActivityResults({
   // This component remounts on period or ledger changes. Keep the table in
   // place on a normal refresh, but hide old names on rename or deletion.
   const current = result?.host === host;
+  const inline = filter.period === "all" && !host.deferred;
   const usage =
-    filter.period === "all"
+    inline
       ? host
       : result && sameUsers(result.host, host)
         ? result.data
         : undefined;
-  const updating = filter.period !== "all" && (loading || !current);
+  const updating = !inline && (loading || !current);
   // With continuous activity a newer snapshot can arrive before every
   // response. Keep the last completed, visible rows exportable in that case.
   const exportBlocked = saving || (loading && current);
   useEffect(() => {
-    if (filter.period === "all") {
+    if (inline) {
       return;
     }
     // A selected range can change even when all-time totals stay equal.
@@ -235,12 +240,10 @@ function ActivityResults({
     }, true);
     reload.current = reader.update;
     return reader.dispose;
-  }, [filter]);
+  }, [filter, inline]);
   useEffect(() => {
-    if (filter.period !== "all") {
-      reload.current?.(host);
-    }
-  }, [host, filter]);
+    if (!inline) reload.current?.(host);
+  }, [host, filter, inline]);
 
   async function save() {
     if (!usage || usage.rows.length === 0 || exportBlocked) {

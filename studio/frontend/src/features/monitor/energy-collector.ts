@@ -20,7 +20,7 @@ import { type MeterHealth, checkGaps, validHealth } from "./energy-health.ts";
 import { type UsageFilter, sameUsage, sameUsers, usageQuery } from "./energy-usage.ts";
 import { hasMeterView, observeMeterViews } from "./energy-demand.ts";
 import type { Disk, Plan, Sample, Sum } from "./electricity.ts";
-import { book, day, energyKeys, initial, valid } from "./energy-state.ts";
+import { book, day, energyKeys, initial, isTotal, valid } from "./energy-state.ts";
 
 const ownerScope = "id:owner";
 const loadBrowserMeter = () => import("./energy-browser.ts");
@@ -45,9 +45,14 @@ function write<T>(fn: () => T) {
     return fn();
   });
 }
-type Summaries = {health?: MeterHealth; archives?: ArchiveSummary[]; host?: HostUsage; ownerOnly?: boolean};
+export type Activity = HostUsage & { deferred?: true };
+type Summaries = {
+  health?: MeterHealth; archives?: ArchiveSummary[]; host?: Activity; ownerOnly?: boolean;
+  config?: string; damagedPlan?: boolean;
+};
 type Snapshot = Disk & Summaries & {
   initialized: boolean;
+  activity?: boolean;
   canImport: boolean;
   timezone: string;
   today: string;
@@ -97,18 +102,27 @@ let serial = 0;
 let writing = false;
 const localZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
 
-function isTotal(s: Sum | undefined) {
-  return !!s && typeof s.incomplete === "boolean" &&
-    (s.estimated === undefined || typeof s.estimated === "boolean") &&
-    (s.genEstimated === undefined || (Number.isSafeInteger(s.genEstimated) && s.genEstimated >= 0)) &&
-    Number.isSafeInteger(s.tokens) && s.tokens >= 0 &&
-    (s.pricedTokens === undefined || (Number.isSafeInteger(s.pricedTokens) && s.pricedTokens >= 0)) &&
-    [s.seconds, s.cost, s.kwh, s.cpu, s.gpu, s.genSeconds, s.genCost, s.missing, s.unpriced]
-      .every(n => Number.isFinite(n) && n >= 0);
-}
 function validSummaries({archives, host}: Summaries) {
   return (archives === undefined || (Array.isArray(archives) && archives.every(validArchive))) &&
     (host === undefined || (host && validUsage(host.rows, host.incomplete)));
+}
+
+async function energyRequest(
+  path: string, guard: () => void, init: RequestInit = {},
+) {
+  guard();
+  const signal = AbortSignal.timeout(10000);
+  const response = await authFetch("/api/energy" + path, {
+    ...init, cache: "no-store", redirect: "error",
+    signal: init.signal ? AbortSignal.any([init.signal, signal]) : signal,
+  }, { retryNetworkErrors: false, beforeRetry: guard });
+  guard();
+  if (response.status === 401 || response.status === 403) {
+    serverKnown = true;
+    usePower.setState({ ...usePower.getInitialState(), error: "server" }, true);
+    throw Error("server");
+  }
+  return response;
 }
 
 function operation() {
@@ -119,37 +133,37 @@ function operation() {
   const guard = () => {
     if (!current()) throw Error("revision");
   };
-  async function send(path = "?day=" + day(Date.now()), body?: object) {
-    guard();
-    const response = await authFetch("/api/energy" + path, {
-      method: body ? (path === "/settings" ? "PUT" : "POST") : "GET",
-      cache: "no-store",
-      redirect: "error",
-      signal: AbortSignal.timeout(10000),
-      ...(body && {
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
-      }),
-    }, { retryNetworkErrors: false, beforeRetry: guard });
-    guard();
-    if (response.status === 401 || response.status === 403) {
-      // Access revocation must also hide the previous user's last good snapshot.
-      serverKnown = true;
-      usePower.setState({ ...usePower.getInitialState(), error: "server" }, true);
-      throw Error("server");
-    }
-    return response;
+  function send(path?: string, body?: object) {
+    const known = serverMark === mark ? usePower.getState().config : undefined;
+    const query = new URLSearchParams({ day: day(Date.now()), compact: known ?? "init" });
+    return energyRequest(path ?? "?" + query, guard, body && {
+      method: path === "/settings" ? "PUT" : "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
   }
   async function decode(response: Response): Promise<Snapshot> {
     if (!response.ok) throw Error("server");
     const s: Snapshot = await response.json();
     guard();
-    if (!Number.isSafeInteger(s.revision) || s.revision < 0 ||
+    const cached = usePower.getState();
+    const reuse = s.plan === undefined && s.archives === undefined && !!s.config &&
+      s.config === cached.config && s.session === cached.session && s.revision === cached.revision &&
+      cached.source === "server" && cached.ownerOnly === (s.ownerOnly === true || !isAccountOwner()) &&
+      serverMark === mark;
+    if (reuse) {
+      s.plan = cached.plan;
+      s.archives = cached.archives;
+    }
+    if ((s.config !== undefined && (typeof s.config !== "string" || !s.config || s.config.length > 96)) ||
+        (s.activity !== undefined && typeof s.activity !== "boolean") ||
+        (s.damagedPlan !== undefined && typeof s.damagedPlan !== "boolean") ||
+        !Number.isSafeInteger(s.revision) || s.revision < 0 ||
         (s.ownerOnly !== undefined && typeof s.ownerOnly !== "boolean") ||
         (s.waiting !== undefined && typeof s.waiting !== "boolean") ||
-        typeof s.initialized !== "boolean" || !valid(s.plan) ||
+        typeof s.initialized !== "boolean" || (!reuse && !valid(s.plan)) ||
         !s.history || !s.totals || !validDates({first:s.today,last:s.today}) ||
-        typeof s.timezone !== "string" || !s.timezone || typeof s.session !== "string" || !validSummaries(s) ||
+        typeof s.timezone !== "string" || !s.timezone || typeof s.session !== "string" || (reuse ? s.host !== undefined : !validSummaries(s)) ||
         (s.rate !== null && (!Number.isFinite(s.rate) || s.rate < 0)) ||
         !["Session", "Today", "Month", "All time", "Generation"].every(k => isTotal(s.totals[k])))
       throw Error("server");
@@ -164,14 +178,17 @@ function display(s: Snapshot) {
   const current = usePower.getState();
   const ownerOnly = s.ownerOnly === true || !isAccountOwner();
   const samePlan = current.source === "server" && current.session === s.session &&
-    current.revision === s.revision && current.ownerOnly === ownerOnly;
-  const sameArchives = current.session === s.session && current.archives?.length === s.archives?.length &&
+    current.revision === s.revision && current.ownerOnly === ownerOnly &&
+    (!s.config || s.config === current.config);
+  const sameArchives = current.archives === s.archives || current.session === s.session && current.archives?.length === s.archives?.length &&
     s.archives?.every((a,i) => a.id === current.archives?.[i].id && a.revision === current.archives[i].revision &&
       a.damaged === current.archives[i].damaged && ("currency" in a) === ("currency" in current.archives[i]));
   const sameHost = samePlan && current.today === s.today && current.usageZone === s.timezone &&
     sameUsage(current.host, s.host);
   usePower.setState({
     source: "server",
+    config: s.config,
+    damagedPlan: s.damagedPlan,
     awaitingView: !hasMeterView(),
     ownerOnly,
     plan: samePlan ? current.plan : ownerOnly ? { ...s.plan, enabled: false } : s.plan,
@@ -181,7 +198,9 @@ function display(s: Snapshot) {
     totals: s.totals,
     archives: sameArchives ? current.archives : s.archives,
     health: !ownerOnly && s.health && validHealth(s.health, s.today, isTotal) ? s.health : undefined,
-    host: ownerOnly ? undefined : sameHost ? current.host : s.host,
+    // A fresh signal triggers a read only while the disclosure is expanded.
+    host: ownerOnly ? undefined : s.activity ? { rows: [], deferred: true }
+      : sameHost && !current.host?.deferred ? current.host : s.host,
     today: s.today,
     // The setup form defaults to the browser's zone before initialisation.
     // Usage dates always belong to the server's ledger.
@@ -283,7 +302,7 @@ async function refresh() {
     display(s);
   } catch {
     if (op.current())
-      usePower.setState({ sample: null, rate: null, error: importing ? "import" : "server" });
+      usePower.setState({ sample: null, rate: null, config: undefined, error: importing ? "import" : "server" });
   }
 }
 
@@ -325,7 +344,7 @@ export function guardUsage(host: HostUsage) {
 
 // Counts can change faster than a slow report arrives. Pin the read to the
 // ledger and account labels, not to the total of every concurrent request.
-export async function readUsage(host: HostUsage, filter: UsageFilter, signal: AbortSignal): Promise<HostUsage> {
+export async function readUsage(host: Activity, filter: UsageFilter, signal: AbortSignal): Promise<HostUsage> {
   const epoch = getAuthSessionEpoch();
   const {revision, today, usageZone, session} = guardUsage(host);
   const guard = () => {
@@ -337,7 +356,7 @@ export async function readUsage(host: HostUsage, filter: UsageFilter, signal: Ab
     guardUsage(s.host);
   };
   guard();
-  if (filter.period === "all") return host;
+  if (filter.period === "all" && !host.deferred) return host;
   const usage = await ownerReport("usage", usageQuery(filter, revision), guard, signal);
   if (usage?.revision !== revision || usage.today !== today || usage.timezone !== usageZone ||
       !validUsage(usage.rows, usage.incomplete)) throw Error("server");
@@ -365,16 +384,13 @@ export async function readGaps(date: string, signal: AbortSignal) {
 }
 
 async function ownerReport(
-  name: "usage" | "gaps", query: URLSearchParams, guard: () => void, signal: AbortSignal,
+  name: "usage" | "gaps" | `archive/${string}`, query: URLSearchParams,
+  guard: () => void, signal: AbortSignal,
 ) {
-  const response = await authFetch("/api/energy/" + name + "?" + query, {
-    cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-  }, { retryNetworkErrors: false, beforeRetry: guard });
-  guard();
+  const response = await energyRequest("/" + name + "?" + query, guard, { signal });
   if (!response.ok) {
-    if (response.status === 401 || response.status === 403)
-      usePower.setState({ ...usePower.getInitialState(), error: "server" }, true);
-    if (response.status === 409) await refresh();
+    if (response.status === 409 || (response.status === 404 && name.startsWith("archive/")))
+      await refresh();
     throw Error("server");
   }
   const data = await response.json();
@@ -406,16 +422,7 @@ export async function readArchive(
   guard();
   const query = new URLSearchParams({ ...range, offset: String(offset), limit: String(pageSize) });
   if (!detail) query.set("detail", "false");
-  const response = await authFetch("/api/energy/archive/" + archive.id + "?" + query, {
-    cache: "no-store", redirect: "error", signal: AbortSignal.any([signal, AbortSignal.timeout(10000)]),
-  }, {retryNetworkErrors:false, beforeRetry:guard});
-  guard();
-  if (!response.ok) {
-    if ([401,403,404,409].includes(response.status)) await refresh();
-    throw Error("server");
-  }
-  const page: ArchivePage = await response.json();
-  guard();
+  const page: ArchivePage = await ownerReport(`archive/${archive.id}`, query, guard, signal);
   checkPage(page, archive, range, offset);
   if (!detail || usePower.getState().ownerOnly || !isAccountOwner()) {
     for (const day of page.days) {

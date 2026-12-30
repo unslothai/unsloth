@@ -33,6 +33,7 @@ from utils.energy_math import (
 )
 from utils.energy_store import (
     Conflict,
+    DEFAULT_PLAN,
     LIVE,
     get_timezone,
     validate_import,
@@ -42,15 +43,6 @@ from utils.energy_store import (
 from utils.gpu_power import device_identity
 
 _log = logging.getLogger(__name__)
-_DEFAULT = dict(
-    currency = "RUB",
-    mode = "gpu",
-    enabled = False,
-    extra = 0,
-    efficiency = 100,
-    rates = [""],
-    slots = [dict(start = "00:00", zone = 0)],
-)
 
 
 class MeterCurrency(ValueError):
@@ -287,6 +279,7 @@ class _Meter:
     waiting: bool = False
     cache: dict = field(default_factory = dict)
     archives: list | None = None
+    config: str = field(default_factory = lambda: uuid.uuid4().hex)
     host: energy_usage.HostUsage | None = None
     retiring: bool = False
     quiet: int = 0
@@ -443,10 +436,11 @@ class EnergyService:
         watching = False
         try:
             with self.lock:
-                for scope in self.active:
+                # Loading may pause a damaged tariff and remove its active scope.
+                for scope in tuple(self.active):
                     try:
                         meter = self._get(scope)
-                        if meter.point is None:
+                        if scope in self.active and meter.point is None:
                             self._subscribe(scope, meter)
                     except Exception as exc:
                         _log.warning("Pending electricity subscription (%s)", type(exc).__name__)
@@ -508,7 +502,11 @@ class EnergyService:
     def _load(self, scope):
         disk = self.store.load(scope, recover = True, lazy = True)
         if disk is None:
-            disk = dict(plan = deepcopy(_DEFAULT), timezone = "local", revision = 0, history = new_book())
+            disk = dict(
+                plan = deepcopy(DEFAULT_PLAN), timezone = "local", revision = 0, history = new_book()
+            )
+        if disk.get("damagedPlan"):
+            self.active.discard(scope)
         if self._owner_only(scope):
             # Preserve old managed ledgers and rates without starting a second meter.
             disk["plan"]["enabled"] = False
@@ -819,6 +817,8 @@ class EnergyService:
                 if self.closed.is_set() or scope not in self.active or scope in self.settling:
                     return
                 meter = self._get(scope)
+                if scope not in self.active:
+                    return
                 self._retire(scope, meter, self._sample())
                 self._flush([(scope, meter)])
         except Exception as exc:
@@ -848,6 +848,8 @@ class EnergyService:
                         continue
                     try:
                         meter = self._get(scope)
+                        if meter.disk.get("damagedPlan"):
+                            continue
                         retired = self.directory and not self.people.get(scope[0], ("", False))[1]
                         if meter.retiring or retired:
                             # Keep the entire ledger but never charge again after retirement.
@@ -925,6 +927,8 @@ class EnergyService:
             prev = self._editable(scope, expected, settling = boundary is not None)
             disk = prev.disk
             old = disk["plan"]
+            if disk.get("damagedPlan") and plan is None:
+                raise ValueError("Repair the electricity settings first")
             # Copy only for explicit edits, never on a three-second tick. Leave the live
             # checkpoint and cursor intact if committing the proposed change fails.
             if imported:
@@ -987,6 +991,7 @@ class EnergyService:
                         # a zone change or survive an erase under the new dates.
                         disk["history"].update(generation = empty_sum(), start = 0, end = 0)
                         disk["history"].pop("_span", None)
+                disk.pop("damagedPlan", None)
                 disk.update(plan = plan, timezone = timezone)
                 meter.cache.clear()
             if disk["plan"]["enabled"]:
@@ -1090,7 +1095,9 @@ class EnergyService:
                 raise RuntimeError("Electricity service stopped")
             with self.store.batch() as db:
                 commit(db)
-            self._get(scope).archives = None
+            meter = self._get(scope)
+            meter.archives = None
+            meter.config = uuid.uuid4().hex
         return self._after_write(scope)
 
     def gaps(self, scope, day, expected):
@@ -1204,6 +1211,7 @@ class EnergyService:
     def view(
         self,
         scope,
+        compact = None,
         *,
         skip_report = False,
     ):
@@ -1254,7 +1262,9 @@ class EnergyService:
                 )
                 if damaged:
                     host["health"]["damaged"] = damaged
-                if skip_report:
+                if compact is not None:
+                    host["activity"] = True
+                elif skip_report:
                     host["host"] = dict(rows = [], incomplete = True)
                 else:
                     usage = self._usage_input(meter, today)
@@ -1272,11 +1282,18 @@ class EnergyService:
                 sample = current
             else:
                 sample = None
+            # Older clients always receive a full snapshot. The opaque key is
+            # scoped to this loaded ledger and changes on archive-only edits too.
+            config = f"{meter.config}.{disk['revision']}"
+            if compact is not None:
+                host["config"] = config
+            if compact != config:
+                host.update(archives = meter.archives, plan = disk["plan"])
+            if disk.get("damagedPlan"):
+                host["damagedPlan"] = True
             view = deepcopy(
                 dict(
                     initialized = disk["revision"] > 0,
-                    archives = meter.archives,
-                    plan = disk["plan"],
                     revision = disk["revision"],
                     timezone = disk["timezone"],
                     today = today,

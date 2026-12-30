@@ -68,23 +68,40 @@ def refresh_estimates(db):
             db.execute("UPDATE energy_archives SET summary=? WHERE id=?", (json.dumps(data), key))
 
 
-def _read_day(raw):
-    """Quarantine corrupt data in memory. Never replace the original archived bytes."""
-    from utils.energy_store import _dict, _summary as validate_sum
+class ArchiveNotFound(LookupError):
+    """Only a missing archive is an HTTP 404."""
 
+
+def _read_day(raw, original = None):
+    """Validate settled data separately. Only live repairs carry the original bytes."""
+    from utils.energy_store import _SESSION, _dict, _summary as validate_sum, _text
+
+    row = {}
     try:
         row = _dict(json.loads(raw))
+        row.pop("_details", None)
         validate_sum(row.get("sum"))
     except (ValueError, TypeError, RecursionError, OverflowError):
-        return dict(sum = empty_sum(), _damaged = True, usageIncomplete = True)
-    try:
-        validate_sum(row.get("run"))
-    except (ValueError, TypeError, RecursionError, OverflowError):
-        # The settled total remains readable. Never rewrite a damaged peer
-        # while detaching the other half of a midnight crossing.
-        if "_damaged" not in row:
-            row["_knownTotals"] = True
-        row["_damaged"] = True
+        # Never promote a damaged subtotal to a known zero.
+        row = dict(
+            sum = dict(empty_sum(), incomplete = True, partialTokens = True),
+            usage = row.get("usage", {}),
+            usageIncomplete = True,
+            gapsTruncated = True,
+        )
+    else:
+        try:
+            _text(row.get("session"), _SESSION)
+            validate_sum(row.get("run"))
+            return row
+        except (ValueError, TypeError, RecursionError, OverflowError):
+            if "_damaged" not in row:
+                row["_knownTotals"] = True
+    row["_damaged"] = original().hex() if original else True
+    if original:
+        row.update(session = "", run = empty_sum())
+    else:
+        # An archive deletion must not rewrite the damaged half of a crossing.
         row.pop("run", None)
     return row
 
@@ -102,7 +119,8 @@ def register_legacy(db, scope):
     ).fetchone():
         return
     row = db.execute(
-        "SELECT plan, timezone, history FROM energy_meters WHERE account=? AND subject=?", scope
+        "SELECT CAST(plan AS BLOB), timezone, history FROM energy_meters WHERE account=? AND subject=?",
+        scope,
     ).fetchone()
     if row is None:
         raise LookupError("Meter unavailable")
@@ -214,14 +232,14 @@ def _lookup(db, account, key, first, last):
         (account, key),
     ).fetchone()
     if row is None or row[1] == LIVE:
-        raise LookupError("Archive unavailable")
+        raise ArchiveNotFound("Archive unavailable")
     revision, subject, summary, snapshot = row
     if subject is not None:
         original = db.execute(
             "SELECT history FROM energy_meters WHERE account=? AND subject=?", (account, subject)
         ).fetchone()
         if original is None:
-            raise LookupError("Archive unavailable")
+            raise ArchiveNotFound("Archive unavailable")
         disk = {"history": json.loads(original[0])}
     else:
         disk = json.loads(snapshot)
@@ -250,14 +268,22 @@ def page(
     last = _LAST if last is None else last
     revision, subject, _, disk = _lookup(db, account, archive_id, first, last)
     recovery = disk["history"].get("_recovery", {}).get("days", {})
+    # Keep large user maps and diagnostic arrays out of summary pages and CSV.
+    # Invalid JSON must still reach the reader as-is for damage reporting.
+    projection = "totals"
+    if people is None and labels is None:
+        # For small days parsing twice costs more than passing a few extra bytes.
+        projection = (
+            "CASE WHEN length(CAST(totals AS BLOB)) <= 1024 THEN totals "
+            "WHEN json_valid(totals) THEN json_remove(totals,"
+            "'$.usage','$.split','$.gaps','$.interpolations') ELSE totals END"
+        )
+    fields = f"SELECT day,CAST({projection} AS BLOB) FROM "
     if subject is None:
-        query = "SELECT day,CAST(totals AS BLOB) FROM energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?"
+        query = fields + "energy_archive_days WHERE archive=? AND day BETWEEN ? AND ?"
         params = (archive_id, first, last)
     else:
-        query = (
-            "SELECT day,CAST(totals AS BLOB) FROM energy_days "
-            "WHERE account=? AND subject=? AND day BETWEEN ? AND ?"
-        )
+        query = fields + "energy_days WHERE account=? AND subject=? AND day BETWEEN ? AND ?"
         params = (account, subject, first, last)
         if recovery:
             # Include dates that were known only to the recovery checkpoint.

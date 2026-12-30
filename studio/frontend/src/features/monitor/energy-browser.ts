@@ -3,14 +3,15 @@
 import type { BrowserMeter } from "./energy-collector.ts";
 import { getAuthSessionMark } from "@/features/auth";
 import {
-  day, deferred, nextDelay, record, snapshotFull, watts,
+  day, deferred, watts,
   type Disk, type RequestWindow, type Sample,
 } from "./electricity.ts";
 import { freshPackage, syncClock, translateGpuTrace, type ClockSync } from "./sensor-energy.ts";
 import { fetchSystemInfo } from "@/hooks/use-system";
 import { getEnergyMonitor } from "@/features/chat/api/chat-api";
 
-export { energyStore, erase, samplerLifecycle } from "./electricity.ts";
+import { nextDelay, record, snapshotFull } from "./energy-legacy.ts";
+export { energyStore, erase, samplerLifecycle } from "./energy-legacy.ts";
 
 function sensor(w: number | null | undefined) {
   return w != null && Number.isFinite(w) && w >= 0 ? w : null;

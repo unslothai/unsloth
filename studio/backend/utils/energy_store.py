@@ -47,6 +47,17 @@ _METER = re.compile(rf"(?:\*|\?|(?:cpu|gpu|both)/{_NUMBER}/{_NUMBER})")
 _FIELDS = ("cpu", "gpu", "kwh", "seconds", "missing", "unpriced", "cost", "genCost", "genSeconds")
 
 
+DEFAULT_PLAN = dict(
+    currency = "RUB",
+    mode = "gpu",
+    enabled = False,
+    extra = 0,
+    efficiency = 100,
+    rates = [""],
+    slots = [dict(start = "00:00", zone = 0)],
+)
+
+
 class Conflict(Exception):
     """The caller's settings or archive revision is stale."""
 
@@ -608,20 +619,6 @@ def _diagnostics(day):
         _restore_gaps(day, day.pop("gaps"), day["sum"]["missing"])
 
 
-def _unreadable(raw):
-    # Keep the original in place until this date is actually rewritten. A new
-    # measurement or archive then carries the bytes inside the same private
-    # day row, so deleting the date also deletes its quarantined payload.
-    return dict(
-        session = "",
-        sum = dict(empty_sum(), incomplete = True, partialTokens = True),
-        run = empty_sum(),
-        usageIncomplete = True,
-        gapsTruncated = True,
-        _damaged = raw.hex(),
-    )
-
-
 class EnergyStore:
     """A settings revision, current state and per-day aggregates for each account and subject."""
 
@@ -738,7 +735,7 @@ class EnergyStore:
                     scope = tuple(entry["scope"])
                     _scope(scope)
                     row = conn.execute(
-                        "SELECT revision, timezone, plan, history FROM energy_meters "
+                        "SELECT revision, timezone, CAST(plan AS BLOB), history FROM energy_meters "
                         "WHERE account = ? AND subject = ?",
                         scope,
                     ).fetchone()
@@ -800,7 +797,7 @@ class EnergyStore:
                 for row in db.execute("SELECT account FROM energy_meters WHERE subject=?", (LIVE,))
             }
             rows = db.execute(
-                "SELECT account, subject, revision, timezone, plan FROM energy_meters "
+                "SELECT account, subject, revision, timezone, CAST(plan AS BLOB) FROM energy_meters "
                 "WHERE subject <> ? ORDER BY revision DESC, subject",
                 (LIVE,),
             ).fetchall()
@@ -920,7 +917,7 @@ class EnergyStore:
         _scope(scope)
         with self._transaction() as db:
             row = db.execute(
-                "SELECT revision, timezone, plan, history FROM energy_meters "
+                "SELECT revision, timezone, CAST(plan AS BLOB), history FROM energy_meters "
                 "WHERE account = ? AND subject = ?",
                 scope,
             ).fetchone()
@@ -947,17 +944,9 @@ class EnergyStore:
             history["days"] = {}
             history.pop("_damaged", None)
             for key, raw in days:
-                try:
-                    day = _dict(json.loads(raw))
-                    # The loader is purely in-memory, never a persisted field.
-                    day.pop("_details", None)
-                    _text(day.get("session"), _SESSION)
-                    _summary(day.get("sum"))
-                    _summary(day.get("run"))
-                except (ValueError, TypeError, RecursionError, OverflowError):
-                    # An optional diagnostic failure must not mask a database
-                    # read failure. Quarantine only malformed daily records.
-                    day = _unreadable(self._raw_day(db, scope, key) if lazy else raw)
+                day = energy_archives._read_day(
+                    raw, lambda: self._raw_day(db, scope, key) if lazy else raw
+                )
                 _restore_usage(day)
                 if "_damaged" in day:
                     history.setdefault("_damaged", []).append(key)
@@ -980,12 +969,26 @@ class EnergyStore:
                 _recover(history, recovery)
         else:
             history.pop("_recovery", None)
-        return {
-            "revision": row[0],
-            "timezone": row[1],
-            "plan": json.loads(row[2]),
-            "history": history,
-        }
+        disk = dict(revision = row[0], timezone = row[1], history = history)
+        plan = {}
+        try:
+            plan = _dict(json.loads(row[2]))
+            disk["plan"] = validate_plan(plan)
+        except (ValueError, TypeError, OverflowError, RecursionError):
+            # Read-only recovery until an explicit repair. Never guess a currency
+            # for settled amounts when the original currency cannot be decoded.
+            currency = plan.get("currency")
+            if not isinstance(currency, str) or not re.fullmatch("[A-Z]{3}", currency):
+                currency = "XXX"
+            safe = dict(deepcopy(DEFAULT_PLAN), currency = currency)
+            try:
+                safe = validate_plan(
+                    {**plan, **{k: safe[k] for k in ("enabled", "rates", "slots")}}
+                )
+            except (ValueError, TypeError, OverflowError):
+                pass
+            disk.update(plan = safe, damagedPlan = True)
+        return disk
 
     def save(
         self,
@@ -1028,8 +1031,8 @@ class EnergyStore:
         plan, history = _pack(d["plan"]), _pack(d["history"])
         with self.batch() if connection is None else nullcontext(connection) as db:
             current = db.execute(
-                "SELECT revision, timezone, plan FROM energy_meters WHERE account = ? AND subject = ?",
-                scope,
+                "SELECT revision, timezone, plan = ? FROM energy_meters WHERE account = ? AND subject = ?",
+                (plan, *scope),
             ).fetchone()
             if (current[0] if current else 0) != expected or revision < expected:
                 raise Conflict("Electricity revision changed")
@@ -1041,7 +1044,7 @@ class EnergyStore:
                     replace_days
                     or delete_range is not None
                     or current[1] != d["timezone"]
-                    or current[2] != plan
+                    or not current[2]
                 )
             ):
                 raise Conflict("Electricity revision did not advance")

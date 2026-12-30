@@ -191,3 +191,29 @@ def test_archived_delete_yields_to_sampler_and_rechecks_revision(tmp_path, monke
             deletion.result(timeout = 3)
     current = service.view(OWNER)["archives"][0]
     assert current["revision"] == 2 and current["last"] == "2026-01-01"
+
+
+def test_summary_skips_large_private_payload_but_preserves_bad_rows(tmp_path, monkeypatch):
+    _, service, key = _sealed(tmp_path)
+    with service.store.batch() as db:
+        db.execute("UPDATE energy_archive_days SET totals='broken' WHERE day='2026-01-01'")
+        db.execute(
+            "UPDATE energy_archive_days SET totals=json_set(totals,'$.usage',json(?)) "
+            "WHERE day='2026-01-02'",
+            (json.dumps({"u" + str(i): [10, 2] for i in range(500)}),),
+        )
+    raw_sizes = []
+    parse = json.loads
+
+    def counted(value, *args, **kwargs):
+        raw_sizes.append(len(value))
+        return parse(value, *args, **kwargs)
+
+    monkeypatch.setattr(energy_archives.json, "loads", counted)
+    args = (OWNER[0], key, None, None, 0, 100)
+    summary = service.store.archive_page(*args)
+    assert summary["days"][1]["damaged"]
+    assert max(raw_sizes) < 5000
+    details = service.store.archive_page(*args, people = {})
+    assert details["days"][0]["rows"][0]["tokens"] == 5000
+    assert summary["days"][0]["cost"] == details["days"][0]["cost"]

@@ -36,7 +36,7 @@ const fixture = `
 import React from "react";
 import {createRoot} from "react-dom/client";
 import {flushSync} from "react-dom";
-import {ElectricitySettings} from "./src/features/monitor/electricity-ui";
+import {ElectricitySettings} from "./src/features/monitor/electricity-settings";
 import {en} from "./src/i18n/locales/en";
 import {ru} from "./src/i18n/locales/ru";
 const main=document.querySelector("main");
@@ -53,6 +53,7 @@ const checkScheduleGap=tag=>{
 };
 let count=0;
 try{
+ check(document.characterSet==="UTF-8","fixture encoding");
  for(const lang of [en,ru]){
   window.revision=0;
   window.messages=lang.electricity;
@@ -175,7 +176,7 @@ try {
   const file = join(dir, "test.html");
   writeFileSync(
     file,
-    '<!doctype html><html class="dark">' +
+    '<!doctype html><html class="dark"><meta charset="utf-8">' +
       css
         .map(
           (x) =>

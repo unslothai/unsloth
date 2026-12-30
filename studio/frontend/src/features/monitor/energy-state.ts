@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Shared by the server probe, the settings UI and the optional browser meter.
 // Keep sensor processing and browser storage off the startup import path.
-import type { Book, Plan } from "./electricity.ts";
+import type { Book, Plan, Sum } from "./electricity.ts";
 
 export const initial: Plan = {
   currency: "RUB",
@@ -82,4 +82,15 @@ export function book(): Book {
 export function energyKeys(scope = "") {
   const root = scope ? "studio.electricity." + encodeURIComponent(scope) : "studio.electricity";
   return { previousKey: root + ".v1", key: root + ".v2", liveKey: root + ".v2.current" };
+}
+
+
+export function isTotal(s: Sum | undefined) {
+  return !!s && typeof s.incomplete === "boolean" &&
+    (s.estimated === undefined || typeof s.estimated === "boolean") &&
+    (s.genEstimated === undefined || (Number.isSafeInteger(s.genEstimated) && s.genEstimated >= 0)) &&
+    Number.isSafeInteger(s.tokens) && s.tokens >= 0 &&
+    (s.pricedTokens === undefined || (Number.isSafeInteger(s.pricedTokens) && s.pricedTokens >= 0)) &&
+    [s.seconds, s.cost, s.kwh, s.cpu, s.gpu, s.genSeconds, s.genCost, s.missing, s.unpriced]
+      .every(n => Number.isFinite(n) && n >= 0);
 }

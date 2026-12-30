@@ -16,6 +16,7 @@ from starlette.responses import JSONResponse
 from auth.authentication import get_current_subject
 from storage.sqlite_gate import is_busy_error
 from utils.account_context import OWNER_ACCOUNT_ID, current_account
+from utils.energy_archives import ArchiveNotFound
 from utils.energy_service import EnergyService, MeterCurrency, hardware_sample
 from utils.energy_store import Conflict, EnergyStore
 
@@ -137,6 +138,7 @@ def _response(access, action, *args):
         if action not in ("usage", "gaps"):
             if not owner:
                 data.pop("host", None)
+                data.pop("activity", None)
                 data.pop("health", None)
                 data["ownerOnly"] = True
             data["canImport"] = owner and not data["initialized"]
@@ -147,7 +149,7 @@ def _response(access, action, *args):
         raise HTTPException(400, "currency") from exc
     except (ValueError, TypeError, OverflowError, KeyError) as exc:
         raise HTTPException(422, "Invalid electricity data") from exc
-    except LookupError as exc:
+    except ArchiveNotFound as exc:
         raise HTTPException(404, "Electricity archive not found") from exc
     except Exception as exc:
         _log.warning("Electricity operation failed (%s)", type(exc).__name__)
@@ -155,8 +157,8 @@ def _response(access, action, *args):
 
 
 @router.get("")
-def snapshot(access = Depends(_access)):
-    return _response(access, "view")
+def snapshot(access = Depends(_access), compact: str | None = None):
+    return _response(access, "view", compact)
 
 
 @router.get("/gaps")
@@ -233,7 +235,7 @@ def archive_page(
         data = service.store.archive_page(
             scope[0], archive_id, first, last, offset, limit, people = people
         )
-    except LookupError as exc:
+    except ArchiveNotFound as exc:
         raise HTTPException(404, "Electricity archive not found") from exc
     except ValueError as exc:
         raise HTTPException(422, "Invalid archive selection") from exc

@@ -168,3 +168,56 @@ def test_recovery_keeps_opaque_quarantine_only_in_sqlite(tmp_path):
     assert bytes.fromhex(sealed["_damaged"]).decode() == raw
     summary = store.archives(OWNER[0])[0]
     assert "_damaged" not in json.dumps(summary)
+
+
+@pytest.mark.parametrize("column", ["run", "session"])
+def test_broken_session_keeps_settled_totals_and_users(tmp_path, column):
+    hw, _, service, reopen = setup(tmp_path)
+    hw.window("x", 1, 2, 100)
+    hw.step()
+    service.tick()
+    store = service.store
+    today = service.view(OWNER)["today"]
+    raw = json.dumps(dict(json.loads(_raw(store, today)), **{column: None}))
+    with store.batch() as db:
+        db.execute("UPDATE energy_days SET totals=?", (raw,))
+    for lazy in (True, False):
+        row = store.load(SCOPE, lazy = lazy)["history"]["days"][today]
+        assert row["sum"]["seconds"] == 3
+        assert row["sum"]["cost"] == pytest.approx(200 * (2 + 8 * 2) / 3600000)
+        assert row["usage"]["x"] == [100, 1]
+        assert row["run"]["seconds"] == 0
+    assert _raw(store, today) == raw
+    service = reopen()
+    assert service.view(OWNER)["health"]["damaged"] == [today]
+    service.tick()
+    hw.step()
+    service.tick()
+    after = reopen().view(OWNER)
+    assert after["totals"]["Today"]["seconds"] == 6
+    assert after["host"]["rows"][0]["tokens"] == 100
+    assert bytes.fromhex(json.loads(_raw(store, today))["_damaged"]).decode() == raw
+
+
+def test_bad_tariff_at_startup_does_not_stop_sampling_after_repair(tmp_path):
+    from test_energy_host import PLAN as repaired
+
+    hw, _, service, reopen = setup(tmp_path)
+    with service.store.batch() as db:
+        db.execute("UPDATE energy_meters SET plan='{'")
+    service = reopen()
+    service.interval = 0.01
+    service.start()
+    try:
+        result = service.view(OWNER)
+        assert result["damagedPlan"] and result["plan"]["currency"] == "XXX"
+        service.configure(OWNER, repaired, "UTC", 1)
+        hw.step()
+        for _ in range(100):
+            if service.view(OWNER)["totals"]["Today"]["seconds"] == 3:
+                break
+            service.closed.wait(0.01)
+        assert service.thread.is_alive()
+        assert service.view(OWNER)["totals"]["Today"]["seconds"] == 3
+    finally:
+        service.stop()

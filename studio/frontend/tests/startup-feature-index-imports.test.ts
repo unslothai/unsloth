@@ -36,8 +36,7 @@ function resolveSource(fromFile: string, specifier: string): string | null {
   return null;
 }
 
-function startupGraph(): Map<string, string> {
-  const entry = join(SRC, "main.tsx");
+function startupGraph(entry = join(SRC, "main.tsx")): Map<string, string> {
   const parent = new Map<string, string>([[entry, ""]]);
   const stack = [entry];
   while (stack.length > 0) {
@@ -120,4 +119,13 @@ test("the startup graph walk sees the shell", () => {
     assert.ok(parent.has(join(SRC, shell)), `${shell} not reached from main.tsx`);
   }
   assert.ok(parent.size > 300, `only ${parent.size} startup modules found`);
+});
+
+
+test("opening the dashboard leaves the browser sampler and storage unloaded", () => {
+  const graph = startupGraph(join(SRC, "features/monitor/electricity-ui.tsx"));
+  for (const name of ["energy-legacy.ts", "energy-browser.ts", "electricity-settings.tsx"]) {
+    const file = join(SRC, "features/monitor", name);
+    assert.ok(!graph.has(file), chain(graph, file));
+  }
 });

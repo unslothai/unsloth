@@ -92,20 +92,21 @@ export function checkPage(
 // never reach spreadsheet cells. Never save a partial or mixed-revision file.
 export async function archiveCsv(
   archive: Archive, range: ArchiveDates,
-  read: (offset: number) => Promise<ArchivePage>,
+  read: (offset: number, remaining: ArchiveDates) => Promise<ArchivePage>,
 ) {
   const chunks = ["date,currency,cost,kwh,cpu_kwh,gpu_kwh,unpriced_kwh,missing_seconds,output_tokens,estimated"];
   let damaged = false;
-  const days = new Set<string>();
+  let remaining = range;
   let total: number | undefined;
   for (let offset = 0; ; offset += pageSize) {
-    const page = await read(offset);
-    checkPage(page, archive, range, offset);
+    const page = await read(offset, remaining);
+    checkPage(page, archive, remaining, offset);
     if (total !== undefined && page.count !== total) throw Error("revision");
     total = page.count;
+    let previous = "";
     for (const d of page.days) {
-      if (days.has(d.day)) throw Error("revision");
-      days.add(d.day);
+      if (previous && d.day >= previous) throw Error("revision");
+      previous = d.day;
       if (d.damaged) {
         // Preserve the usual schema for healthy exports, even across pages.
         if (!damaged) {
@@ -122,6 +123,12 @@ export async function archiveCsv(
         d.unpriced, d.missing, d.tokens, d.estimated ?? ""].join(",") +
         (damaged ? "," + Boolean(d.damaged) : ""));
     }
-    if (days.size === total) return new Blob([chunks.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" });
+    if (offset + page.days.length === total)
+      return new Blob([chunks.join("\r\n"), "\r\n"], { type: "text/csv;charset=utf-8" });
+    // Days are unique and descending. Seek on the indexed date for the next
+    // page instead of skipping an ever longer prefix or retaining every key.
+    if (!previous || previous <= range.first) throw Error("revision");
+    const last = new Date(Date.parse(previous) - 86400000).toISOString().slice(0, 10);
+    remaining = { first: range.first, last };
   }
 }

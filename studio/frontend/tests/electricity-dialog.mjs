@@ -414,7 +414,8 @@ import {TooltipProvider} from "./src/components/ui/tooltip";
 import {SettingsDialog} from "./src/features/settings/settings-dialog";
 import {useSettingsDialogStore} from "./src/features/settings/stores/settings-dialog-store";
 import {usePower,EnergyCollector,changePlan} from "./src/features/monitor/energy-collector";
-import {EnergyCard,ElectricitySettings} from "./src/features/monitor/electricity-ui";
+import {EnergyCard} from "./src/features/monitor/electricity-ui";
+import {ElectricitySettings} from "./src/features/monitor/electricity-settings";
 import {getLocale,setLocale,translate} from "./src/i18n";
 import {initial,preset,addZone,empty,book} from "./src/features/monitor/electricity";
 import "./src/index.css";
@@ -425,6 +426,7 @@ localStorage.setItem("unsloth_auth_token","fixture."+btoa(JSON.stringify({
 if(location.search.includes("server")) {
   const language=location.search.includes("ru")?"ru":"en";
   const capture=location.search.includes("capture");
+  const compact=location.search.includes("compact");
   ${activityTests}
   let sampled=false, waiting=true, stage=0;
   const stats={...empty(),seconds:3600,kwh:1,gpu:1,cost:12.34,estimated:true};
@@ -438,7 +440,8 @@ if(location.search.includes("server")) {
       initialized:true,canImport:false,revision,session:"test",history:{...book(),pending:waiting},
       plan:{...initial,enabled:!paused,currency:"USD",rates:["1"]},
       ownerOnly:member,
-      host:{rows:[
+      activity:compact,
+      host:compact?undefined:{rows:[
         {label:capture?"alex":"example_really_long_account_name",kind:"user",tokens:735+mark,seconds:18.25},
         {label:"mira",kind:"user",tokens:1208,seconds:36.5},
         {label:"",kind:"retired",tokens:64,seconds:0.125}]},
@@ -486,8 +489,21 @@ if(location.search.includes("server")) {
       return;
     }
     if(stage===2&&!sensing&&!warning&&text.includes("0.03 $")&&text.includes("150")&&!sampled) {
+      if(compact && usageCalls.length)throw Error("prefetched user list");
       container.querySelector(".energy-usage summary")?.click();
       stage=3;
+      return;
+    }
+    if(compact && stage===3 && text.includes("123") && container.querySelector(".energy-usage table")) {
+      clearInterval(timer);
+      const panel=container.querySelector(".energy-usage");
+      const passed=usageCalls.length===1 && usageCalls[0].query.period==="all";
+      panel.querySelector("summary").click();
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      document.dispatchEvent(new Event("visibilitychange"));
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+      document.title=passed && !panel.querySelector("table") && usageCalls.length===1?"compact":"failed";
+      navigator.sendBeacon("/settled");
       return;
     }
     if(stage===3&&text.includes(capture?"alex":"example_really_long_account_name")&&
@@ -616,6 +632,15 @@ const poll=/sampler|server/.test(location.search)?null:setInterval(()=>{
      if(times()[1]!==time||time.value!=="08:30"||document.activeElement!==time)throw Error("time mask lost focus");
      await click(form.querySelector(".energy-row button"));
      if(times()[2]!==time)throw Error("split lost the following time field");
+     const row=time.closest(".energy-row");
+     const zone=row.querySelector("select");
+     zone.value="2";
+     zone.dispatchEvent(new Event("change",{bubbles:true}));
+     await frame();
+     if(zone.value!=="2"||times()[2]!==time)throw Error("changed the wrong slot");
+     await click(form.querySelectorAll(".energy-row")[1].querySelector("button:last-child"));
+     if(times()[1]!==time||zone.value!=="2"||!form.querySelector(".energy-row").innerText.includes("08:30"))
+       throw Error("stale interval after removal");
      const second=form.querySelectorAll(".energy-rate input")[1];
      await click(form.querySelector(".energy-rate").nextElementSibling);
      if(form.querySelector(".energy-rate input")!==second)throw Error("delete replaced the following price field");
@@ -860,6 +885,10 @@ try {
           [...args, "--dump-dom", new URL("/test?sampler", url).href], options);
         assert.equal(smoke.stdout.match(/<title>(.*?)<\/title>/)?.[1], "sampling",
           "sampler must acquire a real browser lock");
+        const compact = await run(process.env.CHROMIUM,
+          [...args, "--dump-dom", new URL("/test?server&compact", url).href], options);
+        assert.equal(compact.stdout.match(/<title>(.*?)<\/title>/)?.[1], "compact",
+          "read owner activity only while expanded");
         const member = await run(process.env.CHROMIUM,
           [...args, "--dump-dom", new URL("/test?server&member", url).href], options);
         assert.equal(member.stdout.match(/<title>(.*?)<\/title>/)?.[1], "member",

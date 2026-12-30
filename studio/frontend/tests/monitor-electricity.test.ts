@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 import test from "node:test";
 import assert from "node:assert/strict";
+import { nextDelay, samplerLifecycle, snapshotFull, energyStore, key, liveKey, record, erase } from "../src/features/monitor/energy-legacy.ts";
 import {
   initial,
-  nextDelay,
-  samplerLifecycle,
-  snapshotFull,
   meterKey,
-  energyStore,
-  key,
-  liveKey,
   canSplit,
   addZone,
   removeZone,
@@ -19,10 +14,8 @@ import {
   valid,
   book,
   empty,
-  record,
   total,
   day,
-  erase,
   watts,
   perThousand,
   report,
@@ -252,6 +245,7 @@ test("reject damaged statistics without overwriting storage and retry quota fail
     "{",
     JSON.stringify({ ...d, history: { ...d.history, days: { bad: {} } } }),
     JSON.stringify({ ...d, plan: { ...p, rates: [null] } }),
+    JSON.stringify({ ...d, history: { ...d.history, generation: { ...empty(), tokens: 1.5 } } }),
   ]) {
     m.set(key, bad);
     assert.throws(() => db.read());
