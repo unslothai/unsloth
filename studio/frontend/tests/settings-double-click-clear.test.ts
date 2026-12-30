@@ -86,6 +86,7 @@ async function mount(first: unknown, purgeCaches: Purge, breakdown?: () => Promi
       loadCacheInventory: async () => first,
       loadCacheBreakdown: breakdown,
       bulkPurgeKeys: () => [],
+      storedBytes: () => ({ models: 0, caches: 0 }),
       purgeCaches,
     },
     "./hf-cache-model-clear": { HfCacheModelClear: () => null },

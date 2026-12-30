@@ -55,6 +55,7 @@ import {
 import { InferenceEnginesSection } from "@/features/model-picker/components/inference-engines";
 import { useSettingsDialogStore } from "../stores/settings-dialog-store";
 import { useIsAccountOwner } from "@/features/auth";
+import { isModelStorage } from "../api/caches";
 import {
   CacheStorageRows,
   useCacheStorage,
@@ -616,15 +617,13 @@ export function ResourcesTab() {
   const diskBytes = (entry: (typeof cache.entries)[number]) =>
     entry.systemDiskBytes ??
     (systemEntries.includes(entry) ? entry.sizeBytes : 0);
-  const isModels = (entry: (typeof cache.entries)[number]) =>
-    entry.key === "hf_hub" || entry.key === "npu_models";
   const modelsDiskGb =
     cache.entries
-      .filter(isModels)
+      .filter(isModelStorage)
       .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
   const cachesDiskGb =
     cache.entries
-      .filter((entry) => !isModels(entry))
+      .filter((entry) => !isModelStorage(entry))
       .reduce((sum, entry) => sum + diskBytes(entry), 0) / 1e9;
   const otherDiskGb = Math.max(
     0,

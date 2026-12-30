@@ -229,6 +229,23 @@ export async function purgeCaches(
   return purgeOutcomeFromApi(await response.json());
 }
 
+/** Downloaded models share the inventory, but the page shows them apart from the caches. */
+export function isModelStorage(entry: Pick<CacheEntry, "key">): boolean {
+  return entry.key === "hf_hub" || entry.key === "npu_models";
+}
+
+export function storedBytes(inventory: CacheInventory | null): {
+  models: number;
+  caches: number;
+} {
+  const sizes = { models: 0, caches: 0 };
+  for (const entry of inventory?.caches ?? []) {
+    if (!entry.present) continue;
+    sizes[isModelStorage(entry) ? "models" : "caches"] += entry.sizeBytes;
+  }
+  return sizes;
+}
+
 /** Present, allowed and free to rebuild; counted by entries since empty dirs measure zero. */
 export function bulkPurgeKeys(inventory: CacheInventory): CacheKey[] {
   return inventory.caches

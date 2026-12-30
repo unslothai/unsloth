@@ -132,12 +132,11 @@ test("clearing NPU models never promises downloaded models are untouched", () =>
 });
 
 test("NPU models count toward the Models segment of the storage bar", () => {
-  const tab = readFileSync(
-    new URL("../src/features/settings/tabs/resources-tab.tsx", import.meta.url),
-    "utf8",
-  );
+  const source = (path: string) =>
+    readFileSync(new URL(`../src/features/settings/${path}`, import.meta.url), "utf8");
   assert.match(
-    tab,
+    source("api/caches.ts"),
     /entry\.key === "hf_hub" \|\| entry\.key === "npu_models"/,
   );
+  assert.match(source("tabs/resources-tab.tsx"), /\.filter\(isModelStorage\)/);
 });
