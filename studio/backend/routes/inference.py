@@ -9016,6 +9016,13 @@ def _monitor_usage(
         )
 
 
+def _expect_terminal_usage(monitor_id: Optional[str]) -> None:
+    """No live counter: the rate is unknown until usage arrives. A wrapper hides the inner row, so mark its owner."""
+    api_monitor.expect_terminal_usage(
+        monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
+    )
+
+
 def _monitor_perf_callback(monitor_id: Optional[str], context_length):
     # Capture now: a streaming body can iterate after the wrapper resets its context var.
     sink = _monitor_perf_sink.get() if not monitor_id else None
@@ -36692,6 +36699,8 @@ async def _proxy_to_external_provider(
             context_length = managed.context_length if managed is not None else None,
             subject = current_subject,
         )
+    if not payload.stream:
+        _expect_terminal_usage(monitor_id)
 
     _non_stream_custom_responses = (
         provider_type == "custom" and api_type == "responses" and payload.stream is False
@@ -37856,6 +37865,8 @@ def _relay_to_remote_unsloth(
             prompt = _monitor_prompt_from_messages(payload.messages),
             subject = current_subject,
         )
+    if not payload.stream:
+        _expect_terminal_usage(monitor_id)
     cancel_event = _external_cancel_event(request)
     account_id = current_account_id()
     approvals: list[str] = []
@@ -39958,6 +39969,9 @@ async def produce_openai_chat_completions(
                 subject = current_subject,
                 server_model = _monitor_serving_model(),
             )
+
+        if not payload.stream:
+            _expect_terminal_usage(monitor_id)
 
         # With auto-switch off the capability check never ran.
         if payload.audio_base64 and not model_info.get("has_audio_input"):
@@ -46775,6 +46789,13 @@ def _llama_value(body: dict, name: str):
     return next((body[n] for n in names if body.get(n) is not None), None)
 
 
+def _one_completion(body: dict) -> bool:
+    """Per-token counters are per choice, so they measure a request only when it has one."""
+    prompt = body.get("prompt")
+    batched = isinstance(prompt, list) and len(prompt) > 1 and not all(map(_is_token_id, prompt))
+    return not batched and _llama_value(body, "n_cmpl") in (None, 1)
+
+
 # llama-server's defaults, so MLX samples unset fields as the GGUF route would.
 _LLAMA_SAMPLING_DEFAULTS = {
     "temperature": 0.8,
@@ -47227,6 +47248,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
 
         return _sse_streaming_response(stream_chunks(), unstarted_cleanup = unstarted_cleanup)
 
+    _expect_terminal_usage(monitor_id)
     # llama-server's order: each prompt's n choices in turn, choice j seeded as chat seeds it.
     rows = [
         {"prompt_ids": resolved[i // n]["ids"], "seed": _choice_seed(sampling["seed"], i % n)}
@@ -47500,7 +47522,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             _client_wants_progress = bool(body.get("return_progress"))
             upstream_body["return_progress"] = True
             extra_timings = bool(
-                monitor_id and not body.get("timings_per_token") and body.get("n", 1) == 1
+                monitor_id and not body.get("timings_per_token") and _one_completion(body)
             )
             if extra_timings:
                 upstream_body["timings_per_token"] = True
@@ -58436,10 +58458,7 @@ async def _openai_passthrough_non_streaming(
             request = request,
             cancel_event = cancel_event,
         )
-        # The wrapper hides the inner chat row: mark the owner after admission, without finishing it.
-        api_monitor.expect_terminal_usage(
-            monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
-        )
+        _expect_terminal_usage(monitor_id)
         return await _openai_passthrough_non_streaming_upstream(
             llama_backend,
             payload,

@@ -2190,3 +2190,20 @@ def test_a_responses_row_names_the_server_after_the_model_switch(monkeypatch):
     assert (seen, row["server_model"], row["context_length"]) == ([None], "org/B:Q4", 8192)
     [activity] = monitor.activity("u", 60, None)["models"]
     assert (activity["model"], activity["output_tokens"]) == ("org/B:Q4", 7)
+
+
+@pytest.mark.parametrize(
+    "body,single",
+    [
+        ({"prompt": "a"}, True),
+        ({"prompt": ["a"]}, True),
+        ({"prompt": [1, 2, 3]}, True),
+        ({"prompt": ["a", "b"]}, False),
+        ({"prompt": [[1, 2], [3]]}, False),
+        ({"prompt": [[1, 2]], "n": 1}, True),
+        ({"prompt": "a", "n": 2}, False),
+        ({"prompt": "a", "n_cmpl": 2}, False),
+    ],
+)
+def test_per_token_counters_measure_only_a_request_with_one_completion(body, single):
+    assert inference_route._one_completion(body) is single
