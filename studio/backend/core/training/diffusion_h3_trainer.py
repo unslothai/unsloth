@@ -594,41 +594,32 @@ def _pixel_aspect_key(path) -> tuple[str, ...]:
     return () if aspect == 1.0 else (f"par{aspect:.4f}",)
 
 
-def _hdr_key(path) -> tuple[str, ...]:
-    """Empty for SDR clips, so their existing cache entries stay valid."""
-    import av
-
-    from core.inference.video_color import hdr_transfer
-
-    try:
-        with open_clip(av, path) as container:
-            next(
-                container.decode(video = 0), None
-            )  # some HEVC clips carry the HLG tag only in the frame data
-            transfer = hdr_transfer(container.streams.video[0])
-    except Exception:  # noqa: BLE001 -- decode_clip raises the real error
-        return ()
-    return (f"sdr{transfer}",) if transfer else ()
-
-
-def _repaired_reading_key(path) -> tuple[str, ...]:
+def _reading_key(path) -> tuple[str, ...]:
     """Empty for clips that were always read right, so their existing cache entries stay valid."""
     import av
 
-    from core.inference.video_color import tagged_rgb_kwargs
+    from core.inference.video_color import hdr_transfer, tagged_rgb_kwargs
     from core.training.diffusion_h3_clips import only_mirrored
 
+    aspect = _pixel_aspect_key(path)
     try:
         with open_clip(av, path) as container:
-            frame = next(container.decode(video = 0))
-            mirrored = only_mirrored(frame, container.streams.video[0])
+            # some HEVC clips carry the HLG tag only in the frame data
+            frame = next(container.decode(video = 0), None)
+            stream = container.streams.video[0]
+            transfer = hdr_transfer(stream)
+            if transfer:
+                return (*aspect, f"sdr{transfer}")
+            if aspect or frame is None:
+                return aspect  # entries with an aspect are newer than the repairs below
+            mirrored = only_mirrored(frame, stream)
             # Every clip was read as BT.601, limited range unless its format is yuvj.
             full = int(frame.color_range) == 2 and not frame.format.name.startswith("yuvj")
             recoloured = bool(tagged_rgb_kwargs(frame)) and (
                 full or int(frame.colorspace) in (1, 7, 9, 10)
             )
     except Exception:  # noqa: BLE001 -- decode_clip raises the real error
-        return ()
+        return aspect
     return ("rgb",) * recoloured + ("mirror",) * mirrored
 
 
@@ -646,8 +637,7 @@ def _h3_clip_key(pcache, path, width, height, num_frames, num_audio_latents) -> 
             f"sr{H3_AUDIO_SAMPLING_RATE}",
             f"ch{H3_AUDIO_CHANNELS}",
             f"a{num_audio_latents}",
-            # Entries with one of the first two are newer than the repairs the third stands for.
-            *(_pixel_aspect_key(path) + _hdr_key(path) or _repaired_reading_key(path)),
+            *_reading_key(path),
         )
     except OSError:
         # decode_clip raises the real error for an unreadable clip.
