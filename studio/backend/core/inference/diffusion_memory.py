@@ -3783,6 +3783,15 @@ def _cgroup_capped_capacity(memory: DeviceMemory) -> DeviceMemory:
     )
 
 
+def pool_after_unloading(memory: DeviceMemory) -> DeviceMemory:
+    if memory.free_mib is None or not sys.platform.startswith("linux"):
+        return memory
+    from .gpu_residency import media_load_frees_vram_mib
+
+    free = int(memory.free_mib) + sum(media_load_frees_vram_mib().values())
+    return replace(memory, free_mib = min(free, int(memory.total_mib or free)))
+
+
 def unified_capacity_memory(memory: DeviceMemory) -> DeviceMemory:
     """Sets free to total, so models already resident do not shrink the pick."""
     return _cgroup_capped_capacity(_unified_capacity_memory(memory))
@@ -11758,6 +11767,8 @@ def request_fast_pins(pipe: Any) -> None:
 
 # "0": page-locked buffers use shared 4 KiB pages.
 PRIVATE_PIN_PAGES_ENV = "UNSLOTH_DIFFUSION_PRIVATE_PIN_PAGES"
+# Free RAM that must be left beside a piece before it asks for 2 MiB pages.
+_LARGE_PAGES_SPARE_MIB = 4096
 
 
 def _host_mapping(nbytes: int) -> tuple[Any, bool]:
@@ -11773,8 +11784,8 @@ def _host_mapping(nbytes: int) -> tuple[Any, bool]:
         except OSError:
             room.close()
             return mmap.mmap(-1, nbytes), False
-        # With files filling the RAM, the search for 2 MiB pages can stall for seconds.
-        if nbytes >= 2 << 20 and (free_mib() or 0) >= 2 * nbytes >> 20:
+        # Near full RAM the search for 2 MiB pages stalls for seconds, and a text encoder asks piece by piece.
+        if nbytes >= 2 << 20 and (free_mib() or 0) >= (nbytes >> 20) + _LARGE_PAGES_SPARE_MIB:
             with contextlib.suppress(OSError, AttributeError):  # a kernel without large pages
                 room.madvise(mmap.MADV_HUGEPAGE)
         return room, True

@@ -803,6 +803,10 @@ def sd_cpp_accelerator_device_verdict(binary: str) -> Optional[bool]:
     _remember_device_listing(binary, text)
     if text is None:
         return None
+    return _listing_names_a_card(text)
+
+
+def _listing_names_a_card(text: str) -> Optional[bool]:
     names = [line.split("\t", 1)[0].strip() for line in text.splitlines() if "\t" in line]
     if not names:
         return None
@@ -2231,6 +2235,58 @@ def _applicable_record(klass: str, record: Optional[dict]) -> Optional[dict]:
     return record
 
 
+_GRAPHICS_BUILD_NAMES = {"cuda": "CUDA", "vulkan": "Vulkan", "rocm": "ROCm"}
+
+
+def _library_update_lifts_failure(klass: Optional[str]) -> bool:
+    stored = _stored_accelerator_runtime_failures()
+    while klass in _ACCELERATOR_FALLBACK:
+        record = _accelerator_runtime_failures.get(klass) or stored.get(klass) or {}
+        if (record.get("fingerprint") or {}).get("libraries"):
+            return True
+        klass = _ACCELERATOR_FALLBACK[klass]
+    return False
+
+
+def processor_notice(
+    wanted: Optional[str],
+    binary: Optional[str],
+    card: Optional[str] = None,
+    *,
+    what: str = "pictures",
+) -> Optional[str]:
+    try:
+        klass = _accelerator_class_of(wanted)
+        installed = _installed_accelerator_of(binary)
+        # None: the user's own engine, which may well draw on the card.
+        if klass not in _GRAPHICS_BUILD_NAMES or installed is None:
+            return None
+        remedy = "Update the graphics card's driver, then load the model again."
+        if installed in _GRAPHICS_BUILD_NAMES:
+            # Only what the load already read: a notice never starts the engine.
+            listing = _cached_device_listing(binary)
+            if listing is None or _listing_names_a_card(listing) is not False:
+                return None
+            klass, why = installed, "does not find the graphics card"
+        elif (preferred := _accelerator_class_of(preferred_accelerator(klass, card))) == "cpu":
+            why = "does not run on this PC"
+            if not _library_update_lifts_failure(klass):
+                remedy = "Studio tries the card again after the next update of the engine."
+        elif not native_package_missing(preferred):
+            klass, why = preferred, "is not installed"
+            # A failed download is not repeated before a restart.
+            remedy = (
+                "Connect this PC to the internet, then restart Studio and load the model again."
+            )
+        else:
+            return None
+        name = _GRAPHICS_BUILD_NAMES[klass]
+    except Exception as exc:  # noqa: BLE001 -- a notice never fails a load
+        logger.debug("could not tell why the processor is used: %s", exc)
+        return None
+    return f"The {name} build of the engine {why}, so {what} are made on the processor and take much longer. {remedy}"
+
+
 def off_torch_build_mismatch(off_torch: Any, binary: Optional[str]) -> Optional[str]:
     if off_torch is None or not binary:
         return None
@@ -3165,7 +3221,11 @@ def note_unlaunchable_accelerator_build(
             fallback_accelerator_for(accelerator),
         )
         note_accelerator_runtime_failure(
-            accelerator, proven = accelerator_probe_failure_is_decisive(accelerator), card = card
+            accelerator,
+            proven = accelerator_probe_failure_is_decisive(accelerator),
+            # A driver or library update can make it start, so either lifts the record.
+            fingerprint = {**_accelerator_fingerprint(), "libraries": _library_fingerprint()},
+            card = card,
         )
     except Exception as exc:  # noqa: BLE001
         logger.debug("could not record the sd.cpp launch failure: %s", exc)
@@ -3462,6 +3522,7 @@ class _SdState:
     vram_budget: Optional[str] = None
     # Set at load, so status polls never spawn a --help.
     weights_prompt: bool = True
+    processor_notice: Optional[str] = None
 
     def spawn_env(self) -> Optional[dict[str, str]]:
         return dict(self.child_env) or None
@@ -4475,6 +4536,7 @@ def _vae_tile(
         width,
         height,
         whole = not (has_refs or sys.platform == "darwin"),
+        refs = has_refs,
     )
 
 
@@ -4807,6 +4869,11 @@ class SdCppDiffusionBackend:
             image_install_accelerator(getattr(resolve_diffusion_device_target(), "backend", "cpu")),
             card,
         )
+
+    def _processor_notice(self, binary: Optional[str]) -> Optional[str]:
+        from core.inference.diffusion_engine_router import image_install_accelerator
+        backend = getattr(resolve_diffusion_device_target(), "backend", "cpu")
+        return processor_notice(image_install_accelerator(backend), binary, self._loading_card)
 
     def _load_accelerator(self) -> str:
         card = self._loading_card
@@ -5639,6 +5706,9 @@ class SdCppDiffusionBackend:
                         fam,
                         server_binary if mode == "server" else getattr(engine, "binary", None),
                     ),
+                    processor_notice = (
+                        self._processor_notice(_running()[1]) if off_torch is None else None
+                    ),
                 )
                 superseded = False
                 orphan: Optional[SdCppServer] = None
@@ -6148,6 +6218,15 @@ class SdCppDiffusionBackend:
             )
             return _with_mirrors(repos)
 
+    def loaded_files(self) -> tuple[str, ...]:
+        """Files the engine opens again for each picture, for the delete guard."""
+        with self._lock:
+            state = self._state
+        if state is None:
+            return ()
+        held = (*vars(state.files).values(), *(path for path, _weight in state.load_lora_specs))
+        return tuple(str(path) for path in held if path)
+
     def _native_binary(self, state: _SdState) -> Optional[str]:
         binary = getattr(state.server, "binary", None) if state.server is not None else None
         return binary or getattr(getattr(self, "_engine", None), "binary", None)
@@ -6441,6 +6520,10 @@ class SdCppDiffusionBackend:
                     )
                     # sd.cpp reports base and Hires schedules with separate denominators.
                     self._gen = _batch_gen((int(steps), int(hires_plan.refine_steps)), batch_size)
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                drawn = hires_plan.target if hires_plan is not None else (width, height)
+                make_room_for_render(int(drawn[0]) * int(drawn[1]), cancel)
                 if seed is None:
                     seed = int.from_bytes(os.urandom(6), "big") & ((1 << 53) - 1)
                 else:
@@ -7820,6 +7903,7 @@ class SdCppDiffusionBackend:
             "base_repo": state.base_repo,
             "device": state.device,
             "default_size": cpu_start_size(state.family.name, state.device),
+            "processor_notice": state.processor_notice,
             "dtype": "gguf",
             "model_kind": "gguf",
             "gguf_filename": state.gguf_filename,
