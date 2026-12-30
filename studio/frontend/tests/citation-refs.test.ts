@@ -170,6 +170,8 @@ test("a copied reply loses its source marks", () => {
     ["Pay the rent【source:1】.The fee is £25【source:2】.", "Pay the rent.The fee is £25."],
     ["£950 【source:1】 [9]. £25 [9] 【source:2】. Due ([9]【source:1】【source:2】).", "£950 [9]. £25 [9]. Due ([9])."],
     ["<b>Rent 【source:1】</b>, the <code> tag 【source:2】.", "<b>Rent</b>, the <code> tag."],
+    ["The fee【source:1】【source:2】is due.", "The fee is due."],
+    ["It costs 5【source:1】, 【source:2】. Pay【source:1】; 【source:2】now.", "It costs 5. Pay now."],
     ["A <code>b</code> c 【source:1】, <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
     assert.equal(withoutSourceMarks(written, LEASE), copied);

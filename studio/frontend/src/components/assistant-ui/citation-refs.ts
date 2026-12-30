@@ -271,12 +271,15 @@ export function withoutSourceMarks(
     }
     if (node.type !== "text" || !node.position) return;
     const text = shown.slice(start, end);
+    let last: [number, number] | undefined;
     for (const match of text.matchAll(SOURCE_REF)) {
       if (!known.has(Number(match[1]))) continue;
       const from = start + match.index;
       if (literal.some(([open, close]) => open < from && from < close))
         continue;
-      found.push([from, from + match[0].length]);
+      const to = from + match[0].length;
+      if (last && /^[ \t,;،、，]*$/.test(shown.slice(last[1], from))) last[1] = to;
+      else found.push((last = [from, to]));
     }
   };
   visit(
