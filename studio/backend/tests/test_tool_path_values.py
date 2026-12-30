@@ -285,6 +285,46 @@ def test_updating_encoding_does_not_enable_writes(change):
     assert _host_path_operands("python", code) == [(_A, False)]
 
 
+@pytest.mark.parametrize(
+    "pairs, writing",
+    [
+        ("**defaults, 'encoding': 'utf-8'", False),
+        ("'mode': 'w', **defaults", False),
+        ("**defaults, 'mode': 'w'", True),
+    ],
+)
+def test_mapping_unpacking_preserves_key_order(pairs, writing):
+    code = f"def use(p, defaults): open(p, **{{{pairs}}})\n" f"use('{_A}', {{'mode': 'r'}})"
+    assert _host_path_operands("python", code) == [(_A, writing)]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "return paths[0] if flag else paths[1]",
+        "if flag: return paths[0]\n    return paths[1]",
+    ],
+)
+def test_one_caller_does_not_resolve_a_conditional_return(body):
+    code = f"def choose(paths, flag):\n    {body}\nopen(choose(['{_A}', '{_B}'], flag), 'w')"
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        f"args=('{_A}',), kwargs={{'mode':'r'}}",
+        f"kwargs={{'p':'{_A}', 'mode':'r'}}",
+    ],
+)
+def test_thread_target_receives_its_keywords(params):
+    code = (
+        "from threading import Thread\ndef use(p, mode='w'): open(p, mode)\n"
+        f"Thread(target=use, {params}).start()"
+    )
+    assert _host_path_operands("python", code) == [(_A, False)]
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"

@@ -120,6 +120,33 @@ def _placed(value) -> tuple:
     return tuple(map(_maybe, value)) if isinstance(value, _Mixed) else _items(value)
 
 
+def _positionals(values):
+    rows = [_placed(v) if isinstance(v, tuple) else (None,) for v in values or [None]]
+    return list(map(list, itertools.zip_longest(*rows, fillvalue = _OMITTED)))
+
+
+def _keywords(values):
+    mappings = [dict(v) if isinstance(v, _Pairs) else {None: None} for v in values or [None]]
+    keys = dict.fromkeys(k for mapping in mappings for k in mapping)
+    if len(keys) * len(mappings) > _MAX_ITEMS:
+        return {None: [None]}
+    return {k: [mapping.get(k, _OMITTED) for mapping in mappings] for k in keys}
+
+
+def _dictionary(keys, row):
+    size = len(keys)
+    entries = zip(row[:size], row[size:])
+    if None not in keys:
+        return _Pairs(entries)
+    merged = {}
+    for key, (name, value) in zip(keys, entries):
+        if key is None and isinstance(value, _Pairs):
+            merged.update(value)
+        else:
+            merged[name] = value
+    return _Pairs(merged.items())
+
+
 def _index(node):
     if isinstance(node, ast.Slice):
         ends = (node.lower, node.upper, node.step)
@@ -544,8 +571,7 @@ class _Values:
             parts = [*node.keys, *node.values]
             columns = self._columns(parts, scope)
             rows = _rows([columns[p] for p in parts])
-            size = len(node.keys)
-            return [_Pairs(zip(row[:size], row[size:])) for row in rows]
+            return [_dictionary(node.keys, row) for row in rows]
         if isinstance(node, ast.Subscript):
             return _picked(self._values(node.value, scope), node.slice, self._in_turn(node, scope))
         if isinstance(node, ast.IfExp):
@@ -608,7 +634,7 @@ class _Values:
 
     def _given_back(self, callee, node, scope) -> list:
         values = self._read(callee, "return", scope, _START, _NEVER)
-        if len(callee.rows) < 2:
+        if len(callee.rows) < 2 and len(values) < 2:
             return values
         sent = self._sent.get((id(node), callee), [None])
         sources = callee.held.get("return", ())
@@ -713,25 +739,15 @@ class _Values:
         columns = self._columns(parts, scope)
         for argument in node.args:
             if isinstance(argument, ast.Starred):
-                held = columns[argument] or [None]
-                rows = [_placed(v) if isinstance(v, tuple) else (None,) for v in held]
-                args.extend(map(list, itertools.zip_longest(*rows, fillvalue = _OMITTED)))
+                args.extend(_positionals(columns[argument]))
             else:
                 args.append(columns[argument])
         for keyword in node.keywords:
             values = columns[keyword.value]
             if keyword.arg is not None:
                 named[keyword.arg] = values
-                continue
-            mappings = [
-                dict(v) if isinstance(v, _Pairs) else {None: None} for v in values or [None]
-            ]
-            keys = dict.fromkeys(k for mapping in mappings for k in mapping)
-            if len(keys) * len(mappings) > _MAX_ITEMS:
-                named[None] = [None]
-                continue
-            for key in keys:
-                named[key] = [mapping.get(key, _OMITTED) for mapping in mappings]
+            else:
+                named.update(_keywords(values))
         own = self._scopes_in(node.func, scope)
         adds = isinstance(node.func, ast.Attribute) and node.func.attr in ("append", "add")
         if adds and args and not own:
@@ -746,9 +762,10 @@ class _Values:
         if own:
             return
         for name, values in named.items():
-            for value in (name == "target" and named.get("args")) or [()]:
-                for callee in values:
-                    self._hand(callee, [[item] for item in _items(value)], {}, node, scope)
+            positional = _positionals(named.get("args", [()])) if name == "target" else []
+            options = _keywords(named.get("kwargs", [_Pairs()])) if name == "target" else {}
+            for callee in values:
+                self._hand(callee, positional, options, node, scope)
         for index, values in enumerate(args):
             rest = args[index + 1 :]
             if _name_of(node.func) in _MAPS:
