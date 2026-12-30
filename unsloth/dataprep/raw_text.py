@@ -341,19 +341,26 @@ class RawTextDataLoader:
                 continue
 
     def _extract_text_from_json(self, data):
-        # Skip non-dict lines: `field in data` would be a substring test, and `data[field]` raises.
         if not isinstance(data, dict):
             return ""
-        for field in self._TEXT_FIELDS:
-            if field in data and isinstance(data[field], str) and data[field]:
-                return data[field]
-        return ""
+        return self._select_text(data, self._TEXT_FIELDS)
 
     def _extract_text_from_csv_row(self, row):
-        for column in self._TEXT_COLUMNS:
-            if column in row and row[column]:
-                return row[column]
-        return ""
+        return self._select_text(row, self._TEXT_COLUMNS)
+
+    @staticmethod
+    def _select_text(record, fields):
+        blank = ""
+        for field in fields:
+            value = record.get(field)
+            if not isinstance(value, str) or not value:
+                continue
+            if not value.isspace():
+                return value
+            # Preserve the original spacing for join_records if no field has text.
+            if not blank:
+                blank = value
+        return blank
 
 
 def _iter_column(dataset, column):
