@@ -8,6 +8,7 @@ import functools
 import json
 import math
 import os
+import re
 import sys
 from copy import deepcopy
 from functools import lru_cache
@@ -1728,6 +1729,9 @@ def _attach_release_quantization_config(cls, path, kwargs, hub):
     kwargs["config"] = config
 
 
+_ENGRAM_ROWS = re.compile(r"(^|\.)engram_tables\.\d+\.weight$")
+
+
 def _released_layout(names):
     return bool(names) and ("embed.weight" in names or any(n.startswith("layers.") for n in names))
 
@@ -2098,13 +2102,21 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     elif getattr(c, "unsloth_experts_format", None) is not None:
                         del c.unsloth_experts_format
         caller_wants_info = bool(kwargs.get("output_loading_info", False))
+        kwargs["output_loading_info"] = True
+        model, info = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
+        # Never a silent random-weights load.
+        missing = sorted(info.get("missing_keys") or [])
+        tables = [k for k in missing if _ENGRAM_ROWS.search(k)]
+        if tables and not released:
+            folder = str(pretrained_model_name_or_path)
+            files = ("model.safetensors.index.json", "model.safetensors")
+            found = [f for f in (os.path.join(folder, name) for name in files) if os.path.isfile(f)]
+            raise RuntimeError(
+                f"Unsloth: missing from {(found or [folder])[0]}: {', '.join(tables)}. These engram tables are not "
+                "trained, so they can be copied from the checkpoint this model was trained from. Loading stops here "
+                "because they would otherwise start with random rows."
+            )
         if released:
-            kwargs["output_loading_info"] = True
-        model = super().from_pretrained(pretrained_model_name_or_path, *args, **kwargs)
-        if released:
-            model, info = model
-            # Never a silent random-weights load.
-            missing = sorted(info.get("missing_keys") or [])
             if missing:
                 raise RuntimeError(
                     f"Unsloth: {len(missing)} weights of {type(model).__name__} were not found in the DeepSeek-V4.1 "
@@ -2113,8 +2125,8 @@ class DeepseekV41PreTrainedModel(PreTrainedModel):
                     "Load it with AutoModelForCausalLM / DeepseekV41ForCausalLM.from_pretrained(path) and the "
                     "checkpoint's own config, or pass that config (DeepseekV41Config.from_pretrained(path))."
                 )
-            if caller_wants_info:
-                model = (model, info)
+        if caller_wants_info:
+            model = (model, info)
         target = model[0] if isinstance(model, tuple) else model
         for module in target.modules():
             # duck-typed: unsloth_zoo's compiler re-creates these classes

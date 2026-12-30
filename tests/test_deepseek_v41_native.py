@@ -695,6 +695,25 @@ def _parameter_backed_engram(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
+    tmp_path, monkeypatch, sharded
+):
+    _parameter_backed_engram(monkeypatch)
+    model = _tiny_model()
+    state = {k: v for k, v in model.state_dict().items() if "engram_tables.4." not in k}
+    monkeypatch.setattr(dsv41, "_engram_table_entries", lambda model: {})
+    model.save_pretrained(
+        tmp_path, state_dict = state, **({"max_shard_size": "200KB"} if sharded else {})
+    )
+    with pytest.raises(RuntimeError, match = "engram_tables.4.weight") as stopped:
+        dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
+    name = "model.safetensors.index.json" if sharded else "model.safetensors"
+    assert str(tmp_path / name) in str(stopped.value) and "tables.1.weight" not in str(
+        stopped.value
+    )
+
+
 def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, monkeypatch):
     _parameter_backed_engram(monkeypatch)
     model = _tiny_model().eval()
