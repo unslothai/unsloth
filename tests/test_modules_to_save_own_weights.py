@@ -190,6 +190,21 @@ def test_a_merged_save_never_drops_trained_experts():
         _assert_merge_has_adapter_layers(model)
 
 
+def test_a_merged_save_sees_an_update_below_the_float16_step():
+    from unsloth.save import _assert_merge_has_adapter_layers
+
+    model = _moe(torch.float16)
+    _stacked(model)
+    model = _train_experts(model)
+    copy = next(p for n, p in model.named_parameters() if n.endswith("default.down_proj"))
+    before = copy.detach().clone()
+    with torch.no_grad():
+        copy.mul_(1 + 2**-14)
+    assert not torch.equal(copy, before) and torch.equal(copy.half(), before.half())
+    with pytest.raises(NotImplementedError, match = "merge_and_unload"):
+        _assert_merge_has_adapter_layers(model)
+
+
 def test_a_merged_save_still_takes_a_trained_head():
     from unsloth.save import _assert_merge_has_adapter_layers
 

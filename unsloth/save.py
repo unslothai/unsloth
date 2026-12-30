@@ -5929,7 +5929,7 @@ def _assert_merge_has_adapter_layers(model):
             for key, param in copies[adapter].named_parameters():
                 old = kept.get(key)
                 if key.rpartition(".")[2] in ("weight", "bias") or (
-                    old is not None and torch.equal(param.detach().to(old), old)
+                    old is not None and torch.equal(param.detach(), old.to(param))
                 ):
                     continue
                 raise NotImplementedError(
