@@ -128,7 +128,6 @@ def check_late(torch_module, environ = None, say = print):
 
 @pytest.mark.parametrize("used_before", [False, True])
 def test_the_first_import_of_unsloth_zoo_runs_no_matmul(zoo, monkeypatch, used_before):
-    """The compile warm-up imports it beside a picture: on a full card that matmul ended the server."""
     import threading
 
     from core.inference import diffusion_bg_compile as bg
@@ -143,12 +142,11 @@ def test_the_first_import_of_unsloth_zoo_runs_no_matmul(zoo, monkeypatch, used_b
     torch.cuda.max_memory_allocated = lambda _i: 512 if used_before else 0
     monkeypatch.setitem(sys.modules, "torch", torch)
     assert rocm_blas_env.protect_torch_matmuls(torch) == "tables"
-    torch.cuda.max_memory_allocated = lambda _i: 512  # the weights; no matmul yet
+    torch.cuda.max_memory_allocated = lambda _i: 512
     warm = threading.Thread(target = bg.warm_engage_imports)
     warm.start()
     warm.join(60)
     assert "unsloth_zoo.temporary_patches.utils" in sys.modules
-    # After an earlier use of the card its own check still has to run.
     late = ["protect", "matmul"] if used_before else []
     assert [e[0] for e in torch.events] == ["protect", *late]
     assert os.environ[LIBPATH] == "/safe/tables"
