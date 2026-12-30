@@ -7,6 +7,7 @@ import hashlib
 import io
 import logging
 import os
+import shutil
 import sys
 import threading
 import time
@@ -150,6 +151,7 @@ def read_bytes(monkeypatch):
         at = threading.Event()
         go = threading.Event()
         held = False
+        hold_at = BLOCK
 
     reads = Reads()
     reads.at, reads.go = threading.Event(), threading.Event()
@@ -171,7 +173,11 @@ def read_bytes(monkeypatch):
         def readinto(self, view):
             got = self._file.readinto(view)
             reads.total += got
-            if reads.held and threading.current_thread().name == "download-digests":
+            if (
+                reads.held
+                and reads.total >= reads.hold_at
+                and threading.current_thread().name == "download-digests"
+            ):
                 reads.at.set()
                 assert reads.go.wait(30)
             return got
@@ -244,7 +250,7 @@ def test_a_file_changed_while_its_digest_is_stored_is_read_again(root, monkeypat
 def test_a_load_goes_on_where_the_background_was(root, read_bytes):
     snapshot = _model(root)
     size = sum((snapshot / n).stat().st_size for n in NAMES)
-    read_bytes.held = True
+    read_bytes.held, read_bytes.hold_at = True, 2 * BLOCK
     _finish_download(root)
     assert read_bytes.at.wait(30)
     done = []
@@ -287,7 +293,8 @@ def test_the_background_stops_for(root, read_bytes, how):
 @pytest.fixture
 def held(root, read_bytes):
     snapshot = _model(root)
-    read_bytes.held = True
+    # The first block is hashed, the second only read.
+    read_bytes.held, read_bytes.hold_at = True, 2 * BLOCK
     registry = _finish_download(root)
     assert read_bytes.at.wait(30)
     read_bytes.held = False
@@ -314,8 +321,9 @@ def test_the_background_waits_while_studio_works(monkeypatch, read_bytes, held, 
         monkeypatch.setattr(page_read_ahead, f"_{what}_needs_the_pc", working.is_set)
     read_bytes.go.set()
     _until(lambda: snapshot_reuse._left_off)
+    assert [left.done for left in snapshot_reuse._left_off.values()] == [BLOCK]
     time.sleep(0.5)
-    assert read_bytes.total == BLOCK
+    assert read_bytes.total == 2 * BLOCK
     working.clear()
     _wait_for_digests()
     size = sum((snapshot / n).stat().st_size for n in NAMES)
@@ -357,6 +365,7 @@ def test_a_half_read_file_that_was_replaced_is_read_from_its_start(
     monkeypatch.setattr(page_read_ahead, "_chat_needs_the_pc", working.is_set)
     read_bytes.go.set()
     _until(lambda: snapshot_reuse._left_off)
+    assert [left.done for left in snapshot_reuse._left_off.values()] == [BLOCK]
     before = path.stat()
     new = path.with_name("new")
     new.write_bytes(os.urandom(before.st_size))
@@ -393,7 +402,7 @@ def test_a_new_download_of_the_same_files_stops_the_background(read_bytes, held)
     assert registry.claim(key, "http", repo_type = "model", repo_id = REPO, variant = VARIANT)[0]
     read_bytes.go.set()
     _wait_for_digests()
-    assert read_bytes.total == BLOCK
+    assert read_bytes.total == 2 * BLOCK
     assert not snapshot_reuse._load_digest_cache()
 
 
@@ -413,6 +422,17 @@ def test_a_delete_right_after_the_download_finds_the_background(root, monkeypatc
     assert known == [1]
     assert registry.begin_delete(REPO, VARIANT)
     _wait_for_digests()
+
+
+@pytest.mark.parametrize("flush", [False, True])
+def test_a_folder_can_be_deleted_while_a_file_in_it_is_read(tmp_path, flush):
+    path = tmp_path / "models--a--b" / "file"
+    path.parent.mkdir()
+    path.write_bytes(b"x" * BLOCK)
+    with page_read_ahead._open_shared(str(path), flush = flush) as handle:
+        shutil.rmtree(path.parent)
+        assert not path.parent.exists()
+        assert len(handle.read()) == BLOCK
 
 
 def test_the_background_is_one_thread(root, monkeypatch):
