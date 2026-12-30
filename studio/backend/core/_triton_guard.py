@@ -95,10 +95,9 @@ def _off_for_the_card(
     media: str | None = None,
     replaces: bool = False,
 ) -> bool:
-    """Triton kernels ask whether Triton exists, not which card, so an old card switches it off for all."""
     global _CHECKED
     torch = sys.modules.get("torch")
-    if torch is None:  # an install without PyTorch, where videos run on the native engine
+    if torch is None:
         return False
     count = torch.cuda.device_count()
     too_old = card_below_triton(ordinal) if count else None
@@ -383,7 +382,6 @@ def ensure_triton_builds(
     media: str | None = None,
     replaces: bool = False,
 ) -> bool:
-    """``replaces``: the model this load unloads may still render, so an old card waits for card_after_unload."""
     global _CHECKED
     log = log or logger
     if _OFF_REASON is not None:
