@@ -151,6 +151,22 @@ def test_tokens_come_from_trl_when_transformers_counts_none():
     assert seen == [1942, 3968, 3968, 3968]
 
 
+@pytest.mark.parametrize(
+    "step, in_memory, restored",
+    [(2, 0, 3968), (0, 0, 0), (2, 50, 50), (2, None, None)],
+)
+def test_a_resumed_run_continues_trls_token_count(step, in_memory, restored):
+    owner = _make_owner()
+    owner.trainer = SimpleNamespace(_total_train_tokens = in_memory)
+    if in_memory is None:
+        del owner.trainer._total_train_tokens
+    state = _state()
+    state.global_step = step
+    state.log_history = [{"num_tokens": 1942.0}, {"num_tokens": 3968.0}, {"eval_loss": 0.4}]
+    owner._create_progress_callback().on_train_begin(None, state, SimpleNamespace())
+    assert getattr(owner.trainer, "_total_train_tokens", None) == restored
+
+
 def test_transformers_token_count_goes_before_trls():
     owner = _make_owner()
     state = _state()

@@ -818,6 +818,14 @@ def _preference_trainer_classes(method: str):
     raise ImportError(f"The installed TRL has no {trainer_name}.")
 
 
+def _restore_trl_token_count(trainer, state) -> None:
+    """TRL's DPO and KTO trainers keep their token total only in memory, so a resumed run would count from 0."""
+    if getattr(trainer, "_total_train_tokens", None) != 0:
+        return
+    logged = (entry.get("num_tokens") for entry in reversed(state.log_history or []))
+    trainer._total_train_tokens = int(next(filter(None, logged), 0))
+
+
 class UnslothTrainer:
     def __new__(cls, *args, **kwargs):
         if cls is UnslothTrainer and should_use_mlx_training_backend():
@@ -1486,6 +1494,7 @@ class UnslothTrainer:
                 trainer_ref._session_eta.reset()
                 if state.global_step > 0:
                     trainer_ref.training_start_time = time.time()
+                    _restore_trl_token_count(getattr(trainer_ref, "trainer", None), state)
                 if trainer_ref.should_stop:
                     return
                 trainer_ref._update_progress(status_message = startup.begin(args, state))
