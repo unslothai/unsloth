@@ -34,6 +34,14 @@ KIND = "llama-bench"
 KILL_AFTER_SECONDS = 10
 # llama-server's default for the same setting.
 FIT_MARGIN_MIB = 1024
+# Which GPUs a llama-server uses: its flag, long form and environment variable. llama-bench has the
+# same flags but doesn't read the variables.
+_PLACEMENT_FLAGS = (
+    ("-dev", "--device", "LLAMA_ARG_DEVICE"),
+    ("-sm", "--split-mode", "LLAMA_ARG_SPLIT_MODE"),
+    ("-mg", "--main-gpu", "LLAMA_ARG_MAIN_GPU"),
+    ("-ts", "--tensor-split", "LLAMA_ARG_TENSOR_SPLIT"),
+)
 _PROGRESS_RE = re.compile(r"^llama-bench: benchmark \d+/\d+: (.+)$")
 # Fields worth keeping per row; the full jsonl row carries ~40, mostly echoes of the flags.
 _ROW_KEYS = (
@@ -167,21 +175,27 @@ def find_llama_bench() -> Optional[Path]:
 
 def _placement(backend) -> tuple[dict[str, Optional[str]], list[str]]:
     """The GPUs chat's server runs on, as environment and flags; without them llama-bench spreads
-    over every GPU. How much goes on them is llama-bench's own fit. Read before the unload."""
+    over every GPU. How much goes on them is llama-bench's own fit, which also picks the split, so
+    ``-ts`` only counts with GPU layers set by hand. Read before the unload."""
     from core.inference.llama_cpp import _DEVICE_VISIBILITY_ENV, _extra_args_device
 
     if not backend.is_loaded:
         return {}, []
     launched = getattr(backend, "_process_env", None)
+    chat_env = launched[1] if launched else {}
     env = (
-        {k: launched[1].get(k) for k in (*_DEVICE_VISIBILITY_ENV, "CUDA_DEVICE_ORDER")}
+        {k: chat_env.get(k) for k in (*_DEVICE_VISIBILITY_ENV, "CUDA_DEVICE_ORDER")}
         if launched
         else {}
     )
     argv = [str(a) for a in getattr(backend, "_launched_argv", None) or ()][1:]
-    device = _extra_args_device(argv, {"--device", "-dev"})
-    # llama-bench reads a comma as "run the test once per value", so a list is joined with "/".
-    return env, ["-dev", device.replace(",", "/")] if device else []
+    flags: list[str] = []
+    for flag, long, variable in _PLACEMENT_FLAGS:
+        value = _extra_args_device(argv, {flag, long}) or chat_env.get(variable)
+        if value:
+            # llama-bench reads a comma as "run the test once per value", so a list is joined with "/".
+            flags += [flag, value.replace(",", "/")]
+    return env, flags
 
 
 def _command(binary: Path, gguf: str, request: LlamaBenchRequest) -> list[str]:
@@ -569,8 +583,8 @@ async def run(
             raise _conflict(
                 "Chat's model isn't a GGUF, so it can't be loaded back. Unload it first."
             )
-        env, device = _placement(backend)
-        cmd = [*_command(binary, gguf, request), *device]
+        env, placement = _placement(backend)
+        cmd = [*_command(binary, gguf, request), *placement]
         await asyncio.to_thread(_take_gpu)
         set_reload_loop(asyncio.get_running_loop())
         chat = _capture_reload_snapshot(backend)

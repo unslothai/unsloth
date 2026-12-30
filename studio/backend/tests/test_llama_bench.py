@@ -616,6 +616,11 @@ def test_the_run_uses_chats_gpus():
     # llama-bench runs a comma list as one test per value.
     _, flags = llama_bench._placement(_server("--device", "Vulkan0,Vulkan1"))
     assert flags == ["-dev", "Vulkan0/Vulkan1"]
+    # Pinned to one GPU, or split by hand, in chat's own flags or its environment.
+    _, flags = llama_bench._placement(_server("--split-mode", "none", "--main-gpu=1"))
+    assert flags == ["-sm", "none", "-mg", "1"]
+    _, flags = llama_bench._placement(_server("-ts", "3,1", LLAMA_ARG_MAIN_GPU = "1"))
+    assert flags == ["-mg", "1", "-ts", "3/1"]
     unloaded = _server("--device", "Vulkan0")
     unloaded.is_loaded = False
     assert llama_bench._placement(unloaded) == ({}, [])
