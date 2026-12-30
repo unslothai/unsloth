@@ -1359,15 +1359,39 @@ _TASK_HEADS = (
 )
 
 
+# Filter banks some models keep as plain 2-D parameters: NemoChonk's (channels, taps), Inkling 2's (taps, channels).
+_FILTER_BANKS = ("qkv_conv", "static_weight")
+
+
+def _not_a_matrix_ids(model):
+    """Convolutions (torch.optim.Muon refuses them) and one-row gates; Muon would give each filter or gate a fixed step size."""
+    ids = set()
+    for module in model.modules():
+        if isinstance(module, torch.nn.modules.conv._ConvNd):
+            ids.update(id(p) for p in module.parameters(recurse = False))
+    for name, p in model.named_parameters():
+        # A rank 1 LoRA has one row too: LoRA stays on Muon at every rank.
+        one_row = p.ndim == 2 and min(p.shape) == 1 and "lora_" not in name
+        if one_row or name.rpartition(".")[2] in _FILTER_BANKS:
+            ids.add(id(p))
+    return ids
+
+
 def _adamw_only_ids(
     model,
     legacy = False,
     heads = None,
+    filters = None,
 ):
-    # legacy: routing before norms, biases and task heads moved to AdamW; heads = False: task heads stay on Muon.
+    # legacy: routing before norms, biases, task heads and convolutions moved to AdamW.
+    # heads / filters = False: task heads / convolutions and one-row gates stay on Muon.
     ids = set(_embedding_weight_ids(model))
     if heads is None:
         heads = not legacy
+    if filters is None:
+        filters = not legacy
+    if filters:
+        ids |= _not_a_matrix_ids(model)
     if heads:
         ids |= _task_head_weight_ids(model)
     for module in model.modules():
@@ -1823,14 +1847,33 @@ class UnslothMuon(torch.optim.Optimizer):
 
     def load_state_dict(self, state_dict):
         """Keep each group's route: torch replaces groups with saved ones, which may lack use_muon."""
-        saved = [len(g["params"]) for g in state_dict["param_groups"]]
-        if saved != [len(g["params"]) for g in self.param_groups]:
-            for legacy in self.__dict__.get("_legacy_layouts", []):
-                if saved == [len(m) for _, m in legacy]:
-                    return self._load_legacy(state_dict, legacy)
-        self._load(state_dict)
+        with self.routed_as_saved(state_dict["param_groups"]):
+            self._load(state_dict)
 
-    def _load_legacy(self, state_dict, legacy):
+    def routed_as_saved(
+        self,
+        saved,
+        names = None,
+    ):
+        """Within it the groups are those of a checkpoint saved when some AdamW weights of today were on Muon."""
+        if names is not None and any(isinstance(n, str) for g in saved for n in g["params"]):
+            routes = {n: g["use_muon"] for g in saved if "use_muon" in g for n in g["params"]}
+
+            def fits(layout):
+                return all(routes.get(names.get(id(p)), m) == m for m, ps in layout for p in ps)
+        else:
+            sizes = [len(g["params"]) for g in saved]
+
+            def fits(layout):
+                return [len(ps) for _, ps in layout] == sizes
+
+        if fits([(g.get("use_muon", False), g["params"]) for g in self.param_groups]):
+            return contextlib.nullcontext()
+        legacy = next(filter(fits, self.__dict__.get("_legacy_layouts", [])), None)
+        return contextlib.nullcontext() if legacy is None else self._regrouped(legacy)
+
+    @contextlib.contextmanager
+    def _regrouped(self, legacy):
         current = self.param_groups
         owner = {id(p): g for g in current for p in g["params"]}
         self.param_groups = []
@@ -1843,9 +1886,18 @@ class UnslothMuon(torch.optim.Optimizer):
             for key, value in self._route_defaults[use_muon].items():
                 group.setdefault(key, value)
             self.param_groups.append({**group, "use_muon": use_muon, "params": list(members)})
-        self._load(state_dict)
+        self.__dict__.pop("_unsloth_portable_groups", None)
+        try:
+            yield
+        except BaseException:
+            self.param_groups = current
+            raise
         where = {id(p): g for g in self.param_groups for p in g["params"]}
-        rebuilt = []
+        # Each saved group's index, for portable_resume.remap_scheduler_state.
+        count = len(self.param_groups)
+        origin, saved = self.__dict__.get("_unsloth_portable_groups") or (range(count), count)
+        index = {id(g): i for g, i in zip(self.param_groups, origin)}
+        rebuilt, origins = [], []
         for g in current:
             src = next(
                 (where[id(p)] for p in g["params"] if where[id(p)]["use_muon"] == g["use_muon"]),
@@ -1858,10 +1910,12 @@ class UnslothMuon(torch.optim.Optimizer):
                 new.update({k: g[k] for k in self._route_defaults[g["use_muon"]] if k in g})
             new["use_muon"], new["params"] = g["use_muon"], g["params"]
             rebuilt.append(new)
+            origins.append(index[id(src)])
             for p in g["params"]:
                 if where[id(p)]["use_muon"] != g["use_muon"]:
                     self.state.pop(p, None)
         self.param_groups = rebuilt
+        self.__dict__["_unsloth_portable_groups"] = (origins, saved)
 
     def _load(self, state_dict):
         routes = [group.get("use_muon", False) for group in self.param_groups]
@@ -4479,7 +4533,8 @@ def _parse_optim_args(optim_args):
 def adamw_param_ids_for(model):
     ids = _AdamwIds(_adamw_only_ids(model))
     ids.legacy = (
-        frozenset(_adamw_only_ids(model, heads = False)),
+        frozenset(_adamw_only_ids(model, filters = False)),
+        frozenset(_adamw_only_ids(model, heads = False, filters = False)),
         frozenset(_adamw_only_ids(model, legacy = True)),
     )
     return ids
@@ -4518,7 +4573,7 @@ def get_muon_cls_and_kwargs(args, model):
         print(
             "Unsloth: using Muon (optim = 'muon'): Newton-Schulz orthogonalized momentum for 2-D hidden "
             "weights (LoRA A / B included) and 3-D expert stacks (fused q / k / v and gate / up blocks each on "
-            "their own), AdamW for embeddings, lm_head, classifier heads, norms "
+            "their own), AdamW for embeddings, lm_head, classifier heads, convolutions, one-row gates, norms "
             f"and biases. Muon lr is scaled by adjust_lr_fn = {kwargs.get('adjust_lr_fn', 'match_rms_adamw')!r}."
         )
     return UnslothMuon, kwargs

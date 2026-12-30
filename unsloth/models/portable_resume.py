@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 
@@ -1364,6 +1365,29 @@ def _swap_left_pairs(model, moments, moved, pairs, full_shape):
     return moved
 
 
+def saved_muon_groups(model, inner, state):
+    """Loads a Muon checkpoint from before convolutions and one-row gates moved to AdamW: those moments start over."""
+    routed = getattr(inner, "routed_as_saved", None)
+    if routed is None:
+        return contextlib.nullcontext()
+    saved = [
+        {**g, "params": [_clean_name(n) if isinstance(n, str) else n for n in g["params"]]}
+        for g in state.get("param_groups") or []
+    ]
+    names = {id(p): n for n, p in _named_parameters(model)} if model is not None else None
+    return routed(saved, names)
+
+
+def _with_saved_muon_groups(load):
+    @functools.wraps(load)
+    def wrapped(model, optimizer, state, *args, **kwargs):
+        with saved_muon_groups(model, _inner(optimizer), state):
+            return load(model, optimizer, state, *args, **kwargs)
+
+    return wrapped
+
+
+@_with_saved_muon_groups
 def _load_named(
     model,
     inner,
@@ -1552,6 +1576,7 @@ def _remap_scheduler(state, origin, saved):
     return out
 
 
+@_with_saved_muon_groups
 def portable_load_optimizer(model, optimizer, state_dict):
     """Collective: load a 1-GPU optimizer state, each rank keeping its slices."""
     inner = _inner(optimizer)
