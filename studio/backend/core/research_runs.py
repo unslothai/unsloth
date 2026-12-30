@@ -990,7 +990,7 @@ def _estimate_prompt_tokens(messages: list[dict]) -> int:
 
 
 def _local_prompt_tokens(messages: list[dict], inference: dict[str, Any] | None) -> int | None:
-    """The loaded GGUF tokenizer's count, memoized by the backend. Blocks: call it off the event loop."""
+    """Blocks: call it off the event loop."""
     if _external_provider_run(inference):
         return None
     texts, pictures = [], 0
@@ -1029,7 +1029,6 @@ def _clamp_max_tokens_for_context(
         return requested
     used = _estimate_prompt_tokens(messages)
     if used + requested > ctx:
-        # The estimate overcounts prose, so check it before cutting the answer short.
         used = _local_prompt_tokens(messages, inference) or used
     return max(1, min(requested, ctx - used))
 
@@ -1519,8 +1518,6 @@ def _newest_evidence(text: str, limit: int) -> str:
 
 
 class _Evidence(str):
-    """Which passages (by _passage_id) and notes (by position) this text holds."""
-
     full_notes: frozenset[int] = frozenset()
     complete: frozenset[tuple[str, str]] = frozenset()
     included: frozenset[tuple[str, str]] = frozenset()
@@ -1659,7 +1656,6 @@ def _prompt_cost(text: str) -> int:
 
 
 def _document_cost(text, inference):
-    """Price complete pages with the active tokenizer, including template overhead."""
     tokens = _local_prompt_tokens([{"role": "user", "content": text}], inference)
     if tokens:
         return math.ceil(tokens * _SYNTHESIS_EVIDENCE_CHARS_PER_TOKEN)
@@ -4884,7 +4880,6 @@ class ResearchSupervisor:
             await self._check_active(run["id"])
             raise LeaseLost()
         listed = {(source.get("documentId"), source.get("page")) for source in document_sources}
-        # A long file has hundreds of pages: list the cited ones, or its first if none is.
         shown = [page for page in read_whole if _document_source_citation(page) in report]
         named = {source.get("documentId") for source in [*document_sources, *shown]}
         for _, pages in groupby(read_whole, lambda page: page["documentId"]):
