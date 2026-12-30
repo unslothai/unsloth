@@ -3946,6 +3946,18 @@ def _nested_qwen3_5_key_mapping(
     return dict(_NESTED_QWEN3_5_KEY_MAPPING)
 
 
+def _has_split_qwen3_5_experts(config, model_name, **where):
+    """Whether the decoder has one tensor per expert (stacked checkpoints split only `mtp.`); None when unreadable."""
+    if getattr(config, "model_type", None) not in ("qwen3_5_moe", "qwen3_5_moe_text"):
+        return False
+    names = _checkpoint_weight_names(model_name, **where)
+    if names is None:
+        names = _checkpoint_weight_names(model_name, **{**where, "local_files_only": True})
+    if names is None:
+        return None
+    return any(".mlp.experts.0.gate_proj.weight" in n and "mtp." not in n for n in names)
+
+
 @contextlib.contextmanager
 def _qwen3_5_split_experts(config, model_name, **where):
     """Lend Transformers 5.5.2-5.6.0 the per-expert Qwen3.5 MoE rule on this thread while loading: it also reverses saves."""
@@ -3961,8 +3973,7 @@ def _qwen3_5_split_experts(config, model_name, **where):
                 for name in ("qwen3_5_moe", key)
                 for c in known(name) or []
             ):
-                names = _checkpoint_weight_names(model_name, **where) or ()
-                if any(".mlp.experts.0.gate_proj.weight" in name for name in names):
+                if _has_split_qwen3_5_experts(config, model_name, **where):
                     _install_conversion_lookup_overrides(cm)
                     rules = (known(key) or []) + rule
     except Exception as error:
@@ -5216,14 +5227,16 @@ def _all_missing_keys_are_position_ids(record_str):
 
 
 class _RaiseUninitialized(logging.Handler):
-    def __init__(self):
+    def __init__(self, unused = True):
         super().__init__()
+        self.unused = unused
 
     def emit(self, record):
         record_str = str(record)
         record_lower = record_str.lower()
         if (
             ("some weights of" in record_lower)
+            and (self.unused or "were not used when" not in record_lower)
             and ("score.weight" not in record_lower)
             and ("classifier.weight" not in record_lower)
             and ("cls.predictions" not in record_lower)
@@ -5240,12 +5253,13 @@ class _RaiseUninitialized(logging.Handler):
 
 
 class RaiseUninitialized:
-    def __init__(self):
+    def __init__(self, unused = True):
+        """`unused = False`: on Transformers 4, tensors that the model does not use are no reason to stop."""
         import sys
 
         from ._missing_weights import missing_weight_check
 
-        self.error_handler = _RaiseUninitialized()
+        self.error_handler = _RaiseUninitialized(unused)
         transformers_logger.addHandler(self.error_handler)
         # transformers 5 no longer logs that text: its loading report is read instead.
         self.report_check = missing_weight_check().start(sys._getframe(1))

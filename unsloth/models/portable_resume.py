@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
 import os
 
@@ -609,11 +610,12 @@ def _group_layout(
     names,
     with_keys = False,
     conflicts = None,
+    param_groups = None,
 ):
     """Collective: [(hyperparameters, names in 1-GPU order, exact)]; exact: a positional 1-GPU state maps onto it."""
     keys = _tree_keys(model)
     mine = []
-    for group in inner.param_groups:
+    for group in inner.param_groups if param_groups is None else param_groups:
         group_names = [names[id(p)] for p in group["params"] if id(p) in names]
         hyper = {k: v for k, v in group.items() if k != "params"}
         mine.append((hyper, group_names, {n: keys.get(n, ((2, 0),)) for n in group_names}))
@@ -988,10 +990,15 @@ def _named_from_positional(model, inner, state_dict):
         state = {name_of[i]: e for i, e in (state_dict.get("state") or {}).items() if i in name_of}
         return {"state": state, "param_groups": param_groups}
     names = {id(p): n for n, p in _named_parameters(model)}
-    groups, keys = _group_layout(model, inner, names, with_keys = True)
     sizes = [len(g.get("params") or []) for g in saved]
-    if groups is not None and [len(g[1]) for g in groups] != sizes:
-        groups = _regroup(groups, sizes, keys)
+    # A pipeline stage cannot tell an older Muon routing by its own groups: compare the whole model's.
+    older = getattr(inner, "older_param_groups", list)()
+    for param_groups in (None, *older):
+        groups, keys = _group_layout(model, inner, names, with_keys = True, param_groups = param_groups)
+        if groups is not None and [len(g[1]) for g in groups] != sizes:
+            groups = _regroup(groups, sizes, keys)
+        if groups is not None:
+            break
     if groups is None:
         raise RuntimeError(
             "Unsloth: this checkpoint's optimizer.pt was written by one GPU with parameter groups of sizes "
@@ -1364,6 +1371,29 @@ def _swap_left_pairs(model, moments, moved, pairs, full_shape):
     return moved
 
 
+def saved_muon_groups(model, inner, state):
+    """Loads a Muon checkpoint from before convolutions and one-row gates moved to AdamW: those moments start over."""
+    routed = getattr(inner, "routed_as_saved", None)
+    if routed is None:
+        return contextlib.nullcontext()
+    saved = [
+        {**g, "params": [_clean_name(n) if isinstance(n, str) else n for n in g["params"]]}
+        for g in state.get("param_groups") or []
+    ]
+    names = {id(p): n for n, p in _named_parameters(model)} if model is not None else None
+    return routed(saved, names)
+
+
+def _with_saved_muon_groups(load):
+    @functools.wraps(load)
+    def wrapped(model, optimizer, state, *args, **kwargs):
+        with saved_muon_groups(model, _inner(optimizer), state):
+            return load(model, optimizer, state, *args, **kwargs)
+
+    return wrapped
+
+
+@_with_saved_muon_groups
 def _load_named(
     model,
     inner,
@@ -1552,6 +1582,7 @@ def _remap_scheduler(state, origin, saved):
     return out
 
 
+@_with_saved_muon_groups
 def portable_load_optimizer(model, optimizer, state_dict):
     """Collective: load a 1-GPU optimizer state, each rank keeping its slices."""
     inner = _inner(optimizer)

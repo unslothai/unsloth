@@ -1097,6 +1097,9 @@ def _cpu_from_pretrained(
         checks.stop_for_mlx_checkpoint(
             config.get("quantization_config"), config_name, where["token"]
         )
+        _load_by_file("_model_repairs", "models", "_model_repairs.py").repair_model_type(
+            config.get("model_type")
+        )
     tokenizer_hub = contextlib.nullcontext()
     if kwargs.get("gguf_file"):
         tokenizer_hub = _gguf_packed_module()._gguf_tokenizer_hub(
