@@ -41,6 +41,7 @@ export function LibraryItemViewer({
   onOpenItem,
   onDelete,
   onArchive,
+  onDownload = (shown) => void downloadLibraryItem(shown),
   ...slots
 }: {
   item: LibraryItem | null;
@@ -52,6 +53,7 @@ export function LibraryItemViewer({
   extra?: ReactNode;
   moreItems?: ReactNode;
   atHome?: boolean;
+  onDownload?: (item: LibraryItem) => void;
   onArchive?: (item: LibraryItem) => void;
 }) {
   const navigate = useNavigate();
@@ -165,7 +167,7 @@ export function LibraryItemViewer({
           ? chatWithModel(navigate, shown)
           : chatAboutItems(navigate, [shown]))
       }
-      onDownload={(shown) => void downloadLibraryItem(shown)}
+      onDownload={onDownload}
       onToggleFavorite={toggleFavorite}
       onEdit={(shown, prompt) => void editLibraryImage(navigate, shown, undefined, prompt)}
       editor={editor}

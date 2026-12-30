@@ -14,6 +14,14 @@ import ast
 
 import torch
 
+try:
+    from ..out_of_memory import out_of_memory_errors
+except ImportError:  # loaded by its path, without the package
+
+    def out_of_memory_errors():
+        return torch.cuda.OutOfMemoryError
+
+
 __all__ = ["patch_async_distill_fused_jsd", "ASYNC_DISTILL_FUSED_JSD_CALLS"]
 
 ASYNC_DISTILL_FUSED_JSD_CALLS = {"fused": 0, "stock": 0}
@@ -32,7 +40,6 @@ _TORCH_VERSION = tuple(
     int(v) for v in torch.__version__.split("+")[0].split(".")[:2] if v.isdigit()
 )
 _TRACE_MULTI_CHUNK = not ((2, 12) <= _TORCH_VERSION < (2, 15))
-_OOM = getattr(torch, "OutOfMemoryError", torch.cuda.OutOfMemoryError)
 
 
 def _token_digest(function):
@@ -433,7 +440,7 @@ def patch_async_distill_fused_jsd(module, log = None):
         ):
             try:
                 out = _fused_jsd_loss(module, kernel, *args)
-            except _OOM:
+            except out_of_memory_errors():
                 raise
             except Exception as e:
                 reason = f"{type(e).__name__}: {e}"

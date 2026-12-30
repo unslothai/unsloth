@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import re
 from typing import Any, Optional
 
 from fastmcp.exceptions import ToolError
@@ -37,6 +38,7 @@ MEDIA_PROGRESS = {
     "image": "/api/inference/images/load-progress",
     "video": "/api/inference/video/load-progress",
 }
+_H3_ROW = r"minimax_h3_{task}(?:_pruned)?-(.+)$"
 STT_STATUS = "/api/inference/audio/stt/status"
 IN_FLIGHT = ("running", "cancelling")
 READ_S = 15.0
@@ -237,10 +239,19 @@ async def post_plan(caller: Caller, path: str, body: dict, knobs: dict) -> Any:
     return raise_for_route(response)
 
 
-def pick_variant(listing: Any, variant: Optional[str]) -> Optional[dict]:
+def pick_variant(
+    listing: Any,
+    variant: Optional[str],
+    h3_task: Optional[str] = None,
+) -> Optional[dict]:
     listing = as_dict(listing)
     rows = [row for row in listing.get("variants") or [] if isinstance(row, dict)]
     wanted = (variant or opt_text(listing.get("default_variant")) or "").lower()
+    h3 = _H3_ROW.format(task = re.escape(h3_task or "fl2va"))
+    for row in rows:
+        named = re.match(h3, str(row.get("quant", "")).rsplit("/", 1)[-1], re.IGNORECASE)
+        if named and (named[1].lower() == wanted if variant else row.get("task_default") is True):
+            return row
     for row in rows:
         if str(row.get("quant", "")).lower() == wanted:
             return row if variant else _on_disk_instead(listing, rows, row)
@@ -288,6 +299,7 @@ async def refuse_partial_variant(
     kind: str,
     variant: Optional[str],
     listings: Optional[dict] = None,
+    h3_task: Optional[str] = None,
 ) -> None:
     """Refuse a GGUF variant with only part of its files on disk that Unsloth Studio is not downloading itself; loading it fails with a misleading memory error."""
     if kind == "stt" or is_local(model) or model_identity.is_audio_cpp(model):
@@ -295,7 +307,7 @@ async def refuse_partial_variant(
     repo, variant = _split(model, variant)
     if kind in MEDIA_PROGRESS and not is_gguf(repo, variant):
         return
-    row = pick_variant(await _listing(caller, repo, listings), variant)
+    row = pick_variant(await _listing(caller, repo, listings), variant, h3_task)
     if row is None or row.get("partial") is not True or row.get("downloaded") is True:
         return
     quant = opt_text(row.get("quant"))
@@ -440,9 +452,10 @@ async def plan_load(
         "gpu_layers": gpu_layers,
     }
     check_placement(kind, **where)
+    h3_task = (knobs or {}).get("h3_task")
     listings: dict[str, Any] = {}
     await require_cpu_gguf(caller, kind, model, variant, device, gpu_layers, listings)
-    await refuse_partial_variant(caller, model, kind, variant, listings)
+    await refuse_partial_variant(caller, model, kind, variant, listings, h3_task)
     status, image, video, stt = await asyncio.gather(
         *(_bounded(caller, path) for path in (STATUS, *MEDIA_STATUS.values(), STT_STATUS))
     )
@@ -452,7 +465,7 @@ async def plan_load(
     if kind != "stt" and not (is_local(repo) and repo.lower().endswith(".gguf")):
         listing = await _listing(caller, repo, listings)
         rows = [r for r in as_dict(listing).get("variants") or [] if isinstance(r, dict)]
-        row = pick_variant(listing, variant)
+        row = pick_variant(listing, variant, h3_task)
         if variant and row is None and isinstance(listing, dict):
             raise ToolError(f"{repo} has no GGUF variant {variant}")
     if device in (None, "auto") and gpu_layers is not None and kind in CHAT_KINDS:

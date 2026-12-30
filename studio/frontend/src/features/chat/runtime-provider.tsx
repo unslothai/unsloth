@@ -338,7 +338,7 @@ import {
   attachmentsSample,
   pastedTextOf,
 } from "./utils/pasted-text";
-import { markTypedSites, watchPastes } from "./utils/typed-sites";
+import { attachSubmission } from "./utils/typed-sites";
 import { annotationsOfFile } from "./utils/document-annotations";
 import { projectPlaceOf, withProjectPlace } from "./utils/project-files";
 import { completeTextAttachment } from "./utils/queued-text-attachments";
@@ -371,8 +371,6 @@ import { draftFileNow, keepDraftFiles, replaceDraftFile } from "./utils/draft-fi
 import { isAssistantLocalThreadId } from "./utils/thread-ids";
 import { sanitizeThreadScopedSettings } from "./utils/thread-scoped-settings";
 import { VideoAttachmentAdapter } from "./video-attachment-adapter";
-
-watchPastes();
 
 const pendingHistoryAppendByMessageId = new Map<string, Promise<void>>();
 const unsettledHistoryAppendIds = new Set<string>();
@@ -1390,7 +1388,7 @@ function toThreadMessage(m: MessageRecord): ThreadMessage {
           ...(m.metadata?.scheduledTask ? { scheduledTask: m.metadata.scheduledTask } : {}),
           ...(typeof m.metadata?.revision === "number" ? { revision: m.metadata.revision } : {}),
           ...(m.metadata?.roleplay ? { roleplay: m.metadata.roleplay } : {}),
-          ...(m.metadata?.typedSites ? { typedSites: m.metadata.typedSites } : {}),
+          ...(m.metadata?.submission ? { submission: m.metadata.submission } : {}),
         },
       },
     };
@@ -3313,8 +3311,8 @@ function useStudioRuntimeAdapters(
       },
 
       append({ parentId, message }: ExportedMessageRepositoryItem) {
-        markTypedSites(message);
         const localThreadId = aui.threadListItem().getState().id;
+        attachSubmission(message, localThreadId);
         const historyClearGeneration = chatHistoryClearBoundary.capture();
         const throwIfHistoryWasCleared = async (remoteId: string) => {
           if (chatHistoryClearBoundary.capture() === historyClearGeneration) {
@@ -3423,20 +3421,23 @@ function useStudioRuntimeAdapters(
             await throwIfHistoryWasCleared(remoteId);
             return;
           }
-          await saveStoredChatMessage(
-            {
-              id: message.id,
-              threadId: remoteId,
-              parentId: parentId ?? null,
-              role: message.role,
-              content,
-              ...(attachments.length > 0 && { attachments }),
-              ...(incomingMetadata && { metadata: incomingMetadata }),
-              createdAt,
-            },
-            thread,
-          );
+          const record: MessageRecord = {
+            id: message.id,
+            threadId: remoteId,
+            parentId: parentId ?? null,
+            role: message.role,
+            content,
+            ...(attachments.length > 0 && { attachments }),
+            ...(incomingMetadata && { metadata: incomingMetadata }),
+            createdAt,
+          };
+          const stored = await saveStoredChatMessage(record, thread);
           await throwIfHistoryWasCleared(remoteId);
+          // Pictures go up once: the autosave that follows leaves this message out. A record handed back was not stored.
+          if (message.role === "user" && stored !== record)
+            noteMessagesStored(remoteId, [
+              { parentId: parentId ?? null, message },
+            ]);
         })();
         return trackHistoryAppend(message.id, write);
       },
@@ -4773,6 +4774,13 @@ function ThreadBackendAutosave({
         return;
       }
       await ensureStoredChatThread(remoteId);
+      // A message on its way up is left out below, once it has arrived.
+      if (!replyOnly)
+        await Promise.allSettled(
+          exported.messages.map(({ message }) =>
+            pendingHistoryAppendByMessageId.get(message.id),
+          ),
+        );
       const partial = replyOnly && !fullSaveDueRef.current.has(threadId);
       if (!partial) fullSaveDueRef.current.add(threadId);
       await syncExportedRepositoryToBackend(remoteId, exported, {

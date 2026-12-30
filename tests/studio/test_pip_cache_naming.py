@@ -18,6 +18,8 @@ SAVE_SUFFIX = "actions/pip-cache-save"
 # Restore-only jobs are safe only if their install is identical to the cache owner's.
 READ_ONLY_BORROWERS = {
     "consolidated-tests-ci.yml:consolidated-zoo": "consolidated",
+    "consolidated-tests-ci.yml:affected-zoo": "consolidated",
+    "consolidated-tests-ci.yml:recorded-zoo": "consolidated",
 }
 
 

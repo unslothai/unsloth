@@ -663,7 +663,8 @@ import { projectFilesOf, useProjectFilesLoading } from "@/features/chat/api/proj
 import { useWindowFileDrop } from "@/hooks/use-window-file-drop";
 import { useMessageRecall } from "@/components/assistant-ui/use-message-recall";
 import { draftPasteOf, noteComposerCopy, rememberInlinePaste } from "@/features/chat/utils/pasted-text";
-import { noteSentMessage } from "@/features/chat/utils/typed-sites";
+import { SiteChoices } from "@/components/assistant-ui/site-choices";
+import { type SiteChoice, stageSubmission, submissionOf } from "@/features/chat/utils/typed-sites";
 import { useDraftFiles } from "@/features/chat/hooks/use-draft-files";
 import { keepDraftFiles } from "@/features/chat/utils/draft-files";
 import { isToolOnlyFile, temporaryChatRefusal } from "@/features/chat/open-document-accept";
@@ -4263,6 +4264,11 @@ const Composer: FC<{
   const [draftSource] = useState(() => Symbol("chat composer"));
   // A temporary chat's pastes never cross into the saved draft, nor back.
   const shownDraftKey = draftScope === INCOGNITO_DRAFT_SCOPE ? null : draftKey;
+  const siteChoiceKey = shownDraftKey ?? draftScope;
+  const siteChoice = useRef<SiteChoice>({ key: siteChoiceKey, text: composerText, sites: [] });
+  if (siteChoice.current.key !== siteChoiceKey || siteChoice.current.text !== composerText) {
+    siteChoice.current = { key: siteChoiceKey, text: composerText, sites: [] };
+  }
   const pasteKeyShownRef = useRef(shownDraftKey);
   const pasteDraftKey = composerPasteDraftKey(draftThreadId, shareDraft);
   const lastDraftScopeRef = useRef(draftScope);
@@ -5286,6 +5292,7 @@ const Composer: FC<{
               }
             : null);
         if (!prepared) return false;
+        prepared.submission = submissionOf(siteChoice.current, text);
         const ids = attachments.map((attachment) => attachment.id);
         startHydratedPromptQueue(
           [prepared],
@@ -5334,6 +5341,7 @@ const Composer: FC<{
 
       const attachmentIds = attachments.map((attachment) => attachment.id);
       const textAtQueue = composer.getState().text.trim();
+      const choice = siteChoice.current;
       const queueTexts = (
         texts: string[],
         capturedAt?: {
@@ -5347,7 +5355,7 @@ const Composer: FC<{
           .join("\n\n");
         if (queuedPrompt.length === 0) return;
         startHydratedPromptQueue(
-          [queuedPrompt],
+          [{ prompt: queuedPrompt, submission: submissionOf(choice, textAtQueue, queuedPrompt) }],
           waitForCurrentRun,
           () => {
             const state = composer.getState();
@@ -5450,7 +5458,7 @@ const Composer: FC<{
         return;
       }
       startHydratedPromptQueue(
-        [queuedPrompt],
+        [{ prompt: queuedPrompt, submission: submissionOf(siteChoice.current, queuedPrompt) }],
         waitForCurrentRun,
         () => {
           // Guard the untrimmed text too: that is what a late write carries.
@@ -5713,6 +5721,7 @@ const Composer: FC<{
         submittedChoice.current = reply;
         askUserDrafts.delete(form);
       }
+      stageSubmission(threadListItemId, submissionOf(siteChoice.current, sentText));
       aui.composer().send();
       armJustSent(sentText, ...alsoGuard);
     } catch (error) {
@@ -6734,6 +6743,10 @@ const Composer: FC<{
     <>
       {!isDictating && !overlay ? <CharacterSpeakerBar /> : null}
       {!isDictating ? attachments : null}
+      {/* A pick is checked against the saved message, which a temporary chat never has. */}
+      {!isDictating && !incognito ? (
+        <SiteChoices key={siteChoiceKey} text={composerText} choice={siteChoice} />
+      ) : null}
       {!isDictating ? <ComposerDraftPreview text={composerText} /> : null}
       <div
         className="unsloth-composer-line"
@@ -10332,8 +10345,6 @@ const EditComposer: FC = () => {
   const [sendWhenReady, setSendWhenReady] = useState(false);
   if (sendWhenReady && photoEditFailed) setSendWhenReady(false);
   const inCharacterChat = useInCharacterChat();
-
-  useEffect(() => noteSentMessage(aui.message().getState()), [aui]);
 
   useAuiEvent("thread.runEnd", () => {
     if (!resendAfterCancelRef.current) {

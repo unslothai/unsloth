@@ -22,6 +22,7 @@ import {
 } from "../src/features/images/image-model-recall.ts";
 import { splitComponentFileList } from "../src/features/images/component-files.ts";
 import { reapplyTarget } from "../src/features/images/lib/engine-choice.ts";
+import { listedLoadOptions } from "../src/features/model-picker/components/model-selector/model-catalog.ts";
 import { installLocalStorageFake, readSrc } from "./helpers/kit.ts";
 
 const { store } = installLocalStorageFake();
@@ -234,12 +235,14 @@ test("a Load-mode footprint plans the shown model with its own files, a Download
         text_encoder_file: splitComponentFileList(fields.te),
         vae_file: fields.vae,
       }),
-      requestDownloadPlan: (_repo: string, _opts: unknown, picked: Record<string, unknown>) => {
+      listedLoadOptions,
+      currentMediaCatalog: () => ({ image: [] }),
+      downloadPlanBody: (_repo: string, _opts: unknown, picked: Record<string, unknown>) => {
         planned.push(picked);
-        return Promise.resolve({ required_bytes: 1, checkpoint_bytes: 1 });
+        return {};
       },
-      pickGuard: null,
-      stage: null,
+      getInventoryVersion: () => 0,
+      keptMediaDownloadPlan: () => Promise.resolve({ required_bytes: 1, checkpoint_bytes: 1, total_bytes: 1 }),
     };
     const resolve = new Function(...Object.keys(scope), outputText)(...Object.values(scope));
     await resolve("org/other-GGUF", { ggufFilename: "o.gguf" });

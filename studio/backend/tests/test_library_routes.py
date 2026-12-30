@@ -757,6 +757,45 @@ def test_a_prompt_the_listing_shortens_is_there_in_full(client, monkeypatch):
         assert client.get(url, params = {"id": missing}).status_code == 404
 
 
+def test_shortened_prompts_are_keyed_by_the_whole_text(client, monkeypatch):
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    start = "word " * 100
+    prompts = [start + "red", start + "blue", "  " + start + "blue\n", start + "yellow"]
+    ids = [_gallery_image(prompt) for prompt in prompts]
+    items = _items(client)[0]
+    media = [items[f"image:{id}"]["media"] for id in ids]
+    assert all(row["prompt"] == start and row["promptCut"] for row in media)
+    red, blue, repeat, yellow = [row["promptKey"] for row in media]
+    assert blue == repeat and len({red, blue, yellow}) == 3
+
+
+@pytest.mark.parametrize("length, keyed", [(499, False), (500, True)])
+def test_a_prompt_as_long_as_the_cut_is_keyed(length, keyed):
+    assert ("promptKey" in library._media_details({"prompt": "x" * length})) is keyed
+
+
+def test_half_an_emoji_does_not_hide_the_gallery():
+    assert library._media_details({"prompt": "x" * 500 + "\ud83d"})["promptKey"]
+
+
+def test_bookmarks_match_whole_prompts_with_spacing_collapsed(client, monkeypatch):
+    from routes import prompts
+
+    client.app.include_router(prompts.router, prefix = "/api/prompts")
+    monkeypatch.setattr(library, "_SOURCES", (library._image_items,))
+    line = "word " * 100 + "blue"
+    multi = line.replace(" ", "\n", 1)
+    first, second = _gallery_image(line), _gallery_image(multi)
+    items = _items(client)[0]
+    plain, wrapped = [items[f"image:{id}"]["media"] for id in (first, second)]
+    assert plain["promptKey"] == wrapped["promptKey"]
+    url = "/api/prompts/entries"
+    entry = {"id": "p", "name": "Blue", "text": multi, "createdAt": 1, "updatedAt": 1}
+    saved = client.put(f"{url}/p", json = entry).json()
+    assert saved["promptKey"] == plain["promptKey"]
+    assert client.get(url).json()["entries"] == [saved]
+
+
 def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     import routes.video as video_routes
     from core.inference import audio_gallery, video_gallery

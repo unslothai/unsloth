@@ -5,6 +5,7 @@ import { getAuthSessionEpoch } from "@/features/auth";
 import { useEffect, useMemo, useReducer, useRef } from "react";
 import {
   CHAT_HISTORY_UPDATED_EVENT,
+  type ChatHistoryUpdatedDetail,
   type SidebarRowRecord,
   fetchSidebarRows,
 } from "../api/chat-api";
@@ -20,6 +21,7 @@ import {
   SIDEBAR_PAGE_SIZE,
   type SidebarRowQuery,
   applySidebarRowQuery,
+  mayListSavedChat,
   sidebarRowQueryKey,
 } from "../utils/sidebar-row-query";
 import type { ThreadRecord } from "../types";
@@ -178,14 +180,45 @@ type SidebarPager = RowPager<SidebarRowQuery, SidebarItem>;
 const livePagers = new Set<SidebarPager>();
 let refreshTimer: ReturnType<typeof setTimeout> | null = null;
 
-function onHistoryUpdated() {
+// The chats a message was saved in since the last refresh; null once anything else changed.
+let savedThreadIds: Set<string> | null = new Set();
+
+/** The rows of the saved chats, or null when one is not a listed single chat. */
+function savedRows(): SidebarItem[] | null {
+  if (!savedThreadIds?.size) return null;
+  const listed = [...livePagers].flatMap((pager) => pager.getState().rows);
+  const rows: SidebarItem[] = [];
+  for (const id of savedThreadIds) {
+    const found = listed.filter((row) => row.id === id);
+    if (!found.length || found.some((row) => row.type !== "single")) return null;
+    rows.push(...found);
+  }
+  return rows;
+}
+
+function onHistoryUpdated(event: Event) {
+  const saved = (event as CustomEvent<ChatHistoryUpdatedDetail>).detail?.savedMessageThreadId;
+  if (saved) savedThreadIds?.add(saved);
+  else savedThreadIds = null;
   if (refreshTimer !== null) clearTimeout(refreshTimer);
   refreshTimer = setTimeout(() => {
     refreshTimer = null;
     fullListEpoch += 1;
+    const saved = savedRows();
+    savedThreadIds = new Set();
     for (const pager of livePagers) {
-      const { loaded, loading } = pager.getState();
-      if (loaded || loading) void pager.refresh();
+      const { rows, loaded, loading, error } = pager.getState();
+      if (!loaded && !loading) continue;
+      // A message moves only its own chat, so a list that cannot hold it stays as it is.
+      const touched =
+        !saved ||
+        loading ||
+        error ||
+        saved.some(
+          (chat) =>
+            rows.some((row) => row.id === chat.id) || mayListSavedChat(pager.getQuery(), chat),
+        );
+      if (touched) void pager.refresh();
     }
   }, SIDEBAR_REFRESH_DEBOUNCE_MS);
 }

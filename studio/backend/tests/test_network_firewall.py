@@ -450,6 +450,57 @@ def test_an_unknown_website_is_asked_about_once_per_chat(asking):
     assert len(other_chat.questions) == 1
 
 
+def test_a_site_selected_for_one_message_is_asked_about_once_per_call(asking):
+    chat = _Chat("selected")
+    gate = _gate(chat)
+    for _ in range(3):
+        assert gate.check("example.org", 443) is None
+    assert gate.check("example.org", 443, prompt = False) is None
+    assert len(chat.questions) == 1
+    assert _gate(chat).check("example.org", 443) is None
+    assert len(chat.questions) == 2
+
+
+def test_a_name_with_an_underscore_can_still_be_approved(asking):
+    chat = _Chat("allow")
+    assert _gate(chat).check("my_files.example.com", 443) is None
+    assert [q["host"] for q in chat.questions] == ["my_files.example.com"]
+
+
+def test_a_site_selected_for_one_message_also_covers_its_video_transcript(asking, monkeypatch):
+    from types import SimpleNamespace
+
+    from core import youtube_transcript
+    from core.inference import tools
+
+    video = SimpleNamespace(
+        title = "", author = "", length_seconds = 0, language = "", truncated = False, text = "spoken"
+    )
+
+    async def fetch(_video_id, permitted):
+        return video if permitted(youtube_transcript._PLAYER_URL) else None
+
+    monkeypatch.setattr(youtube_transcript, "fetch_transcript", fetch)
+    chat, cancel = _Chat("selected"), threading.Event()
+    gate = _gate(chat, cancel = cancel)
+    token = tools._PAGE_GATE.set(gate)
+    try:
+        found = tools._youtube_transcript_text("https://youtu.be/dQw4w9WgXcQ", None, None, None)
+    finally:
+        tools._PAGE_GATE.reset(token)
+    assert found and found.endswith("spoken")
+    assert [q["host"] for q in chat.questions] == ["www.youtube.com"]
+    assert gate.check("m.youtube.com", 443, prompt = False)
+    assert _gate(chat).check("www.youtube.com", 443, prompt = False)
+    assert not network_requests.granted(OWNER.account_id, "thread-1", "www.youtube.com")
+    firewall.set_network_firewall(mode = "ask", blocked_sites = ["youtube.com"])
+    assert "blocked website" in gate.check("www.youtube.com", 443, prompt = False)
+    firewall.set_network_firewall(mode = "ask", blocked_sites = [])
+    assert gate.check("www.youtube.com", 443, prompt = False) is None
+    cancel.set()
+    assert gate.check("www.youtube.com", 443, prompt = False)
+
+
 def test_a_declined_website_is_not_asked_about_again_in_that_call_but_is_in_the_next(asking):
     chat = _Chat("deny")
     gate = _gate(chat)
@@ -592,6 +643,47 @@ class TestDecisionRoute:
             "/api/inference/network-decision",
             json = {"request_id": request_id, "session_id": session, "decision": decision},
         )
+
+    @pytest.mark.parametrize(
+        "mode, offered", [("ask", ["example.org"]), ("open", []), ("allowlist", [])]
+    )
+    def test_only_websites_that_would_be_asked_about_are_offered(self, client, mode, offered):
+        firewall.set_network_firewall(
+            mode = mode, allowed_sites = ["www.bbc.com"], blocked_sites = ["blocked.test"]
+        )
+        hosts = ["example.org", "www.example.org", "www.bbc.com", "ads.blocked.test"]
+        with client(OWNER) as http:
+            url = "/api/inference/network-sites"
+            assert http.post(url, json = {"hosts": hosts}).json() == {"sites": offered}
+            assert http.post(url, json = {"hosts": ["a.test"] * 9}).status_code == 422
+
+    def test_automatic_allow_needs_a_matching_saved_site(self, client, monkeypatch):
+        from storage import studio_db
+
+        request_id, slot = network_requests.begin_request(
+            "session-1", OWNER.account_id, "example.org", thread_id = "thread-1", user_message_id = "m"
+        )
+        saved = {
+            "role": "user",
+            "content": [{"type": "text", "text": "Open https://example.org"}],
+            "metadata": {
+                "submission": {"text": "Open https://example.org", "sites": ["example.org"]}
+            },
+        }
+        monkeypatch.setattr(
+            studio_db,
+            "get_chat_message",
+            lambda t, m: saved if (t, m) == ("thread-1", "m") else None,
+        )
+        answer = {"request_id": request_id, "session_id": "session-1", "decision": "allow"}
+        with client(OWNER) as http:
+            url = "/api/inference/network-decision"
+            http.post(url, json = answer)
+            assert slot["decision"] is None
+            for source in ("other", "m"):
+                reply = http.post(url, json = {**answer, "source_message_id": source})
+                assert reply.json()["resolved"] is (source == "m")
+        assert slot["decision"] == "selected" and not slot["clicked"]
 
     def test_always_allow_adds_the_asked_website_to_the_allowed_list(self, client):
         request_id, slot = network_requests.begin_request(

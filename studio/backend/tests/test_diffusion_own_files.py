@@ -412,6 +412,25 @@ def test_the_status_and_the_recipe_name_the_file(fake_runtime, monkeypatch, pick
     assert PREQUANT_REPO not in json.dumps(status["resolved"])
 
 
+@pytest.mark.parametrize("name", [NAME, "Qwen-Image-2.1-INT8.safetensors", "my model.safetensors"])
+@pytest.mark.parametrize("folder", ["models", "Qwen-Image-2.1"])
+def test_a_renamed_file_keeps_the_steps_of_the_model_in_its_header(
+    fake_runtime, monkeypatch, tmp_path, folder, name
+):
+    turbo = "Qwen/Qwen-Image-2.1-Turbo"
+    state = types.SimpleNamespace(
+        kind = "pipeline",
+        picked_kind = "single_file",
+        repo_id = str(_write(tmp_path / folder / name, base_model_id = turbo).parent),
+        gguf_filename = name,
+        base_repo = turbo,
+    )
+    assert d._state_generation_defaults(state) == {"steps": 8, "guidance": 1.0}
+    assert d._header_names_model(state)
+    state.picked_kind = None  # any other maker's file: its name is all there is
+    assert d._header_names_model(state) is False
+
+
 @pytest.mark.parametrize("planned", ["fp8", d.PIPELINE_SEED_DECLINED, None])
 def test_a_file_that_does_not_load_is_an_error_and_not_a_swap(
     fake_runtime, monkeypatch, picked, planned

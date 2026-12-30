@@ -1767,3 +1767,45 @@ def test_a_slow_kind_lookup_answers_within_wait_s_and_asks_for_the_kind(monkeypa
         assert time.monotonic() - started < 5
     assert result["isError"] is True and "pass kind" in result["content"][0]["text"], result
     assert bodies(studio, "/api/inference/load") == []
+
+
+H3_GGUF = "unsloth/MiniMax-H3-GGUF"
+H3_LISTING = {
+    "repo_id": H3_GGUF,
+    "default_variant": "minimax_h3_fl2va_pruned-UD-Q3_K_XL",
+    "variants": [
+        {"filename": f"{stem}.gguf", "quant": stem, "task_default": default}
+        for stem, default in (
+            ("minimax_h3_ref2va_pruned-Q6_K", False),
+            ("minimax_h3_fl2va_pruned-UD-Q3_K_XL", True),
+            ("minimax_h3_fl2va_pruned-Q4_K", False),
+            ("minimax_h3_ref2va_pruned-Q4_K", False),
+            ("minimax_h3_ref2va_pruned-Q3_K", True),
+        )
+    ],
+}
+
+
+@pytest.mark.parametrize(
+    "extra, stem",
+    [
+        ({}, "fl2va_pruned-UD-Q3_K_XL"),
+        ({"h3_task": "ref2va"}, "ref2va_pruned-Q3_K"),
+        ({"h3_task": "ref2va", "variant": "Q4_K"}, "ref2va_pruned-Q4_K"),
+        ({"variant": "Q4_K"}, "fl2va_pruned-Q4_K"),
+        ({"variant": "minimax_h3_ref2va_pruned-Q6_K"}, "ref2va_pruned-Q6_K"),
+    ],
+)
+def test_an_h3_load_takes_the_file_of_its_task(monkeypatch, fast_polls, extra, stem):
+    filename = f"minimax_h3_{stem}.gguf"
+    studio = _media_studio(
+        "video",
+        listing = H3_LISTING,
+        statuses = [{"loaded": True, "repo_id": H3_GGUF, "gguf_filename": filename}],
+    )
+    args = {"model": H3_GGUF, "kind": "video", **extra}
+    result, _studio = run_tool(monkeypatch, studio, "load_model", args)
+    assert result["structuredContent"]["loaded"] is True
+    for route in ("download-plan", "load"):
+        sent = [b["gguf_filename"] for b in bodies(studio, f"/api/inference/video/{route}")]
+        assert sent == [filename], route
