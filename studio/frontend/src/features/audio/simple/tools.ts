@@ -246,7 +246,6 @@ export const tabOf = (tool: AudioIntentId): AudioPillarId =>
 export const intentsFor = (tool: AudioIntentId): readonly IntentOption[] | null =>
   INTENTS[tabOf(tool)] ?? null;
 
-/** Keeps clip lists scoped to each tool's natural output type. */
 const CLIP_GROUPS: Partial<Record<PageTool, PageTool>> = {
   clone: "speak",
   clean: "separate",
@@ -255,7 +254,6 @@ const CLIP_GROUPS: Partial<Record<PageTool, PageTool>> = {
 export const clipGroupOf = (tool: PageTool): PageTool =>
   CLIP_GROUPS[tool] ?? tool;
 
-/** Sides a pillar reopens on; any other pillar always opens the same way. */
 export const PILLAR_SIDES: Partial<Record<AudioPillarId, readonly SimpleTool[]>> = {
   speak: ["speak", "clone"],
   separate: ["clean", "separate"],

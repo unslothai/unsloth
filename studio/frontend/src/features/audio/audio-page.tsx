@@ -441,7 +441,6 @@ export function AudioPage({
   const storyReturnRef = useRef<SimpleTool | null>(null);
   const chosen = useAudioWorkspaceStore((state) => state.workflowChosen);
   useEffect(() => {
-    // The page starts on speak and Voices/Story run on it: none is a side anyone picked.
     if (chosen && !voicesOpen && storyOpen === null) keepSide(toolKey);
   }, [toolKey, voicesOpen, chosen, storyOpen]);
   const { rootStyle: railRootStyle } = useMediaRailWidth("audio");

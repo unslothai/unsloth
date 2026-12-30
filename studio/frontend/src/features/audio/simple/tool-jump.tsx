@@ -63,7 +63,6 @@ export function ToolJump({
           aria-describedby={undefined}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            // A tool that took the focus as it opened keeps it.
             if (document.activeElement !== document.body) return;
             const from = opener.current;
             (from?.isConnected && from !== document.body ? from : button.current)?.focus({
