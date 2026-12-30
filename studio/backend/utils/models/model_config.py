@@ -1402,6 +1402,14 @@ def commit_listing(repo_id: str, hf_token: HfTokenArg, commit: str) -> Optional[
     return (_commit_listings.get() or {}).get((repo_id, _token_fingerprint(hf_token), commit))
 
 
+def scoped_repo_files(repo_id: str, hf_token: HfTokenArg) -> Optional[list]:
+    """The repo's files with sizes, if this request has already read them in full; never asks the Hub."""
+    scope = _hub_model_info_scope.get() or {}
+    info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
+    files = getattr(info, "siblings", None)
+    return files if files and len(files) <= _MAX_COMPLETE_LISTING else None
+
+
 def scoped_paths_info(repo_id: str, hf_token: HfTokenArg, commit: str, paths: list) -> list:
     scope = _hub_model_info_scope.get() or {}
     info, _rejected = scope.get((repo_id, _token_fingerprint(hf_token)), (None, False))
@@ -5166,13 +5174,18 @@ class ModelConfig:
                     )
                     if verified_file is None:
                         # Only a complete live listing proves absence; reject before unloading.
-                        try:
-                            from huggingface_hub import list_repo_files
-                            repo_files = call_with_anonymous_retry(
-                                lambda token: list_repo_files(identifier, token = token), hf_token
-                            )
-                        except Exception:
-                            repo_files = None
+                        repo_files = [
+                            f.rfilename for f in scoped_repo_files(identifier, hf_token) or ()
+                        ]
+                        if not _gguf_files_for_variant(repo_files, variant):
+                            try:
+                                from huggingface_hub import list_repo_files
+                                repo_files = call_with_anonymous_retry(
+                                    lambda token: list_repo_files(identifier, token = token),
+                                    hf_token,
+                                )
+                            except Exception:
+                                repo_files = None
                         if repo_files and not _gguf_files_for_variant(repo_files, variant):
                             available = ", ".join(v.quant for v in variants)
                             raise ValueError(
