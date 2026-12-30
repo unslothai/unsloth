@@ -235,7 +235,7 @@ import {
   curatedArtifactNeedsPyTorch,
   curatedGgufFor,
 } from "./host-artifact-policy";
-import { leadingMediaGguf, mediaGgufFit, mediaRamBudgetGb, usesHostQuantLadder } from "./leading-gguf";
+import { leadingMediaGguf, mediaGgufFit, mediaRamBudgetGb, usesHostQuantLadder, vulkanMediaCardGb } from "./leading-gguf";
 import { localGgufKindFor } from "./local-gguf-policy";
 import {
   type ModelCapabilities,
@@ -3091,10 +3091,9 @@ function GgufVariantExpander({
     diffusionLoad && usesHostQuantLadder(imageLoad, hostIsMac, gpuGb);
   const imageGgufVulkan = useGpuInfo().imageGgufVulkan === true;
   const vulkanGpu = useInferenceGpuInfo();
-  const vulkanCardGb =
-    hostQuantLadder && !hostIsMac && imageGgufVulkan
-      ? (vulkanGpu.largestCardMemoryGb ?? 0)
-      : undefined;
+  const vulkanCardGb = hostQuantLadder
+    ? vulkanMediaCardGb({ imageGgufVulkan }, vulkanGpu, hostIsMac)
+    : undefined;
   const effectiveRecommendedByGroup = useMemo(
     () =>
       recommendedQuantByGroup(variantGroups, defaultVariant, {
@@ -3143,9 +3142,10 @@ function GgufVariantExpander({
             variantGroups,
             getVariantFit,
             effectiveRecommendedByGroup,
+            diffusionLoad,
           )
         : variants,
-    [variants, variantGroups, effectiveRecommendedByGroup, getVariantFit],
+    [variants, variantGroups, effectiveRecommendedByGroup, getVariantFit, diffusionLoad],
   );
 
   const displayVariants = useMemo(() => {
@@ -5597,6 +5597,7 @@ export function HubModelPicker({
         budgetKnown,
         largestMediaGb: hostSharesMemory ? gpu.mediaGgufMaxGb?.[id.toLowerCase()] : undefined,
         isMac: hostIsMac,
+        vulkanCardGb: vulkanMediaCardGb(gpu, inferenceGpu, hostIsMac),
       });
     }
     const anyBudget = gpuGb > 0 || expanderRamGb > 0;
