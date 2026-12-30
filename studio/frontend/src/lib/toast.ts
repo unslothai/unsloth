@@ -12,14 +12,18 @@ function createLoadingToastIcon() {
   });
 }
 
-// Sonner opens a toast by timer and closes it by animation frame. Closed right after it was opened,
-// the close can come first and the toast stays for good, so close it again behind the timer.
+// Sonner opens a toast by timer but closes it two animation frames later. If both frames come before
+// the timer, the toast stays for good, so close it again. Only then: a second close repeats onDismiss.
 const closeToast = sonner.dismiss;
 sonner.dismiss = (id) => {
   const closed = closeToast(id);
   if (id != null) {
+    let framesPassed = false;
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      framesPassed = true;
+    }));
     setTimeout(() => {
-      if (!sonner.getToasts().some((toast) => toast.id === id)) closeToast(id);
+      if (framesPassed && !sonner.getToasts().some((toast) => toast.id === id)) closeToast(id);
     });
   }
   return closed;
