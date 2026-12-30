@@ -12,7 +12,7 @@ import time
 import weakref
 from pathlib import Path
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Query, Request
-from typing import Callable, List, Optional
+from typing import Annotated, Callable, List, Literal, Optional
 from loggers import get_logger
 from utils.lazy_model import BaseModel
 from utils.scan_memo import in_scan_memo
@@ -23,7 +23,7 @@ from core.inference.memory_contract import (
     build_memory_estimate,
     project_kv_cache_estimate,
 )
-from core.inference.diffusion_prequant import cached_prequant_stands_in
+from core.inference.diffusion_prequant import cached_hosted_files_are_the_model
 from core.inference.model_ids import display_model_name
 from hub.schemas.inventory import LocalArtifactKind, ScanFolderInfo
 from hub.services.models import account_access
@@ -2538,6 +2538,10 @@ async def scan_diffusion_loras(
     family: Optional[str] = Query(
         default = None, description = "Filter to LoRAs compatible with this diffusion family"
     ),
+    h3_task: Annotated[
+        Optional[Literal["fl2va", "ref2va"]],
+        Query(description = "Leave out LoRAs made for the other of the two MiniMax-H3 models"),
+    ] = None,
     current_subject: str = Depends(get_current_subject),
 ):
     """List diffusion image LoRA adapters for the Images workflow.
@@ -2549,7 +2553,7 @@ async def scan_diffusion_loras(
     """
     from core.inference import diffusion_lora
 
-    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family)
+    entries = await asyncio.to_thread(diffusion_lora.list_loras, family = family, task = h3_task)
     # Two-expert video models take only high/low-noise pairs, others only single adapters.
     two_expert = diffusion_lora.two_expert_family(family)
     entries = [e for e in entries if bool(e.weight_name_2) == two_expert]
@@ -4843,7 +4847,10 @@ def cached_model_rows(cache_scans = None) -> list[dict]:
                     not artifact_checkpoint
                     and _repo_pipeline_missing_denoiser(repo_info, selected)
                     # A cached prequant supplies the denoiser only for loads by repo id, not pinned snapshot paths.
-                    and not (model_load_id is None and cached_prequant_stands_in(repo_id))
+                    and not (
+                        model_load_id is None
+                        and cached_hosted_files_are_the_model(repo_id, selected)
+                    )
                 )
                 # A partial copy in one cache root must not shadow a complete copy in another.
                 if existing is None or (not is_partial, total_size) > (

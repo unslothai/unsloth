@@ -104,6 +104,7 @@ def pc(monkeypatch, tmp_path):
         listing: str,
         *,
         pictures: str = "vulkan",
+        backend = None,
         **kwargs,
     ):
         monkeypatch.setattr(router, "image_install_accelerator", lambda _backend: pictures)
@@ -116,7 +117,7 @@ def pc(monkeypatch, tmp_path):
                 else _HELP
             ),
         )
-        backend = video_mod.VideoBackend()
+        backend = backend or video_mod.VideoBackend()
         backend._run_load_h3_native(
             fam = video_mod._detect_load_family(REPO, None, "minimax-h3"),
             token = None,
@@ -141,6 +142,30 @@ def test_the_clip_renders_on_the_card_and_its_weights_stay_in_ram(pc, listing, m
     flags = backend._state.pipe.offload_flags
     assert "--offload-to-cpu" in flags and "--max-vram" in flags and "--stream-layers" in flags
     assert pc.installed == ["vulkan"]
+
+
+def test_a_replaced_pytorch_model_is_gone_when_its_memory_is_cleaned_up(pc):
+    import dataclasses
+    import gc
+    import weakref
+
+    class _Residency:
+        pass
+
+    backend = pc.load(RX5700)
+    backend._state = dataclasses.replace(
+        backend._state, engine = "diffusers", pipe = types.SimpleNamespace(), h3_residency = _Residency()
+    )
+    held = weakref.ref(backend._state.h3_residency)
+    gone = []
+
+    def _clean_up(*_a, **_k):
+        gc.collect()
+        gone.append(held() is None)
+
+    pc.monkeypatch.setattr(video_mod, "clear_gpu_cache", _clean_up)
+    pc.load(RX5700, backend = backend)
+    assert backend._state.engine == "sd_cpp" and gone and gone[0]
 
 
 def test_a_card_beside_the_processors_own_graphics_takes_the_clip(pc):

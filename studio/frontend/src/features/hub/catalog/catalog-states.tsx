@@ -12,12 +12,12 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useHubAvailability } from "../hooks/use-online-status";
 import {
   clearRemoteBackoff,
-  hubAuthFailure,
+  hubResponseFailure,
   type HubFailure,
 } from "../lib/network";
 import { useIsAccountOwner } from "@/features/auth";
@@ -61,6 +61,18 @@ function describeFailure(
         body: failure.message,
         offlineLike: false,
         tokenRejected: true,
+      };
+    case "rate-limited":
+      return {
+        title: translate("picker.rateLimitedTitle"),
+        body: translate("picker.rateLimitedBody", {
+          noun: translate(
+            resourceLabel === "datasets"
+              ? "studio.datasetPicker.noun"
+              : "studio.modelPicker.noun",
+          ),
+        }),
+        offlineLike: false,
       };
     case "network-opaque":
     case "unknown":
@@ -146,7 +158,7 @@ export function NetworkErrorState({
 }) {
   const t = useT();
   // An SDK 401 error carries only text, so the refusal is recovered from the message.
-  const shown = failure ?? hubAuthFailure({ message });
+  const shown = failure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     shown,
     resourceLabel,
@@ -209,7 +221,7 @@ export function HubFailureHint({
 }) {
   const t = useT();
   const { phase, failure: availabilityFailure } = useHubAvailability();
-  const failure = availabilityFailure ?? hubAuthFailure({ message });
+  const failure = availabilityFailure ?? hubResponseFailure({ message });
   const { title, body, offlineLike, tokenRejected } = describeFailure(
     failure,
     "models",
@@ -221,7 +233,7 @@ export function HubFailureHint({
       <div className="space-y-0.5">
         <p className="text-xs font-medium text-foreground">{title}</p>
         <p className="text-xs leading-relaxed text-muted-foreground">{body}</p>
-        {failure || !message ? null : (
+        {(failure && failure.kind !== "rate-limited") || !message ? null : (
           <p className="text-xs text-muted-foreground/70">{message}</p>
         )}
       </div>
@@ -450,7 +462,7 @@ function clampSkeletonCount(height: number, scale: number): number {
   );
 }
 
-export function SkeletonList({ count }: { count?: number }) {
+export const SkeletonList = memo(function SkeletonList({ count }: { count?: number }) {
   const ref = useRef<HTMLUListElement>(null);
   const [autoCount, setAutoCount] = useState(count ?? DEFAULT_SKELETON_ROWS);
   const rowCount = count ?? autoCount;
@@ -497,4 +509,4 @@ export function SkeletonList({ count }: { count?: number }) {
       ))}
     </ul>
   );
-}
+});

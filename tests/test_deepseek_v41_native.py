@@ -695,6 +695,63 @@ def _parameter_backed_engram(monkeypatch):
     monkeypatch.setenv("UNSLOTH_DSV41_FROZEN_ENGRAM", "0")
 
 
+@pytest.mark.parametrize("sharded", [False, True])
+def test_a_folder_without_its_engram_tables_never_starts_them_at_random(
+    tmp_path, monkeypatch, sharded
+):
+    _parameter_backed_engram(monkeypatch)
+    model = _tiny_model()
+    state = {k: v for k, v in model.state_dict().items() if "engram_tables.4." not in k}
+    monkeypatch.setattr(dsv41, "_engram_table_entries", lambda model: {})
+    model.save_pretrained(
+        tmp_path, state_dict = state, **({"max_shard_size": "200KB"} if sharded else {})
+    )
+    with pytest.raises(RuntimeError, match = "engram_tables.4.weight") as stopped:
+        dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path)
+    message = str(stopped.value)
+    assert str(tmp_path) in message and "tables.1.weight" not in message
+    if "from unsloth_zoo" not in message:
+        # an unsloth_zoo without the repair: the short message, not its ImportError
+        assert "not trained" in message and "copy_missing_tables()" in message
+        assert stopped.value.__suppress_context__
+        return
+    monkeypatch.undo()
+    _parameter_backed_engram(monkeypatch)
+    start = tmp_path / "start"
+    model.save_pretrained(start)
+    exec(
+        message[message.index("from unsloth_zoo") :].replace(
+            "path/to/the/start/checkpoint", str(start)
+        )
+    )
+    again = dsv41.DeepseekV41ForCausalLM.from_pretrained(tmp_path, dtype = torch.float32)
+    assert all(torch.equal(v, model.state_dict()[k]) for k, v in again.state_dict().items())
+
+
+def test_only_missing_engram_tables_stop_an_own_layout_load(tmp_path, monkeypatch):
+    # transformers 5 finds this model's weight renames by class name
+    class DeepseekV41ForCausalLM(dsv41.DeepseekV41ForCausalLM):
+        def __init__(self, config):
+            super().__init__(config)
+            self.score = torch.nn.Linear(config.hidden_size, 2, bias = False)
+            self.post_init()
+
+    _parameter_backed_engram(monkeypatch)
+    model = _tiny_model()
+    model.save_pretrained(tmp_path)
+    for cls, new in (
+        (dsv41.DeepseekV41ForCausalLM, set()),
+        (DeepseekV41ForCausalLM, {"score.weight"}),
+    ):
+        plain = cls.from_pretrained(tmp_path, dtype = torch.float32)
+        pair = cls.from_pretrained(tmp_path, dtype = torch.float32, output_loading_info = True)
+        assert isinstance(plain, cls) and isinstance(pair, tuple) and len(pair) == 2
+        assert set(pair[1]["missing_keys"]) == new
+        for loaded in (plain, pair[0]):
+            state = loaded.state_dict()
+            assert all(torch.equal(v, state[k]) for k, v in model.state_dict().items())
+
+
 def test_parameter_backed_engram_tables_survive_state_dict_and_reload(tmp_path, monkeypatch):
     _parameter_backed_engram(monkeypatch)
     model = _tiny_model().eval()

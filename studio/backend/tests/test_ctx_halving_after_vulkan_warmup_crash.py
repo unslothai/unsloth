@@ -52,7 +52,12 @@ def launch(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize(
-    "lines", [(WARMUP,), (WARMUP, LOST, "E ggml_vulkan: queue.submit at ggml-vulkan.cpp:342")]
+    "lines",
+    [
+        (WARMUP,),
+        (WARMUP, LOST, "E ggml_vulkan: queue.submit at ggml-vulkan.cpp:342"),
+        (WARMUP, "E ggml_vulkan: device fault on AMD Radeon(TM) 8060S Graphics: hang", LOST),
+    ],
 )
 def test_retry_at_half_the_auto_context(launch, lines):
     backend, loaded, sizes = launch(lines = lines)

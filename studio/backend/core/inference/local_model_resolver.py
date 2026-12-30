@@ -1273,6 +1273,12 @@ def _resolve_from_index(
         return None
 
 
+def local_gguf_variants(base: str, load_path: str) -> tuple[str, ...]:
+    """Reads the built index, never a scan."""
+    entry = _snapshot()[1].get(base.strip().lower())
+    return entry.variants if entry is not None and entry.load_path == load_path else ()
+
+
 def local_gguf_files(repo_id: str) -> list[tuple[str, str, str]]:
     from pathlib import Path
 

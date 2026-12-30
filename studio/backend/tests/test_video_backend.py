@@ -3619,6 +3619,49 @@ def test_h3_native_download_plan_stages_the_complete_runtime(monkeypatch):
     }
 
 
+def _asked_listings(monkeypatch):
+    from core.inference import hub_reachability
+
+    asked = []
+    ask = hub_reachability.model_info
+
+    def _model_info(api, repo_id, **kwargs):
+        asked.append(repo_id)
+        return ask(api, repo_id, **kwargs)
+
+    monkeypatch.setattr(hub_reachability, "model_info", _model_info)
+    return asked
+
+
+def test_h3_native_plan_lists_its_repo_once(monkeypatch):
+    repo = "unsloth/MiniMax-H3-GGUF"
+    siblings = [
+        _PlanSibling("minimax_h3_fl2va-Q4_K_M.gguf", 19),
+        _PlanSibling("qwen3vl_32b_minimax_h3-Q4_K_M.gguf", 18),
+        _PlanSibling("vae/official/minimax_h3_video_vae_fp16.safetensors", 5),
+        _PlanSibling("vae/official/minimax_h3_audio_vae_fp32.safetensors", 1),
+    ]
+    _plan_api(monkeypatch, {repo: siblings})
+    asked = _asked_listings(monkeypatch)
+
+    def plan():
+        return VideoBackend._h3_native_download_plan(repo, siblings[0].rfilename, hf_token = None)
+
+    assert plan()["total_bytes"] == 43
+    assert asked == [repo]
+
+    # The next plan asks again, so a changed repo is seen.
+    siblings[0].size = 20
+    assert plan()["total_bytes"] == 44
+    assert asked == [repo, repo]
+
+
+def test_h3_native_load_lists_each_repo_once(monkeypatch, tmp_path):
+    asked = _asked_listings(monkeypatch)
+    _load_h3_native_offload(monkeypatch, tmp_path, help_text = _H3_HELP)
+    assert asked == ["leejet/MiniMax-H3-GGUF", "unsloth/MiniMax-H3-GGUF"]
+
+
 def test_h3_native_uses_the_local_bundles_own_text_encoder(monkeypatch, tmp_path):
     local = tmp_path / "MiniMax-H3-GGUF"
     local.mkdir()
@@ -14350,6 +14393,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
                 _PlanSibling("LTX-2.3-FP8.pt", 19_057_628_489),
                 _PlanSibling("LTX-2.3-INT8.pt", 19_000_000_000),
             ],
+            "unsloth/LTX-2-FP8": [_PlanSibling("LTX-2-FP8.safetensors", 18_900_000_000)],
             "Lightricks/LTX-2": _LTX_BASE_SIBLINGS,
         },
     )
@@ -14376,6 +14420,7 @@ def test_download_plan_stages_the_hosted_fp8_dit_for_the_ltx23_distilled_single_
         e["repo_id"]: e for e in _plan("ltx-2.3-22b-distilled.safetensors", "fp8")["entries"]
     }
     assert by_repo["unsloth/LTX-2.3-FP8"]["files"] == ["LTX-2.3-FP8.pt"]
+    assert "LTX-2-FP8.safetensors" not in by_repo.get("unsloth/LTX-2-FP8", {}).get("files", [])
     assert "ltx-2.3-22b-distilled.safetensors" in by_repo["Lightricks/LTX-2.3"]["files"]
     for filename, quant in (
         ("ltx-2.3-22b-distilled.safetensors", None),
