@@ -39,6 +39,8 @@ KAGGLE_STEPS = [
     ("kaggle-t4-notebook-ci.yml", "ref"),
     ("kaggle-t4-studio-gpu-ci.yml", "ref"),
 ]
+# Its remote is the zoo, and a branch goes before a tag of the same name.
+CONSOLIDATED = ("consolidated-tests-ci.yml", "resolve")
 
 pytestmark = pytest.mark.skipif(
     shutil.which("bash") is None or shutil.which("git") is None,
@@ -90,11 +92,12 @@ def _workflow_step(where: tuple, repo: Path, ref: str, tmp_path: Path):
     workflow, step_id = where
     doc = yaml.safe_load((WORKFLOWS / workflow).read_text(encoding = "utf-8"))
     job = "gate" if where in KAGGLE_STEPS else "prepare"
+    job = "resolve-zoo-ref" if where == CONSOLIDATED else job
     script = next(s["run"] for s in doc["jobs"][job]["steps"] if s.get("id") == step_id)
     out = tmp_path / "github_output"
     out.write_text("", encoding = "utf-8")
     env = _remote_env(repo)
-    for name in ("INPUT_REF", "INPUT_ZOO_REF", "UNSLOTH_REF"):
+    for name in ("INPUT_REF", "INPUT_ZOO_REF", "UNSLOTH_REF", "REF"):
         env[name] = ref
     for name in ("TAG_REF", "PUSH_SHA", "TAG_NAME", "HEAD_SHA"):
         env[name] = ""
@@ -171,6 +174,28 @@ def test_an_unknown_name_gives_the_kaggle_gate_no_commit(
     assert res.returncode == 0, res.stdout + res.stderr
     assert got == "", f"{ref!r} is no tag or branch, yet the gate took {got}"
     assert "(unresolved)" in res.stdout
+
+
+@pytest.mark.parametrize(
+    ("ref", "want"),
+    [
+        ("vX", "tag vX"),
+        ("vY", "tag vY"),
+        ("both", "both"),
+        ("main", "main"),
+        ("refs/tags/vY", "tag vY"),
+        ("heads/main", "main"),
+        ("vZ", None),
+        ("X", None),
+    ],
+)
+def test_the_consolidated_tests_take_only_the_exact_zoo_ref(
+    remote, ref: str, want: str | None, tmp_path: Path
+):
+    repo, sha = remote
+    res, got = _lookup(CONSOLIDATED, repo, ref, tmp_path)
+    assert (res.returncode == 0) == (want is not None), res.stdout + res.stderr
+    assert got == (sha[want] if want else "")
 
 
 @pytest.mark.parametrize(
