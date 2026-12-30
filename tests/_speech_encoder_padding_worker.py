@@ -79,6 +79,8 @@ def test_a_speech_encoder_reads_a_batch_as_plain_transformers_does(kind, tmp_pat
         load_in_4bit = False,
         device_map = {"": "cpu"},
     )
+    model.enable_input_require_grads()
+    model.disable_input_require_grads()
     for loader in (FastModel, FastLanguageModel):
         for switch in (loader.for_inference, loader.for_training):
             switch(model)
