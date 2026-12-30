@@ -3046,6 +3046,11 @@ function GgufVariantExpander({
   // The server sizes the shared GPU only, not a card picked beside it.
   const largestMediaGb = hostPooledMemory ? mediaGgufMaxGb?.[repoId.toLowerCase()] : undefined;
 
+  const ladderFitOf = useCallback(
+    (sizeBytes: number) =>
+      classifyMediaGgufFit(sizeBytes, gpuGb ?? 0, mediaRamBudgetGb(systemRamGb ?? 0, hostPooledMemory)),
+    [gpuGb, systemRamGb, hostPooledMemory],
+  );
   const getGgufFit = useCallback(
     (sizeBytes: number): GgufFitClass => {
       if (!anyBudgetGb || diffusionLoad) {
@@ -3103,6 +3108,8 @@ function GgufVariantExpander({
         anyBudget: anyBudgetGb,
         budgetKnown,
         cardGb,
+        largestGb: largestMediaGb,
+        ladderFitOf,
         hostQuantLadder,
         vulkanCardGb,
         repoId,
@@ -3115,6 +3122,8 @@ function GgufVariantExpander({
       budgetKnown,
       getGgufFit,
       cardGb,
+      largestMediaGb,
+      ladderFitOf,
       hostQuantLadder,
       vulkanCardGb,
       repoId,
@@ -5002,6 +5011,7 @@ export function HubModelPicker({
             // Not `&& r.isGguf`: task-page safetensors rows are placed by the diffusion backend too.
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }))
       );
@@ -5108,6 +5118,7 @@ export function HubModelPicker({
             audioCppCardGb: audioCardGb,
             mediaLoad: diffusionLoad,
             hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+            mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
             gpuCount: source.deviceCount,
           }),
       );
@@ -6487,6 +6498,7 @@ export function HubModelPicker({
           diffusionLoad,
           budgetFraction,
           hostPooledMemory: gpu.loadDeviceSharesHostMemory,
+          mediaGgufMaxGb: gpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
         },
       ),
     [

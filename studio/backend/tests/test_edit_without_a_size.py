@@ -221,6 +221,29 @@ def test_ideogram_edit_without_a_size_returns_the_photos_own_size(studio, fake_r
     assert _answer(app, init_image = _photo(PORTRAIT))[0] == PORTRAIT
 
 
+def test_ideogram_gallery_distinguishes_matching_from_custom(studio, fake_runtime, tmp_path):
+    # The final sizes agree but only the first request denoises at 768 x 416.
+    app = studio(_pytorch(tmp_path, IDEOGRAM))
+    client = TestClient(app)
+    root = "/api/inference/images"
+    for size, matched in (({}, True), ({"width": 768, "height": 432}, None)):
+        response = client.post(
+            f"{root}/generate",
+            json = {
+                "prompt": "make it snow",
+                "init_image": _photo((768, 432)),
+                "workflow": "edit",
+                **size,
+            },
+        )
+        assert response.status_code == 200
+        image = response.json()["images"][0]
+        assert (image["width"], image["height"]) == (768, 432)
+        records = client.get(f"{root}/gallery").json()["images"]
+        saved = next(row for row in records if row["id"] == image["id"])
+        assert saved.get("edit_match_source") is matched
+
+
 def test_a_reference_never_grows_to_the_larger_edit_size(studio, fake_runtime, tmp_path):
     h3, large = PYTORCH["minimax-h3-image"], (3000, 4000)
     for backend in (_pytorch(tmp_path, h3), _native(tmp_path, NATIVE["minimax-h3-image"])):

@@ -442,6 +442,13 @@ def _merge_experts_on_card(unpack, found, delta, device, dtype, interleaved, nam
     """Returns None when the card has no room left; the CPU must then merge."""
     import torch
 
+    try:
+        from ..out_of_memory import out_of_memory_errors
+    except ImportError:  # loaded by its path, without the package
+
+        def out_of_memory_errors():
+            return torch.cuda.OutOfMemoryError
+
     device, weight = torch.device(device), found["weight"]
     cuda = device.type == "cuda"
     out = done = None
@@ -483,7 +490,7 @@ def _merge_experts_on_card(unpack, found, delta, device, dtype, interleaved, nam
             if cuda:
                 event = torch.cuda.Event()
                 event.record(torch.cuda.current_stream(device))
-        except torch.OutOfMemoryError:
+        except out_of_memory_errors():
             part = block = None
             if state["step"] == 1:
                 state["step"] = 0

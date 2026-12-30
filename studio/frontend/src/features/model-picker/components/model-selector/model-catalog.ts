@@ -1521,6 +1521,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   repoId?: string | null,
   /** 0 when unread, undefined when no card draws through Vulkan. */
   vulkanCardGb?: number,
+  largestGb?: number,
 ): T | null {
   const ladder =
     (repoId ? HOST_IMAGE_QUANT_LADDER_BY_REPO[repoId.toLowerCase()] : undefined) ??
@@ -1533,6 +1534,7 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
       variant &&
       variant.size_bytes > 0 &&
       ggufFitIsComfortable(fitOf(hostImageQuantNeedBytes(variant))) &&
+      (largestGb === undefined || variant.size_bytes / 1024 ** 3 <= largestGb) &&
       (vulkanCardGb === undefined || classifyMediaGgufFit(variant.size_bytes, vulkanCardGb, 0) === "fits")
     ) {
       return variant;

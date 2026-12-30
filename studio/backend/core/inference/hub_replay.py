@@ -56,6 +56,7 @@ _checking = threading.Lock()
 _SHARED_SECONDS = 120.0
 _MAX_SHARED = 256
 _MAX_SHARED_CHARS = 2 << 20
+_MAX_SHARED_TOTAL_CHARS = 32 << 20
 _shared: dict[str, tuple[float, dict]] = {}
 _sharing = threading.Lock()
 
@@ -308,10 +309,12 @@ def _shared_answer(session: _Session, key: str) -> Optional[dict]:
 def _share(key: str, answer: dict) -> None:
     with _sharing:
         now = time.monotonic()
-        for old in [k for k, (until, _answer) in _shared.items() if until <= now]:
+        for old in [k for k, (until, _answer) in _shared.items() if until <= now or k == key]:
             del _shared[old]
-        while len(_shared) >= _MAX_SHARED:
-            del _shared[next(iter(_shared))]
+        room = _MAX_SHARED_TOTAL_CHARS - len(answer["body"])
+        held = sum(len(kept["body"]) for _until, kept in _shared.values())
+        while _shared and (len(_shared) >= _MAX_SHARED or held > room):
+            held -= len(_shared.pop(next(iter(_shared)))[1]["body"])
         _shared[key] = (now + _SHARED_SECONDS, answer)
 
 

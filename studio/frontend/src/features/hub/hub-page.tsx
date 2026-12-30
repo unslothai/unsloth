@@ -467,6 +467,7 @@ export function ModelsPage() {
         gpuCount: source.deviceCount,
         mediaLoad: mediaRow,
         hostPooledMemory: (mediaRow ? mediaGpu : gpu).loadDeviceSharesHostMemory,
+        mediaGgufMaxGb: mediaRow && mediaGpu.loadDeviceSharesHostMemory ? gpu.mediaGgufMaxGb : undefined,
       });
     },
     [budgetFraction, gpu, inferenceGpu, imageCards, videoCards],

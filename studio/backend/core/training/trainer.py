@@ -96,7 +96,12 @@ from utils.third_party_source import (
     import_sparktts_module,
 )
 
-from utils.models import is_vision_model, audio_vlm_multimodal_lm_checked, detect_audio_type_checked
+from utils.models import (
+    audio_vlm_multimodal_lm_checked,
+    detect_audio_type_checked,
+    is_vision_model,
+    is_voxtral_model,
+)
 from utils.models.diffusion_lm import (
     diffusion_lm_profile_for_model,
     loaded_diffusion_profile,
@@ -1075,6 +1080,13 @@ class UnslothTrainer:
             self.is_vlm,
             self.diffusion_lm_profile,
         )
+
+        if self.is_audio_vlm and is_voxtral_model(
+            lookup_name, hf_token, local_files_only, model_revision
+        ):
+            from utils.datasets.audio_chat import voxtral_problem
+            if problem := voxtral_problem():
+                raise RuntimeError(problem)
 
         # CPU-only load: Whisper needs AutoProcessor, others AutoTokenizer (CSM loads its own inline).
         def _load_tokenizer_for_detected_type():
@@ -5072,15 +5084,23 @@ class UnslothTrainer:
                 processor = self.tokenizer
 
                 audio_col_name = getattr(self, "_audio_vlm_audio_col", "audio")
+                from utils.datasets.audio_chat import (
+                    audio_token_ids,
+                    is_voxtral,
+                    prompt_answer_batch,
+                    require_audio_tokens,
+                    takes_plain_turns,
+                )
                 from utils.datasets.data_collators import mask_padding_labels
                 from utils.datasets.training_pictures import training_rgb
 
                 image_col_name = getattr(self, "_audio_vlm_image_col", None)
+                audio_ids = audio_token_ids(processor)
+                own_prompts = is_voxtral(processor) or takes_plain_turns(processor)
                 # Placeholder ids stay out of the loss; LFM3-Audio keeps them on the processor, Gemma 3n on its tokenizer.
-                placeholder_ids = set()
+                placeholder_ids = set(audio_ids)
                 for holder in (processor, getattr(processor, "tokenizer", None)):
                     for attr in (
-                        "audio_token_id",
                         "audio_out_token_id",
                         "image_token_id",
                         "boi_token_id",
@@ -5089,9 +5109,10 @@ class UnslothTrainer:
                         token_id = getattr(holder, attr, None)
                         if type(token_id) is int:
                             placeholder_ids.add(token_id)
-                if training_args.get("train_on_completions", False) and not training_args.get(
-                    "is_cpt", False
-                ):
+                completions_only = training_args.get(
+                    "train_on_completions", False
+                ) and not training_args.get("is_cpt", False)
+                if completions_only and not own_prompts:
                     from unsloth.chat_templates import train_on_responses_only
 
                     def _build_response_masker(holder, **kwargs):
@@ -5117,6 +5138,17 @@ class UnslothTrainer:
                     )
                     if audio_masking_applied:
                         audio_response_masker = holder.masker
+
+                def prompt_answer_collate_fn(examples):
+                    clips = [example[audio_col_name]["array"] for example in examples]
+                    batch = prompt_answer_batch(
+                        processor,
+                        [example["messages"] for example in examples],
+                        clips,
+                        completions_only,
+                    )
+                    require_audio_tokens(batch, audio_ids, clips)
+                    return batch
 
                 def audio_vlm_collate_fn(examples):
                     texts = []
@@ -5155,6 +5187,7 @@ class UnslothTrainer:
                         padding = True,
                         **processor_kwargs,
                     )
+                    require_audio_tokens(batch, audio_ids, audios)
 
                     batch["labels"] = mask_padding_labels(
                         batch,
@@ -5168,6 +5201,8 @@ class UnslothTrainer:
                     return batch
 
                 data_collator = audio_vlm_collate_fn
+                if own_prompts:
+                    data_collator = prompt_answer_collate_fn
                 logger.info("Audio VLM data collator configured\n")
 
             elif self.is_vlm and not raw_text_mode:

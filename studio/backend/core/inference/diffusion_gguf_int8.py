@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import os
+import re
 import sys
 import threading
 import time
@@ -84,7 +85,7 @@ def takes(
         and not _kept_out_by_name(fam, base_repo, gguf_filename, *names)
         and family_pipeline_class(fam, base_repo, gguf_filename, *names)
         == getattr(fam, "pipeline_class", None)
-        and _compared_release(family, gguf_filename, base_repo)
+        and _compared_release(family, gguf_filename, *filter(_names_a_release, names), base_repo)
         and _rotated(family)
         and narrow_enough(gguf_filename)
     )
@@ -102,17 +103,20 @@ def _kept_out_by_name(fam: Any, *names: Optional[str]) -> bool:
     return any(key in model_identity(name).lower() for name in names for key in keys)
 
 
+def _fold(text: Optional[str]) -> str:
+    return "".join(c for c in (text or "").lower() if c.isalnum())
+
+
+def _names_a_release(name: Optional[str]) -> bool:
+    return re.search(r"qwenimage[a-z]*2[5-9]\d\d", _fold(name)) is not None
+
+
 def _compared_release(family: Optional[str], *names: Optional[str]) -> bool:
     release = COMPARED_RELEASE.get(family)
     if release is None:
         return True
-
-    def fold(text: Optional[str]) -> str:
-        return "".join(c for c in (text or "").lower() if c.isalnum())
-
-    model = fold("qwen-image")
-    named = next((fold(n) for n in names if model in fold(n)), "")
-    return fold(release) in named
+    named = next((_fold(n) for n in names if "qwenimage" in _fold(n)), "")
+    return _fold(release) in named
 
 
 def _rotated(family: Optional[str]) -> bool:

@@ -19554,6 +19554,11 @@ class DiffusionBackend:
                 explicit_offload = bool(cpu_offload),
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
+            if kind == "gguf":
+                from .mac_native_route import largest_gguf_gib
+                largest = largest_gguf_gib().get(repo_id.lower(), 0)
+                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                    plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)
@@ -23409,6 +23414,10 @@ class DiffusionBackend:
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
+                        # Match Image 1 can use a different grid than the same explicit size.
+                        "edit_match_source": True
+                        if ideogram46_source_size and workflow == "edit"
+                        else None,
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,
@@ -23894,6 +23903,13 @@ class DiffusionBackend:
                             }
                         except Exception:  # noqa: BLE001 - an exception that takes no attributes keeps none
                             pass
+                    if finished is not None and ready_rows:
+                        # Drawn before an earlier prompt that is not done: None marks that one's place.
+                        for index in range(len(images), max(ready_rows) + 1):
+                            image, row_seed = ready_rows.get(index, (None, jobs[index][1]))
+                            images.append(image)
+                            per_image_seeds.append(row_seed)
+                        finished.offer(images, lambda: {**_result_so_far(), "engine": "diffusers"})
                     # A cancelled or failed render may already have generalised a reused graph: mark it dirty here.
                     try:
                         if (

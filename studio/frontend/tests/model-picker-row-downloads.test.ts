@@ -7,6 +7,7 @@ import test from "node:test";
 import {
   type RowDownload,
   RowDownloadQueue,
+  watchRows,
 } from "../src/features/model-picker/components/model-selector/row-downloads.ts";
 
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
@@ -77,4 +78,33 @@ test("a model on this computer learns what it has here in other repositories", a
   queue.renew(ask);
   await answer("a", { bytes: 0, here: 17.3e9 });
   assert.equal(sizes().get("a")?.here, 17.3e9);
+});
+
+test("a row that leaves the list before its turn is not asked", async (t) => {
+  const { queue, asked, ask, answer } = harness();
+  let seen: (entries: unknown[]) => void = () => {};
+  class Observer {
+    constructor(callback: typeof seen) {
+      seen = callback;
+    }
+    observe() {}
+    unobserve() {}
+  }
+  const scope = globalThis as { IntersectionObserver?: unknown };
+  const before = scope.IntersectionObserver;
+  t.after(() => {
+    scope.IntersectionObserver = before;
+  });
+  scope.IntersectionObserver = Observer;
+  const rows = watchRows(queue);
+  const leave = ["a", "b", "c", "d"].map((id) => {
+    const target = { getAttribute: () => id } as unknown as Element;
+    const stop = rows?.watch(target);
+    seen([{ target, isIntersecting: true }]);
+    return stop;
+  });
+  queue.renew(ask);
+  leave[2]?.();
+  await answer("a", null);
+  assert.deepEqual(asked, ["a", "b", "d"]);
 });

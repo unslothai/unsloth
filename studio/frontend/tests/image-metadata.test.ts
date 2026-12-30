@@ -535,6 +535,7 @@ test("a connected model's settings survive a round through the file", () => {
     model_kind: "connection",
     provider_id: "p1",
     connection_options: { quality: "high" },
+    edit_match_source: true,
     snapback: true,
     sources: { init: { key: "a" } },
   };

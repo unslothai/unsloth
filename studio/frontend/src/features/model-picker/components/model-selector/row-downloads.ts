@@ -80,38 +80,46 @@ export class RowDownloadQueue {
 
 const ROW_ATTRIBUTE = "data-download-row";
 
+/** Tells the queue which rows are in view; a row that leaves the list leaves the queue. */
+export function watchRows(queue: Pick<RowDownloadQueue, "show" | "hide">) {
+  if (typeof IntersectionObserver === "undefined") return null;
+  const shown = new Map<Element, string>();
+  const hide = (row: Element) => {
+    const id = shown.get(row);
+    if (id === undefined) return;
+    shown.delete(row);
+    queue.hide(id);
+  };
+  const observer = new IntersectionObserver((entries) => {
+    for (const { target, isIntersecting } of entries) {
+      const id = target.getAttribute(ROW_ATTRIBUTE);
+      if (!isIntersecting) hide(target);
+      else if (id && !shown.has(target)) {
+        shown.set(target, id);
+        queue.show(id);
+      }
+    }
+  });
+  return {
+    watch(row: Element) {
+      observer.observe(row);
+      return () => {
+        observer.unobserve(row);
+        hide(row);
+      };
+    },
+  };
+}
+
 /** `ask` must keep its identity while its answers stay the same; null asks nothing. */
 export function useRowDownloads(ask: AskRowDownload | null) {
   const [sizes, setSizes] = useState<ReadonlyMap<string, RowDownload>>(() => new Map());
   const [queue] = useState(() => new RowDownloadQueue(setSizes));
-  const [observer] = useState(() => {
-    if (typeof IntersectionObserver === "undefined") return null;
-    const shown = new WeakSet<Element>();
-    return new IntersectionObserver((entries) => {
-      for (const { target, isIntersecting } of entries) {
-        const id = target.getAttribute(ROW_ATTRIBUTE);
-        if (!id || shown.has(target) === isIntersecting) continue;
-        if (isIntersecting) {
-          shown.add(target);
-          queue.show(id);
-        } else {
-          shown.delete(target);
-          queue.hide(id);
-        }
-      }
-    });
-  });
+  const [rows] = useState(() => watchRows(queue));
   useEffect(() => {
     queue.renew(ask);
     return () => queue.renew(null);
   }, [queue, ask]);
-  const rowRef = useCallback(
-    (row: HTMLElement | null) => {
-      if (!row || !observer) return;
-      observer.observe(row);
-      return () => observer.unobserve(row);
-    },
-    [observer],
-  );
+  const rowRef = useCallback((row: HTMLElement | null) => (row ? rows?.watch(row) : undefined), [rows]);
   return { sizes, rowRef };
 }

@@ -590,6 +590,15 @@ def test_the_rows_of_a_list_ask_for_a_shared_repo_once(hub, monkeypatch):
     assert _plan(hub, missing, model_path = "org/three") == 1
 
 
+def test_shared_answers_stay_within_their_memory(hub, monkeypatch):
+    monkeypatch.setattr(hub_replay, "_MAX_SHARED_TOTAL_CHARS", 100)
+    for name in ("one", "two", "one", "three"):
+        hub_replay._share(name, {"body": "x" * 40})
+    assert list(hub_replay._shared) == ["one", "three"]
+    hub_replay._share("large", {"body": "x" * 90})
+    assert list(hub_replay._shared) == ["large"]
+
+
 def test_a_refused_answer_is_not_shared(hub):
     hub.status = 429
     with pytest.raises(Exception):
