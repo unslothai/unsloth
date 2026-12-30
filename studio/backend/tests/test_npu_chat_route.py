@@ -2421,3 +2421,25 @@ def test_a_tool_result_image_merges_into_the_next_user_turn(flm):
     assert [m["role"] for m in sent] == ["user", "assistant", "tool", "user"]
     assert _kinds(sent[3]) == ["text", "image_url", "text"]
     assert sent[3]["content"][-1]["text"] == "what colour is it?"
+
+
+def test_images_from_parallel_tool_calls_keep_their_call(flm):
+    recorded = flm(vision = True, tools = True)
+    calls = {
+        "role": "assistant",
+        "content": "",
+        "tool_calls": [
+            {"id": "c1", "type": "function", "function": {"name": "front", "arguments": "{}"}},
+            {"id": "c2", "type": "function", "function": {"name": "back", "arguments": "{}"}},
+        ],
+    }
+    second = {**_shot_result(), "tool_call_id": "c2"}
+    messages = [{"role": "user", "content": "look"}, calls, _shot_result(), second]
+    status, _ = _call(stream = False, tools = [_TOOL], messages = messages)
+    assert status == 200
+    sent = recorded[-1]["body"]["messages"]
+    assert [m["role"] for m in sent] == ["user", "assistant", "tool", "tool", "user"]
+    turn = sent[4]["content"]
+    assert _kinds(sent[4]) == ["text", "image_url", "text", "image_url"]
+    assert turn[0]["text"] == "Images returned by tool call c1 (front):"
+    assert turn[2]["text"] == "Images returned by tool call c2 (back):"

@@ -12152,11 +12152,25 @@ def _omit_tool_images(messages) -> None:
 
 def _tool_images_to_user_turn(messages: list) -> list:
     """FastFlowLM refuses image parts in tool results, so they follow as a user turn."""
+    names = _mcp_resolve_tool_names(messages)
     out: list = []
-    moved: list = []
+    moved: list = []  # (tool message, position, image parts)
 
-    def flush(following) -> None:
-        parts = [TextContentPart(type = "text", text = _MCP_IMAGE_TURN_TEXT), *moved]
+    def label(message, index) -> str:
+        name = message.name or names.get(index)
+        call = " ".join(filter(None, (message.tool_call_id, f"({name})" if name else None)))
+        return f"Images returned by tool call {call}:" if call else _MCP_IMAGE_TURN_TEXT
+
+    def flush(following):
+        if len(moved) == 1:
+            parts = [TextContentPart(type = "text", text = _MCP_IMAGE_TURN_TEXT), *moved[0][2]]
+        else:
+            # Several calls in one run: name each so every image keeps its result.
+            parts = [
+                part
+                for message, index, images in moved
+                for part in (TextContentPart(type = "text", text = label(message, index)), *images)
+            ]
         moved.clear()
         if following is not None and following.role == "user":
             # Adjacent user turns break strict VLM templates.
@@ -12166,11 +12180,12 @@ def _tool_images_to_user_turn(messages: list) -> list:
         out.append(ChatMessage(role = "user", content = parts))
         return following
 
-    for message in messages:
+    for index, message in enumerate(messages):
         if moved and message.role != "tool":
             message = flush(message)
         if message.role == "tool" and _messages_have_image((message,)):
-            moved.extend(p for p in message.content if isinstance(p, ImageContentPart))
+            images = [p for p in message.content if isinstance(p, ImageContentPart)]
+            moved.append((message, index, images))
             text = [p.text for p in message.content if isinstance(p, TextContentPart)]
             message = message.model_copy(update = {"content": "\n".join(text) or "[image returned]"})
         out.append(message)
