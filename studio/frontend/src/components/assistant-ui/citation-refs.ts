@@ -202,19 +202,20 @@ function bestSentence(
   }
   if (!best) return null;
   let support = 0;
-  if (singleNumber && best.found.has(singleNumber)) {
+  if (singleNumber && !best.found.has(singleNumber)) {
+    if (HAS_NUMBER.test(best.sentence) && (!subject || numberSubjects(best.sentence).includes(subject)))
+      return null;
+  } else if (singleNumber && !subject) {
     // A competing fact must cover the same words and more, not just mention another number.
-    if (most < wanted.length + 1) {
+    if (most < wanted.length + 1 && !NEGATION.test(best.sentence)) {
       const matched = wanted.filter((t) => t !== singleNumber && best.found.has(t));
       const missing = wanted.filter((t) => !best.found.has(t));
       if (sentences.some(({ found, sentence }) =>
-        !found.has(singleNumber) && HAS_NUMBER.test(sentence) &&
+        !found.has(singleNumber) && HAS_NUMBER.test(sentence) && !NEGATION.test(sentence) &&
         matched.every((t) => found.has(t)) && missing.some((t) => found.has(t))
       )) return null;
     }
     support = most;
-  } else if (singleNumber && HAS_NUMBER.test(best.sentence)) {
-    if (!subject || numberSubjects(best.sentence).includes(subject)) return null;
   }
   return { sentence: best.sentence.trim(), support };
 }

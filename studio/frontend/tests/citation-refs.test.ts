@@ -274,11 +274,10 @@ test("a matching price cannot outweigh a better match for the plan", () => {
 test("direct evidence beats a numberless or negated sentence", () => {
   const claim = "The Basic subscription plan costs $45 per month.";
   const direct = "Basic subscription plan. It costs $45 per month.";
-  const quota = "The Basic subscription plan includes 100 API calls per month.";
-  assert.equal(
-    addMissingCitations(claim, [{ number: 1, text: direct + " " + quota }]),
-    claim + " [1]",
-  );
+  for (const extra of [
+    "The Basic subscription plan includes 100 API calls per month.",
+    "This subscription never costs $25 per month.",
+  ]) assert.equal(addMissingCitations(claim, [{ number: 1, text: direct + " " + extra }]), claim + " [1]");
   for (const wrong of [
     "Basic subscription plan costs are calculated per month. The Family plan costs $45.",
     "The Basic subscription plan never costs $45 per month.",
@@ -291,9 +290,15 @@ test("direct evidence beats a numberless or negated sentence", () => {
 });
 
 test("a number naming the subject need not be repeated in the supporting sentence", () => {
+  const qwen = "Qwen3 supports tool calling and long context windows.";
+  const description = "Qwen3 is a model family. It supports tool calling and long context windows.";
+  assert.equal(addMissingCitations(qwen, [
+    { number: 1, text: description },
+    { number: 2, text: "Qwen3 supports tool calling but has a short context. Qwen2 supports long context windows." },
+  ]), qwen + " [1]");
   for (const [claim, text] of [
-    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows."],
-    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
+    [qwen, description],
+    [qwen, description.replace("windows.", "windows with up to 128K tokens.")],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly thanks to cloud subscriptions."],
