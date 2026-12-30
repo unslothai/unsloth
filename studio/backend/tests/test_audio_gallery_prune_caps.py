@@ -90,3 +90,47 @@ def test_a_clip_starred_while_the_prune_reads_is_kept(monkeypatch, grouped):
     assert gallery.audio_path(old["id"]) is not None
     if grouped:
         assert gallery.audio_path(sibling["id"]) is not None
+
+
+def test_a_clip_starred_while_the_cleanup_deletes_is_kept_or_reported_gone(monkeypatch):
+    import threading
+    import traceback
+
+    from fastapi import HTTPException
+
+    from core import library
+
+    kept = _save_with_mtime("newest", 300.0)
+    clips = [_save_with_mtime(f"old {n}", 100.0 + n) for n in range(2)]
+    monkeypatch.setenv("UNSLOTH_AUDIO_GALLERY_MAX_CLIPS", "1")
+    from routes.library import ItemPatch, patch_item
+
+    answers = {}
+
+    def _star(clip_id):
+        try:
+            answers[clip_id] = patch_item(ItemPatch(id = f"audio:{clip_id}", favorite = True), "unsloth")
+        except HTTPException as exc:
+            answers[clip_id] = exc.status_code
+
+    stars = []
+    read_meta = gallery._read_meta
+
+    def _star_meanwhile(path):
+        # The first deletion has begun: every check of the favorites is over.
+        if not stars and threading.current_thread() is threading.main_thread():
+            if traceback.extract_stack()[-2].name == "_prune_to_cap":
+                stars.extend(threading.Thread(target = _star, args = (c["id"],)) for c in clips)
+                for star in stars:
+                    star.start()
+                    star.join(0.5)
+        return read_meta(path)
+
+    monkeypatch.setattr(gallery, "_read_meta", _star_meanwhile)
+    gallery._prune_to_cap()
+    for star in stars:
+        star.join(20)
+    assert len(answers) == 2
+    for clip_id, answer in answers.items():
+        assert (answer == {"ok": True}) is (gallery.audio_path(clip_id) is not None)
+    assert library.item_exists(f"audio:{kept['id']}")

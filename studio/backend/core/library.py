@@ -1656,6 +1656,23 @@ def overlay_write():
         yield
 
 
+@contextlib.contextmanager
+def starring(item_id: str):
+    """Hold across the write of a favorite: the audio gallery deletes its oldest clips that have none.
+    LookupError: the clip went first."""
+    kind, _, ref = item_id.partition(":")
+    if kind != "audio":
+        yield
+        return
+    from core.inference import gallery_flags
+
+    gallery = _gallery(kind)
+    with gallery_flags.exclusive(gallery.module.gallery_dir()):
+        if gallery.resolve(ref) is None:
+            raise LookupError(item_id)
+        yield
+
+
 def replace_file(
     tmp: str,
     path: str,
