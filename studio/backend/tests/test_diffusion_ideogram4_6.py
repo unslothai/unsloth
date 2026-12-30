@@ -1003,6 +1003,35 @@ def _render(pipe, prompt, **kwargs):
     ).images
 
 
+@pytest.mark.parametrize("with_references", [False, True])
+def test_text_features_end_at_the_text_and_render_the_same_image(with_references):
+    _require_diffusers()
+    _require_qwen3_vl()
+    from PIL import Image
+
+    tmod, pmod = _vendored()
+    pipe = _tiny_pipeline(pmod, tmod)
+    pipe.set_progress_bar_config(disable = True)
+    prompts, extra = ["a red cube", "a red cube on the sky blue"], {}
+    if with_references:
+        reference = Image.new("RGB", (256, 256), "red")
+        extra = {"reference_images": [[reference], []], "snapback": False}
+    lengths = []
+
+    def pad_to_the_sequence(module, args, kwargs):
+        features, total = kwargs["encoder_hidden_states"], kwargs["hidden_states"].shape[1]
+        lengths.append((features.shape[1], total))
+        padding = features.new_zeros(features.shape[0], total - features.shape[1], features.shape[2])
+        return args, {**kwargs, "encoder_hidden_states": torch.cat([features, padding], dim = 1)}
+
+    short = _render(pipe, prompts, **extra)
+    hook = pipe.transformer.register_forward_pre_hook(pad_to_the_sequence, with_kwargs = True)
+    padded = _render(pipe, prompts, **extra)
+    hook.remove()
+    assert lengths and all(text < total for text, total in lengths)
+    assert torch.allclose(short, padded, atol = 1e-5)
+
+
 def test_unpadded_prompt_drops_the_all_true_attention_mask(monkeypatch):
     _require_diffusers()
     _require_qwen3_vl()
