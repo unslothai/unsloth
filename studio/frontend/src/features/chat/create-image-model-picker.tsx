@@ -9,7 +9,7 @@ import {
   DropdownMenuLabel,
 } from "@/components/ui/dropdown-menu";
 import {
-  formatBytes,
+  formatDownloadBytes,
   listCachedGguf,
   listCachedModels,
   isHuggingFaceOffline,
@@ -239,7 +239,7 @@ function quantSizeTitle(quant: ImageQuantRow, partsBytes: number | undefined): s
   if (quant.sizeBytes <= 0) return undefined;
   return partsBytes === undefined
     ? "This file only. The text encoder and VAE it needs can add more."
-    : `${formatBytes(quant.sizeBytes)} model + ${formatBytes(partsBytes)} text encoder and VAE`;
+    : `${formatDownloadBytes(quant.sizeBytes)} model + ${formatDownloadBytes(partsBytes)} text encoder and VAE`;
 }
 
 function QuantRow({
@@ -272,10 +272,10 @@ function QuantRow({
       ) : null}
       <span className="ml-auto flex shrink-0 items-center gap-2">
         <span
-          className="w-[calc(42px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
+          className="w-[calc(54px*var(--ui-space-scale,1))] shrink-0 pr-[calc(0.375rem+1px)] text-right font-mono text-ui-10 text-muted-foreground tabular-nums"
           title={quantSizeTitle(quant, partsBytes)}
         >
-          {quant.sizeBytes > 0 ? formatBytes(quant.sizeBytes + (partsBytes ?? 0)) : ""}
+          {quant.sizeBytes > 0 ? formatDownloadBytes(quant.sizeBytes + (partsBytes ?? 0)) : ""}
         </span>
         <span
           aria-hidden="true"
