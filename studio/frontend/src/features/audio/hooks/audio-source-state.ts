@@ -47,7 +47,6 @@ export const REFERENCE_EXPIRED_MESSAGE =
 export const RECORDING_GONE =
   "That recording is no longer kept here. Add it again.";
 
-/** A SourceBox shows its empty card, whatever is still picked. */
 export const sourceCardEmpty = ({ phase }: AudioSourceStatus) =>
   phase === "error" || phase === "expired";
 

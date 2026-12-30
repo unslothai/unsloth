@@ -190,7 +190,7 @@ export function TranscribePage({
                 : source
                   ? "ready"
                   : "start";
-  // The picked file is fine: another one was refused in its place. A run answers that.
+  // The pick survives a refused file; a run clears the refusal.
   const refused = source && !lost && status.phase === "error" ? status.message : null;
   useEffect(() => {
     if (stage === "working" && refused) dismissError();
