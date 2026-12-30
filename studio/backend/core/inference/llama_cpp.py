@@ -67073,7 +67073,7 @@ class LlamaCppBackend:
                     and not _as_auto_mode
                     and not memory_env_selects_load_mode(_mem_env)
                     and not extra_args_select_load_mode(extra_args)
-                    # A user's --mlock left in the args reaches a llama-server that no longer knows it.
+                    # A typed --mlock stays the user's own lock.
                     and not _extra_args_set_any_flag(extra_args, ("--mlock", "-mlock"))
                     and self._mtp_draft_gpu_backend(binary) == "cuda"
                     # CUDA may not lock host memory where the GPU uses the CPU's page tables (Grace Hopper).
