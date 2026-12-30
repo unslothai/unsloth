@@ -20869,8 +20869,15 @@ def _qwen4_step_kernels_24gb(cmd: Sequence[str], env: Mapping[str, str]) -> bool
 
 
 def _qwen4_step_kernels_24gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    # RTX 3090: +9% writing, prompts level. Its 8-bit K/V launch, which does not lend, is not timed.
-    return not _is_wsl() and _qwen4_lending_prompts_24gb(cmd, env) and _qwen4_step_kernels(cmd, env)
+    # RTX 3090: +9% writing, prompts level, with 16-bit K/V. Without a fit target in the launch (a half-used 48 GB card)
+    # the memory these kernels need would not be kept free.
+    return (
+        not _is_wsl()
+        and _last_flag_value(cmd, frozenset({"--fit-target", "-fitt"})) is not None
+        and _effective_main_cache_types(cmd, env) == ("f16", "f16")
+        and _qwen4_lending_prompts_24gb(cmd, env)
+        and _qwen4_step_kernels(cmd, env)
+    )
 
 
 _QWEN4_24GB_DESKTOP_LAUNCH = (
