@@ -506,6 +506,17 @@ def _one_process_writes(fn):
     return wrapper
 
 
+def _create_repo_before_export(api, repo_id, private):
+    """A refusal stops the push now; another failure may be over after the export, and a mirror may lack this call."""
+    try:
+        api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403) or (status == 404 and not api.repo_exists(repo_id)):
+            raise
+        print(f"Unsloth Warning: Could not create repo: {e}")
+
+
 def _upload_sentence_model(
     self,
     repo_id,
@@ -533,10 +544,7 @@ def _upload_sentence_model(
     api = HfApi(token = token)
     if "/" not in repo_id:
         repo_id = f"{api.whoami()['name']}/{repo_id}"
-    try:
-        api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
-    except:
-        pass
+    _create_repo_before_export(api, repo_id, private)
     _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory(
         prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
@@ -651,6 +659,10 @@ def _save_pretrained_torchao(
         FastSentenceTransformer._add_unsloth_branding(save_directory)
     except:
         pass
+    print(
+        "Unsloth: `encode()` of this quantized model needs sentence-transformers 6.2.0 or newer. "
+        "With an older version, put `import unsloth` at the top of your script (needs a GPU)."
+    )
 
 
 def _reads_config_as_complete_model():
@@ -1110,15 +1122,7 @@ def _push_to_hub_gguf(
 
     model_name = full_repo_id.split("/")[-1]
 
-    try:
-        api.create_repo(
-            repo_id = full_repo_id,
-            private = private,
-            exist_ok = True,
-            repo_type = "model",
-        )
-    except Exception as e:
-        print(f"Unsloth Warning: Could not create repo: {e}")
+    _create_repo_before_export(api, full_repo_id, private)
     from ..save import (
         _hub_model_card_with,
         _keep_hub_model_card,
@@ -4071,11 +4075,48 @@ def _patch_dense_input_dtype():
     Dense._unsloth_input_dtype = True
 
 
+def _has_torchao_weights(model):
+    # A plain loop: every encode() asks, and parameters() takes six times as long.
+    modules = [model]
+    for module in modules:
+        if module is None:
+            continue
+        if module._parameters:
+            for param in module._parameters.values():
+                if type(param) is not torch.nn.Parameter and type(param).__module__.startswith(
+                    "torchao."
+                ):
+                    return True
+        if module._modules:
+            modules.extend(module._modules.values())
+    return False
+
+
+def _patch_moves_of_torchao_models():
+    """encode() before sentence-transformers 6.2 moves the model in inference mode, where torch cannot swap torchao tensors."""
+    from sentence_transformers import SentenceTransformer
+
+    if getattr(SentenceTransformer.to, "_unsloth_leaves_inference_mode", False):
+        return
+    original = SentenceTransformer.to
+
+    @functools.wraps(original)
+    def to(self, *args, **kwargs):
+        if torch.is_inference_mode_enabled() and _has_torchao_weights(self):
+            with torch.inference_mode(False):
+                return original(self, *args, **kwargs)
+        return original(self, *args, **kwargs)
+
+    to._unsloth_leaves_inference_mode = True
+    SentenceTransformer.to = to
+
+
 def _apply_sentence_transformers_patches():
     _patch_sentence_transformer_trainer()
     _patch_st_trainer_load_from_checkpoint()
     _patch_pooling_float16_accumulation()
     _patch_dense_input_dtype()
+    _patch_moves_of_torchao_models()
 
 
 class _PatchAfterImportLoader(importlib.abc.Loader):

@@ -877,14 +877,33 @@ def _scan_hf_cache(
             snapshot_partial_resumable = snapshot_partial_resumable,
         )
         rows = _precision_folder_rows(model_id, repo_dir, rows)
+        for row in rows:
+            row._scan_unfinished = snapshot_partial or gguf_partial
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
+        no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
+            latest_snapshot
+        )
+        # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
+            rows = [
+                row.model_copy(
+                    update = {
+                        "model_format": "safetensors",
+                        "runtime": model_common._runtime_for_format("safetensors"),
+                        "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                        "partial": False,
+                    }
+                )
+                if row.model_format == "unknown"
+                else row
+                for row in rows
+            ]
         if not snapshot_partial and (
-            (
-                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id, latest_snapshot))
-            )
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.
@@ -2213,6 +2232,10 @@ async def list_local_models_response(
                         }
                     )
                 )
+            try:
+                models = _with_one_file_sizes(models)
+            except Exception as e:  # noqa: BLE001
+                logger.warning("Could not size the one-file models: %s", scrub_paths(e))
             return response.model_copy(update = {"models": models})
         except Exception as e:  # noqa: BLE001 -- classification never breaks the listing
             logger.warning("Could not classify local model tasks: %s", scrub_paths(e))
@@ -2272,6 +2295,39 @@ async def list_local_models_response(
 
     logger.warning("Local inventory kept racing cache invalidations; serving the last scan")
     return await _account_local_response(await asyncio.to_thread(classify, superseded))
+
+
+def _with_one_file_sizes(models: List[LocalModelInfo]) -> List[LocalModelInfo]:
+    from hub.services.models.catalog_classification import _LOADABLE_MEDIA_GGUF_TASKS
+
+    def may_be_one_file(row: LocalModelInfo) -> bool:
+        return (
+            row.source == "hf_cache"
+            and row.model_format == "unknown"
+            and bool(row.model_id)
+            and row.task in _LOADABLE_MEDIA_GGUF_TASKS
+            and not row.companion_prefetch
+        )
+
+    if not any(map(may_be_one_file, models)):
+        return models
+    from hub.utils.model_files_here import ModelFilesHere
+
+    files_here = ModelFilesHere(hf_cache_scan.all_hf_cache_scans())
+    found = []
+    for row in models:
+        repo = files_here.holds(row.model_id, row.path) if may_be_one_file(row) else None
+        if repo is not None:
+            own, elsewhere, missing = files_here.one_file_model(row.model_id, repo)
+            row = row.model_copy(
+                update = {
+                    "total_size_bytes": own + elsewhere if elsewhere else None,
+                    "elsewhere_size_bytes": elsewhere or None,
+                    "one_file_ready": missing == () and not row._scan_unfinished,
+                }
+            )
+        found.append(row)
+    return found
 
 
 def get_models_folder_response() -> dict:

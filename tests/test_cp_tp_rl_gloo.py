@@ -33,7 +33,16 @@ COMPILED = {
 }
 
 
-def _run(tmp, kind, per_device, arch, world, layout, **run):
+def _run(
+    tmp,
+    kind,
+    per_device,
+    arch,
+    world,
+    layout,
+    launch = None,
+    **run,
+):
     from tests._rendezvous_port import free_port
 
     env = {k: v for k, v in os.environ.items() if not k.startswith("UNSLOTH_")}
@@ -52,12 +61,7 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         env["UNSLOTH_NF4_HYBRID_EXPERTS_ONLY"] = "1"
     if layout:
         env["UNSLOTH_PARALLEL"] = layout
-    command = [sys.executable]
-    if world > 1:
-        command += ["-m", "torch.distributed.run", "--nproc-per-node", str(world)]
-        command += ["--master-port", str(free_port())]
-    command += [
-        WORKER,
+    args = [
         str(tmp),
         ROOT,
         kind,
@@ -65,12 +69,25 @@ def _run(tmp, kind, per_device, arch, world, layout, **run):
         arch,
         json.dumps(run),
     ]
-    proc = subprocess.run(
-        command, env = env, cwd = str(tmp), capture_output = True, text = True, timeout = 900
-    )
-    log = proc.stdout + proc.stderr
+    port = free_port() if world > 1 else None
+    if launch is not None:
+        code, log = launch(args, env, tmp, world, port)
+    else:
+        command = [sys.executable]
+        if world > 1:
+            command += ["-m", "torch.distributed.run", "--nproc-per-node", str(world)]
+            command += ["--master-port", str(port)]
+        proc = subprocess.run(
+            [*command, WORKER, *args],
+            env = env,
+            cwd = str(tmp),
+            capture_output = True,
+            text = True,
+            timeout = 900,
+        )
+        code, log = proc.returncode, proc.stdout + proc.stderr
     start = max(0, log.find("Timeout (") if "Timeout (" in log else log.find("Traceback"))
-    assert proc.returncode == 0, f"{layout}\n" + log[start:][:8000]
+    assert code == 0, f"{layout}\n" + log[start:][:8000]
     return [
         torch.load(tmp / f"{kind}_{world}_{rank}.pt", weights_only = False) for rank in range(world)
     ]

@@ -1588,6 +1588,58 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
             why + " The model does not fit one GPU, so its layers are split across them.",
         )
 
+    budget = request.get("offload_vram_gb") or any(request.get("offload_vram_gb_per_device") or [])
+
+    def _auto_expert_parallel(offload_off: bool = False) -> Optional[dict]:
+        world = len(gpus)
+        largest = max(gpus, key = lambda g: (g["free_gb"], -g["index"]))
+        ep_size, ep_need = _auto_ep_fit(model, host, gpus, min_per_rank)
+        if ep_size and core.get(EP):
+            experts = model["num_experts"]
+            try:
+                _core_check(
+                    _sizes_for(EP, world, experts, min_per_rank),
+                    model,
+                    host,
+                    {**request, "parallel_mode": EP},
+                    gpus,
+                )
+            except ParallelPlanError:
+                ep_size = None
+                optim = str(request.get("optim") or "").lower()
+                if "muon" in optim:
+                    try:
+                        _core_check(
+                            _sizes_for(EP, world, experts, min_per_rank),
+                            model,
+                            host,
+                            {**request, "parallel_mode": EP, "optim": "adamw_8bit"},
+                            gpus,
+                        )
+                    except ParallelPlanError:
+                        pass
+                    else:
+                        notes.append(
+                            f"Expert parallel is off because {optim} cannot train routed experts split across "
+                            "GPUs. AdamW 8-bit would train this model expert parallel, which is faster for a MoE."
+                        )
+            if ep_size:
+                if ep_size < world:
+                    notes.append(
+                        f"{experts} routed experts: expert parallel over {ep_size} GPUs x {world // ep_size} "
+                        "replicas."
+                    )
+                return _result(
+                    EP,
+                    gpus,
+                    f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; expert parallel keeps "
+                    f"{experts // ep_size} of its {experts} routed experts on each GPU, about {ep_need:.1f} GB "
+                    "each.",
+                    _spec_for(EP, world, None, experts, min_per_rank),
+                    offload_off = offload_off,
+                )
+        return None
+
     if requested in (None, AUTO):
         if host.get("device") not in ("cuda", "rocm", "xpu") or len(gpus) <= 1:
             return _result(SINGLE, gpus[:1] if gpu_ids else [], "One device: single-GPU training.")
@@ -1616,6 +1668,15 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                     "full copy (DDP), offloading layers only as you asked.",
                     _spec_for(DDP, world, None),
                 )
+            # Core's order: a split of the experts that fits comes before streaming. Timed on NVIDIA only.
+            if (
+                offload == "auto"
+                and host.get("device") == "cuda"
+                and not (budget or gpu_ids or _fits(need, [largest]))
+            ):
+                expert_parallel = _auto_expert_parallel(offload_off = True)
+                if expert_parallel is not None:
+                    return expert_parallel
             # Core loads only dense / bitsandbytes layers to host (parallel_auto._checkpoint_block_swap_refusal).
             streams = model.get("quant_method") in (None, "bitsandbytes") and not (
                 model.get("quant_method") == "bitsandbytes"
@@ -1672,51 +1733,9 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
                 + f"; GPU {largest['index']} ({largest['name']}) holds it whole, so it trains there alone.",
             )
         # Core's auto order: expert parallel before FSDP2, which trains a MoE many times slower.
-        ep_size, ep_need = _auto_ep_fit(model, host, gpus, min_per_rank)
-        if ep_size and core.get(EP):
-            experts = model["num_experts"]
-            try:
-                _core_check(
-                    _sizes_for(EP, world, experts, min_per_rank),
-                    model,
-                    host,
-                    {**request, "parallel_mode": EP},
-                    gpus,
-                )
-            except ParallelPlanError:
-                ep_size = None
-                optim = str(request.get("optim") or "").lower()
-                if "muon" in optim:
-                    # Blame Muon only when AdamW 8-bit passes the same check.
-                    try:
-                        _core_check(
-                            _sizes_for(EP, world, experts, min_per_rank),
-                            model,
-                            host,
-                            {**request, "parallel_mode": EP, "optim": "adamw_8bit"},
-                            gpus,
-                        )
-                    except ParallelPlanError:
-                        pass
-                    else:
-                        notes.append(
-                            f"Expert parallel is off because {optim} cannot train routed experts split across "
-                            "GPUs. AdamW 8-bit would train this model expert parallel, which is faster for a MoE."
-                        )
-            if ep_size:
-                if ep_size < world:
-                    notes.append(
-                        f"{experts} routed experts: expert parallel over {ep_size} GPUs x {world // ep_size} "
-                        "replicas."
-                    )
-                return _result(
-                    EP,
-                    gpus,
-                    f"The model needs about {need:.1f} GB, {_too_big(need, largest, host)}; expert parallel keeps "
-                    f"{experts // ep_size} of its {experts} routed experts on each GPU, about {ep_need:.1f} GB "
-                    "each.",
-                    _spec_for(EP, world, None, experts, min_per_rank),
-                )
+        expert_parallel = _auto_expert_parallel()
+        if expert_parallel is not None:
+            return expert_parallel
         shard = (model.get("per_gpu_gb") or {}).get(len(gpus))
         if core.get(FSDP2) and shard is not None and _fits(shard, gpus):
             try:
@@ -1876,8 +1895,6 @@ def plan(request: dict, host: dict, model: Optional[dict]) -> dict:
     )
     # Auto streams only what does not fit, and FSDP2 can shard frozen weights instead of streaming them.
     shard = (model.get("per_gpu_gb") or {}).get(sizes["dp"], need)
-    # The worker applies a VRAM budget only with Auto, so 0 would drop it.
-    budget = request.get("offload_vram_gb") or any(request.get("offload_vram_gb_per_device") or [])
     return _result(
         requested,
         gpus,

@@ -256,6 +256,12 @@ def test_the_plan_hands_the_flag_to_the_placement(monkeypatch, oom_first):
 
     monkeypatch.setattr(dm, "_apply_group_offload", apply)
     monkeypatch.setattr(dm, "_rocm_setup_oom_host_refusal", lambda *a: None)
+    # The real one needs diffusers, which the backend tests in CI do not have.
+    returned = []
+    monkeypatch.setattr(
+        dm, "_return_module_tensors", lambda module, device: returned.append(module)
+    )
+    pipe = _pipe()
     plan = dm.plan_diffusion_memory(
         target = types.SimpleNamespace(device = "cuda", supports_model_cpu_offload = True),
         device_memory = dm.DeviceMemory("cuda", "cuda", "discrete_vram", 7488, 8188),
@@ -264,8 +270,9 @@ def test_the_plan_hands_the_flag_to_the_placement(monkeypatch, oom_first):
         requested_mode = "low_vram",
     )
     plan.estimates[dm.STREAM_COMPANIONS_UNPINNED_KEY] = 1
-    dm.apply_memory_plan(_pipe(), plan, device = "cuda")
+    dm.apply_memory_plan(pipe, plan, device = "cuda")
     assert len(given) == 1 + oom_first
+    assert returned == [pipe.transformer] * oom_first
     assert all(k["stream_companions_unpinned"] for k in given)
 
 

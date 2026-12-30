@@ -96,6 +96,11 @@ MODELS = {
         "3885219b",
         ["Qwen3.5-9B-UD-Q4_K_XL.gguf"],
     ),
+    "qwen35_2b_mtp_q4kxl": (
+        "unsloth/Qwen3.5-2B-MTP-GGUF",
+        "e05864f8",
+        ["Qwen3.5-2B-UD-Q4_K_XL.gguf"],
+    ),
     "qwen35_35b_a3b_q4kxl": (
         "unsloth/Qwen3.5-35B-A3B-GGUF",
         "bc014a17",

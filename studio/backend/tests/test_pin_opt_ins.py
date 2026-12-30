@@ -28,6 +28,7 @@ ALL = (
     "LLAMA_GRAMMAR_TILES",
     "GGML_CUDA_FA_SERIAL_KV",
     "GGML_CPU_MMID_LOCAL_WIDE",
+    "HSA_USERPTR_FOR_PAGED_MEM",
     "GGML_CPU_FP4_ROWS4",
     "GGML_CUDA_MMQ_FEW_MULTI",
     "LLAMA_SPEC_TREE_N",
@@ -183,6 +184,7 @@ ALL = (
     "GGML_HIP_FA_WMMA_512",
     "GGML_HIP_MMQ_F16_WMMA",
     "GGML_VK_SITU",
+    "GGML_VK_MOE_SUM",
     # Inkling 2: gfx1201 and gfx1151 on Linux, gfx1151 on Windows
     "GGML_HIP_FA_128_BANDED",
     "GGML_HIP_MOE_FFN_SITU",
@@ -247,6 +249,8 @@ ALL = (
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
     "LLAMA_MMPROJ_VISIT_FREE_MIB",
+    "GGML_SCHED_PREFETCH_HEADROOM_MIB",
+    "LLAMA_ROWS_AHEAD",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -4880,8 +4884,18 @@ def test_qwen4_step_kernels_on_a_24gb_rtx30_that_lends_its_kv_cache(tmp_path, li
         _but(Q4_24, ctx = "65536"),
         _but(Q4_24, more = (*Q8, *Q4_24[-1])),
         _but(Q4_24, more = (*MTP, *LOCKED)),
+        *(
+            _but(Q4_24, more = ("--cache-type-k", k, "--cache-type-v", v, *Q4_24[-1]))
+            for k, v in (("f32", "f32"), ("bf16", "bf16"), ("q8_0", "f16"), ("f16", "q8_0"))
+        ),
     ):
         assert step(launch) == set(), launch
+    typed = _qwen4(*_but(Q4_24, more = ("-ctk", "f16", "-ctv", "f16", *Q4_24[-1])))
+    assert _step(binary, typed, sm = 86, free = (24126,)) & new == new
+    # A half-used 48 GB card starts without a fit target, so nothing keeps the memory of these kernels free.
+    bare = _qwen4(*Q4_24)
+    del bare[(at := bare.index("--fit-target")) : at + 2]
+    assert _step(binary, bare, sm = 86, free = (24126,)) & new == set()
     assert step(sm = 75) == step(n_gpus = 2) == step(env = {LEND: "0"}) == set()
     assert step(env = {"GGML_CUDA_QSA_STEP_SELECT": "0"}) == new - {"GGML_CUDA_QSA_STEP_SELECT"}
     for switch in (STEP_SWITCH, "UNSLOTH_KV_LEND"):
@@ -4994,7 +5008,7 @@ def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
     launches = [["--fit", "off", "-c", "261888", *spec] for spec in (MTP, DFLASH)]
     for ubatch in ("1024", "1536", "2048"):
         launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
-    launches.append([*launches[-1], "-c", "157184"])
+    launches.append([*launches[-1], "-c", "157184", "--fit-target", "1344"])
     kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
     for row in lc._PIN_OPT_INS:
         if row.env in kernels and row.cuda_sms:
@@ -6041,6 +6055,37 @@ def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monke
     (tmp_path / "win").mkdir()
     windows = _build(tmp_path / "win", {"mtmd.dll": (visit, keep)})
     assert _run(windows, args, **card) == alone
+
+
+def test_early_uploads_stay_on_beside_the_pictures_of_muse_glimmer(tmp_path, linux, monkeypatch):
+    binary = _build(tmp_path, HEADROOM_LIBS)
+    tight = [*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "512"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+
+    def value(
+        args = tight,
+        env = None,
+        **kw,
+    ):
+        return _run(binary, args, env = env, **{**card, **kw})[1].get(HEADROOM)
+
+    assert value() == "384"
+    assert value([*tight, "--spec-type", "ngram-mod"]) == "384"
+    assert value([*tight, "--spec-type", "ngram-mod,draft-dflash"]) is None
+    assert value([*tight, "--spec-type", "draft-dflash", "--spec-type", "ngram-mod"]) is None
+    assert value([*PICTURES, "--no-mmproj-offload", "--fit", "on", "--fit-target", "1024"]) is None
+    assert value([*PICTURES, "--fit", "on", "--fit-target", "512"]) is None
+    assert value(env = {HEADROOM: "300"}) == "300"
+    for other in (
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert value(**other) is None, other
+    monkeypatch.setenv("UNSLOTH_QWEN38_PREFETCH_HEADROOM", "off")
+    assert value() is None
 
 
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])

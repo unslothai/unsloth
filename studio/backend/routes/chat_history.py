@@ -73,6 +73,7 @@ from storage.studio_db import (
     clear_chat_history,
     clear_chat_history_with_replay_status,
     mark_clear_operation_caches_cleared,
+    one_reference_scan,
     record_clear_operation_reap_scope,
     reclaim_free_space,
     unreaped_clear_operation_image_ids,
@@ -1463,6 +1464,7 @@ def _copy_thread_rag_documents(
 async def _remove_sandboxes(thread_ids, delete_files: bool) -> "tuple[int, list[str]]":
     from starlette.concurrency import run_in_threadpool
 
+    @one_reference_scan(thread_ids)
     def _remove() -> "tuple[int, list[str]]":
         from core.inference.tools import (
             record_kept_sandbox,

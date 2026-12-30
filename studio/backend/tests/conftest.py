@@ -887,6 +887,15 @@ def _restore_fp32_matmul_precision():
 
 
 @pytest.fixture(autouse = True)
+def _one_torch_thread_count():
+    yield
+    # A CPU render's count reaches later threads but not this one, and AMD CPUs then round differently.
+    torch = sys.modules.get("torch")
+    if hasattr(torch, "get_num_threads") and hasattr(torch, "set_num_threads"):
+        torch.set_num_threads(torch.get_num_threads())
+
+
+@pytest.fixture(autouse = True)
 def _reset_media_import_window(monkeypatch):
     warm = sys.modules.get("utils.torch_warmup")
     if warm is not None and hasattr(warm, "_media_import_claimed"):
@@ -1583,6 +1592,16 @@ def linkable_temp_base():
 @pytest.fixture
 def linkable_tmp_path(linkable_temp_base):
     return Path(tempfile.mkdtemp(prefix = "workspace-", dir = linkable_temp_base))
+
+
+@pytest.fixture
+def folder_studio_allows(tmp_path, request):
+    """tmp_path, unless Studio refuses it as a model folder: on macOS it is under /private/var."""
+    from storage import studio_db
+
+    if studio_db.is_denied_system_path(os.path.realpath(tmp_path)):
+        return request.getfixturevalue("linkable_tmp_path")
+    return tmp_path
 
 
 @pytest.fixture

@@ -186,7 +186,9 @@ def is_available() -> bool:
 
 def _llama_server_child_env(binary: str) -> dict:
     from core.inference.llama_cpp import LlamaCppBackend
-    return LlamaCppBackend._llama_server_env_for_binary(binary)
+    return LlamaCppBackend._leave_out_old_cuda_cards(
+        LlamaCppBackend._llama_server_env_for_binary(binary), binary
+    )
 
 
 def ensure_engine_available() -> str:

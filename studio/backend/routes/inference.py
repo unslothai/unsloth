@@ -17674,6 +17674,11 @@ def _estimate_host_has_no_gpu() -> bool:
     return devices is not None and len(devices) == 0
 
 
+def _estimate_sees_a_gpu() -> bool:
+    """The CUDA count is zero on a Vulkan build, so the cards of the last /api/system answer count too."""
+    return LlamaCppBackend._effective_gpu_count() > 0 or bool(_cached_inference_devices())
+
+
 def _cached_inference_devices() -> Optional[list[tuple[int, int, int]]]:
     """Never refresh the /api/system snapshot here: the Vulkan probe runs a subprocess."""
     try:
@@ -18072,7 +18077,7 @@ def _estimate_draft_n_max(
     if dspark and str(dspark) == drafter_path:
         return 3
     try:
-        gpus = LlamaCppBackend._effective_gpu_count() > 0
+        gpus = _estimate_sees_a_gpu()
     except Exception:
         gpus = False
     return _mtp_default_draft_n_max(
@@ -18086,6 +18091,7 @@ def _embedded_mtp_engages(
     speculative_type,
     extras,
     gguf_path = None,
+    small_mtp_keeps: Optional[Callable[[], bool]] = None,
 ) -> bool:
     """Mirrors _build_speculative_flags' no-MTP outcomes; an embedded head has no file to weigh."""
     if not getattr(probe, "_nextn_predict_layers", None):
@@ -18123,7 +18129,11 @@ def _embedded_mtp_engages(
     if _trained_drafter_sidecar(gguf_path or getattr(config, "gguf_file", None))[1]:
         return True
     size_b = _extract_model_size_b(getattr(config, "identifier", None))
-    if size_b is not None and size_b < _MTP_MIN_SIZE_B:
+    if (
+        size_b is not None
+        and size_b < _MTP_MIN_SIZE_B
+        and not (small_mtp_keeps is not None and small_mtp_keeps())
+    ):
         return False
     if (
         getattr(probe, "_kv_lora_rank", None) is not None
@@ -18318,8 +18328,37 @@ def _gguf_memory_breakdown(
     )
     probe = _probe_backend()
     probe._read_gguf_metadata(gguf_path)
+
+    def _small_mtp_keeps() -> bool:
+        from core.inference.llama_cpp import _extra_args_spec_draft_n_max, _small_mtp_stands_down
+
+        if gpu_memory_mode == "manual" or tensor_parallel or _small_mtp_stands_down(extras):
+            return False
+
+        typed_depth = _extra_args_spec_draft_n_max(extras)
+        if not probe._small_mtp_pays(
+            getattr(config, "identifier", None), gpus = _estimate_sees_a_gpu()
+        ):
+            return False
+        mmproj = None if disable_vision else getattr(config, "gguf_mmproj_file", None)
+        return probe._small_mtp_fits(
+            gguf_path,
+            str(mmproj) if mmproj else None,
+            n_ctx,
+            cache_type_kv,
+            n_parallel,
+            n_ubatch,
+            draft_n_max = spec_draft_n_max if typed_depth is None else typed_depth,
+            draft_cache_type = spec_draft_cache_type,
+        )
+
     mtp_engages = _embedded_mtp_engages(
-        probe, config, speculative_type, extras, gguf_path = gguf_path
+        probe,
+        config,
+        speculative_type,
+        extras,
+        gguf_path = gguf_path,
+        small_mtp_keeps = _small_mtp_keeps,
     )
     embedded_mtp = bool(not charged_drafter and mtp_engages)
     nextn_unloaded = 0
@@ -27708,6 +27747,9 @@ async def get_status(current_subject: str, model: Optional[str] = None):
                     other_squeezed = model_slots.in_slot(other, _slot_memory_squeezed)
                     if response.gpu_memory_squeezed is None or other_squeezed:
                         response.gpu_memory_squeezed = other_squeezed
+                        response.gpu_memory_squeeze_cause = model_slots.in_slot(
+                            other, _slot_memory_squeeze_cause
+                        )
                 for e in entries:
                     # By checkpoint: two local files can share a label.
                     key = (checkpoints.get(e["id"]) or e["id"], quant.get(e["id"]))
@@ -27830,6 +27872,10 @@ def _npu_resident_mib() -> "tuple[Optional[int], Optional[bool]]":
 
 def _slot_memory_squeezed() -> Optional[bool]:
     return getattr(get_llama_cpp_backend(), "gpu_memory_squeezed", None)
+
+
+def _slot_memory_squeeze_cause() -> Optional[str]:
+    return getattr(get_llama_cpp_backend(), "gpu_memory_squeeze_cause", None)
 
 
 def _slot_entries_and_checkpoints() -> "tuple[list[dict], dict[str, str], dict[str, str]]":
@@ -28027,6 +28073,7 @@ async def _slot_status(current_subject: str):
                 gguf_variant = llama_backend.hf_variant,
                 memory_warning = _status_load_warning(llama_backend),
                 gpu_memory_squeezed = _slot_memory_squeezed(),
+                gpu_memory_squeeze_cause = _slot_memory_squeeze_cause(),
                 loading = _loading,
                 # A GGUF load unloads only the ACTIVE model; registry-cached ones stay in VRAM.
                 loaded = ([_display_model_id] if _display_model_id else [])
@@ -41429,9 +41476,22 @@ async def produce_openai_chat_completions(
                     return True
 
                 async def _reclaim_approval_cache(lease):
-                    """Erases only on demand, since cells are dropped not spilled; Stop is honored only before the send."""
                     try:
-                        while not lease.reclaim_would_admit():
+                        while True:
+                            if lease.reclaim_would_admit():
+                                with _gguf_decode_lock:
+                                    target = _gguf_decode["slot"]
+                                    erased = _gguf_decode["erased"]
+                                if target is None or _reclaim_stop.is_set():
+                                    return
+                                # A server that saves idle chats clears them itself; an erase would lose the prefix.
+                                if (
+                                    erased
+                                    or _openai_llama_admission_can_yield(llama_backend)
+                                    or await asyncio.to_thread(_erase_and_record, target)
+                                ):
+                                    lease.release_parked_cache()
+                                    return
                             try:
                                 await asyncio.wait_for(
                                     _reclaim_stop.wait(), _APPROVAL_CACHE_RECLAIM_POLL_S
@@ -41439,14 +41499,6 @@ async def produce_openai_chat_completions(
                             except asyncio.TimeoutError:
                                 continue
                             return
-                        with _gguf_decode_lock:
-                            target = _gguf_decode["slot"]
-                            erased = _gguf_decode["erased"]
-                        if target is None or _reclaim_stop.is_set():
-                            return
-                        if not erased and not await asyncio.to_thread(_erase_and_record, target):
-                            return
-                        lease.release_parked_cache()
                     except asyncio.CancelledError:
                         raise
                     except Exception:
