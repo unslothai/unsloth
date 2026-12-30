@@ -52,7 +52,6 @@ def triton_off_reason() -> str | None:
 
 
 def slower_status() -> dict[str, str | None]:
-    """For the page: why pictures and videos are slower, where the user can change it."""
     return {"slower_notice": _NOTICE, "slower_command": _COMMAND}
 
 
@@ -279,7 +278,6 @@ def _explain(exc: BaseException) -> tuple[str, str]:
 
 
 def _package_specs() -> list[str]:
-    """What the installed torch asks for, after the index that has it."""
     if sys.platform == "win32":
         from ._msvc_env import _triton_windows_spec  # noqa: PLC0415
         return [_triton_windows_spec()]
@@ -288,7 +286,7 @@ def _package_specs() -> list[str]:
             spec = line.split(";")[0].strip()
             if re.match(r"(pytorch-)?triton\b", spec):
                 return [*_rocm_index(spec), spec]
-    except Exception:  # noqa: BLE001 - only words for the user
+    except Exception:  # noqa: BLE001
         logger.debug("torch's own requirement could not be read", exc_info = True)
     return ["triton"]
 
@@ -298,7 +296,7 @@ def _rocm_index(spec: str) -> list[str]:
     rocm = re.search(r"\+rocm(\d+\.\d+)(\.[1-9]\d*)?", importlib.metadata.version("torch"))
     if rocm is None:
         return []
-    if "+rocm" in spec:  # torch from AMD's own repository
+    if "+rocm" in spec:
         release = rocm[1] + (rocm[2] or "")
         return ["--find-links", f"https://repo.radeon.com/rocm/manylinux/rocm-rel-{release}/"]
     return ["--index-url", f"https://download.pytorch.org/whl/rocm{rocm[1]}"]

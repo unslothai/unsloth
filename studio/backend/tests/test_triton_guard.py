@@ -599,7 +599,6 @@ def test_a_load_without_the_triton_package_never_compiles(backend, broken):
 
 
 def test_no_hint_without_a_card():
-    """A Mac and a processor-only install need no Triton."""
     pytest.importorskip("torch.utils._triton")
     got = _run(
         _NO_TRITON.format(broken = False) + "torch.cuda.is_available = lambda: False\n"

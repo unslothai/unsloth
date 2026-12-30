@@ -8,7 +8,6 @@ import { toast } from "@/lib/toast";
 const ID = "slower-notice";
 const closed = new Set<string>();
 
-/** A closed hint stays away for later loads. */
 export function showSlowerNotice(
   title: string,
   {

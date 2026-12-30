@@ -2356,7 +2356,7 @@ def test_status_says_what_to_install_for_faster_videos(fake_runtime, monkeypatch
     status = VideoStatusResponse(**backend.status())
     assert status.slower_notice == "Install it: pip install triton"
     assert status.slower_command == "pip install triton"
-    backend._state = dataclasses.replace(backend._state, engine = "sd_cpp")  # needs no Triton
+    backend._state = dataclasses.replace(backend._state, engine = "sd_cpp")
     status = VideoStatusResponse(**backend.status())
     assert status.slower_notice is None and status.slower_command is None
 
