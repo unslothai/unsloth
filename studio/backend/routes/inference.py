@@ -2288,7 +2288,11 @@ def _openai_llama_admission_output_allowance(
     """Cap at or above the window means unstated; charging the window serialises the queue, so cost at most the fair share when one is known."""
     window = context_window or budget
     if cap is not None and cap < window:
-        return cap
+        if share is None or prompt_tokens + cap <= share:
+            return cap
+        # A client default such as Claude Code's 32000 is a ceiling, not a forecast: charged in
+        # full it holds every other slot idle (#28668). Charge the fair share, as for an unstated cap.
+        return min(cap, max(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, share - prompt_tokens))
     # Clamped to the window: a request cannot occupy more KV than its slot holds.
     allowance = min(_OPENAI_LLAMA_ADMISSION_UNSTATED_OUTPUT_TOKENS, max(0, window - prompt_tokens))
     if share is not None and share > prompt_tokens:
