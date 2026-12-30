@@ -79,6 +79,8 @@ _ASKS = [
     + f"found = defaultdict(list)\nfound['a'].append('{_FILE}')\nfor p in found['a']: read(p)",
     f"import os\ndef read(p):\n    p = p.rstrip(os.sep)\n    return open(p)\nread('{_FILE}')",
     _READ + f"names = ['a.txt']\nnames[0:1] = ['{_FILE}']\nfor p in names: read(p)",
+    f"def read(p):\n    return open(p.encode())\nread('{_FILE}')",
+    f"def first(names):\n    for n in names: return open(n)\nfirst(['a.txt'] if flag else ['b.txt', '{_FILE}'][1:])",
     f"last = 'a.txt'\nfor p in {{'{_FILE}', 'b.txt'}}:\n    print(open(last).read())\n    last = p",
     f"names = ['a.txt']\nfor n in names:\n    print(open(n).read())\n    if n == 'a.txt':\n        names.append('{_FILE}')\n        continue",
     f"names = ['{_FILE}', 'a.txt']\nfor n in names: names.reverse()\nprint(open(n).read())",
@@ -88,6 +90,9 @@ _ASKS = [
 ]
 
 _ASKED_BEFORE = [
+    f"p = b'{_FILE}'\nopen(p)",
+    f"p = 'a.txt'\ndef go():\n    global p\n    try: return\n    finally: p = '{_FILE}'\ngo()\nopen(p)",
+    f"for i in [1]:\n    try: break\n    finally: p = '{_FILE}'\nopen(p)",
     f"p = '{_FILE}'\nfor i in [1]: break\nelse: p = 'a.txt'\nopen(p)",
     f"p = '{_FILE}'\nwhile flag: break\nelse: p = 'a.txt'\nopen(p)",
     f"paths = ['{_FILE}']\ndef clear(): paths.clear()\ndef leave(): pass\nf = clear if flag else leave\nf()\nfor p in paths: open(p)",

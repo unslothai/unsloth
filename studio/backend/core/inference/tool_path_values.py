@@ -539,6 +539,7 @@ class _Walk:
             self.state[self.frame] = {**names, **new}
 
     def _do_Try(self, node) -> None:
+        exits = [(left, len(left)) for left in (self.now.ends, *(self.now.loop or ()))]
         outer = self.trying, self.raised
         self.trying, self.raised = True, []
         self._block(node.body)
@@ -551,10 +552,17 @@ class _Walk:
         self.raised += [start] if self.trying else []
         self._branches(start, [handler.body for handler in node.handlers], [self.state])
         if node.finalbody:
-            # Errors, `return` and `break` pass through here too.
-            reached, self.state = self.state, dict(start)
+            # `return`, `break` and errors pass through here too.
+            after = self.state
+            for left, count in exits:
+                if len(left) > count:
+                    self.state = dict(self._joined(left[count:]))
+                    self._block(node.finalbody)
+                    left[count:] = [self.state]
+            self.state = dict(start)
             self._block(node.finalbody)
-            self.state = reached
+            self.raised += [self.state] if self.trying else []
+            self.state = after
             self._block(node.finalbody)
 
     _do_TryStar = _do_Try
@@ -613,6 +621,7 @@ class _Walk:
         """Runs the turns and returns the states a `break` left with."""
         outer = self.now.loop, self.now.guarded, self.now.skipping, self.room
         self.now.loop, self.now.skipping, ends = ([], []), False, []
+        begin = dict(self.state)
         room = max(2, min(_MAX_ROWS, self.room))
         # What one turn leaves for the next shows by the third.
         rounds = [_UNKNOWN] * (room if test else 3)
@@ -645,8 +654,9 @@ class _Walk:
             turn(item)
             self.state = self._joined([self.state, *self.now.loop[1]])
             self.now.loop[1].clear()
-            if self.state is None:
+            if self.state is None and (items is None or items.ordered and items.whole):
                 break
+            self.state = dict(begin) if self.state is None else self.state
             if items and not items.ordered:
                 # Any turn may be the last. Lists only grow, so the final one holds them all.
                 ends.append({o: held for o, held in self.state.items() if o.kind != "list"})
@@ -675,6 +685,7 @@ class _Walk:
 
     def _on_Constant(self, node):
         text = node.value
+        text = text.decode("latin-1") if isinstance(text, bytes) else text
         elsewhere = isinstance(text, str) and _gate._windows_folder_elsewhere(text)
         return _UNKNOWN if elsewhere else text
 
@@ -1015,6 +1026,8 @@ class _Walk:
                 self._either([lambda: None, call])
         if name in self.folds:
             return self._text(node)
+        if name in ("encode", "decode", "as_posix"):
+            return receiver
         if name in _TEXT_CHANGES and (name != "replace" or len(args) == 2):
             texts = [*_options(receiver), *args]
             if all(isinstance(t, str) for t in texts):
@@ -1027,7 +1040,7 @@ class _Walk:
         return self._one_of(*(self._built(name, v, args, named) for v in _options([*args, ()][0])))
 
     def _built(self, name, first, args, named):
-        if name in ("str", "fspath"):
+        if name in ("str", "fspath", "fsencode", "fsdecode"):
             return first if isinstance(first, str) else _UNKNOWN
         if name == "dict":
             made = self._new("dict", {})
