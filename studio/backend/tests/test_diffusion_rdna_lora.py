@@ -21,7 +21,6 @@ from core.inference import diffusion_native_w8a8_rdna as rdna  # noqa: E402
 from core.inference import diffusion_rdna_lora as rl  # noqa: E402
 from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 
-# peft imports a class torchao 0.18 removed.
 install_peft_torchao_dispatch_guard()
 
 BACKEND = Path(__file__).resolve().parents[1]

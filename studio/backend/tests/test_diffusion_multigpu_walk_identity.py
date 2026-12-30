@@ -12,7 +12,6 @@ import torch
 from core.inference import diffusion_multigpu as mg
 from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard
 
-# peft imports a class torchao 0.18 removed.
 install_peft_torchao_dispatch_guard()
 
 

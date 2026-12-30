@@ -172,7 +172,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          # The merge commit and its base parent.
           fetch-depth: 2
           persist-credentials: false
 
@@ -529,7 +528,6 @@ jobs:
         include: ${{ fromJSON(needs.backend-plan.outputs.jobs || '[]') }}
     steps: *shard_steps
 
-  # A pull request reads only the caches of main.
   backend-record:
     name: Record what each test runs
     needs: record-pytest

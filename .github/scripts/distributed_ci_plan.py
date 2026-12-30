@@ -89,10 +89,8 @@ def units(
     layout = None,
     harmless = None,
 ) -> dict:
-    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement
-
-    harmless(rule, node): what else than the rules below cannot act at module load; it adds a: an attribute
-    of a class body, and b: the rest of it without the names of its methods."""
+    """{key: (hash, names used, names bound)}; prefix f: function, c: class body, i: import, s: other statement.
+    With harmless, a: an attribute of a class body; b: the rest of it, without its methods' names."""
     out, place = {}, []
     ready = {
         *dir(builtins),
@@ -504,13 +502,11 @@ def _binds(n) -> tuple:
 
 
 class Layout:
-    """Where the recorded source and its tests are, and how a change selects tests (backend_ci_plan.py has its own)."""
-
     folders = ("unsloth/", "tests/")
     conftest = "tests/conftest.py"
     helpers = ("tests/_",)
-    kinds = ()  # what else the record keeps of a test file
-    own_errors = False  # a recorder error counts for its own test file only, not for all of its job
+    kinds = ()
+    own_errors = False
     harmless_at_load = None
 
     def source(self, path: str) -> bool:
@@ -520,15 +516,12 @@ class Layout:
         return path.startswith("tests/")
 
     def loads(self, word: str) -> bool:
-        """Whether a word of conftest can be a module that it loads."""
         return True
 
     def recorded(self, path: str) -> bool:
-        """Whether the record keeps the hashes of its functions."""
         return self.source(path)
 
     def moved(self, path: str, record) -> set:
-        """The tests that run because a file of the tests changed after the record."""
         if path.startswith(EVERYTHING):
             raise Everything(f"{path}, merged after the record")
         return _loaders(path, record)
@@ -557,7 +550,6 @@ class Git:
         ).stdout
 
     def text(self, blob: str) -> str:
-        """One process for all of them: a plan reads thousands."""
         if self._batch is None:
             self._batch = subprocess.Popen(
                 ["git", "-C", self.repo, "cat-file", "--batch"],
@@ -573,7 +565,6 @@ class Git:
         return text.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
 
     def tree(self, commit: str) -> dict:
-        """{path: blob} of the source and the tests."""
         if commit not in self._trees:
             rows = self.run("ls-tree", "-r", "-z", commit, *self.layout.folders).split("\0")
             self._trees[commit] = {row.split("\t", 1)[1]: row.split()[2] for row in rows if row}
@@ -1120,7 +1111,6 @@ def pack_files(
 
 
 def affected(data: dict, git: Git, current: dict, base: str, head: str, suite: str) -> tuple:
-    """(tests the change can affect, tests without a current record); current: {name in the record: test file}."""
     of = git.tree(head)
     text = {path: set(re.findall(r"\w+", git.text(of[path]))) for path in set(current.values())}
     record = Record(data, {name: text[path] for name, path in current.items()})

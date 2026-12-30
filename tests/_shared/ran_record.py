@@ -11,14 +11,14 @@ import sys
 
 OUT = None
 ROOT = None
-SOURCES = ("unsloth/",)  # whose functions are noted
-CALLED = False  # also note a function again that ran first while a module loaded
+SOURCES = ("unsloth/",)
+CALLED = False
 TOOL = 3
 _out = None
 _key = None
 _collecting = None
 _parent = None
-_first = False  # only() ran, and the pytest run of that file has not begun
+_first = False
 _outer = None  # for a test's own pytest run: that test's file
 _import = None  # run by import unsloth
 _imported = None
@@ -172,7 +172,7 @@ def only(path: str) -> None:
     if OUT and CALLED:
         _first, _parent = True, _rel(path)
         with open(os.path.join(OUT, f"now-{os.getpid()}"), "w", encoding = "utf-8") as f:
-            f.write(_parent)  # for its child processes
+            f.write(_parent)
 
 
 def _forked() -> None:

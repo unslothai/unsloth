@@ -896,7 +896,6 @@ def test_the_backend_recorder_names_calls_and_what_each_file_does_before_its_tes
     module = "studio/backend/core/m.py"
     assert packed["errors"] == 0 and [x["done"] for x in (a, b, c)] == [1, 1, 1]
     assert f"{module}:make" in a["called"] and f"{module}:make" not in b["called"]
-    # The conftest of the folder runs again in the process of each file.
     assert all(f"{module}:fixture" in x["called"] for x in (a, b, c))
     assert "studio/backend/tests/helper.py" in a["modules"]
     assert not any("/tests/" in name for name in a["ran"])

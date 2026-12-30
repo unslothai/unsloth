@@ -19,7 +19,6 @@ from core.inference import diffusion_rocm_weight_pitch as wp  # noqa: E402
 from core.inference.video_families import _FAMILIES as VIDEO_FAMILIES  # noqa: E402
 from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 
-# peft imports a class torchao 0.18 removed.
 install_peft_torchao_dispatch_guard()
 
 TABLE_ROWS = [

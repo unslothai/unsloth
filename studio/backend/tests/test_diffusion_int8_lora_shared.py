@@ -12,7 +12,6 @@ from core.inference import diffusion_int8_gemm as gemm  # noqa: E402
 from core.inference import diffusion_zimage_fused as zf  # noqa: E402
 from core.inference.diffusion_torchao_patches import install_peft_torchao_dispatch_guard  # noqa: E402
 
-# peft imports a class torchao 0.18 removed.
 install_peft_torchao_dispatch_guard()
 
 

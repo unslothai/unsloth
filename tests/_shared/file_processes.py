@@ -4,7 +4,7 @@
 """Runs each pytest file in a process of its own, so no result depends on which other files run beside it.
 
 ``python tests/_shared/file_processes.py [-n 4] [--junit DIR] FILE... -- PYTEST ARGUMENTS``. Each of the N
-slots imports tests/conftest.py (or ``--conftest``) once and forks per file, with its own CPUs, ports and caches."""
+slots imports tests/conftest.py (or ``--conftest``) once and forks per file."""
 
 from __future__ import annotations
 

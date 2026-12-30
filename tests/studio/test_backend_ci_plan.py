@@ -123,7 +123,6 @@ def repo(tmp_path, monkeypatch):
 
 
 def _record(repo, extra = None):
-    """What a full run at HEAD records, through merge()."""
     kinds = (
         "ran",
         "called",
@@ -196,17 +195,13 @@ ALL = {ONE, TWO, THREE}
         ("def helper(x):\n    return x\n", "", {ONE}),
         ("return self.size", "return 2", {TWO}),
         ("size = 1", "size = 2", {TWO}),
-        # No test ran it; a new method changes nothing until something calls it.
         ("return 0", "return 1", set()),
         ("    def stop", "    def extra(self):\n        return 1\n\n    def stop", set()),
-        # A call at load: the tests that read what it changes.
         ('register("a")', 'register("b")', {TWO}),
         ("TABLE[name] = 1", "TABLE[name] = 2", {TWO}),
-        # What cannot be followed: every test that loads the module.
         ('register("a")', "path.exists.__dict__.clear()", ALL),
         ("from os import path", "import torch\nfrom os import path", ALL),
         ("from os import path", "from os import path, sep", set()),
-        # A module that these tests did not load yet.
         ("from os import path", "from core import lonely", ALL),
         ("class Engine:", "class Engine(dict):", {TWO}),
     ],
@@ -230,7 +225,6 @@ def test_a_changed_constant_is_followed_into_other_files(repo):
     assert _change(repo, "KIND = 1", "KIND = 2", names, {ONE: {"modules": [MODULE, names]}}) == {
         ONE
     }
-    # A test that never loaded the changed module does not see the change.
     assert _change(repo, "KIND = 2", "KIND = 3", names) == set()
 
 
@@ -316,7 +310,6 @@ def test_code_merged_after_the_record_that_calls_the_changed_function(repo):
         repo, {MODULE: text.replace("def helper(x):\n    return x", "def helper(x):\n    return 2")}
     )
     assert _selected(repo, record) == {ONE, TWO}
-    # start() changed after the record, but not where it takes the size.
     record = _record(repo)
     later = text.replace("def start(self):", "def start(self):\n        print(1)")
     _commit(repo, {MODULE: later})
@@ -326,7 +319,6 @@ def test_code_merged_after_the_record_that_calls_the_changed_function(repo):
     )
     assert _selected(repo, record) == {ONE}
     record = _record(repo)
-    # The class alone does not call the method.
     _commit(repo, {CONFTEST: BASE[CONFTEST] + "def always():\n    module.Engine\n", MODULE: text})
     _commit(repo, {MODULE: text.replace("return 0", "return 1")})
     assert _selected(repo, record) == set()

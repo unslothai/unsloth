@@ -2,9 +2,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""Picks the backend test files that a pull request can affect, from a record of what each file runs, loads and reads.
-
-A nightly run of studio-backend-ci.yml makes the record. Without one, or when a change cannot be followed, all files run."""
+"""Picks the backend test files a pull request can affect, from the record of a full run; all run without one or where a change cannot be followed."""
 
 from __future__ import annotations
 
@@ -157,8 +155,7 @@ EVERYTHING = (
     "scripts/ci_lock_untriggered_paths.py",
 )
 DEFINITION = re.compile(r"^[ \t]*(?:async[ \t]+)?(?:def|class)[ \t]+(\w+)", re.M)
-FAKE_SERVERS = ("llama-", "sd-cli", "sd-server")  # written by the tests
-# Programs that read nothing of the checkout.
+FAKE_SERVERS = ("llama-", "sd-cli", "sd-server")
 HARMLESS_PROGRAMS = {
     "nvidia-smi",
     "openssl",
@@ -189,9 +186,8 @@ PLAIN_BASES = re.compile(
 
 
 def harmless_at_load(rule, node) -> bool:
-    """Beyond the shared rules: what can only fail at load, which any test that loads the module shows."""
     if rule is shared._plain_type:
-        return True  # an annotation
+        return True
     if rule is shared._plain_base:
         return bool(PLAIN_BASES.fullmatch(ast.unparse(node)))
     if rule is shared._pure:
@@ -221,7 +217,6 @@ PURE = re.compile(
 
 
 def _reads(call) -> bool:
-    """Whether a call only makes a value: a built-in function, or a method that changes nothing."""
     if isinstance(call.func, ast.Name):
         return call.func.id in BUILTINS
     name = ast.unparse(call.func)
@@ -294,7 +289,7 @@ class Layout(shared.Layout):
         return path.startswith("tests/") or "/tests/" in path and path.startswith("studio/backend/")
 
     def loads(self, word: str) -> bool:
-        return not word.startswith("test_")  # conftest lists test files by name
+        return not word.startswith("test_")
 
     def recorded(self, path: str) -> bool:
         return self.source(path) or helper(path)
@@ -314,12 +309,10 @@ class Layout(shared.Layout):
 
 
 def own_name(name: str) -> bool:
-    """Not a common word, which other code uses for something else."""
     return "_" in name or bool(re.search(r".[A-Z]", name))
 
 
 def _uses(node, name: str) -> list[str]:
-    """The simple statements and headers of a function that hold a name, each with what it is under."""
     found = []
 
     def holds(n) -> bool:
@@ -364,14 +357,12 @@ def _uses(node, name: str) -> list[str]:
 
 
 def own_words(path: str) -> list[str]:
-    """The words by which a file that does not load a module can name it."""
     *folder, stem = path.removesuffix(".py").split("/")
     return [stem] if own_name(stem) else [*folder, stem]
 
 
 @functools.lru_cache(maxsize = None)
 def helper(path: str) -> bool:
-    """A Python file that test files share, whose functions the record keeps."""
     backend = path.startswith("studio/backend/") and "/tests/" in path
     return (
         path.endswith(".py")
@@ -389,10 +380,7 @@ def loaded_by_conftest(path: str, record) -> bool:
 
 
 class Selection:
-    """The test files that a change can affect, from what each of them ran, loaded and read in the record.
-
-    A changed function takes the tests that ran it. A changed name takes the functions that use it, and through
-    module statements the names made from it. What acts while its module loads takes every test that loads it."""
+    """The test files a change can affect, from what each ran, loaded and read; what acts at load takes all that load it."""
 
     def __init__(self, git, base: str, head: str, record):
         self.git, self.base, self.head, self.record = git, base, head, record
@@ -401,7 +389,7 @@ class Selection:
         )
         self.tests: set[str] = set()
         self.why: list[str] = []
-        self.touched: set[tuple[str, str]] = set()  # (file, function)
+        self.touched: set[tuple[str, str]] = set()
         self.names: list[tuple[str, str, str]] = []
         self.acted: set[tuple[str, str]] = set()
         self.statements: dict[str, dict] = {}
@@ -466,13 +454,11 @@ class Selection:
         elif path.endswith(".md"):
             return
         elif path in record.of_module:
-            # What loads it is recorded, also for the conftest: here the tests that write its name.
             self.tests |= record.of_module[path] | self.texts(*own_words(path))
         elif path not in record.reads:
             raise shared.Everything(path)
 
     def near(self, path: str) -> set:
-        """The tests that load a file, read it, or name it in their own text or in a helper's."""
         record, stem = self.record, shared._module(path)
         if own_name(stem):
             naming = self.texts(stem)
@@ -493,7 +479,6 @@ class Selection:
         )
 
     def listing(self, path: str) -> set:
-        """The tests that list the folder of a new or removed file; a new folder is an entry of the one above."""
         folder = os.path.dirname(path)
         found = set(self.record.lists.get(folder or "./", set()))
         while folder and not self.git.has(self.base, folder) & self.git.has(self.head, folder):
@@ -514,12 +499,11 @@ class Selection:
         if full not in record.at_load:
             self.tests |= record.ran.get(full, set())
             return
-        # It also runs while a module loads: the tests that call it later, and what was made with it.
         self.tests |= record.called.get(full, set())
         owner, _, last = name.rpartition(".")
         owner = owner.rpartition(".")[2]
         found = last[:2] != "__" and self.used_at_load(path, last, bool(owner))
-        if not found and owner and owner != "<locals>":  # Python or a base class calls it
+        if not found and owner and owner != "<locals>":
             found = self.used_at_load(path, owner, False)
         if not found and name in self.functions(path):
             self.tests |= record.ran.get(full, set())
@@ -537,14 +521,11 @@ class Selection:
                 found = True
             elif kind in "sab":
                 found = True
-                if (
-                    kind != "s" or used_by[:1] in "!@" or "!load" in unit[1]
-                ):  # else only named there
+                if kind != "s" or used_by[:1] in "!@" or "!load" in unit[1]:
                     self.use(user, key, unit, name, NAME)
         return found
 
     def mentions(self, user: str, key: str, name: str) -> bool:
-        """Whether a function of another file uses a common word as an attribute, a keyword or a string, not as a variable."""
         if own_name(name) or key[0] != "f":
             return True
         blob = self.tree[user]
@@ -558,7 +539,6 @@ class Selection:
         return any(used.search("\n".join(lines[n.lineno - 1 : n.end_lineno])) for n in spans)
 
     def definition(self, blob: str, name: str) -> list:
-        """The functions and classes of a file with this qualified name."""
         if blob not in self.spans:
             found = self.spans[blob] = {}
             todo = [("", ast.parse(self.git.text(blob)))]
@@ -574,7 +554,6 @@ class Selection:
         return self.spans[blob].get(name, [])
 
     def same_use(self, user: str, key: str, name: str) -> bool:
-        """Whether a function used a name in the record as it does now: the same statements under the same conditions."""
         if key[0] != "f":
             return False
         found = []
@@ -596,13 +575,12 @@ class Selection:
             self.tests |= self.record.ran[method]
 
     def served(self, path: str) -> set:
-        """The tests that can send requests to the routes of a module: a bad one gets its answer before any function runs.
-        They name the module, themselves or in a helper, or load the whole app."""
+        """The tests that send requests to a module's routes; a bad request is answered before any function runs."""
         if path in self.serving:
             return self.serving[path]
         dotted = path.removeprefix("studio/backend/").removesuffix(".py").removesuffix("/__init__")
         package, _, stem = dotted.rpartition("/")
-        if not package:  # main
+        if not package:
             self.serving[path] = self.near(path)
             return self.serving[path]
         name = re.compile(
@@ -619,7 +597,6 @@ class Selection:
         return found
 
     def texts(self, *words: str) -> set:
-        """The tests with all these words in their own file or in one helper that they load."""
         record = self.record
         found = {test for test, own in record.own.items() if own.issuperset(words)}
         for path, blob in self.helpers.items():
@@ -628,7 +605,6 @@ class Selection:
         return found
 
     def named(self, name: str, path: str) -> set:
-        """The tests that can use a changed name themselves: patch it, read it, compare with it."""
         stem = shared._module(path)
         own = own_name(name)
         near = own and any(stem in line for line in self.conftest)
@@ -727,17 +703,16 @@ class Selection:
             self.names.append((path, function, NAME))
             decorators = [units.get("s:@" + function) for units in self.versions(path)]
             if any("!load" in unit[1] for unit in decorators if unit):
-                self.tests |= self.served(path)  # the parameters or the address of a route
+                self.tests |= self.served(path)
                 return
         elif name.startswith("!class "):
-            return  # b: and a: take the tests of a class
+            return
         if name[:1] == "!" or any("!load" in unit[1] for unit in (one, two) if unit):
             self.act(path, name)
         for bound in {*(one or two)[2], *(two or one)[2]}:
             self.names.append((path, bound, NAME))
 
     def act(self, path: str, name: str) -> None:
-        """What a module statement that calls something can change beside the names it sets."""
         if (path, name) in self.acted:
             return
         self.acted.add((path, name))
@@ -753,7 +728,6 @@ class Selection:
             self.loads(path, name)
 
     def nodes(self, blob: str, name: str) -> list:
-        """The module statements of a key of units()."""
         if blob not in self.statements:
             known = collections.defaultdict(list)
             todo = list(ast.parse(self.git.text(blob)).body)
@@ -819,7 +793,6 @@ class Selection:
         return True
 
     def change(self, path: str, node) -> bool:
-        """Follows a change inside an object by the name it has in this file."""
         while isinstance(node, (ast.Attribute, ast.Subscript)):
             node = node.value
         if not isinstance(node, ast.Name):
@@ -832,7 +805,6 @@ class Selection:
         return owned
 
     def variables(self, blob) -> set:
-        """The names that the module statements of a file set."""
         if blob not in self.assigned:
             units = self.git.units(blob)
             self.assigned[blob] = {
@@ -841,7 +813,6 @@ class Selection:
         return self.assigned[blob]
 
     def callee(self, path: str, func) -> tuple[str, str] | None:
-        """(file, name) of a function or class of the backend."""
         units = self.git.units(self.tree.get(path) or self.old.get(path))
         if isinstance(func, ast.Name):
             if "f:" + func.id in units or "c:" + func.id in units:
@@ -865,8 +836,7 @@ class Selection:
         return "f:" + name in units or "c:" + name in units
 
     def state(self, path: str, name: str, seen: set) -> bool:
-        """Follows the module variables that a function called at load changes, itself or in the functions it calls.
-        False when it changes something of another module."""
+        """Follows the module variables a function called at load changes, itself or in what it calls; False if another module's."""
         if (path, name) in seen or path not in self.tree:
             return True
         seen.add((path, name))
@@ -920,12 +890,10 @@ class Selection:
         return [self.git.units(tree.get(path)) for tree in (self.old, self.tree)]
 
     def origins(self, unit) -> list[str]:
-        """The modules of the backend that an import takes, as written."""
         found = [name[1:] for name in unit[1] if name[0] == "!"]
         return [name for name in found if not name.split(".")[0] or name.split(".")[0] in PACKAGES]
 
     def imports(self, path: str, unit, others: dict, added: bool) -> None:
-        """What loading other modules than before can change; names that are gone are followed by name."""
         if not unit:
             return
         for origin in (name[1:] for name in unit[1] if name[0] == "!"):
@@ -945,7 +913,6 @@ class Selection:
                 self.loads(path, f"no longer imports {origin}")
 
     def targets(self, path: str, unit, origin: str) -> list[str]:
-        """The files of the backend that an import loads."""
         level = len(origin) - len(origin.lstrip("."))
         base = "studio/backend"
         if level:
@@ -961,7 +928,6 @@ class Selection:
         return [target for target in found if target in self.tree or target in self.old]
 
     def imported(self, user: str) -> set[str]:
-        """The files that the imports of a file name, also those inside its functions."""
         blob, found = self.git.tree(self.base)[user], set()
         for key, unit in self.git.units(blob).items():
             for origin in self.origins(unit):
@@ -1000,7 +966,7 @@ class Selection:
                 return tests
             if target in self.old:
                 found |= tests - self.record.of_module.get(target, set())
-            else:  # a new file: what it does itself
+            else:
                 units = self.git.units(self.tree[target])
                 outside = [
                     n[1:]
@@ -1026,7 +992,6 @@ class Selection:
         return False
 
     def follow_names(self) -> None:
-        """Every unit that uses a changed name in its own file, or in one that can take it from there."""
         done = set()
         while self.names:
             path, name, how = self.names.pop()
@@ -1060,7 +1025,6 @@ class Selection:
         how: str,
         other: bool = False,
     ) -> None:
-        """A statement, function or class of ``user`` uses a changed name."""
         kind, used_by = key[0], key[2:]
         if kind == "f":
             self.ran(user, used_by)
@@ -1076,7 +1040,6 @@ class Selection:
             self.statement(user, used_by, unit, unit)
 
     def takes(self, user: str, name: str, path: str) -> bool:
-        """Whether a name in another file can be the one of ``path``: imported from it, or an attribute or string beside its module's name."""
         if shared._module(path) not in self.git.names(self.tree[user]):
             return False
         units = self.git.units(self.tree[user])
@@ -1127,7 +1090,7 @@ class Selection:
         todo, done = [(path, name) for path, name in self.touched], set()
         while todo:
             path, name = todo.pop()
-            # A method is used by its own name, what Python calls itself by the name of the class.
+            # A dunder method is used by its class's name; other methods by their own.
             parts = [part for part in name.partition(".<locals>")[0].split(".") if part[:2] != "__"]
             part = parts[-1] if parts else ""
             if not part or (path, part) in done:
@@ -1156,8 +1119,7 @@ shared.SUITES["backend"] = (".github/workflows/studio-backend-ci.yml", {})
 WORKERS = 4
 JOB_MINUTES = 15
 RECORD_JOB_MINUTES = 20
-MOST_JOBS = 7  # the shards of a full run, whose jobs share the rest evenly
-# What a test file costs a worker beside its tests: every worker imports every file of its job.
+MOST_JOBS = 7
 FILE_SECONDS = 0.35
 UNKNOWN_SECONDS = 20
 RECORD_FILE_SECONDS = 4
@@ -1185,7 +1147,6 @@ def job(
 
 
 def pack(tests: set[str], seconds: dict) -> list[dict]:
-    """Jobs of equal length; the serial files and the hub tests, which take one process, share the first."""
     hub = bool(tests & set(hub_files()))
     serial = tests & set(serial_files())
     rest = tests - serial - set(hub_files())
@@ -1270,7 +1231,6 @@ def plan(
             raise ValueError("no test file reads what changed: the scan is wrong")
     else:
         print(f"record of {data['commit'][:10]}, {age * 24:.0f} hours old", file = sys.stderr)
-        # Its files show what functions merged since then use now and did not before; without it, all they name counts.
         with contextlib.suppress(subprocess.TimeoutExpired):
             subprocess.run(
                 ["git", "-C", REPO, "fetch", "-q", "--depth=1", "origin", data["commit"]],

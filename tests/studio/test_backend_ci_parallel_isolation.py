@@ -92,7 +92,6 @@ def _commands_in(job_name: str, backend: bool | None = None) -> list[str]:
     return commands
 
 
-# Jobs running some of another job's test files, picked by distributed_ci_plan.py or backend_ci_plan.py.
 PLANNED = {
     "affected-cpu-tests": "distributed-cpu-tests",
     "affected-cp-floor-pins": "cp-floor-pins",
