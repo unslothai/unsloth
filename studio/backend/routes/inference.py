@@ -19015,12 +19015,19 @@ def _mlx_estimate_drafter(
 ):
     """Returns (drafter, fitted context, speculates, fits only by spending the prompt cache share)."""
     from core.inference import mlx_speculative
-    from core.inference.mlx_inference import mlx_drafter_fit, mlx_priced_drafter
+    from core.inference.mlx_inference import (
+        mlx_drafter_fit,
+        mlx_fast_verify_checkpoint_status,
+        mlx_priced_drafter,
+    )
 
     if not _mlx_estimate_speculates(request, model_dir):
         return None, None, False, False
     # Only a load request carries it; an estimate without it prices zoo's own default.
     fast_verify = getattr(request, "mlx_fast_verify", None)
+    if fast_verify and mlx_fast_verify_checkpoint_status(model_dir)[1] == "no_lane_kernel":
+        # The load turns it off too. Its other checks see more than the checkpoint's headers show.
+        fast_verify = False
     mode = mlx_speculative.mlx_spec_mode(request.speculative_type)
     resolution = mlx_speculative.resolve_speculation(
         request.speculative_type,
@@ -19145,7 +19152,7 @@ def _priced_mlx_load_estimate(
             SimpleNamespace(path = drafter[0], builtin = drafter[1]),
             load_in_4bit = load_in_4bit,
             kv_bits = kv_bits,
-            fast_verify = getattr(request, "mlx_fast_verify", None),
+            fast_verify = next(iter(drafter[2:]), None),
             **offload,
         )
     if breakdown is None:
