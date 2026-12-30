@@ -1207,6 +1207,31 @@ def test_a_request_cancelled_before_its_card_leaves_no_open_question(executed, m
     assert executed == []
 
 
+@pytest.mark.parametrize("asks", [True, False])
+def test_a_stop_while_a_call_is_checked_never_runs_it(executed, monkeypatch, asks):
+    from state import tool_approvals, tool_policy
+
+    transport = _shared_setup_1()
+    stream, stop = transport.stream, []
+
+    def streaming(**kwargs):
+        stop.append(kwargs["cancel_event"])
+        return stream(**kwargs)
+
+    def stopped_during_check(**_kwargs):
+        stop[0].set()
+        return asks
+
+    monkeypatch.setattr(transport, "stream", streaming)
+    monkeypatch.setattr(tool_policy, "needs_tool_confirmation", stopped_during_check)
+    before = set(tool_approvals._pending)
+    _run(transport, tools = [PY], permission_mode = "auto" if asks else "off", confirm_calls = True)
+
+    assert stop[0].is_set()
+    assert executed == []
+    assert set(tool_approvals._pending) == before
+
+
 def test_forced_choice_is_cleared_after_the_first_execution(executed):
     transport = FakeTransport(
         [

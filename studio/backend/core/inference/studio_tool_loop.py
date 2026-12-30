@@ -2268,8 +2268,7 @@ async def _stream_with_studio_tools(
                 permission_mode, bypass_permissions
             )
             python_analyses = PythonCallAnalyses() if name == "python" else None
-            # Computer use can start a process to read window names; Python and Terminal calls are parsed
-            # and the folders they name are walked: off the event loop.
+            # These checks can start a process or walk folders: off the event loop.
             slow_to_check = name == COMPUTER_TOOL_NAME or name in OS_SANDBOXED_TOOLS
             off_loop = asyncio.to_thread if slow_to_check else _on_loop
             needs_confirmation = await off_loop(
@@ -2309,7 +2308,7 @@ async def _stream_with_studio_tools(
                 begin_tool_decision(session_id, approval_id) if needs_confirmation else None
             )
             denied = False
-            # The request can be cancelled while these checks run: finally drops the slot then.
+            # Cancelling a check must drop the slot too.
             try:
                 bind_permission_upgrade(
                     decision_slot,
