@@ -46,6 +46,7 @@ let status: Record<string, unknown> | null = EMPTY;
 let idleUnload = false;
 let statusHangs = false;
 let settingsHang = false;
+let whileAsking = () => {};
 const NEVER = new Promise<never>(() => {});
 let asked: string[] = [];
 let recorded: unknown[] = [];
@@ -62,6 +63,7 @@ const deps = {
   recordLastLocalModelLoad: (record: unknown) => recorded.push(record),
   getInferenceStatus: async (_signal: AbortSignal, model: string) => {
     asked.push(model);
+    whileAsking();
     if (statusHangs) return NEVER;
     if (!status) throw new Error("server away");
     return status;
@@ -76,6 +78,7 @@ const shown = () => store.getState().params.checkpoint;
 beforeEach(() => {
   [status, idleUnload, asked, recorded] = [EMPTY, false, [], []];
   [statusHangs, settingsHang] = [false, false];
+  whileAsking = () => {};
   displaced.clearChatModelDisplaced();
   store.getState().setCheckpoint(SHOWN, "Q4_K_M");
   store.setState({ modelLoading: false, loadedIsGguf: true, activeNativePathToken: null, loras: [] });
@@ -96,6 +99,20 @@ test("a queued message drops the name it was queued with", async () => {
   const queued = { params: { ...store.getState().params } };
   assert.equal(await send({}, queued), "");
   assert.equal(queued.params.checkpoint, "");
+});
+
+test("a model picked while the server is asked does not answer a message queued for another", async () => {
+  whileAsking = () => store.getState().setCheckpoint("unsloth/picked-GGUF", "Q4_K_M");
+  const queued = { params: { ...store.getState().params } };
+  assert.equal(await send({}, queued), SHOWN);
+  assert.equal(queued.params.checkpoint, SHOWN);
+  assert.equal(shown(), "unsloth/picked-GGUF");
+  assert.deepEqual(recorded, []);
+});
+
+test("two messages sent at once share one reload", async () => {
+  assert.deepEqual(await Promise.all([send({}), send({})]), ["", ""]);
+  assert.equal(recorded.length, 1);
 });
 
 const KEEPS: Record<string, () => void> = {

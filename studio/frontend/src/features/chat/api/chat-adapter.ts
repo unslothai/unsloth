@@ -3128,6 +3128,8 @@ async function localModelIsGone(
   }
 }
 
+let reloadedCheckpoint: string | null = null;
+
 const MAX_AUTO_LOAD_ATTEMPTS = 3;
 // Preflight failures use no load attempt, so cap them too.
 const MAX_AUTO_VALIDATE_FAILURES = 12;
@@ -5509,10 +5511,14 @@ export function createOpenAIStreamAdapter(
             ggufVariant: live.activeGgufVariant,
           });
           reloading = { checkpoint, reasoningEnabled: live.reasoningEnabled };
+          reloadedCheckpoint = checkpoint;
           live.clearCheckpoint({ preserveChatRuns: true });
         }
-        runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
-        if (queuedRunSettings) queuedRunSettings.params = runtime.params;
+        // Another message can be reloading it already. A model picked meanwhile must not answer.
+        if (reloading || (!live.params.checkpoint && reloadedCheckpoint === checkpoint)) {
+          runtime = { ...runtime, params: { ...runtime.params, checkpoint: "" } };
+          if (queuedRunSettings) queuedRunSettings.params = runtime.params;
+        }
       }
       abortSignal.throwIfAborted();
       const threadAlreadyResearched = Boolean(
