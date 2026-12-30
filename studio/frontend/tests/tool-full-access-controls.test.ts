@@ -2,6 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { loadWithStubs, stubJsxRuntime, type StubElement } from "./helpers/module-stubs.ts";
 import { hasChatFullAccess, withChatFullAccess, type ChatFullAccessGrant } from "../src/features/chat/utils/chat-full-access.ts";
@@ -493,6 +494,14 @@ test("code is coloured only where the tokens spell what will run", () => {
   const languages = [["terminal", { command: "ls" }], ["python", { code: "1" }], ["render_html", { code: "<p>" }], ["edit_file", { path: "a.ts", edits: [{ old_string: "a", new_string: "b" }] }], ["mcp__srv__get", { id: 1 }]] as const;
   assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.language), ["bash", "python", "html", "ts", "json"]);
   assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.downloadName), ["command.sh", "script.py", "page.html", undefined, undefined]);
+});
+
+test("the card replaces the script above it, and exports the original text", () => {
+  const read = (path: string) => readFileSync(new URL(`../src/components/${path}`, import.meta.url), "utf8");
+  assert.match(read("assistant-ui/tool-ui-python.tsx"), /const scriptCell = code \? \(\s*<div className="[^"]*\[display:var\(--tool-details,block\)\]/);
+  const card = read("approval-card.tsx");
+  assert.match(card, /<CopyBtn text=\{text\} \/>\s*<DownloadBtn code=\{text\}/);
+  assert.match(card, /const shown = reviewText\(text\);/);
 });
 
 test("Enter needs every line of the card and the whole Allow button uncovered", () => {

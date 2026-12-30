@@ -274,7 +274,7 @@ const PythonToolUIImpl: ToolCallMessagePartComponent = ({
     (state) => state.toolVisibility === "collapsed",
   );
   const scriptCell = code ? (
-    <div className="mt-1 pl-5">
+    <div className="mt-1 pl-5 [display:var(--tool-details,block)]">
       <ToolCodeCell
         label="script"
         code={code}

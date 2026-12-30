@@ -479,7 +479,7 @@ export function ToolConfirmationControls({
               size="sm"
               variant="dark"
               data-approve=""
-              aria-keyshortcuts={enterAllowed ? ARIA_KEYS[approveKey ?? ""] : undefined}
+              aria-keyshortcuts={enterAllowed && !folded && !restFolded ? ARIA_KEYS[approveKey ?? ""] : undefined}
               className={fullAccessMenu && !offerAlways ? "rounded-e-none" : undefined}
               title={enterAllowed && typing && approveKey ? t("approvalCard.keyHint", { key: approveKey }) : undefined}
               disabled={pending !== null || failure === "gone"}
