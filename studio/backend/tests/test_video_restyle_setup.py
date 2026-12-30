@@ -611,7 +611,9 @@ class _StoredHub(_FakeHub):
         """Sizes of the real files, without the store's own small ones."""
         own = (".lock", ".refs", ".huggingface-shared-blobs")
         files = (p for p in self.cache.rglob("*") if p.is_file() and not p.is_symlink())
-        return sorted(p.stat().st_size for p in files if not p.name.endswith(own))
+        return sorted(
+            p.stat().st_size for p in files if not p.name.endswith(own) and p.parent.name != "refs"
+        )
 
 
 @pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
@@ -788,6 +790,53 @@ def test_a_setup_that_ended_in_the_8bit_copy_can_be_repeated(
     assert not os.path.lexists(work) and (clean_env / rs.MODEL_Q8).read_bytes() == b"GGUF"
     assert outside.read_bytes() == b"keep"
     assert hub.payloads() == [] and not (clean_env / rs.FETCHED_NAME).exists()
+
+
+@pytest.mark.parametrize("links", [True, False], ids = ["links", "copies"])
+@pytest.mark.parametrize("between", ["fetched again", "named", "elsewhere", "damaged", "foreign"])
+def test_a_repeated_setup_keeps_what_the_user_got_meanwhile(
+    tmp_path, clean_env, monkeypatch, links, between
+):
+    hub = _StoredHub(tmp_path, monkeypatch, links)
+    cache, note = hub.cache, clean_env / rs.FETCHED_NAME
+    monkeypatch.setattr(
+        rs, "_hub_repo_dir", lambda repo = rs.MODEL_ID: cache / hub.repo_dir(repo).name
+    )
+    if between == "elsewhere":
+        hub.cache = tmp_path / "other"
+    fail = [True]
+
+    def quantize(src, out, cancel):
+        if fail:
+            raise rs.SetupError(fail.pop())
+        out.write_bytes(b"GGUF")
+
+    runner = _runner(
+        hub, plan = lambda: {"weights": "q8_0", "vram_gib": 39.4, "refusal": None}, quantize = quantize
+    )
+    assert runner.start(background = False)["phase"] == "error"
+    outside = tmp_path / "outside.bin"
+    outside.write_bytes(b"keep")
+    if between in ("fetched again", "elsewhere"):
+        hub.cache = cache
+        shutil.rmtree(cache, ignore_errors = True)
+        for name in [n for n in hub.paths if n != rs.TRANSFORMER_INDEX]:
+            vae = name == rs.VAE_FILE
+            repo, rev = (rs.VAE_REPO, "vae-rev") if vae else (rs.MODEL_ID, "rev")
+            hub.store(repo, rev, name, hub.paths[name].read_bytes())
+    elif between == "named":
+        # huggingface_hub notes a download by branch name here; the setup asks by commit.
+        for repo, rev in ((rs.MODEL_ID, "rev"), (rs.VAE_REPO, "vae-rev")):
+            ref = hub.repo_dir(repo) / "refs" / "main"
+            ref.parent.mkdir()
+            ref.write_text(rev)
+    elif between == "damaged":
+        note.write_text(note.read_text()[:-9])
+    else:
+        note.write_text(json.dumps([1, None, [str(tmp_path), "", outside.name, None]]))
+    assert runner.start(background = False)["phase"] == "done"
+    assert len(hub.payloads()) == 3 and outside.read_bytes() == b"keep"
+    assert not note.exists()
 
 
 def test_leftover_outputs_are_removed_before_the_disk_check(tmp_path, clean_env, monkeypatch):

@@ -369,11 +369,27 @@ def _discard_unrecorded_outputs(root: Path) -> None:
             path.unlink(missing_ok = True)
 
 
-def _read_fetched(root: Path) -> list[list[str]]:
-    """[repo folder, revision, file] of each."""
+def _source(repo_dir: Optional[Path], revision: str, filename: str) -> Optional[list[Any]]:
+    """Identifies the cached file; a new download of it, or one by branch name, changes the result."""
+    if repo_dir is None:
+        return None
+    try:
+        st = (repo_dir / "snapshots" / revision / filename).stat()
+        refs = sorted(
+            str(ref)
+            for ref in (repo_dir / "refs").rglob("*")
+            if ref.is_file() and ref.read_text(encoding = "utf-8").strip() == revision
+        )
+    except (OSError, ValueError):
+        return None
+    return [str(repo_dir), revision, filename, st.st_ino, st.st_size, st.st_mtime_ns, refs]
+
+
+def _read_fetched(root: Path) -> list[Any]:
+    """The ``_source`` of each; only compared, never used as a path."""
     try:
         fetched = json.loads((root / FETCHED_NAME).read_text(encoding = "utf-8"))
-        return fetched if isinstance(fetched, list) else []
+        return [s for s in fetched if s] if isinstance(fetched, list) else []
     except (OSError, ValueError):
         return []
 
@@ -602,7 +618,7 @@ class RestyleSetup:
         ours = {
             (repo, f["name"])
             for repo, rev, f in wanted
-            if [str(repo_dirs[repo]), rev, f["name"]] in fetched
+            if _source(repo_dirs[repo], rev, f["name"]) in fetched
             or not _was_cached(repo, f["name"], rev, repo_dirs[repo])
         }
         self._update(bytes_total = total, bytes_done = cached)
@@ -635,10 +651,12 @@ class RestyleSetup:
             finally:
                 stop.set()
                 ticker.join(timeout = 5)
-            source = [str(repo_dirs[repo]), rev, entry["name"]]
-            if (repo, entry["name"]) in ours and source not in fetched:
+            source = _source(repo_dirs[repo], rev, entry["name"])
+            if (repo, entry["name"]) in ours and source and source not in fetched:
                 fetched.append(source)
-                (root / FETCHED_NAME).write_text(json.dumps(fetched), encoding = "utf-8")
+                tmp = root / (FETCHED_NAME + ".partial")
+                tmp.write_text(json.dumps(fetched), encoding = "utf-8")
+                os.replace(tmp, root / FETCHED_NAME)
             done += size
             self._update(bytes_done = done)
         self._check()
