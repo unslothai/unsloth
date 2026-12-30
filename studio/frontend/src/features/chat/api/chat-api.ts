@@ -461,8 +461,16 @@ function isApiMonitorEntry(
 }
 
 // Reject truncated 2xx here: callers merge in a React state updater, where a throw replaces the page.
-export async function getApiMonitor(): Promise<ApiMonitorResponse> {
-  const response = await authFetch("/api/inference/monitor");
+export async function getApiMonitor(
+  windowSeconds?: number,
+  since?: number,
+): Promise<ApiMonitorResponse> {
+  const params = new URLSearchParams();
+  if (windowSeconds) params.set("window_seconds", String(windowSeconds));
+  if (since != null) params.set("since", String(since));
+  const response = await authFetch(
+    `/api/inference/monitor${params.size ? `?${params}` : ""}`,
+  );
   const snapshot = await parseJsonOrThrow<ApiMonitorResponse | null>(response);
   if (!Array.isArray(snapshot?.entries) || !snapshot.entries.every(isApiMonitorEntry)) {
     throw new Error("Invalid API monitor response");
@@ -718,16 +726,32 @@ export async function resolveToolConfirmation(
     (!fullAccess || parsed.full_access_granted === true);
 }
 
+export async function sitesToAsk(hosts: string[]): Promise<string[]> {
+  const response = await authFetch("/api/inference/network-sites", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ hosts }),
+  });
+  return (await parseJsonOrThrow<{ sites: string[] }>(response)).sites;
+}
+
 export async function resolveNetworkRequest(
   sessionId: string,
   requestId: string,
   decision: "allow" | "always" | "deny",
   clicked = false,
+  sourceMessageId?: string,
 ): Promise<boolean> {
   const response = await authFetch("/api/inference/network-decision", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ session_id: sessionId, request_id: requestId, decision, clicked }),
+    body: JSON.stringify({
+      session_id: sessionId,
+      request_id: requestId,
+      decision,
+      clicked,
+      source_message_id: sourceMessageId,
+    }),
   });
   if (response.status === 404) throw new ToolApprovalGoneError();
   return (await parseJsonOrThrow<{ resolved?: boolean }>(response)).resolved === true;

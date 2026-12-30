@@ -86,6 +86,8 @@ def _say(
     role = "user",
     **extra,
 ):
+    if "selected" in extra:
+        extra["metadata"] = {"submission": {"text": text.strip(), "sites": extra.pop("selected")}}
     studio_db.upsert_chat_message(
         {
             "id": message_id,
@@ -176,7 +178,7 @@ def _work(monkeypatch, decisions = ()):
     ids = ["link", "two links", "capitals", "only the link", "embedded", "label"],
 )
 def test_a_link_in_the_message_is_read(web, monkeypatch, typed):
-    _say(typed)
+    _say(typed, selected = ["example.org", "other.test"])
     _start(typed)
     done = _work(monkeypatch)
     assert done["status"] == "completed" and "Not opened" not in done["report"]
@@ -188,7 +190,7 @@ def test_a_link_in_the_message_is_read(web, monkeypatch, typed):
 
 @pytest.mark.parametrize("site", ["other.test", "**other.test**", "_other.test_"])
 def test_a_site_named_without_a_link_is_read(web, monkeypatch, site):
-    _say(f"What does {site} say about survey tools?", metadata = {"typedSites": ["other.test"]})
+    _say(f"What does {site} say about survey tools?", selected = ["other.test"])
     _start()
     _work(monkeypatch, READ_OTHER)
     assert web.opened == ["other.test"]
@@ -204,7 +206,7 @@ def test_a_site_named_without_a_link_is_read(web, monkeypatch, site):
 )
 def test_a_link_in_another_script_is_read(web, monkeypatch, site, mark):
     question = f"Was steht auf https://www.{site}/liste?"
-    _say(question, metadata = {"typedSites": [mark]})
+    _say(question, selected = [mark])
     _start(question)
     _work(monkeypatch)
     assert web.opened == ["www." + mark]
@@ -213,22 +215,22 @@ def test_a_link_in_another_script_is_read(web, monkeypatch, site, mark):
 def test_a_redirect_from_an_international_name_needs_its_own_approval(web, monkeypatch):
     link = "https://éexample.org/survey"
     web.redirects["éexample.org".encode("idna").decode()] = LINKED
-    _say(f"Read {link}")
+    _say(f"Read {link}", selected = ["éexample.org".encode("idna").decode()])
     _start(f"Read {link}")
     done = _work(monkeypatch, FOUND)
     assert web.opened == []
     assert done["report"].endswith(NOTE.format("`example.org`"))
 
 
-def test_a_link_in_an_earlier_message_counts_only_in_the_same_branch(web, monkeypatch):
-    _say(f"Look at {OTHER}", "first")
+def test_a_selection_in_an_earlier_message_cannot_approve_another_request(web, monkeypatch):
+    _say(f"Look at {OTHER}", "first", selected = ["other.test"])
     _say("Done.", "reply", "first", "assistant")
-    _say("Look at https://edited.test/", "other-branch", "reply")
+    _say("Look at https://edited.test/", "other-branch", "reply", selected = ["edited.test"])
     _say(ASKED, parent = "reply")
     _start()
     edited = {"action": "fetch", "title": "Read", "url": "https://edited.test/"}
     done = _work(monkeypatch, [*READ_OTHER, edited])
-    assert web.opened == ["other.test"]
+    assert web.opened == []
     assert "edited.test" not in [step["query"] for step in done["steps"]]
 
 
@@ -236,7 +238,7 @@ def test_editing_an_earlier_turn_does_not_approve_a_new_site(web, monkeypatch):
     _say("Look at survey tools", "first")
     _say(ASKED, parent = "first")
     _start()
-    _say(f"Look at {OTHER}", "first")
+    _say(f"Look at {OTHER}", "first", selected = ["other.test"])
     done = _work(monkeypatch, READ_OTHER)
     assert web.opened == []
     assert done["report"].endswith(NOTE.format("`other.test`"))
@@ -270,7 +272,7 @@ def test_a_site_in_allow_only_is_read(web, monkeypatch):
 
 @pytest.mark.parametrize("typed", [[], ["other.test"]])
 def test_a_pasted_link_needs_a_separate_yes(web, monkeypatch, typed):
-    _say(f"See {OTHER}", metadata = {"typedSites": typed})
+    _say(f"See {OTHER}", selected = typed)
     _start()
     _work(monkeypatch, READ_OTHER)
     assert web.opened == typed
@@ -294,7 +296,7 @@ def test_retry_old_run_with_new_allow_only(web, monkeypatch, script):
 
 @pytest.mark.parametrize("policy", [None, {"allowedDomains": ["other.test"]}])
 def test_a_yes_to_the_research_is_not_one_to_a_scheduled_task_in_the_chat(web, monkeypatch, policy):
-    _say(ASKED if policy else f"What does other.test say? {ASKED}")
+    _say(ASKED if policy else f"What does other.test say? {ASKED}", selected = ["other.test"])
     _start(policy = policy)
     _work(monkeypatch, READ_OTHER)
     assert web.opened == ["other.test"]
@@ -350,7 +352,7 @@ def test_a_site_read_after_approval_is_not_listed_as_unopened(web, monkeypatch, 
     ids = ["several lines", "two lines", "old line break", "long"],
 )
 @pytest.mark.parametrize("followed", [False, True])
-def test_only_a_short_message_of_one_line_names_a_site(web, monkeypatch, text, followed):
+def test_unmarked_long_or_multiline_message_needs_confirmation(web, monkeypatch, text, followed):
     _say(text, "first" if followed else "user-1")
     if followed:
         _say("Shall I read the page?", "reply", "first", "assistant")
@@ -361,13 +363,13 @@ def test_only_a_short_message_of_one_line_names_a_site(web, monkeypatch, text, f
     assert done["report"].endswith(NOTE.format("`example.org`"))
 
 
-def test_a_long_message_does_not_take_a_yes_back(web, monkeypatch):
-    _say(f"Read {LINKED}", "first")
+def test_a_long_message_requires_its_own_selection(web, monkeypatch):
+    _say(f"Read {LINKED}", "first", selected = ["example.org"])
     _say("Done.", "reply", "first", "assistant")
     _say(f"{ASKED}\n{LINKED}", parent = "reply")
     _start()
     _work(monkeypatch)
-    assert web.opened == ["example.org"]
+    assert web.opened == []
 
 
 @pytest.mark.parametrize("by", ["question", "reply", "file"])
@@ -390,7 +392,7 @@ def test_a_link_the_user_did_not_write_stays_closed(web, monkeypatch, by):
 )
 def test_a_typed_link_that_leads_elsewhere(web, monkeypatch, target, read):
     web.redirects["example.org"] = target
-    _say(f"Read {LINKED}. {ASKED}")
+    _say(f"Read {LINKED}. {ASKED}", selected = ["example.org"])
     _start(f"Read {LINKED}. {ASKED}")
     done = _work(monkeypatch, FOUND)
     assert web.opened == (["www.example.org"] if read else [])
@@ -400,7 +402,7 @@ def test_a_typed_link_that_leads_elsewhere(web, monkeypatch, target, read):
 
 def test_a_subdomain_of_a_typed_site_stays_closed(web, monkeypatch):
     web.redirects["example.org"] = "https://ads.example.org/"
-    _say(f"Read {LINKED}. {ASKED}")
+    _say(f"Read {LINKED}. {ASKED}", selected = ["example.org"])
     _start(f"Read {LINKED}. {ASKED}")
     _work(monkeypatch)
     assert web.opened == []
@@ -410,7 +412,7 @@ def test_a_subdomain_of_a_typed_site_stays_closed(web, monkeypatch):
 @pytest.mark.parametrize("policy", [None, {"allowedDomains": ["example.org"]}])
 def test_a_blocked_site_stays_closed(web, monkeypatch, mode, policy):
     firewall.set_network_firewall(mode = mode, blocked_sites = ["example.org"])
-    _say(f"Read {LINKED}. {ASKED}")
+    _say(f"Read {LINKED}. {ASKED}", selected = ["example.org"])
     _start(f"Read {LINKED}. {ASKED}", policy)
     network_requests.grant(OWNER.account_id, "thread-1", "example.org", "clicked")
     done = _work(monkeypatch, FOUND)
@@ -420,7 +422,7 @@ def test_a_blocked_site_stays_closed(web, monkeypatch, mode, policy):
 @pytest.mark.parametrize("mode, opened", [("open", ["other.test"]), ("allowlist", [])])
 def test_open_and_allowed_only_stay_as_they_are(web, monkeypatch, mode, opened):
     firewall.set_network_firewall(mode = mode)
-    _say(f"Read {OTHER}. {ASKED}")
+    _say(f"Read {OTHER}. {ASKED}", selected = ["other.test"])
     _start()
     done = _work(monkeypatch, READ_OTHER)
     assert web.opened == opened and "Not opened" not in done["report"]
@@ -431,7 +433,10 @@ def test_pages_read_by_themselves_after_a_search_follow_the_same_rule(web, monke
     from core.rag import web_rank
 
     monkeypatch.setattr(web_rank, "retrieve_web_chunks", lambda *_a, **_k: ("<chunk/>", []))
-    _say(f"What about other.test? {ASKED}" if typed else ASKED)
+    _say(
+        f"What about other.test? {ASKED}" if typed else ASKED,
+        selected = ["other.test"] if typed else [],
+    )
     _start(budgets = {"maxAutoScrape": 1})
     done = _work(monkeypatch, FOUND)
     assert web.opened == (["other.test"] if typed else [])
@@ -440,7 +445,7 @@ def test_pages_read_by_themselves_after_a_search_follow_the_same_rule(web, monke
 
 @pytest.mark.parametrize("scrape", [0, 1])
 def test_a_resumed_run_keeps_the_answers_and_the_names(web, monkeypatch, scrape):
-    _say(f"Read {LINKED}. {ASKED}")
+    _say(f"Read {LINKED}. {ASKED}", selected = ["example.org"])
     _start(f"Read {LINKED}. {ASKED}", budgets = {"maxAutoScrape": scrape})
     _work(monkeypatch, FOUND if scrape else READ_OTHER)
     conn = research_db.get_connection()
@@ -456,7 +461,7 @@ def test_a_resumed_run_keeps_the_answers_and_the_names(web, monkeypatch, scrape)
 
 
 def test_a_script_with_an_api_key_cannot_say_yes(web, monkeypatch):
-    _say(f"Read {LINKED}. {ASKED}")
+    _say(f"Read {LINKED}. {ASKED}", selected = ["example.org"])
     _start(f"Read {LINKED}. {ASKED}", {"allowedDomains": ["example.org"]}, viaApiKey = True)
     _work(monkeypatch)
     assert web.opened == []
@@ -516,3 +521,34 @@ def test_a_run_remembers_that_a_script_started_it(web, script, retried):
 def test_a_site_counts_as_named_as_it_does_in_chat(text, named):
     from core.inference.web_access_policy import named_sites
     assert ("iana.org" in named_sites(text)) is named
+
+
+@pytest.mark.parametrize("metadata", [{}, {"typedSites": []}, {"typedSites": [None]}])
+def test_unmarked_message_does_not_grant_a_site(web, monkeypatch, metadata):
+    _say(f"Read {LINKED}", metadata = metadata)
+    _start()
+    _work(monkeypatch, FOUND)
+    assert web.opened == []
+
+
+def test_a_marked_site_survives_a_multiline_question(web, monkeypatch):
+    _say(f"{ASKED}\n{LINKED}", selected = ["example.org", "other.test"])
+    _start()
+    _work(monkeypatch, READ_OTHER)
+    assert web.opened == ["example.org"]
+
+
+def test_automatic_decision_checks_saved_text_and_thread(web):
+    _say(f"Read {LINKED}", selected = ["example.org", "other.test"])
+    for thread, host, expected in [
+        ("thread-1", "example.org", True),
+        ("thread-1", "other.test", False),
+        ("thread-2", "example.org", False),
+    ]:
+        key, _ = network_requests.begin_request(
+            "session", "alice", host, thread_id = thread, user_message_id = "user-1"
+        )
+        try:
+            assert network_requests.selected_in_chat(key, "user-1", "alice") is expected
+        finally:
+            network_requests.discard_request(key)

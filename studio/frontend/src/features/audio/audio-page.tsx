@@ -49,8 +49,10 @@ import { ggufQuantLabel } from "@/features/model-picker/model-config/model-ident
 import { AUDIO_CATALOG } from "@/features/model-picker/components/model-selector/model-catalog";
 import type {
   ExternalModelOption,
+  ModelDownloadFootprintResolver,
   ModelOption,
 } from "@/features/model-picker/components/model-selector/types";
+import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { useSettingsDialogStore, useVoiceSettingsStore } from "@/features/settings";
 import { requestSttDownload } from "@/features/settings/stores/stt-download-prompt-store";
 import {
@@ -75,6 +77,7 @@ import {
   fetchAudioBlob,
   setAudioSlotModel,
   uploadAudioInput,
+  getAudioDownloadPlan,
 } from "./api";
 import {
   type AudioBusy,
@@ -2059,6 +2062,16 @@ export function AudioPage({
     toolKey,
     pagePrefs,
   ]);
+  const resolveDownloadFootprint = useCallback<ModelDownloadFootprintResolver>(async (repoId, meta) => {
+    if (meta.isGguf) return null;
+    const plan = await getAudioDownloadPlan(repoId, hfApiToken(getHfToken()));
+    if (!plan.required_bytes) return null;
+    return {
+      requiredBytes: plan.required_bytes,
+      checkpointBytes: plan.checkpoint_bytes ?? 0,
+      downloadBytes: plan.total_bytes,
+    };
+  }, []);
   const setSpeakConnectionId = speakConnection.setModelId;
   const selectModel = useCallback(
     (id: string, meta: Parameters<typeof handleModelSelect>[1]) => {
@@ -2272,6 +2285,7 @@ export function AudioPage({
       }
       rowFilter={selectorRowFilter}
       moreModels={selectorMoreModels}
+      resolveDownloadFootprint={resolveDownloadFootprint}
       loadedModelIdOverride={
         mode === "transcribe" && sttReady
           ? (selectedSttRepo ?? undefined)

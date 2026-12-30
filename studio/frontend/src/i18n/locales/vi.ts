@@ -889,6 +889,7 @@ export const vi = {
     ask: "{tool} muốn kết nối với {host}.",
     upload: "{tool} đã gửi {size} tới {host} và muốn gửi thêm.",
     page: "Mô hình muốn mở {host}.",
+    pickSites: "Cho phép cho tin nhắn này:",
     allow: "Cho phép trong cuộc trò chuyện này",
     always: "Luôn cho phép",
     deny: "Từ chối",

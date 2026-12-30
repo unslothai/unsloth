@@ -4,6 +4,7 @@
 import json
 import os
 import sys
+from contextlib import nullcontext
 from types import SimpleNamespace
 
 import psutil
@@ -80,9 +81,7 @@ def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monk
     app = r"C:\Program Files\WindowsApps\Claude_1\app\Claude.exe"
     monkeypatch.setattr(desktop, "_local_app_data", lambda: tmp_path)
     monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
-    monkeypatch.setattr(
-        desktop, "os", SimpleNamespace(name = "nt", environ = {}, startfile = lambda app: None)
-    )
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt", environ = {}, path = os.path))
 
     def manifest(script):
         return app if "Get-AppxPackageManifest" in script else "Claude_pzs8sxrjxfjjc"
@@ -101,6 +100,38 @@ def test_windows_packaged_launch_passes_context_and_checks_result(tmp_path, monk
     monkeypatch.setattr(desktop.subprocess, "run", launch)
     with pytest.raises(OSError, match = "Claude Desktop"):
         desktop.open_app(8192)
+
+
+@pytest.mark.parametrize("returncode", [0, 1])
+def test_windows_packaged_launch_goes_through_the_app_alias(tmp_path, monkeypatch, returncode):
+    tmp_path = tmp_path / "A&B"
+    alias = tmp_path / "Microsoft/WindowsApps/Claude_pzs8sxrjxfjjc/claude-desktop.exe"
+    alias.parent.mkdir(parents = True)
+    alias.touch()
+    monkeypatch.setattr(desktop, "_local_app_data", lambda: tmp_path)
+    monkeypatch.setattr(desktop, "sys", SimpleNamespace(platform = "win32"))
+    monkeypatch.setattr(desktop, "os", SimpleNamespace(name = "nt", environ = {}, path = os.path))
+    launches = []
+
+    def run(
+        command,
+        env = None,
+        **kwargs,
+    ):
+        if "Win32_Process" not in command[-1]:
+            return SimpleNamespace(returncode = 0, stdout = r"C:\WindowsApps\Claude_1\app\Claude.exe")
+        launches.append(env)
+        return SimpleNamespace(returncode = returncode)
+
+    monkeypatch.setattr(desktop.subprocess, "run", run)
+    with pytest.raises(OSError, match = "couldn't start") if returncode else nullcontext():
+        desktop.open_app(8192)
+
+    (env,) = launches
+    assert env["UNSLOTH_DESKTOP_COMMAND"] == f'cmd.exe /d /c start "" "{alias}"'
+    assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "8192"
+    assert env["CLAUDE_CODE_MAX_OUTPUT_TOKENS"] == "2048"
+    assert env["CLAUDE_AUTOCOMPACT_PCT_OVERRIDE"] == "90"
 
 
 def test_connect_writes_a_profile_that_points_at_studio(library):

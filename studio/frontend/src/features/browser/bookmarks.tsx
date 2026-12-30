@@ -31,7 +31,7 @@ import {
 } from "@hugeicons/core-free-icons";
 import { Folder01Icon } from "@/lib/folder-icons";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { type ReactNode, type RefObject, useEffect, useId, useMemo, useRef, useState } from "react";
+import { type ReactNode, type RefObject, memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import { hostOf } from "./address";
 import {
   type Bookmark,
@@ -348,7 +348,7 @@ export function BookmarkStar({
   );
 }
 
-function BookmarkItem({
+const BookmarkItem = memo(function BookmarkItem({
   bookmark,
   tabId,
   hidden,
@@ -422,7 +422,7 @@ function BookmarkItem({
       </LinkContextMenu>
     </BookmarkEditPopover>
   );
-}
+});
 
 function BookmarkMenu({
   label,
