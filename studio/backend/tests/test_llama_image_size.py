@@ -276,3 +276,14 @@ def test_every_chat_endpoint_sends_the_smaller_copy(monkeypatch, path):
     ]
     raw = base64.b64decode(part["image_url"]["url"].partition(",")[2])
     assert _open(raw).size == (2404, 1803)
+
+
+def test_explicit_vision_budget_does_not_depend_on_log_format():
+    backend = _backend("server ready")
+    backend._process.args = ["llama-server", "--image-max-tokens", "4096"]
+    assert backend.image_pixels_needed == 2 * 4096 * 32**2
+    backend._process = SimpleNamespace(args = ["llama-server", "--image-max-tokens=2048"])
+    assert backend.image_pixels_needed == 2 * 2048 * 32**2
+    backend._mmproj_projector_type = "minicpm_ocr_1_0"
+    backend._process = SimpleNamespace(args = ["llama-server", "--image-max-tokens=256"])
+    assert backend.image_pixels_needed is None

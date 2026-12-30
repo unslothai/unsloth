@@ -966,3 +966,14 @@ def test_sd_cpp_begin_load_replays_its_hub_calls(hub, monkeypatch):
     hub.down = False
     hub.file.unlink()
     assert do_load() >= 4
+
+
+def test_install_keeps_the_hosts_client_factory(monkeypatch, hub):
+    client = huggingface_hub.utils.get_session()
+    sentinel = object()
+    monkeypatch.setattr(_hub_http, "_GLOBAL_CLIENT_FACTORY", sentinel, raising = False)
+    assert hub_replay._install()
+    wrapped = client.send
+    assert hub_replay._install()
+    assert client.send is wrapped
+    assert _hub_http._GLOBAL_CLIENT_FACTORY is sentinel

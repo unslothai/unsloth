@@ -4179,23 +4179,22 @@ _FIXED_IMAGE_TOKENS = {"gemma3": 256}
 
 
 _FULL_SIZE_IMAGE_PROJECTORS = frozenset({"inkling", "kimik31", "minicpm_ocr_1_0", "step3vl"})
-_MIN_TILED_IMAGE_PIXELS = 4_500_000
-_IMAGE_LIMIT_RE = re.compile(
-    r"load_hparams: (image_size|image_max_pixels|preproc_tiles):\s+(?:\d+ - )?(\d+)"
-)
 
 
-def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Optional[int]:
+def _image_pixels_needed(
+    projector: Optional[str], launch_args: Optional[list[str]] = None
+) -> Optional[int]:
     if (projector or "").strip().lower() in _FULL_SIZE_IMAGE_PROJECTORS:
         return None
-    limits = {m[1]: int(m[2]) for m in map(_IMAGE_LIMIT_RE.search, lines) if m}
-    if "preproc_tiles" in limits:
-        # Tiles go beyond image_max_pixels, which then bounds only the overview.
-        tiled = limits["preproc_tiles"] * limits.get("image_size", 0) ** 2
-        return max(_MIN_TILED_IMAGE_PIXELS, tiled) if tiled else None
-    if limits.get("image_max_pixels"):
-        # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
-        return 2 * limits["image_max_pixels"]
+    # Use the final process arguments, including automatic detail settings
+    # and retry changes. Only known patch mergers have a fixed conversion.
+    patch = _MERGED_PATCH_PX.get((projector or "").strip().lower())
+    if patch and launch_args:
+        maximum = extra_args_image_max_tokens(launch_args, {})
+        minimum = extra_args_image_min_tokens(launch_args, {})
+        if maximum and (not minimum or minimum <= maximum):
+            return 2 * maximum * patch**2
+    # Unknown or tiled projector. Keep the original and let the runtime resize it.
     return None
 
 
@@ -6146,6 +6145,123 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
+@functools.lru_cache(maxsize = 128)
+def _verified_local_blob(path, identity, digest):
+    def fingerprint(info):
+        return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+    with open(path, "rb") as stream:
+        if fingerprint(os.fstat(stream.fileno())) != identity:
+            return False
+        hasher = hashlib.sha256()
+        for block in iter(lambda: stream.read(4 << 20), b""):
+            hasher.update(block)
+        return hasher.hexdigest() == digest and fingerprint(os.fstat(stream.fileno())) == identity
+
+
+def _verify_cache_blob(target: Path, name: str, digest: str) -> None:
+    info = target.stat()
+    identity = info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+    if not _verified_local_blob(target, identity, digest):
+        raise RuntimeError(f"Cached model file {name} failed verification. Download it again.")
+
+
+def _verify_launch_cache(model_path, projector_path, repo, variant) -> None:
+    """Check the files actually selected, including ordinary Hub loads and projector retries."""
+    from core.inference.offload_layout import split_shard_paths
+    from hub.utils.download_manifest import read_manifest
+
+    manifests = {}
+    paths = list(split_shard_paths(model_path) or [model_path])
+    if projector_path:
+        paths.append(projector_path)
+    for path in paths:
+        snapshot = _snapshot_dir_of(path)
+        if not snapshot or not snapshot.parent.parent.name.startswith("models--"):
+            continue
+        name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+        if snapshot not in manifests:
+            expected = {}
+            if repo and variant:
+                record = read_manifest(
+                    "model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path)
+                )
+                if (record and record.commit_hash == snapshot.name
+                    and record.repo_id.casefold() == repo.casefold()
+                    and (record.variant or "").casefold() == variant.casefold()):
+                    expected = {item.path: item for item in record.expected_files}
+            manifests[snapshot] = expected
+        item = manifests[snapshot].get(name)
+        target = Path(path).resolve(strict = True)
+        if item and item.size and target.stat().st_size != item.size:
+            raise RuntimeError(f"Cached model file {name} has the wrong size. Download it again.")
+        # Repository-local Hub blobs use the LFS SHA-256 as filename. Shared
+        # storage may use another naming scheme, so prefer the manifest.
+        digest = item.sha256 if item else None
+        if not digest and target.parent == (snapshot.parent.parent / "blobs").resolve():
+            digest = target.name
+        if digest and re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            _verify_cache_blob(target, name, digest.lower())
+
+
+def _local_quant(intent: GgufLoadIntent) -> Optional[GgufLoadIntent]:
+    """Resolve a complete, pinned Studio download. Missing evidence uses live resolution."""
+    from hub.utils.download_manifest import read_manifest, verify_against_disk
+    from utils.account_context import is_owner_context, via_api_key_context
+    from utils.utils import force_hf_offline_state
+    from hub.utils.hf_tokens import cache_reads_authorized
+
+    repo, variant = intent.hf_repo, intent.hf_variant
+    if (
+        not repo or not variant or intent.hf_token or intent.gguf_path or intent.mmproj_path
+        or intent.engram_precision or intent.mtp_draft_path or intent.dspark_draft_path
+        or intent.dflash_draft_path or intent.gguf_lora_path or intent.audio_codec_path
+        or not is_owner_context() or via_api_key_context() or force_hf_offline_state()[1]
+        or not cache_reads_authorized(intent.hf_token, repo_id = repo)
+    ):
+        return None
+    vision = intent.is_vision and not intent.disable_vision and not extra_args_disable_mmproj(intent.extra_args)
+    try:
+        path = cached_gguf_for_load(repo, variant, strict = True, require_mmproj = vision)
+        snapshot = _snapshot_dir_of(path) if path else None
+        if not snapshot:
+            return None
+        manifest = read_manifest("model", repo, variant, hub_cache = _hub_cache_dir_for_snapshot_path(path))
+        if (not manifest or manifest.commit_hash != snapshot.name
+                or manifest.repo_id.casefold() != repo.casefold()
+                or (manifest.variant or "").casefold() != variant.casefold()
+                or not verify_against_disk(manifest, snapshot).ok):
+            return None
+        expected = {item.path: item for item in manifest.expected_files}
+        sizes = _cached_variant_sizes(repo, variant, path)
+        if not sizes:
+            return None
+        names = [name for name, _ in sizes]
+        projectors = [name for name in expected if "mmproj" in Path(name).name.lower()]
+        if vision and len(projectors) != 1:
+            return None
+        projector = _pick_mmproj(projectors, weight = names[0]) if vision else None
+        if vision and not projector:
+            return None
+        if projector:
+            names.append(projector)
+        for name in names:
+            item = expected.get(name)
+            if not item or not item.size:
+                return None
+            target = (snapshot / name).resolve(strict = True)
+            if not target.is_relative_to(snapshot.parent.parent.resolve()):
+                return None
+            digest = item.sha256 or target.name
+            if not re.fullmatch("[a-f0-9]{64}", digest):
+                return None
+            _verify_cache_blob(target, name, digest)
+        return replace(intent, hf_repo = None, gguf_path = path, verified_gguf = None,
+                       mmproj_path = str(snapshot / projector) if projector else None)
+    except (OSError, ValueError):
+        return None
+
+
 def _with_gguf_load_marker(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -6173,6 +6289,10 @@ def _with_gguf_load_marker(load: Callable):
                 raise RuntimeError(
                     f"'{hf_repo}' is currently being downloaded by the download manager"
                 )
+            local = _local_quant(intent)
+            if local is not None:
+                logger.info("Loading verified local quant %s %s", hf_repo, intent.hf_variant)
+                return load(self, local, load_cancel_event = load_cancel_event)
             with hub_replay.chat_load(intent) as session:
                 hub_replay.keep_answers()
                 loaded = load(self, intent, load_cancel_event = load_cancel_event)
@@ -25874,9 +25994,13 @@ class LlamaCppBackend:
         process = self._process
         cached = getattr(self, "_image_pixels_needed", None)
         if cached is None or cached[0] is not process:
+            args = getattr(process, "args", None)
             cached = (
                 process,
-                _image_pixels_needed(list(self._stdout_lines), self._mmproj_projector_type),
+                _image_pixels_needed(
+                    self._mmproj_projector_type,
+                    list(args) if isinstance(args, (list, tuple)) else None,
+                ),
             )
             if self._healthy:
                 self._image_pixels_needed = cached
@@ -64379,6 +64503,9 @@ class LlamaCppBackend:
                 )
 
                 # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
+                _verify_launch_cache(
+                    model_path, launch_mmproj_path if effective_is_vision else None, hf_repo, hf_variant
+                )
                 _image_detail_flags: list = []
                 if launch_mmproj_path and effective_is_vision:
                     cmd.extend(["--mmproj", launch_mmproj_path])

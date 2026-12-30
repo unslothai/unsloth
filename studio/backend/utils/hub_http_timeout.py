@@ -40,6 +40,13 @@ def install() -> bool:
         client = default_client_factory()
         hooks = client.event_hooks
         client.event_hooks = {**hooks, "request": [*hooks.get("request", ()), _bound_read]}
+        # Register replay at the same public creation point as our timeout.
+        # Avoid importing inference modules during bootstrap or CLI-only use.
+        import sys
+
+        replay = sys.modules.get("core.inference.hub_replay")
+        if replay is not None and hasattr(replay, "_replay_through"):
+            replay._replay_through(client)
         return client
 
     set_client_factory(bounded_client)
