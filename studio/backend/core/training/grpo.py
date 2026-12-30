@@ -645,11 +645,14 @@ _INTEGER_POWER = _re.compile(
     r"(?:\s*\^\s*|\*\*(?=[+\d-]|\(\s*[+-])|\s\*\*\s)"
     r"(?:\{\s*([+-]?\d+)\s*\}|\(\s*([+-]?\d+)\s*\)|([+-]?\d+))"
 )
-# "2^{3^2}": the next character of a complete power is not an operator either.
+_TEX_GAP = r"(?:[~\s]|\\[,:;! ]){0,16}"
+_TIMES_OR_PLUS = r"(?:[-+*/×·⋅÷{]|\\(?:times|cdot|div)(?![A-Za-z]))"
+# "2^{3^2}", "(2^3)!", "2^3 + x": the power is not the whole answer.
 _POWER_CONTINUES = _re.compile(
     r"(?:\s*(?:\\right\s*)?\)){0,8}\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
-    r"(?:(?:[-+*/×·⋅÷{(]|\\(?:times|cdot|div)(?![A-Za-z]))(?:[~\s]|\\[,:;! ]){0,16})?"
-    r"(?:π|\\?pi(?![A-Za-z]))"
+    rf"(?:(?:(?:{_TIMES_OR_PLUS}|\(){_TEX_GAP})?(?:π|\\?pi(?![A-Za-z]))"
+    # Not the words of "3^{16} - a large number".
+    rf"|{_TIMES_OR_PLUS}{_TEX_GAP}(?:\\[A-Za-z]|[A-Za-z](?![A-Za-z]|\s+[A-Za-z]{{2}})))"
 )
 _MINUS_BEFORE_GROUP = _re.compile(r"-(?:(?:\\left\s*)?[({]\s*)+$")
 _FUNCTION_BEFORE_POWER = _re.compile(
