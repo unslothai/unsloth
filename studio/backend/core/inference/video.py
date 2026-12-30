@@ -11999,7 +11999,11 @@ class VideoBackend:
                         attention_backend = "sage" if h3_sage else "auto" if timed_attn else "flash",
                         speed_mode = SPEED_MAX if h3_sage else SPEED_OFF,
                         processor_notice = card_notice,
-                        engine_build = engine_build_info(requested_accelerator, binary),
+                        engine_build = (
+                            video_sd_cpp.engine_build(binary)
+                            if native_device == "vulkan"
+                            else engine_build_info(requested_accelerator, binary)
+                        ),
                         resolved = build_resolved_record(
                             {
                                 "family_override": _family_override_resolved(family_override, fam),

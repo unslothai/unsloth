@@ -40,6 +40,7 @@ from core.inference.sd_cpp_backend import (
     NATIVE_FAILURE_INSTALL,
     NATIVE_FAILURE_EXEC,
     clear_native_start_failure,
+    cuda_build_lacks_card,
     ensure_sd_cpp_binary,
     last_native_start_failure,
     native_host_label,
@@ -149,6 +150,14 @@ def off_torch_sd_cpp_device(backend: Optional[str] = None) -> Optional[OffTorchD
                 raw,
             )
             return None
+    if cuda_build_lacks_card(accelerator):
+        _warn_off_torch_once(
+            raw,
+            "UNSLOTH_DIFFUSION_SD_CPP_DEVICE=%s: the CUDA stable-diffusion.cpp build has no code for "
+            "this graphics card; ignoring it",
+            raw,
+        )
+        return None
     return OffTorchDevice(vendor = vendor, index = index, accelerator = accelerator)
 
 
@@ -476,7 +485,7 @@ def image_gguf_vulkan_only(backend: Optional[str]) -> bool:
 
 
 def h3_video_install_accelerator(backend: str) -> str:
-    if backend == "cpu" and image_install_accelerator(backend) == "vulkan":
+    if image_gguf_vulkan_only(backend):
         return "vulkan"
     return _install_accelerator_for(backend)
 

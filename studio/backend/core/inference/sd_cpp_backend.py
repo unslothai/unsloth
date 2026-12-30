@@ -2643,8 +2643,9 @@ def cuda_build_lacks_card(accelerator: Optional[str]) -> bool:
     if _accelerator_class_of(accelerator) != "cuda":
         return False
     try:
-        major = _install_kwargs("cuda").get("cuda_major")
-        return bool(_installer_module().pinned_cuda_lacks_host(major))
+        lacks_host = _installer_module().pinned_cuda_lacks_host
+        # The higher floor first: a newer card never pays for reading the CUDA line from disk.
+        return lacks_host("13") and lacks_host(_install_kwargs("cuda").get("cuda_major"))
     except Exception as exc:  # noqa: BLE001 -- an unread card keeps the CUDA build
         logger.debug("could not compare the CUDA build with the card: %s", exc)
         return False

@@ -12,6 +12,7 @@ import pytest
 
 from core.inference import diffusion_engine_router as r
 from core.inference import sd_cpp_backend as bk
+from core.inference import video, video_sd_cpp
 from core.inference.diffusion_families import detect_family
 from core.inference.sd_cpp_engine import find_sd_cpp_binary
 from models.inference import DiffusionStatusResponse, VideoStatusResponse
@@ -68,6 +69,25 @@ def test_video_takes_the_same_build(old_card):
     old_card.video()
     old_card.image()
     assert old_card.downloads == ["vulkan"]
+
+
+@pytest.mark.parametrize("sm, device", [("61", "vulkan"), ("86", "cpu")])
+def test_h3_clips_without_a_cuda_torch_use_the_old_card(old_card, monkeypatch, sm, device):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    _torch(old_card, monkeypatch, "cpu")
+    old_card.image()
+    assert video.h3_gguf_engine("a/b", "h3-Q4_K_M.gguf")[0] == device
+    build = video_sd_cpp.engine_build(find_sd_cpp_binary())
+    assert (build or {}).get("name") == ("Vulkan" if device == "vulkan" else None)
+
+
+@pytest.mark.parametrize("sm, build", [("61", "vulkan"), ("86", "cuda")])
+def test_a_picked_nvidia_card_still_draws(old_card, monkeypatch, sm, build):
+    monkeypatch.setenv("UNSLOTH_SD_CPP_CUDA_SMS", sm)
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_SD_CPP_DEVICE", "nvidia")
+    _torch(old_card, monkeypatch, "cpu")
+    assert old_card.image() == "sd_cpp"
+    assert old_card.downloads == [build]
 
 
 @pytest.mark.parametrize("backend", ["cuda", "cpu"])
