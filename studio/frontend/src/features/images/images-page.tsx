@@ -118,6 +118,7 @@ import {
   catalogToModelOptions,
   curatedArtifactTakesDenseQuant,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -186,6 +187,7 @@ import {
   MediaWall,
   PictureStrip,
   WallViewer,
+  WallDownload,
   RatioGlyph,
   RatioTiles,
   StopRing,
@@ -231,7 +233,7 @@ import {
   ComposerSlot,
   thumbClass,
 } from "@/features/create";
-import type { LibraryItem } from "@/features/library";
+import { LibraryFileTooLarge, type LibraryItem, libraryItemFile } from "@/features/library";
 import { MediaRailResizeHandle } from "@/components/media-rail-resize-handle";
 import { MEDIA_RAIL_ROOT_ATTR, useMediaRailWidth } from "@/hooks/use-media-rail-width";
 import { translate, useT } from "@/i18n";
@@ -329,6 +331,8 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
 import { OnDeviceFoldersDialog } from "@/features/hub/catalog/on-device-folders-dialog";
@@ -395,7 +399,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
@@ -453,7 +457,7 @@ import {
 } from "./edit-conditioning";
 import { toPng } from "./edit-bar/edit-canvas";
 import type { AppliedMask } from "./lib/mask-from-text";
-import { PaintStage, type PaintMemory } from "./paint-stage";
+import { PaintStage, type PaintedLayer, type PaintMemory } from "./paint-stage";
 import { paintForSource } from "./lib/paint-ops";
 import { MaskFromTextPanel } from "./mask-from-text-panel";
 import { DetailerField, useDetailerSegmenter } from "./detailer-field";
@@ -559,7 +563,7 @@ import {
   withWebpExif,
 } from "./lib/image-metadata";
 import { useLibrarySettingsStore } from "@/features/library/settings-store";
-import { galleryIdOf, openLibraryImage } from "@/features/library/actions";
+import { downloadLibraryItems, galleryIdOf, openLibraryImage } from "@/features/library/actions";
 import { useLibraryStore } from "@/features/library/store";
 import { useVideoStartHandoffStore } from "@/stores/video-start-handoff";
 import {
@@ -571,6 +575,7 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
+import { type WaitingForm, submittedForm, withModelDefaults } from "./lib/submitted-form";
 import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
@@ -1237,6 +1242,28 @@ async function imageRecord(id: string): Promise<GalleryImage> {
   return found;
 }
 
+const stampedFile: typeof libraryItemFile = async (item, maxBytes = Infinity) => {
+  const original = await libraryItemFile(item, maxBytes);
+  const src = URL.createObjectURL(original);
+  let stamped: File;
+  try {
+    const bytes = new Uint8Array(await original.arrayBuffer());
+    const image: GalleryImage = JSON.parse(pngRecipe(bytes).recipe!);
+    const blob = await encodeExport(src, bytes, image, "png", true);
+    stamped = new File([blob], original.name, { type: blob.type });
+  } catch {
+    return original;
+  } finally {
+    URL.revokeObjectURL(src);
+  }
+  if (stamped.size > maxBytes) throw new LibraryFileTooLarge(item.name);
+  return stamped;
+};
+
+const stampReader = (item: LibraryItem) => (galleryIdOf(item) && !madeByHand(item.media ?? {}) ? stampedFile : undefined);
+
+const downloadStamped: typeof downloadLibraryItems = (items, examples) => downloadLibraryItems(items, examples, stampReader);
+
 function ViewerRecipe({ id, onRestore }: { id: string; onRestore: (image: GalleryImage, exactCaption?: boolean) => void }) {
   const [image, setImage] = useState<GalleryImage | null>(null);
   useEffect(() => {
@@ -1757,6 +1784,47 @@ function reportLoadFailure(failure: unknown, fallback: string): void {
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
+type GenerateForm = {
+  workflow: WorkflowId;
+  prompt: string;
+  negativePrompt: string;
+  width: number;
+  height: number;
+  steps: number;
+  guidance: number;
+  seed: string;
+  pickedBatchSize: number;
+  count: number;
+  loras: LoraSpecInput[];
+  initImage: string | null;
+  initSourceId: string | null;
+  maskImage: PaintedLayer | null;
+  referenceImages: string[];
+  strength: number;
+  inpaintStrength: number;
+  extendPct: number;
+  extendSides: ExtendSides;
+  upscaleFactor: number;
+  upscaleStrength: number;
+  upscaleModel: string | null;
+  editSizing: EditSizing;
+  matchResolution: number;
+  referenceResolution: number | null;
+  pickedLocalizedMode: LocalizedEditMode | null;
+  localizedLayer: PaintedLayer | null;
+  maskBlur: number;
+  inpaintOnlyMasked: boolean;
+  inpaintPadding: number;
+  hires: HiresChoice;
+  detailerOn: boolean;
+  detailerOptions: DetailerOptions;
+  sdChoice: SdControlsChoice;
+  controlnetId: string;
+  controlImage: string | null;
+  controlType: string;
+  controlStrength: number;
+  draftFirst: boolean;
+};
 type ImageLoadOptions = { kind: "gguf" | "single_file" | "pipeline"; filename?: string; displayRepoId?: string; baseRepo?: string };
 type LastLoad = { repoId: string } & ImageLoadOptions & Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile"> & {
   fieldFiles?: ImageComponentFiles;
@@ -1823,7 +1891,7 @@ export function ImagesPage({
   const imageInfoStamp = useLibrarySettingsStore((state) => state.imageInfoStamp);
   const [rememberedModel, setRememberedModel] = useState(readImageModel);
   // `load: "next"` waits for a staged load to start (planning / companion downloads bump no sequence) and binds to it then.
-  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; workflow: WorkflowId; allowOversized?: boolean } | null>(null);
+  const pendingRecalledGeneration = useRef<{ model: RememberedImageModel; load: number | "next"; form: WaitingForm<GenerateForm>; allowOversized?: boolean } | null>(null);
   const nvfp4Diffusion = useNvfp4Diffusion();
   const nvfp4DiffusionKnown = useNvfp4DiffusionKnown();
   const connections = useExternalProvidersStore((s) => s.providers);
@@ -1985,7 +2053,7 @@ export function ImagesPage({
   const [initImage, setInitImage] = useState<string | null>(null);
   const [strength, setStrength] = useState(0.6);
   const [inpaintStrength, setInpaintStrength] = useState(INPAINT_STRENGTH);
-  const [maskImage, setMaskImage] = useState<string | null>(null);
+  const [maskImage, setMaskImage] = useState<PaintedLayer | null>(null);
   const [initSourceId, setInitSourceId] = useState<string | null>(null);
   const inpaintPaint = useRef<PaintMemory | null>(null);
   const editPaint = useRef<PaintMemory | null>(null);
@@ -2021,7 +2089,7 @@ export function ImagesPage({
   const [matchResolution, setMatchResolution] = useState(1024);
   const [referenceRaise, setReferenceRaise] = useState<ReferenceRaise | null>(null);
   const [pickedLocalizedMode, setLocalizedMode] = useState<LocalizedEditMode | null>(null);
-  const [localizedLayer, setLocalizedLayer] = useState<string | null>(null);
+  const [localizedLayer, setLocalizedLayer] = useState<PaintedLayer | null>(null);
   const [localizedColors, setLocalizedColors] = useState<string[]>([]);
   const [loras, setLoras] = useState<LoraSpecInput[]>([]);
   const [availableLoras, setAvailableLoras] = useState<DiffusionLoraInfo[]>([]);
@@ -2112,8 +2180,8 @@ export function ImagesPage({
   const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
-  const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
-  const [loraRefusal, setLoraRefusal] = useState<string | null>(null);
+  const [oversizedRetryQueued, setOversizedRetryQueued] = useState<GenerateForm | null>(null);
+  const [loraRefusal, setLoraRefusal] = useState<{ message: string; form: GenerateForm } | null>(null);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
@@ -2268,8 +2336,11 @@ export function ImagesPage({
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
-  const localizedMode =
-    pickedLocalizedMode && conditioning?.localized_edit_modes?.includes(pickedLocalizedMode) ? pickedLocalizedMode : null;
+  const localizedModeFor = useCallback(
+    (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
+    [conditioning],
+  );
+  const localizedMode = localizedModeFor(pickedLocalizedMode);
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
@@ -2770,8 +2841,12 @@ export function ImagesPage({
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
-  const controlnetEngaged =
-    controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
+  const controlnetRuns = useCallback(
+    (form: Pick<GenerateForm, "workflow" | "controlnetId" | "controlImage" | "controlStrength">) =>
+      controlnetCapable && Boolean(form.controlnetId && form.controlImage) && form.workflow === "create" && form.controlStrength > 0,
+    [controlnetCapable],
+  );
+  const controlnetEngaged = controlnetRuns({ workflow, controlnetId, controlImage, controlStrength });
   const onlyMaskedSupported = (remote ?? (external ? null : status))?.supports_inpaint_only_masked === true;
   const negativeCapable = remote
     ? remote.supports_negative_prompt
@@ -2855,12 +2930,15 @@ export function ImagesPage({
   const detailerCapable = detailerModelCapable(status, Boolean(external));
   const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
-  const negativeEngaged =
-    negativeCapable &&
-    (negativeMinGuidance === null ||
-      effectiveGuidance > negativeMinGuidance ||
-      hiresEngagesNegative(hires, hiresCapability, workflow, negativeMinGuidance) ||
-      detailerEngagesNegative(detailerOn, detailerReady, detailerOptions, negativeMinGuidance));
+  const negativeEngagedFor = useCallback(
+    (cfg: number, form: Pick<GenerateForm, "workflow" | "hires" | "detailerOn" | "detailerOptions">) =>
+      negativeCapable &&
+      (negativeMinGuidance === null ||
+        cfg > negativeMinGuidance ||
+        hiresEngagesNegative(form.hires, hiresCapability, form.workflow, negativeMinGuidance) ||
+        detailerEngagesNegative(form.detailerOn, detailerReady, form.detailerOptions, negativeMinGuidance)),
+    [negativeCapable, negativeMinGuidance, hiresCapability, detailerReady],
+  );
   const insertEmbedding = useCallback((trigger: string, target: "prompt" | "negative") => {
     if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
@@ -3294,7 +3372,7 @@ export function ImagesPage({
     setControlImage(null);
     const rescaled = overLimit
       ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
-      : restored.width !== base.width || restored.height !== base.height
+      : shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =
@@ -3827,6 +3905,8 @@ export function ImagesPage({
           else {
             setSteps((cur) => (cur === picked.steps ? loadedRecipe.steps : cur));
             setGuidance((cur) => (cur === picked.guidance ? loadedRecipe.guidance : cur));
+            const waiting = pendingRecalledGeneration.current?.form;
+            if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, picked, loadedRecipe);
           }
         }
         const awaitsSize = pickAwaitsSize.current;
@@ -4001,7 +4081,12 @@ export function ImagesPage({
   const queueWaiting = queuedJobs(imageQueue.jobs).length > 0;
   // A queued run cannot reload the model when its LoRA does not fit.
   const tryLoras = loraCapable && !queueWaiting && lorasMayFit(status, loras);
-  const loraReload = loraCapable && !tryLoras ? loraReloadReason(status, loras) : null;
+  const loraReloadFor = useCallback(
+    (picked: LoraSpecInput[]) =>
+      loraCapable && (queueWaiting || !lorasMayFit(status, picked)) ? loraReloadReason(status, picked) : null,
+    [loraCapable, queueWaiting, status],
+  );
+  const loraReload = loraReloadFor(loras);
   if (
     pickedDuringRun &&
     pickReleased({
@@ -4467,7 +4552,9 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        // This page's own Cancel says "Stopped loading the model" already.
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         dropRefusedLoras(err);
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
@@ -4719,7 +4806,7 @@ export function ImagesPage({
     if (pending) runStagedLoad(pending);
   }, [active, runStagedLoad]);
 
-  const requestDownloadPlan = useCallback(
+  const downloadPlanBody = useCallback(
     (
       repoId: string,
       opts: ImageLoadOptions,
@@ -4733,7 +4820,7 @@ export function ImagesPage({
         engineSelection.current.forced,
         sendsEngine(opts.kind, opts.filename),
       );
-      return getDiffusionDownloadPlan({
+      return {
         model_path: repoId,
         // The display id lets the plan redirect a retired copy's snapshot like the load.
         ...(displayRepoId ? { display_repo_id: displayRepoId } : {}),
@@ -4757,9 +4844,13 @@ export function ImagesPage({
         // A Load anyway retry must send it on the plan too, or the plan refuses the pick.
         allow_oversized_load: advanced.allow_oversized_load,
         ...componentFileFields(opts.kind, advanced.text_encoder_file, advanced.vae_file),
-      });
+      };
     },
     [engineFor],
+  );
+  const requestDownloadPlan = useCallback(
+    (...picked: Parameters<typeof downloadPlanBody>) => getDiffusionDownloadPlan(downloadPlanBody(...picked)),
+    [downloadPlanBody],
   );
 
   const loadOrStage = useCallback(
@@ -5018,34 +5109,39 @@ export function ImagesPage({
 
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const opts = { kind: "gguf", filename: meta.ggufFilename } as const;
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().image);
+      if (!opts) return null;
       const advanced = currentLoadAdvanced(repoId, false, false, opts);
       const { files } = componentFilesForModel(
         { textEncoderFiles: splitComponentFileList(textEncoderFiles), vaeFile: vaeFile.trim() },
         componentFieldsOwner.current,
         { repoId, ...opts },
       );
-      const plan = await requestDownloadPlan(
-        repoId,
-        opts,
-        modelSelectionAction === "download"
-          ? advanced
-          : {
-              ...advanced,
-              text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
-              vae_file: files.vaeFile || undefined,
-            },
+      const plan = await keptMediaDownloadPlan(
+        "images",
+        downloadPlanBody(
+          repoId,
+          opts,
+          modelSelectionAction === "download"
+            ? advanced
+            : {
+                ...advanced,
+                text_encoder_file: files.textEncoderFiles?.length ? files.textEncoderFiles : undefined,
+                vae_file: files.vaeFile || undefined,
+              },
+        ),
+        getInventoryVersion(),
       );
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes:
           plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
-    [currentLoadAdvanced, requestDownloadPlan, pickGuard, stage, modelSelectionAction, textEncoderFiles, vaeFile],
+    [currentLoadAdvanced, downloadPlanBody, modelSelectionAction, textEncoderFiles, vaeFile],
   );
 
   const beginPick = useCallback(() => {
@@ -5262,9 +5358,28 @@ export function ImagesPage({
     },
   });
 
+  const generateForm = useMemo<GenerateForm>(
+    () => ({
+      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    }),
+    [
+      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
+      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    ],
+  );
+
   // INT8 / FP8 builds take LoRAs only at load.
   const reloadWithLoras = useCallback(
-    (thenGenerate: boolean) => {
+    (thenGenerate: boolean, submitted?: GenerateForm) => {
       if (busy !== null || !status?.loaded || !status.repo_id) return;
       const kind = status.model_kind;
       const resumable =
@@ -5279,7 +5394,7 @@ export function ImagesPage({
         pendingRecalledGeneration.current = {
           model,
           load: "next",
-          workflow,
+          form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
           allowOversized: oversizedOnce.current,
         };
       }
@@ -5296,7 +5411,7 @@ export function ImagesPage({
             : "Quantized builds take LoRAs only when they load.",
       });
     },
-    [busy, status, workflow, reapplyLoad],
+    [busy, status, generateForm, reapplyLoad],
   );
 
   const offerLoraReload = useCallback(
@@ -5794,7 +5909,7 @@ export function ImagesPage({
     );
   };
   const unifiedEditActive = workflow === "edit" && unifiedEdit;
-  const onLocalizedLayer = useCallback((dataUrl: string | null) => setLocalizedLayer(dataUrl), []);
+  const onLocalizedLayer = useCallback((layer: PaintedLayer | null) => setLocalizedLayer(layer), []);
   const onLocalizedColors = useCallback((names: string[]) => setLocalizedColors(names), []);
 
   const renderAdditionalImages = (numberOf: (i: number) => number, hint: string) => (
@@ -5978,7 +6093,8 @@ export function ImagesPage({
     );
     applyRecipe(next);
   };
-  const canDraft = !external && workflow === "create" && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const draftCapable = !external && Boolean(status?.loaded) && isWorkflowEnabled("upscale", supported);
+  const canDraft = draftCapable && workflow === "create";
   const drafting = draftFirst && canDraft;
   const shownTiers = tiers.filter((tier) => tier.id !== "draft");
   const applyTier = (id: string) => {
@@ -6001,7 +6117,26 @@ export function ImagesPage({
       : null;
   const runsHere = externalModelId === null;
   const modelShown = status?.loaded ? status.model_ref : null;
-  const handleGenerate = useCallback(async (toQueue = false) => {
+  const handleGenerate = useCallback(async (toQueue = false, submitted?: GenerateForm) => {
+    const form = submitted ?? generateForm;
+    const {
+      workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
+      initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
+      extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    } = form;
+    const effectiveSteps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
+    const batchSize = Math.min(pickedBatchSize, maxBatch);
+    const localizedMode = localizedModeFor(pickedLocalizedMode);
+    const cfg = guidanceFixed ? effectiveGuidance : guidance;
+    const negativeEngaged = negativeEngagedFor(cfg, form);
+    const controlnetEngaged = controlnetRuns(form);
+    const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
+    const drafting = draftFirst && draftCapable && workflow === "create";
+    const fastCfgShown = fastCfgAvailable(status, cfg, Boolean(external));
+    const loraReload = loraReloadFor(loras);
     // Vary, Compare and Queue land here too: none may run here for a computer that went away.
     if (computerProblem) {
       varyOnce.current = null;
@@ -6092,13 +6227,25 @@ export function ImagesPage({
     let condUpscale: number | undefined;
     let condFields: ReturnType<typeof conditionedRequestFields> | undefined;
     let condInpaint: InpaintMaskRequestFields = {};
+    let editFit = editSize;
     try {
+      if (submitted && unifiedEditRun) {
+        const source = await loadImage(initImage!);
+        editFit = resolveEditSize(
+          editSizing,
+          { width: source.naturalWidth, height: source.naturalHeight },
+          matchResolution,
+          { width, height },
+          sizeLimits,
+          loadedFamily,
+        );
+      }
       if (isTransform) {
         condInit = initImage ?? undefined;
         condStrength = strength;
       } else if (isInpaint) {
         condInit = initImage ?? undefined;
-        condMask = maskImage ?? undefined;
+        condMask = maskImage?.png();
         condStrength = inpaintStrength;
         condInpaint = inpaintMaskRequestFields(
           { maskBlur, onlyMasked: inpaintOnlyMasked, padding: inpaintPadding },
@@ -6123,14 +6270,18 @@ export function ImagesPage({
           conditioning,
           localized:
             unifiedEditRun && localizedMode && localizedLayer
-              ? { mode: localizedMode, image: localizedLayer }
+              ? { mode: localizedMode, image: localizedLayer.png() }
               : null,
         });
       } else if (isEdit) {
         condFields = { workflow: "edit", init_image: initImage ?? undefined };
       }
     } catch {
-      toast.error("Could not prepare the source image");
+      toast.error(
+        isInpaint || (unifiedEditRun && localizedMode)
+          ? "Could not prepare the painted area"
+          : "Could not prepare the source image",
+      );
       return;
     }
     let baseSeed: number;
@@ -6161,17 +6312,17 @@ export function ImagesPage({
       ? (parseVariationSeed(runChoice.variationSeed) ?? randomVariationSeed())
       : null;
 
-    const sent = unifiedEditRun ? editSize : fitSize(width, height, sizeLimits);
+    const sent = unifiedEditRun ? editFit : fitSize(width, height, sizeLimits);
     const w = sent.width;
     const h = sent.height;
     const omitSize = unifiedEditRun && editSizing === "source" && matchSizeOmitted(loadedFamily);
-    if (!unifiedEditRun || editSizing === "custom") {
+    if (!submitted && (!unifiedEditRun || editSizing === "custom")) {
       if (w !== width) setWidth(w);
       if (h !== height) setHeight(h);
     }
 
     const runs = Number.isFinite(count) && count >= 1 ? Math.floor(count) : 1;
-    if (runs !== count) setCount(runs);
+    if (!submitted && runs !== count) setCount(runs);
     const compare = compareOnce.current;
     const runTotal = compare ? compare.cellCount : runs;
 
@@ -6183,7 +6334,7 @@ export function ImagesPage({
 
     const draft =
       drafting && !compare && !vary
-        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: effectiveGuidance }, sizeLimits)
+        ? draftSettings({ width: w, height: h, steps: effectiveSteps, guidance: cfg }, sizeLimits)
         : null;
 
     const requestFor = (i: number): DiffusionGenerateRequest => {
@@ -6195,7 +6346,7 @@ export function ImagesPage({
         height: omitSize ? undefined : (draft?.height ?? h),
         steps: draft?.steps ?? effectiveSteps,
         draft: draft ? { width: w, height: h, steps: effectiveSteps } : undefined,
-        guidance: effectiveGuidance,
+        guidance: cfg,
         seed: runBaseSeed,
         seed_is_random: seedPicked || compare ? undefined : true,
         batch_size: batchSize,
@@ -6435,7 +6586,7 @@ export function ImagesPage({
           duration: 20_000,
         });
       } else if (report && err instanceof LoraReloadRefusalError && !compare && !vary) {
-        setLoraRefusal(msg);
+        setLoraRefusal({ message: msg, form });
       } else if (report && err instanceof LoraReloadRefusalError) {
         toast.error(LORA_RELOAD_TITLE, {
           description: msg,
@@ -6450,7 +6601,7 @@ export function ImagesPage({
             label: GENERATE_ANYWAY_LABEL,
             onClick: () => {
               varyOnce.current = vary;
-              setOversizedRetryQueued(true);
+              setOversizedRetryQueued(form);
             },
           },
         });
@@ -6473,7 +6624,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, initSourceId, snapback, loraReload, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, prompt, negativePrompt, negativeEngaged, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgShown, fastCfgOn, fastCfgEnd, width, height, effectiveSteps, effectiveGuidance, seed, batchSize, count, workflow, initImage, maskImage, strength, inpaintStrength, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, extendPct, extendSides, upscaleFactor, upscaleStrength, upscaleModel, upscaleModels, hires, hiresCapability, referenceImages, loras, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, maxExtras, referenceResolution, conditioning, editSize, editSizing, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, drafting]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, loraReloadFor, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6652,14 +6803,15 @@ export function ImagesPage({
     [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
 
-  const handleGenerateWithRecall = useCallback(async () => {
+  const handleGenerateWithRecall = useCallback(async (submitted?: GenerateForm) => {
     if (busy !== null || !imagePresets.hydrated) return;
     if (external) {
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
-    if (status?.loaded && loraReload) {
-      reloadWithLoras(true);
+    // The reload applies the current LoRAs: only a picture made with them can follow it.
+    if (status?.loaded && (!submitted || submitted.loras === loras) && loraReload) {
+      reloadWithLoras(true, submitted);
       return;
     }
     if (status?.loaded) {
@@ -6685,10 +6837,10 @@ export function ImagesPage({
         rememberImageModel(model);
         setRememberedModel(model);
       }
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
-    if (!rememberedModel || !prompt.trim()) {
+    if (!rememberedModel || !(submitted ?? generateForm).prompt.trim()) {
       toast.info(
         rememberedModel
           ? "Enter a prompt first."
@@ -6699,7 +6851,7 @@ export function ImagesPage({
     pendingRecalledGeneration.current = {
       model: rememberedModel,
       load: loadSeq.current + 1,
-      workflow,
+      form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
       allowOversized: oversizedOnce.current,
     };
     const recalled = recalledComponentFiles(rememberedModel);
@@ -6720,30 +6872,30 @@ export function ImagesPage({
     busy,
     currentLoadAdvanced,
     external,
+    generateForm,
     handleGenerate,
     handleLoad,
     imagePresets.hydrated,
     loraReload,
-    prompt,
+    loras,
     reloadWithLoras,
     rememberedModel,
     status,
-    workflow,
   ]);
   useEffect(() => {
-    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued, busy })) return;
-    setOversizedRetryQueued(false);
+    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued !== null, busy })) return;
+    setOversizedRetryQueued(null);
     oversizedOnce.current = true;
-    void handleGenerateWithRecall().finally(() => {
+    void handleGenerateWithRecall(oversizedRetryQueued ?? undefined).finally(() => {
       oversizedOnce.current = false;
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
   useEffect(() => {
     if (loraRefusal === null || busy !== null) return;
     setLoraRefusal(null);
-    if (tryLoras) reloadWithLoras(true);
-    else offerLoraReload(loraRefusal);
-  }, [loraRefusal, busy, tryLoras, reloadWithLoras, offerLoraReload]);
+    if (tryLoras) reloadWithLoras(true, loraRefusal.form.loras === loras ? loraRefusal.form : undefined);
+    else offerLoraReload(loraRefusal.message);
+  }, [loraRefusal, busy, tryLoras, loras, reloadWithLoras, offerLoraReload]);
 
   const offersVary = runsHere && Boolean(status?.loaded && sdCaps?.variation_seed);
   // Vary runs the image's own recipe, not the form: restore it, then generate once the form has rendered.
@@ -6779,18 +6931,21 @@ export function ImagesPage({
   useEffect(() => {
     const pending = pendingRecalledGeneration.current;
     if (!pending) return;
-    if (!active || (pending.load !== "next" && pending.load !== loadSeq.current)) {
+    if (pending.load !== "next" && pending.load !== loadSeq.current) {
       pendingRecalledGeneration.current = null;
       return;
     }
-    if (pending.load === "next") return;
-    if (busy !== null || !status?.loaded) return;
+    if (pending.load === "next" || busy !== null || !status?.loaded) {
+      pending.form.meanwhile = generateForm;
+      return;
+    }
     pendingRecalledGeneration.current = null;
+    if (externalModelId !== null) return;
+    const submitted = submittedForm(pending.form, generateForm);
     const tab = WORKFLOW_TABS.find(
-      (candidate) => candidate.id === pending.workflow,
+      (candidate) => candidate.id === submitted.workflow,
     );
     if (
-      pending.workflow !== workflow ||
       !tab ||
       !(status.workflows ?? []).includes(tab.requires ?? "txt2img")
     ) {
@@ -6801,10 +6956,10 @@ export function ImagesPage({
     }
     if (!matchesRememberedModel(pending.model, status)) return;
     oversizedOnce.current = pending.allowOversized === true;
-    void handleGenerate().finally(() => {
+    void handleGenerate(false, submitted).finally(() => {
       oversizedOnce.current = false;
     });
-  }, [active, busy, handleGenerate, status, workflow]);
+  }, [busy, externalModelId, generateForm, handleGenerate, status]);
 
   useEffect(() => {
     setSupported(
@@ -7745,7 +7900,7 @@ export function ImagesPage({
     </>
   );
 
-  return (
+  const content = (
     <div
       {...{ [MEDIA_RAIL_ROOT_ATTR]: "" }}
       style={railRootStyle}
@@ -8418,7 +8573,7 @@ export function ImagesPage({
                       >
                         <PaintPreview
                           image={initImage}
-                          layer={maskImage}
+                          layer={maskImage?.preview ?? null}
                           mode="mask"
                           painting={paintShown}
                           onOpen={openPainter}
@@ -8573,7 +8728,7 @@ export function ImagesPage({
                       <div className="space-y-1.5">
                         <PaintPreview
                           image={initImage}
-                          layer={localizedLayer}
+                          layer={localizedLayer?.preview ?? null}
                           mode={localizedMode}
                           painting={paintShown}
                           onOpen={openPainter}
@@ -9154,5 +9309,10 @@ export function ImagesPage({
       {active && consentDialog}
       {loadAnywayDialog}
     </div>
+  );
+  return (
+    <WallDownload.Provider value={imageInfoStamp ? downloadStamped : undefined}>
+      {content}
+    </WallDownload.Provider>
   );
 }

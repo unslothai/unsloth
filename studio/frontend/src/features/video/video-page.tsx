@@ -285,6 +285,7 @@ import {
 import {
   catalogToModelOptions,
   downloadRepoIdFor,
+  listedLoadOptions,
   loadSpecFor,
 } from "@/features/model-picker/components/model-selector/model-catalog";
 import {
@@ -331,6 +332,8 @@ import {
   useMediaGenerationPresets,
 } from "@/features/generation-presets";
 import { publicModelId } from "@/features/hub";
+import { keptMediaDownloadPlan } from "@/features/hub/lib/media-download-plan";
+import { getInventoryVersion } from "@/features/hub/stores/inventory-events";
 import { useSettingsDialogStore } from "@/features/settings/stores/settings-dialog-store";
 import { getHfToken, hfApiToken } from "@/features/hub/stores/hf-token-store";
 import { formatBytes, formatEta } from "@/features/hub/lib/format";
@@ -390,12 +393,12 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { WAITING_FOR_PREVIOUS_LOAD, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { subscribeModelEjected } from "@/lib/model-lifecycle-events";
 
-import { videoFailureToast } from "./generation-failure";
+import { failureTold, rememberFailureTold, videoFailureToast } from "./generation-failure";
 import {
   defaultVideoResolution,
   familyFirstRenderResolution,
@@ -500,9 +503,14 @@ function useVideoModels(
 const FAILURE_WITH_REASON_TOAST_MS = 10_000;
 const STATUS_RETRY_MS = 1000;
 
-function showVideoFailureToast(error: string | null | undefined, tryAgain?: () => void): boolean {
+function showVideoFailureToast(
+  error: string | null | undefined,
+  tryAgain?: () => void,
+  videoId?: string | null,
+): boolean {
   const failure = videoFailureToast(error);
   if (!failure) return false;
+  if (videoId) rememberFailureTold(videoId);
   const { title, errorType, detail } = failure;
   const hasReason = Boolean(errorType || detail);
   const reason = [errorType, detail].filter(Boolean).join(": ");
@@ -2664,7 +2672,7 @@ function VideoGenerator({
           if (p.phase === "completed" && p.video) {
             showNewClip(p.video);
           } else if (p.phase === "failed") {
-            showVideoFailureToast(p.error, tryClipAgain(p));
+            showVideoFailureToast(p.error, tryClipAgain(p), p.video_id);
           }
           return;
         }
@@ -2850,7 +2858,9 @@ function VideoGenerator({
           notifyGalleryChanged("videos");
         } else if (g.phase === "failed") {
           if (savedJob) storeVideoJob(null, savedJob);
-          showVideoFailureToast(g.error, tryClipAgain(g));
+          const tryAgain = tryClipAgain(g);
+          // The notice with "Try again" is the only way to fetch that clip, so it stays.
+          if (tryAgain || !failureTold(g.video_id)) showVideoFailureToast(g.error, tryAgain, g.video_id);
         }
       } catch {
         // Best-effort resume: a failed probe leaves the idle view.
@@ -2934,23 +2944,30 @@ function VideoGenerator({
   );
   const resolveDownloadFootprint = useCallback(
     async (repoId: string, meta: ModelSelectorChangeMeta) => {
-      if (!meta.ggufFilename) return null;
-      const advanced = currentLoadAdvanced(repoId, { kind: "gguf", filename: meta.ggufFilename }, false);
-      const plan = await getVideoDownloadPlan({
-        model_path: repoId,
-        gguf_filename: meta.ggufFilename,
-        model_kind: "gguf",
-        hf_token: hfApiToken(getHfToken()),
-        transformer_quant: advanced.transformer_quant,
-        text_encoder_quant: advanced.text_encoder_quant,
-        memory_mode: advanced.memory_mode,
-        family_override: advanced.family_override,
-        gpu_ids: advanced.gpu_ids,
-      });
+      const opts = listedLoadOptions(repoId, meta, currentMediaCatalog().video);
+      if (!opts) return null;
+      const advanced = currentLoadAdvanced(repoId, opts, false);
+      const plan = await keptMediaDownloadPlan(
+        "video",
+        {
+          model_path: repoId,
+          gguf_filename: opts.filename,
+          model_kind: opts.kind,
+          hf_token: hfApiToken(getHfToken()),
+          speed_mode: advanced.speed_mode,
+          transformer_quant: advanced.transformer_quant,
+          text_encoder_quant: advanced.text_encoder_quant,
+          memory_mode: advanced.memory_mode,
+          family_override: advanced.family_override,
+          gpu_ids: advanced.gpu_ids,
+        },
+        getInventoryVersion(),
+      );
       const requiredBytes = plan.required_bytes ?? 0;
-      if (requiredBytes <= 0) return null;
+      if (requiredBytes <= 0 || plan.plan_failed) return null;
       return {
         requiredBytes,
+        downloadBytes: plan.total_bytes,
         checkpointBytes: plan.checkpoint_bytes ?? meta.expectedBytes ?? 0,
       };
     },
@@ -3026,7 +3043,8 @@ function VideoGenerator({
       } catch (err) {
         pendingEvicted.current = [];
         dismissLoadToast();
-        if (!offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
+        const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
+        if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
         setBusy(null);
         void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
         return settle(false);
