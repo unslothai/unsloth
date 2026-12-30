@@ -51,6 +51,9 @@ export interface ExternalModelOption extends ModelOption {
   providerName: string;
   providerType: string;
   order?: number;
+  mark?: string;
+  offer?: boolean;
+  text?: string;
 }
 
 export interface ModelSelectorChangeMeta {
