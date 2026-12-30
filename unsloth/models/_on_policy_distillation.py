@@ -901,7 +901,7 @@ def _refuse_unreconstructable_sampler(trainer, rescoring = False):
         "min_p": (None, 0, 0.0),
         "repetition_penalty": (None, 1, 1.0),
     }
-    temperature = getattr(args, "temperature", 1.0)
+    temperature = getattr(trainer, "temperature", getattr(args, "temperature", 1.0))
     used = set()
     for source in (
         args,
@@ -1146,7 +1146,9 @@ def grpo_add_distillation_advantages(trainer, output):
                 prompt_mask[rows],
                 completion_ids[rows],
                 completion_mask[rows],
-                temperature = getattr(trainer.args, "temperature", 1.0),
+                temperature = getattr(
+                    trainer, "temperature", getattr(trainer.args, "temperature", 1.0)
+                ),
                 autocast_dtype = dtype,
                 sync_chunks = sync,
                 terminal_ids = terminal,
