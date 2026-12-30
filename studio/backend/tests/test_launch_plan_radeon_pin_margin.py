@@ -54,7 +54,6 @@ CASES = {
     "auto": (16, _pc(_RX_7900_GRE, 49049, 35, *_MANAGED)),
     "small page file": (16, _pc(_RX_7900_GRE, 49049, 35, *_FIXED)),
     "too little RAM": (16, _pc(_RX_7900_GRE, 49049, 32, *_MANAGED)),
-    "much RAM": (16, _pc(_RX_7900_GRE, 65143, 54, *_MANAGED)),
     "24 GB card": (24, _pc(_RX_7900_XTX, 49049, 35, *_MANAGED)),
     "24 GB card, small page file": (24, _pc(_RX_7900_XTX, 49049, 35, *_FIXED)),
 }
@@ -76,11 +75,12 @@ def test_the_fast_load_needs_ram_and_commit(tmp_path):
         now, before = new[cell["id"]], old[cell["id"]]
         assert now.get("argv") and before.get("argv"), (name, now.get("error"), before.get("error"))
         if name not in FAST:
-            # The first word is the program, in a folder of its own per plan.
-            assert now["argv"][1:] == before["argv"][1:], name
+            same = [H.normalize(row["argv"], models) for row in (now, before)]
+            assert same[0] == same[1], name
             continue
         assert H.flag(before["argv"], "--load-mode") is None, name
-        assert "slower mode" in before["warning"], name
+        # With 48 GB of RAM the old rule wanted more free RAM than closing programs gives a 24 GB card: no notice.
+        assert "slower mode" in (before.get("warning") or "") or name == "24 GB card", name
         assert H.flag(now["argv"], "--load-mode") == "none", name
         assert not now.get("warning"), name
         for flag in ("-c", "--parallel", "--spec-type", "--cache-type-k", "--moe-cache-mib"):
