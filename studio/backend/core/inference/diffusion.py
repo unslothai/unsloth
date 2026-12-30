@@ -21936,7 +21936,6 @@ class DiffusionBackend:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         reference = workflow == "reference"
-                        # Without a size a reference run stays at about 1 MP, or small on the processor; only an edit takes the family's larger size.
                         small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
                         if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)

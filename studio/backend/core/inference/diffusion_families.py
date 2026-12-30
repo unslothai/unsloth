@@ -1040,9 +1040,7 @@ _FAMILIES: tuple[DiffusionFamily, ...] = (
         max_output_side = 2752,
         max_output_pixels = 2400 * 1792,
         reference_resolutions = (512, 1024, 2048),
-        # An earlier look found 1024-area edits over-sharpened and off the instruction, even on
-        # upstream bf16. Not so on the native engine (Q4_K_M): 9 of 10 followed it at 512, 10 of 10
-        # at 1024, with the Turbo too. PyTorch was not measured again.
+        # 1024-area edits were over-sharpened on upstream bf16 (earlier look); native Q4_K_M followed at 512 and 1024. PyTorch not re-measured.
         edit_output_resolution = 2048,
         condition_pixel_weight = 0.32,
         aliases = ("qwen_image_21", "qwenimage21", "qwen-image-21"),

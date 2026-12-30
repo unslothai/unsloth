@@ -195,7 +195,6 @@ def _small_edit_side(family_name: Optional[str], device: Optional[str]) -> Optio
 
 
 def edit_start_side(family_name: Optional[str], device: Optional[str]) -> int:
-    """The square an edit without a size takes its area from."""
     return _small_edit_side(family_name, device) or REFERENCE_OUTPUT_SIDE
 
 

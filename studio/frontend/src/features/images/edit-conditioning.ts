@@ -76,7 +76,6 @@ export function seedMatchResolution(
 
 type EditingStatus = Pick<DiffusionStatus, "loaded" | "device" | "family" | "default_size" | "conditioning">;
 
-/** The side an edit starts at where the model draws on the processor and its small edits were checked. */
 export function smallEditStart(status: EditingStatus | null | undefined): number | null {
   const small = status?.default_size?.width;
   return small && status.conditioning?.edit_output_resolution === small ? small : null;
@@ -85,7 +84,6 @@ export function smallEditStart(status: EditingStatus | null | undefined): number
 // Measured: 4 times the pixels took about 5.6 times as long, 16 times the pixels about 43 times.
 const TIME_BY_PIXELS = 1.3;
 
-/** Said before the run when an edit tool is open with a model that draws on the processor. */
 export function processorEditNote(
   status: EditingStatus | null | undefined,
   size: { width: number; height: number },

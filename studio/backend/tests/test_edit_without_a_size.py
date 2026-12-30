@@ -143,8 +143,6 @@ def _answer(app, **body):
 
 
 def _matched(repo, shape = PORTRAIT):
-    """The photo's shape at about 1 MP, or at 512 px where that was checked, on the grid of the model."""
-    # Both backends here draw on the processor.
     small = {"flux.3-klein": (384, 688, 624, 416), "qwen-image-2.1": (384, 672, 640, 416)}
     if sides := small.get(detect_family(repo).name):
         return sides[:2] if shape is PORTRAIT else sides[2:]

@@ -84,7 +84,7 @@ def test_the_real_edit_request_hands_the_blocks_equal_grids(fake_runtime, tmp_pa
     assert (
         _sent(face)[0].size
         == (call["width"], call["height"])
-        == match_source_size(KLEIN, source, 512)  # the processor's size
+        == match_source_size(KLEIN, source, 512)
     )
 
 

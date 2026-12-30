@@ -5670,7 +5670,6 @@ export function ImagesPage({
     !external && busy === null && (workflow === "edit" || workflow === "reference") && sourceDims
       ? processorEditNote(status, workflow === "reference" ? { width, height } : unifiedEdit ? editSize : sourceDims)
       : null;
-  // Once per load for the small start, and once for each larger size that is chosen.
   const processorNotesSaid = useRef(new Set<string>());
   useEffect(() => {
     const note = `${buildKey}|${processorNote?.description}`;
