@@ -1270,7 +1270,7 @@ def materialize(dest, cells = None):
 
 @functools.cache
 def _headers():
-    """Decompressed once per process, into a file without a name: 195 MB is too much to hold in memory."""
+    """Unnamed temp file: 195 MB is too much to hold in memory."""
     data = tempfile.TemporaryFile()
     with gzip.open(os.path.join(FIXTURES, "headers.tar.gz")) as gz:
         shutil.copyfileobj(gz, data, 1 << 20)
@@ -1786,7 +1786,7 @@ def _prime_headers(studio, models_dir, files):
 
     gguf_constants()
     studio[7](model_path = "model")
-    # Nothing rewrites the fixtures, so what was read right after they were unpacked holds too.
+    # Fixtures are never rewritten, so freshly unpacked ones can be remembered.
     gguf_metadata._WALK_MEMO_SETTLE_NS = -(1 << 62)
     for rel in files:
         audio_cpp_models.read_local_header(os.path.join(models_dir, rel))

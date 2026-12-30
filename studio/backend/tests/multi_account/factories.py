@@ -330,7 +330,6 @@ def _empty_studio_db() -> bytes:
                     use_oauth INTEGER NOT NULL DEFAULT 0, created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
             """)
-        # Closing the last connection moved the log into the file.
         assert not path.with_name("studio.db-wal").exists()
         return path.read_bytes()
 
