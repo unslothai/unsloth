@@ -55,6 +55,7 @@ import {
   completionTokens,
   repRate,
   spilled,
+  tooSlowReason,
   heldFromChat,
   heldMismatch,
   pinFromServed,
@@ -803,7 +804,7 @@ export async function runBenchmark(
               });
         for (const { rate, decode } of rates) {
           if (!rowFailure && spilled(rate, warmup, relativeFloor ? fastest : 0, decode)) {
-            rowFailure = `ran at ${rate.toFixed(1)} tok/s, far below the other rows, which means it spilled out of VRAM. Stopped to keep the machine responsive`;
+            rowFailure = tooSlowReason(rate, variant.load);
             rowFailureLimited = true;
             rowFloorStop = true;
           }

@@ -1393,6 +1393,15 @@ export function spilled(rate: number, warmup: boolean, fastest: number, decode =
   return (decode > 0 && decode < FLOOR_TPS) || (!warmup && fastest > 0 && rate < fastest * FLOOR_FRACTION);
 }
 
+/** Why a crawling row was stopped. One that keeps part of the model in RAM is slow by design. */
+export function tooSlowReason(rate: number, load: VariantLoad): string {
+  const ran = `ran at ${rate.toFixed(1)} tok/s`;
+  const demand = offloadDemand(load);
+  return demand !== null && demand < 999_000
+    ? `${ran}, too slow to use with this much of the model in RAM, so it was stopped`
+    : `${ran}, which usually means it spilled out of VRAM. Stopped to keep the machine responsive`;
+}
+
 /** A parallel slots sweep, told by its rows: the ones with several streams may all have failed. */
 function isConcurrent(results: RunResult[], variants: Variant[]): boolean {
   return (
