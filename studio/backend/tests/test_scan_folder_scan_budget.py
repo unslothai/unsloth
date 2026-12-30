@@ -55,7 +55,10 @@ def test_a_stuck_folder_is_skipped_marked_slow_and_recovers():
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", stuck) is None
     assert len(calls) == 1
     release.set()
-    local_inventory._custom_folder_scans["/mnt/nas"][1].result(5)
+    # The folder is marked after result() returns: a Future wakes its waiters before its callbacks.
+    deadline = time.monotonic() + 5
+    while _status("/mnt/nas") != STATUS_OK and time.monotonic() < deadline:
+        time.sleep(0.01)
     assert _status("/mnt/nas") == STATUS_OK
     assert local_inventory.run_custom_folder_bounded_sync("/mnt/nas", lambda: ["row"]) == ["row"]
 

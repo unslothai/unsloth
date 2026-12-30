@@ -309,6 +309,7 @@ import {
   resolveSpeculativeSettingsForLoad,
   saveSpeculativeType,
   codeToolsOn,
+  openChatTokens,
   useChatRuntimeStore,
 } from "./stores/chat-runtime-store";
 import {
@@ -1878,6 +1879,9 @@ export function SharedComposer({
           model_path: sel.id,
           hf_token: currentStore.hfToken || null,
           max_seq_length: compareMaxSeqLength,
+          open_chat_tokens: targetIsGguf
+            ? openChatTokens(useChatRuntimeStore.getState(), [model1ThreadId, model2ThreadId])
+            : undefined,
           ...paneEngineFields,
           is_lora: sel.isLora,
           gguf_variant: sel.ggufVariant ?? null,

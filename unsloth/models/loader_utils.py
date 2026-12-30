@@ -3446,6 +3446,12 @@ def _offline_quantize_to_fp8(
         cache_name += "-rev-" + readable + "-" + digest
     if text_config is not None:
         cache_name += "-text-only"
+    from ._utils import _nested_qwen3_5_key_mapping
+
+    nested_names = _nested_qwen3_5_key_mapping(config, model_name, token = token, revision = revision)
+    if nested_names:
+        # Copies made without the renames hold random weights.
+        cache_name += "-renamed"
     new_model_name = os.path.join(temp_dir, cache_name)
     print(f"Unsloth: Quantizing '{model_name}' to fp8, using model_name='{new_model_name}' instead")
     if os.path.lexists(new_model_name):
@@ -3455,7 +3461,11 @@ def _offline_quantize_to_fp8(
         shutil.rmtree(new_model_name, ignore_errors = True)
     converted = not (os.path.isdir(new_model_name) and _fp8_copies.hold(new_model_name))
     if converted:
-        from ._utils import _apply_text_only_key_mapping
+        from ._utils import (
+            _apply_text_only_key_mapping,
+            _drop_text_only_key_mapping,
+            _merge_key_mapping,
+        )
 
         # Under torchrun every rank converts: keep each on its own GPU, not all of them on "auto".
         local_rank = os.environ.get("LOCAL_RANK")
@@ -3473,6 +3483,8 @@ def _offline_quantize_to_fp8(
         if text_config is not None:
             _apply_text_only_key_mapping(load_kwargs, config, text_config)
             config = text_config
+        if nested_names:
+            _merge_key_mapping(load_kwargs, nested_names)
         auto_model = AutoModelForImageTextToText if is_vlm else AutoModelForCausalLM
         auto_processor = AutoProcessor if is_vlm else AutoTokenizer
         skips = None
@@ -3518,6 +3530,7 @@ def _offline_quantize_to_fp8(
                 token = token,
                 **load_kwargs,
             )
+        _drop_text_only_key_mapping(model, nested_names)
         if held is not None and held.disk:
             raise RuntimeError(
                 "Unsloth: load_in_fp8 converts this model through host RAM, and there is not enough of it free. "
@@ -6386,6 +6399,21 @@ def _unpack_offloaded_compressed_tensors(model):
     return tuple(hooks)
 
 
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
+    disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
+    onload = inspect.unwrap(getattr(disk, "onload", len))
+    if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, disk):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
@@ -6401,7 +6429,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
             _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 

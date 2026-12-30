@@ -14,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKER = Path(__file__).with_name("_moe_router_options_worker.py")
 
 
+pytestmark = pytest.mark.xdist_group("test_moe_router_options_at_load")
+
+
 @pytest.fixture(scope = "module")
 def loaded(tmp_path_factory):
     for name in ("torch", "trl", "unsloth_zoo", "transformers.models.qwen3_moe"):

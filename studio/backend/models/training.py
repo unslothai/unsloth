@@ -1408,6 +1408,8 @@ class ParallelPlanRequest(BaseModel):
     ] = "auto"
     parallel_spec: Optional[str] = Field(None, max_length = 200)
     offload_layers: Optional[Union[int, str]] = None
+    offload_vram_gb: Optional[float] = None
+    offload_vram_gb_per_device: Optional[List[Optional[float]]] = None
     packing: bool = TrainingStartRequest.model_fields["packing"].default
     is_dataset_image: bool = False
     is_dataset_audio: bool = False

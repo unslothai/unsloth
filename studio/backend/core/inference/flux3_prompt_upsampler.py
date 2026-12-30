@@ -1685,7 +1685,13 @@ class PromptUpsamplerSidecar:
         log_path = (os.environ.get(ENV_SERVER_LOG) or "").strip()
         log_file = open(log_path, "ab") if log_path else None
         try:
-            env = {**_llama_server_child_env(binary), **key_env, **_child_device_mask(ordinal)}
+            env = {**_llama_server_child_env(binary), **key_env}
+            if mask := _child_device_mask(ordinal):
+                env.update(mask)
+                # The ordinal counts in Studio's own card order.
+                order = os.environ.get("CUDA_DEVICE_ORDER")
+                if env.pop("CUDA_DEVICE_ORDER", None) and order:
+                    env["CUDA_DEVICE_ORDER"] = order
             if layers:
                 keep_vulkan_kernels(env, binary)
             # PDEATHSIG fires when the forking thread exits, so fork from the process-lifetime thread.

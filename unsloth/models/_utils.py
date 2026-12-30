@@ -3914,6 +3914,33 @@ def _trusted_remote_code_commit(
     return resolved or ""
 
 
+# Transformers 5.4.0 to 5.5.4 nested Qwen3.5 / 3.6 parts under language_model; unrenamed, the vision tower is random.
+_NESTED_QWEN3_5_KEY_MAPPING = {
+    r"^model\.(?:language_model\.)+visual\.": "model.visual.",
+    r"^model\.language_model\.(?:language_model\.)+": "model.language_model.",
+}
+
+
+def _nested_qwen3_5_key_mapping(
+    config,
+    model_name,
+    key_mapping = None,
+    **where,
+):
+    if getattr(config, "model_type", None) not in ("qwen3_5", "qwen3_5_moe"):
+        return None
+    # Older Unsloth merges kept the names under a newer version, so a local folder is always read.
+    version = str(getattr(config, "transformers_version", None) or "")
+    if not os.path.isdir(str(model_name)) and not version.startswith(("5.4.", "5.5.")):
+        return None
+    names = _checkpoint_weight_names(model_name, **where) or ()
+    nested = [n for n in names if any(re.match(p, n) for p in _NESTED_QWEN3_5_KEY_MAPPING)]
+    # Renames run in turn: after ours, a caller's own fix would strip one level too many.
+    if not nested or any(re.search(p, n) for p in key_mapping or () for n in nested):
+        return None
+    return dict(_NESTED_QWEN3_5_KEY_MAPPING)
+
+
 def _merge_key_mapping(kwargs, mapping):
     user_mapping = kwargs.get("key_mapping", None)
     kwargs["key_mapping"] = {**mapping, **user_mapping} if user_mapping else mapping
@@ -6356,6 +6383,19 @@ def _as_torch_device(value):
     return device
 
 
+def _default_layer_device(module, default):
+    """(device, may be memoised) for a layer with no usable published card."""
+    device = _as_torch_device(default)
+    if default != 0 or device is None or device.type != "cuda" or torch.cuda.device_count() < 2:
+        return device, True
+    for parameter in module.parameters():
+        if parameter.device.type == "cuda":
+            return parameter.device, False
+    if torch.cuda.is_initialized():
+        device = torch.device("cuda", torch.cuda.current_device())
+    return device, False
+
+
 @functools.lru_cache(maxsize = None)
 def _resolved_published_index(index, default):
     """None means "needs the module": the caller falls through to the unmemoised routes."""
@@ -6459,16 +6499,17 @@ def per_layer_device(module, default = 0):
     from_default = False
     if device is None:
         # `torch.device(default)` may not be constructible, and a device is still owed.
-        device = _as_torch_device(default)
+        device, from_default = _default_layer_device(module, default)
         if device is None:
             device = _non_meta_device_of_parameters(module) or torch.device("cpu")
-        else:
-            from_default = True
+            from_default = False
 
     buffer_index = device.index
     if buffer_index is None and device.type == "meta":
         device = (
-            _accelerate_execution_device(module) or _as_torch_device(default) or torch.device("cpu")
+            _accelerate_execution_device(module)
+            or _default_layer_device(module, default)[0]
+            or torch.device("cpu")
         )
         # Module-derived however it was spelled, so it must not be memoised.
         from_default = False
@@ -13576,12 +13617,18 @@ def _new_block_swap(layers, n, *args, placement, **kwargs):
 
     save_swapped_int4_in_checkpoint_order(layers)
     try:
-        return BlockSwap(layers, n, *args, placement = placement, **kwargs)
+        swapper = BlockSwap(layers, n, *args, placement = placement, **kwargs)
     except TypeError as e:
         if "placement" not in str(e):
             raise
         # unsloth_zoo before placement support always swaps the last n.
-        return BlockSwap(layers, n, *args, **kwargs)
+        swapper = BlockSwap(layers, n, *args, **kwargs)
+    # Layers built or held in host RAM publish no card, or "cpu"; they run on their block's card.
+    for i, block in zip(getattr(swapper, "indices", ()), getattr(swapper, "blocks", ())):
+        home = getattr(block, "home", None)
+        if isinstance(home, torch.device) and home.type == "cuda" and home.index is not None:
+            layers[i]._per_layer_device, layers[i]._per_layer_device_index = home, home.index
+    return swapper
 
 
 def legacy_offload_layers(kwargs, offload_layers = None):
@@ -18489,6 +18536,27 @@ def record_checkpoint_files(saved, model_name):
     return files, undo
 
 
+def _holds_a_module(value):
+    """A callable tied to one module through its arguments, closure or __self__: on another layer it runs that module."""
+    todo, seen = [value], set()
+    while todo:
+        value = todo.pop()
+        if isinstance(value, torch.nn.Module):
+            return True
+        if id(value) in seen or not callable(value):
+            continue
+        seen.add(id(value))
+        if isinstance(value, functools.partial):
+            todo += (value.func, *value.args, *value.keywords.values())
+        for cell in getattr(value, "__closure__", None) or ():
+            try:
+                todo.append(cell.cell_contents)
+            except ValueError:  # a cell not filled yet
+                pass
+        todo += (getattr(value, "__self__", None), getattr(value, "__wrapped__", None))
+    return False
+
+
 def attach_offload_layers(
     model,
     saved,
@@ -18514,7 +18582,9 @@ def attach_offload_layers(
     weight = getattr(head, "weight", None)
     device = weight.device if weight is not None else next(layers[first - 1].parameters()).device
     if device.type != "cuda":
-        device = torch.device("cuda", torch.cuda.current_device())
+        device = next(
+            (p.device for p in layers[first - 1].parameters() if p.device.type == "cuda"), None
+        ) or torch.device("cuda", torch.cuda.current_device())
     tensors, handles = _checkpoint_tensors(model_name, **hub_kwargs)
     try:
         new = build_host_layers(
@@ -18542,6 +18612,11 @@ def attach_offload_layers(
             for key, value in vars(ref).items():
                 if key.startswith("_") or key in vars(module):
                     continue
+                if not isinstance(value, types.MethodType) and _holds_a_module(value):
+                    # accelerate's hooks wrap forward around layers[0]'s module: carry over only what they wrapped.
+                    value = vars(ref).get("_old_forward") if key == "forward" else None
+                    if getattr(value, "__func__", None) in (None, type(ref).forward):
+                        continue
                 if isinstance(value, types.MethodType):
                     # A forward bound to layers[0]'s module runs its weights: rebind it, or skip it if the classes differ.
                     if value.__self__ is not ref or type(module) is not type(ref):
@@ -18553,6 +18628,14 @@ def attach_offload_layers(
     swapper = _new_block_swap(layers, count, prefetch_depth, device = device, placement = "tail")
     layers._unsloth_block_swap = swapper
     model._unsloth_block_swap = swapper
+    if len({p.device for p in model.parameters() if p.device.type == "cuda"}) > 1:
+        # On a split model the RoPE tables and the mask arrive from another card, which dispatch hooks move.
+        from accelerate.hooks import AlignDevicesHook, add_hook_to_module
+        skip_keys = getattr(model, "_skip_keys_device_placement", None)
+        for layer in new:
+            add_hook_to_module(
+                layer, AlignDevicesHook(execution_device = device, skip_keys = skip_keys)
+            )
     if auto and swapper is not None:
         model._unsloth_offload_layers_load_auto = prefetch_depth
     return swapper

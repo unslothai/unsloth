@@ -58,6 +58,9 @@ def _pristine(name):
     return module
 
 
+pytestmark = pytest.mark.xdist_group("test_rl_class_source")
+
+
 @pytest.fixture(scope = "module")
 def trl_modules():
     pytest.importorskip("trl")

@@ -552,7 +552,8 @@ def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
 
     from core.inference import diffusion as d
 
-    from .test_sdxl_whole_pipeline_gguf import _SHAPES, _write_gguf
+    from ._whole_model_files import write_whole
+    from .test_sdxl_whole_pipeline_gguf import _SHAPES
 
     root = two_roots[["original", "active"].index(companions_in)]
     base = _snapshot(
@@ -565,7 +566,7 @@ def test_an_sdxl_file_reads_its_configs_after_a_cache_change(
     folder.mkdir()
     path = folder / ("RealVisXL_V4.0" + suffix)
     if suffix == ".gguf":
-        _write_gguf(path, _SHAPES)
+        write_whole(path, _SHAPES)
     else:
         header = {
             k: {"dtype": "F16", "shape": v, "data_offsets": [0, 0]} for k, v in _SHAPES.items()

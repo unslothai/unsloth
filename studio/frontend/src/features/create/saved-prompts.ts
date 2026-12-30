@@ -142,7 +142,7 @@ export function useSavedPrompt(text: string, item?: LibraryItem) {
 }
 
 export function promptKindOf(item: LibraryItem): PromptKind | null {
-  if (!item.media?.prompt?.trim()) return null;
+  if (!item.media?.prompt?.trim() || item.media.joined) return null;
   const media = wallMedia(item.id);
   if (media !== "audio") return media;
   const tool = audioWorkflow(item)?.id;

@@ -34,6 +34,11 @@ from core.inference.sd_cpp_args import (
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
 
+try:
+    from ._whole_model_files import write_whole
+except ImportError:
+    from _whole_model_files import write_whole
+
 WAN5B = ("unsloth/Wan2.2-TI2V-5B-GGUF", "Wan2.2-TI2V-5B-Q4_K_M.gguf")
 WAN_MOE = (
     "QuantStack/Wan2.2-T2V-A14B-GGUF",
@@ -210,7 +215,7 @@ def test_the_file_set_of_each_family(pick, companions):
 def test_a_local_expert_finds_its_partner_in_either_folder_layout(tmp_path, monkeypatch, low):
     for name in (WAN_MOE[1], low):
         (tmp_path / name).parent.mkdir(exist_ok = True)
-        (tmp_path / name).write_bytes(b"x")
+        write_whole(tmp_path / name)
     monkeypatch.setattr(
         "utils.models.model_config._registered_custom_model_root", lambda _path: tmp_path
     )
@@ -523,7 +528,7 @@ def engine(monkeypatch, tmp_path):
     def fetch(_repo, filename, *_a, **_k):
         path = tmp_path / "models" / filename
         path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_bytes(b"GGUF")
+        write_whole(path)
         return str(path)
 
     monkeypatch.setattr(hf_xet_fallback, "hf_hub_download_with_xet_fallback", fetch)
@@ -1202,7 +1207,9 @@ def test_the_slow_notice_counts_the_memory_a_chip_keeps_for_itself(monkeypatch, 
 
 
 @pytest.mark.parametrize("name", [WAN_MOE[1], LOW, LTX25[1]])
-def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypatch, tmp_path, name):
+def test_a_release_picked_on_device_loads_the_files_next_to_it(
+    engine, monkeypatch, folder_studio_allows, name
+):
     from fastapi import FastAPI
     from fastapi.testclient import TestClient
     from routes import video as routes
@@ -1210,7 +1217,7 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypat
     from utils import hf_xet_fallback
 
     pick = LTX25 if name == LTX25[1] else WAN_MOE
-    root = (tmp_path / "release").resolve()
+    root = (folder_studio_allows / "release").resolve()
     own = {
         item.role: root / item.filename
         for item in native.native_files(_fam(pick), *pick)
@@ -1218,7 +1225,7 @@ def test_a_release_picked_on_device_loads_the_files_next_to_it(engine, monkeypat
     }
     for path in own.values():
         path.parent.mkdir(parents = True, exist_ok = True)
-        path.write_bytes(b"GGUF")
+        write_whole(path)
     hub, fetch = [], hf_xet_fallback.hf_hub_download_with_xet_fallback
     monkeypatch.setattr(
         hf_xet_fallback,

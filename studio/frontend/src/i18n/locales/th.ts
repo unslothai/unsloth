@@ -1193,6 +1193,10 @@ export const th = {
     title: "โมเดลทำงานช้าลง",
     description:
       "โปรแกรมอื่นกำลังใช้หน่วยความจำของการ์ดจอ ปิดโปรแกรมนั้นเพื่อให้กลับมาเร็วเต็มที่",
+    ownDescription:
+      "โมเดลอื่นของ Unsloth เช่น โมเดลเสียง กำลังใช้หน่วยความจำของการ์ดจอ ให้นำโมเดลนั้นออกจากหน่วยความจำหรือรันบน CPU แล้วโหลดโมเดลแชตใหม่อีกครั้ง",
+    reloadDescription:
+      "หน่วยความจำของการ์ดจอว่างแล้ว แต่บางส่วนของโมเดลยังอยู่ใน RAM ของระบบ โหลดโมเดลใหม่อีกครั้งเพื่อให้กลับมาเร็วเต็มที่",
   },
   chatMenu: {
     more: "ตัวเลือกแชท",
@@ -4016,6 +4020,8 @@ export const th = {
         title: "อุปกรณ์ GPU",
         memory: "หน่วยความจำ GPU",
         sharedWithSystemRam: "ใช้ร่วมกับ RAM ของระบบ",
+        noGgufKernels:
+          "โมเดล GGUF ไม่ใช้การ์ดนี้ เพราะเอนจิน llama.cpp ที่ติดตั้งไว้ไม่มีโค้ดสำหรับการ์ดนี้",
         estimatedAvailable: "พร้อมใช้งานโดยประมาณ: {value}",
         alsoSystemRam: "ยืม RAM ของระบบเพิ่มได้สูงสุด {value}",
         llamaCppBuild: "Unsloth optimized llama.cpp รุ่น {backend}",
@@ -7471,6 +7477,7 @@ export const th = {
     selectItem: "เลือก {name}",
     selection: {
       startChat: "เริ่มแชท",
+      joinClips: "รวมคลิป",
       move: "ย้าย",
       selectAll: "เลือกทั้งหมด",
       countOfTotal: "เลือกแล้ว {count} จาก {total}",
@@ -7482,6 +7489,7 @@ export const th = {
       chatWithModel: "แชทกับโมเดลนี้",
       editImage: "แก้ไขรูปภาพ",
       makeVideo: "สร้างวิดีโอ",
+      joinBefore: "รวมกับคลิปก่อนหน้า",
       addToFavorites: "เพิ่มในรายการโปรด",
       regenerateTitle: "สร้างชื่อใหม่",
       removeFromFavorites: "นำออกจากรายการโปรด",
