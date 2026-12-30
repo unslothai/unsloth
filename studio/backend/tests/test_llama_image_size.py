@@ -27,9 +27,12 @@ load_hparams: preproc_tiles:      2 - {}
 QWEN_PIXELS = 2_166_784
 
 
-def _backend(log = QWEN.format(QWEN_PIXELS), projector = "qwen3vl_merger"):
+def _backend(log = "", projector = "qwen3vl_merger", *, pixels = QWEN_PIXELS):
     backend = LlamaCppBackend.__new__(LlamaCppBackend)
     backend._process, backend._healthy = SimpleNamespace(poll = lambda: None), True
+    backend._process.args = ["llama-server"]
+    if pixels is not None:
+        backend._process.args.extend(["--image-max-tokens", str(pixels // 32**2)])
     backend._stdout_lines = log.splitlines()
     backend._mmproj_projector_type, backend._extra_args = projector, None
     return backend
@@ -118,7 +121,7 @@ def test_large_sixteen_bit_png_keeps_its_transparency_key():
 @pytest.mark.parametrize("size", [(8000, 1000), (1000, 8000), (3840, 2160), (4000, 4000)])
 @pytest.mark.parametrize("kept", [645_120, QWEN_PIXELS, 4_194_304])
 def test_a_picture_never_drops_below_what_the_model_keeps(size, kept):
-    width, height = inf._llama_image_size(size, _backend(QWEN.format(kept)).image_pixels_needed)
+    width, height = inf._llama_image_size(size, _backend(pixels = kept).image_pixels_needed)
     assert width * height >= min(kept, size[0] * size[1])
     assert max(width, height) >= 2048 or (width, height) == size
     assert width / height == pytest.approx(size[0] / size[1], rel = 0.005)
@@ -198,7 +201,7 @@ def test_png_that_would_still_exceed_jpeg_dimensions_passes_through(size):
 def test_a_model_that_keeps_more_gets_its_own_copy():
     raw = _encode(_picture((4032, 3024)))
     assert _open(_sent(raw)).size == (2404, 1803)
-    assert _open(_sent(raw, _backend(QWEN.format(4_194_304)))).size == (3344, 2508)
+    assert _open(_sent(raw, _backend(pixels = 4_194_304))).size == (3344, 2508)
     assert _open(_sent(raw)).size == (2404, 1803)
 
 
@@ -206,11 +209,11 @@ def test_a_model_that_keeps_more_gets_its_own_copy():
     "backend, needed",
     [
         (_backend(), 2 * QWEN_PIXELS),
-        (_backend(QWEN.format("4194304 (custom value)")), 2 * 4_194_304),
-        (_backend("server is listening"), None),
+        (_backend(pixels = 4_194_304), 2 * 4_194_304),
+        (_backend(QWEN.format(QWEN_PIXELS), pixels = None), None),
         (_backend("load_hparams: preproc_tiles: 2 - 36", "internvl"), None),
-        (_backend(TILED.format("lfm2", 256, 10), "lfm2"), 4_500_000),
-        (_backend(TILED.format("internvl", 448, 36), "internvl"), 36 * 448**2),
+        (_backend(TILED.format("lfm2", 256, 10), "lfm2"), None),
+        (_backend(TILED.format("internvl", 448, 36), "internvl"), None),
         (_backend("server is listening", "gemma3"), None),
         (_backend("server is listening", "step3vl"), None),
         (_backend("server is listening", "inkling"), None),
@@ -226,7 +229,7 @@ def test_a_restarted_server_is_read_again():
     assert backend.image_pixels_needed == 2 * QWEN_PIXELS
     backend._stdout_lines = QWEN.format(4_194_304).splitlines()
     assert backend.image_pixels_needed == 2 * QWEN_PIXELS
-    backend._process = SimpleNamespace(poll = lambda: None)
+    backend._process = SimpleNamespace(poll = lambda: None, args = ["llama-server", "--image-max-tokens", "4096"])
     assert backend.image_pixels_needed == 2 * 4_194_304
 
 
