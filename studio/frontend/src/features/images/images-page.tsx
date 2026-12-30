@@ -7722,7 +7722,8 @@ export function ImagesPage({
       return setViewing(stageExample.key);
     openImageViewer([
       {
-        key: "images-stage",
+        // The viewer lists a picture's edits by its key, so each one needs its own.
+        key: `images-stage:${paintRound}`,
         title: "",
         fileName: (type) => `picture.${type.split("/")[1] ?? "png"}`,
         load: () => urlToBlob(stageUpload),
