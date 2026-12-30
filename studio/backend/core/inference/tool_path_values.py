@@ -23,7 +23,7 @@ _DEFS = (*_FUNCTIONS, ast.ClassDef)
 _SCOPES = (*_DEFS, ast.Lambda, *_COMPREHENSIONS)
 _ASSIGNS = (ast.Assign, ast.AnnAssign, ast.AugAssign, ast.NamedExpr)
 _LOOPS = (ast.For, ast.AsyncFor, ast.While)
-_BRANCHES = (*_LOOPS, ast.If, ast.IfExp, ast.BoolOp, ast.Try, ast.Match, *_COMPREHENSIONS)
+_BRANCHES = (ast.If, ast.IfExp, ast.BoolOp, ast.Try, ast.Match)
 _WITHS = (ast.With, ast.AsyncWith)
 _LEAVES = (ast.Constant, ast.Name, ast.expr_context, ast.operator, ast.cmpop, ast.unaryop)
 _SAME_ITEMS = frozenset({"list", "tuple", "set", "frozenset", "sorted", "reversed", "iter", "tqdm"})
@@ -81,6 +81,8 @@ class _Scope:
         self.held: dict = {}
         self.defaults: dict = {}
         self.rows: list = []
+        self.calls: dict = {}
+        self.indices: dict = {}
         self.readers: dict = {}
         self.steps: list = []
         # Outermost only: the stretches in which a later value reaches an earlier line.
@@ -267,7 +269,6 @@ class _Values:
         self._shrunk: dict = {}
         self._conditional = set()
         self._collect(tree)
-        self._sent: dict = {}
         self._handed: list = []
         self._unsure: list = []
         self._filling: tuple = (None, False)
@@ -515,7 +516,9 @@ class _Values:
             if since <= at <= until and not fed_back:
                 if values and isinstance(values[0], _Update):
                     updates.append(values)
-                    optional.append(source in self._conditional)
+                    optional.append(
+                        source in self._conditional or self._reach(home.runner, at) > at
+                    )
                 else:
                     out += values
         if updates:
@@ -714,7 +717,7 @@ class _Values:
         values = self._read(callee, "return", scope, _START, _NEVER)
         if len(callee.rows) < 2 and len(values) < 2:
             return values
-        sent = self._sent.get((id(node), callee), [None])
+        sent = [callee.indices.get(key) for key in callee.calls.get(node, ())] or [None]
         sources = callee.held.get("return", ())
         if len(sources) == 1 and len(values) == len(callee.rows) and None not in sent:
             expr = next(iter(sources)).value
@@ -919,10 +922,21 @@ class _Values:
             ]
             names.append(spec.kwarg.arg)
         sent = _rows([given.get(name, []) for name in names]) or [(None,) * len(names)]
-        unique = {_identity(row): row for row in itertools.chain(callee.rows, sent)}
+        if node in self._conditional:
+            sent = list(map(_maybe, sent))
+        keys = tuple(map(_identity, sent))
+        previous = callee.calls.get(node)
+        if previous == keys:
+            return
+        callee.calls[node] = keys
+        if previous is None:
+            unique = {_identity(row): row for row in callee.rows}
+        else:
+            live = set(itertools.chain.from_iterable(callee.calls.values()))
+            unique = {key: callee.rows[i] for key, i in callee.indices.items() if key in live}
+        unique.update(zip(keys, sent))
         rows = callee.rows = self._kept(unique.values())
-        indices = {_identity(row): index for index, row in enumerate(rows)}
-        self._sent[id(node), callee] = [indices.get(_identity(row)) for row in sent]
+        callee.indices = {_identity(row): index for index, row in enumerate(rows)}
         if callee not in self._run:
             self._run[callee] = self._waiting[callee] = None
         for index, name in enumerate(names):
@@ -989,7 +1003,7 @@ class _Values:
         for row in {_identity(row): row for row in _rows(columns)}.values():
             if not any(map(_names_a_path, row)):
                 continue
-            if not sure or _is_maybe(row):
+            if not sure or node in self._conditional or _is_maybe(row):
                 self._unsure.append(self._with_values(node, parts, row))
             else:
                 self._handed.append(self._with_values(node, parts, row))

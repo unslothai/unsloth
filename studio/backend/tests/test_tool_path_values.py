@@ -409,6 +409,24 @@ def test_boolean_short_circuit_preserves_mode(write, expected):
     assert _host_path_operands("python", code) == [(_A, expected)]
 
 
+def test_resolved_helper_return_replaces_the_initial_unknown_mode():
+    code = (
+        "def mode(): return 'r'\ndef use(p, m): open(p, m)\n"
+        f"use('{_A}', mode())\nuse('{_B}', 'w')"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, True)}
+
+
+@pytest.mark.parametrize("write", ["open(p, 'w')", "save(p)"])
+def test_conditional_calls_are_not_definite_writes(write):
+    code = (
+        "def save(p): open(p, 'w')\n"
+        f"def use(p, write):\n    if write: {write}\n    else: open(p)\n"
+        f"use('{_A}', False)\nuse('{_B}', True)"
+    )
+    assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
+
+
 def test_ambiguous_instance_paths_do_not_get_write_access():
     code = (
         "class Notes:\n    def __init__(self, path): self.path = path\n"
