@@ -600,15 +600,19 @@ def _stamps(repo: Repo, status: _Status) -> dict[str, str]:
             return "gone"
         return f"{now.st_mode} {now.st_size} {now.st_mtime_ns} {now.st_ctime_ns} {now.st_ino}"
 
-    # Deleted and new files decide renames, and attributes change how files compare.
+    # Deleted and new files decide renames; attributes and settings change how files compare.
     renames = [
         f"{path} {was}" for path, was in status.before.items() if status.files[path] == "deleted"
     ]
     if renames:
         renames += [on_disk(path) for path in status.new if status.files[path] != "untracked"]
+    shared = [
+        on_disk(".gitattributes"),
+        *(on_disk(os.path.join(repo.common, name)) for name in ("info/attributes", "config")),
+    ]
     stamps = {}
     for path, was in list(status.before.items())[: project_files.CHANGES_MAX]:
-        parts = [status.files[path], was, on_disk(path), on_disk(".gitattributes")]
+        parts = [status.files[path], was, on_disk(path), *shared]
         parts += [
             on_disk(f"{path[:at]}/.gitattributes") for at, mark in enumerate(path) if mark == "/"
         ]

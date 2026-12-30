@@ -231,6 +231,9 @@ def test_a_stamp_changes_when_only_another_file_or_a_commit_moves_the_diff(repo)
     assert now[1] != before[1]
     assert now[0] != before[0]
     assert seen("out.txt") == out
+    repo.write({".git/info/attributes": "out.txt binary"})
+    now = seen("out.txt")
+    assert now[0] != out[0]
 
     repo.git("rm -q --cached kept.txt")
     before = seen("kept.txt")
