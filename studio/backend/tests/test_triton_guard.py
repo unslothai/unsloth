@@ -590,28 +590,33 @@ out(verdicts = [guard.ensure_triton_builds(None, None, "video") for _ in range(3
 
 
 @pytest.mark.parametrize(
-    "name, kind",
-    [
-        ("minimax_h3_fl2va-Q4_K_M.gguf", None),
-        ("wan2.2-Q4_K_M.gguf", None),
-        ("minimax_h3_fl2va-Q4_K_M.gguf", "pipeline"),
-    ],
+    "name, native",
+    [("minimax_h3_fl2va-Q4_K_M.gguf", True), ("wan2.2-ti2v-5b-Q4_K_M.gguf", False)],
 )
-def test_a_native_video_model_on_the_old_card_leaves_triton_on(name, kind):
+def test_a_native_video_model_on_the_old_card_leaves_triton_on(name, native):
     got = _run(
         _STUB_TRITON
         + _CARDS.format(cards = [(8, 6), (6, 1)], hip = None)
         + _BACKENDS.format(backend = "video")
         + f"""
 other._state = resident(engine = "diffusers")
-error = load(1, gguf_filename = {name!r}, model_kind = {kind!r})
-out(error = error, off = guard.triton_off_reason())
+from core.inference.video_families import detect_video_family
+fam = detect_video_family("MiniMax-H3" if {native!r} else "Wan2.2-TI2V-5B")
+mine.validate_load_request = lambda *a, **k: fam
+ran = []
+own = mine._run_load
+mine._run_load = lambda **k: ran.append(own(**k))
+mine.begin_load(repo_id = "new/model", gguf_filename = {name!r}, family_override = fam.name, gpu_ordinal = 1)
+import time
+for _ in range(1200):
+    if ran:
+        break
+    time.sleep(0.05)
+out(engine = mine._loading.engine, error = mine._loading.error, off = guard.triton_off_reason())
 """
     )
-    native = name.startswith("minimax_h3") and kind is None
-    assert ("stop here" if native else "Unload that model first") in got["error"] and got[
-        "off"
-    ] is None
+    assert got["engine"] == ("sd_cpp" if native else "diffusers") and got["off"] is None
+    assert ("stop here" if native else "Unload that model first") in got["error"]
 
 
 _BACKENDS = """
@@ -657,7 +662,7 @@ out(error = error, kept = kept, newer = newer, off = guard.triton_off_reason())
 
 
 @pytest.mark.parametrize("backend", ["image", "video"])
-@pytest.mark.parametrize("what", ["loaded", "loading", "native", "failed"])
+@pytest.mark.parametrize("what", ["loaded", "loading", "native", "native loading", "failed"])
 def test_a_load_on_the_old_card_never_takes_triton_from_the_other_media_model(backend, what):
     got = _run(
         _STUB_TRITON
@@ -667,7 +672,9 @@ def test_a_load_on_the_old_card_never_takes_triton_from_the_other_media_model(ba
 if {what!r} in ("loaded", "native"):
     other._state = resident(engine = "sd_cpp" if {what!r} == "native" else "diffusers")
 else:
-    other._loading = resident(error = None if {what!r} == "loading" else "it failed")
+    other._loading = resident(
+        error = "it failed" if {what!r} == "failed" else None, engine = "sd_cpp" if {what!r} == "native loading" else "diffusers"
+    )
 newer = load(0)
 error = load(1)
 out(newer = newer, error = error, off = guard.triton_off_reason())

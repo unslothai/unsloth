@@ -132,10 +132,13 @@ def _refuse_beside_a_model_on_triton(too_old: str, media: str) -> None:
         if kind == media or backend is None:
             continue
         # Read without the backend's lock: a load may hold it for minutes.
-        model, loading = backend._state, backend._loading
-        if model is None or getattr(model, "engine", None) == "sd_cpp":
-            model = loading if loading is not None and loading.error is None else None
-        if model is not None:
+        for model in (backend._state, backend._loading):
+            if (
+                model is None
+                or getattr(model, "error", None) is not None
+                or getattr(model, "engine", None) == "sd_cpp"
+            ):
+                continue
             raise RuntimeError(
                 f"{too_old}. This load would switch Triton off, and the {kind} model {model.repo_id} on another card "
                 "uses it. Unload that model first; both can be loaded after that."

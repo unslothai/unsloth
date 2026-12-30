@@ -3283,15 +3283,6 @@ def assert_first_frame_pipeline_available(fam: VideoFamily) -> None:
         )
 
 
-def _h3_gguf_pick(gguf_filename: Optional[str], model_kind: Optional[str]) -> bool:
-    """MiniMax-H3 GGUFs run on the native engine, without Triton; validate_h3_transformer_filename fixes their names."""
-    name = os.path.basename(str(gguf_filename or "").replace("\\", "/")).lower()
-    return (
-        name.startswith("minimax_h3_")
-        and resolve_video_model_kind(gguf_filename, model_kind) == "gguf"
-    )
-
-
 def _detect_load_family(
     repo_id: str,
     gguf_filename: Optional[str],
@@ -3645,6 +3636,7 @@ class _VideoLoadingState:
     # Dead ``.incomplete`` sizes when a plan first named the file; a re-plan only adds entries.
     incomplete_baseline: dict[str, int] = field(default_factory = dict)
     waiting: bool = False
+    engine: str = "diffusers"
 
 
 def _planned_bytes(
@@ -10278,10 +10270,10 @@ class VideoBackend:
 
         h3_native = is_h3_native(fam, resolve_video_model_kind(gguf_filename, model_kind))
         # The native engine has its own process.
-        if not (
-            h3_native
-            or video_sd_cpp.runs_natively(fam, resolve_video_model_kind(gguf_filename, model_kind))
-        ):
+        native = h3_native or video_sd_cpp.runs_natively(
+            fam, resolve_video_model_kind(gguf_filename, model_kind)
+        )
+        if not native:
             lost_card.refuse_lost_card()
         # An install may hold the components under either repo id.
         claimed_assets = (H3_GGUF_REPO, H3_COMPONENT_REPO) if h3_native else ()
@@ -10316,6 +10308,7 @@ class VideoBackend:
                 and resolve_video_model_kind(gguf_filename, model_kind) != "pipeline"
                 else fam.base_repo,
                 asset_repos = claimed_assets,
+                engine = "sd_cpp" if native else "diffusers",
             )
 
         # Keep the request as asked: auto card and precision can settle differently next to the resident model.
@@ -10454,7 +10447,7 @@ class VideoBackend:
         try:
             from .._triton_guard import ensure_triton_builds
 
-            if not _h3_gguf_pick(kwargs.get("gguf_filename"), kwargs.get("model_kind")):
+            if getattr(self._loading, "engine", None) != "sd_cpp":
                 ensure_triton_builds(
                     logger, kwargs.get("gpu_ordinal"), "video", replaces = self._state is not None
                 )
