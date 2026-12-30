@@ -381,6 +381,29 @@ def pytest_collection_modifyitems(config, items):
     check(config, items)
 
 
+class _ScansEachFolderOnce:
+    """pytest scans a folder again for each file named in it: 426 names out of 2,700 files took minutes."""
+
+    @pytest.hookimpl(wrapper = True, optionalhook = True)
+    def pytest_collect_directory(self, path, parent):
+        folder = yield
+        if folder is not None:
+            scan, found = folder.collect, []
+
+            def collect():
+                if not found:
+                    found.append(list(scan()))
+                return found[0]
+
+            folder.collect = collect
+        return folder
+
+
+def pytest_configure(config):
+    # A conftest.py's own hook is not called for the folder it is in.
+    config.pluginmanager.register(_ScansEachFolderOnce(), "scans_each_folder_once")
+
+
 def _has_real_accelerator() -> bool:
     """Call before spoofs; a test reads this AST for the name."""
     from real_accelerator import has_real_accelerator

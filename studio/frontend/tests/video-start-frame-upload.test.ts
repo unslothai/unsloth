@@ -100,7 +100,7 @@ test("the 1:4 to 4:1 warning shows only where a keyframe would pick the canvas",
 
 test("a keyframe selects Match source only where it does not keep the canvas", () => {
   assert.match(page, /const autoMatchSource = keyframeSelectsMatchSource\(status\?\.defaults\);/);
-  assert.match(page, /setMatchSource\(has && autoMatchSource && !\(keepsCanvas && restoredSizeRef\.current\)\);/);
+  assert.match(page, /setMatchSource\(has && autoMatchSource && !keepsRestored\);/);
   assert.match(page, /restoredSizeRef\.current = Boolean\(conditioned && video\.width && video\.height\);/);
   // A cloud model never renders at the page's size.
   assert.match(page, /const startStretch =\s*!hosted && keepsCanvas && /);
@@ -110,7 +110,7 @@ test("a keyframe selects Match source only where it does not keep the canvas", (
 });
 
 test("a picture's own shape is not kept as the size of the next clip without a picture", () => {
-  assert.match(page, /const resolution = \(sourceSized && !keepsCanvas && matchedResolution\) \|\| videoSize;/);
+  assert.match(page, /return \{\s*negativePrompt,\s*width: videoSize\[0\],\s*height: videoSize\[1\],/);
   // A preset picked beside a picture gives the pixel count, not a stretched picture.
   assert.match(page, /setMatchSource\(\(on\) => on && keepsCanvas\);/);
 });

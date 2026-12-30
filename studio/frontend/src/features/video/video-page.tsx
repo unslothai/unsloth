@@ -108,7 +108,7 @@ import {
 } from "@/features/create";
 import type { LibraryItem } from "@/features/library";
 import { useLibraryStore } from "@/features/library/store";
-import { ArrivingNote, openPicture, useArrivingPictures, type PictureSource } from "@/features/create/arriving-pictures";
+import { ArrivingNote, openPicture, usePressWhileArriving, type PictureSource } from "@/features/create/arriving-pictures";
 import { referenceUploadSide } from "@/lib/image-fit";
 import { flushSync } from "react-dom";
 import {
@@ -166,6 +166,7 @@ import {
 } from "./clip-order";
 import { isSecondClick } from "@/lib/second-click";
 import { LoadedModelDetails } from "./loaded-model-details";
+import { JoinBeforeMenuItem } from "./join-clips-menu-item";
 import { useConnectedVideoModels } from "./use-connected-video-models";
 import { CloudVideoPicker, ConnectedVideoChips, ConnectedVideoFields, VideoRunOn, askForCloudVideo } from "./video-run-on";
 import { type MoreClip, clipUnknown, runSeeds, watchForLoss } from "./more-clips";
@@ -341,6 +342,7 @@ import { looksLikeLocalPath } from "@/features/hub/lib/local-path";
 import { generatePhaseLabel, sameGenerateProgress } from "@/lib/media-generate-phase";
 import { useNavigate, useSearch } from "@tanstack/react-router";
 import { confirmLinkedModel, modelLinkedFromOutside } from "@/lib/linked-model-arrival";
+import { takeMediaPick, useHandedMediaPick } from "@/lib/media-pick-handoff";
 import { useStagedDownload } from "@/features/hub/download-manager";
 import { isTauri } from "@/lib/api-base";
 import { copyToClipboard } from "@/lib/copy-to-clipboard";
@@ -1058,11 +1060,13 @@ function RecipePopover({
           ) : null}
           {video.seed != null ? <RecipeRow label="Seed" value={String(video.seed)} mono /> : null}
         </div>
-        <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
-          <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
-            Restore these settings
-          </Button>
-        </div>
+        {!video.joined_from && (
+          <div className="shrink-0 border-t border-border/60 px-3 py-2.5">
+            <Button size="sm" className="w-full gap-1.5" onClick={() => onRestore(video)}>
+              Restore these settings
+            </Button>
+          </div>
+        )}
       </PopoverContent>
     </Popover>
   );
@@ -1097,6 +1101,22 @@ function RecipeRow({
 
 type Busy = "loading" | "unloading" | null;
 type FollowedClip = { provider: string | null };
+type ClipForm = {
+  prompt: string;
+  negativePrompt: string;
+  seed: string;
+  runs: number;
+  steps: number;
+  guidance: number;
+  numFrames: number;
+  fps: number;
+  flowShift: number | null;
+  audioFlowShift: number | null;
+  referenceImageSize: "match" | "max";
+  continuationKeep: VideoContinuationKeep;
+  connectedSettings: ConnectedVideoSettings;
+  livePreview: boolean;
+};
 const CONNECTED_SETTINGS_KEY = "unsloth_video_connected_settings";
 const EMPTY_LORA_CATALOG: DiffusionLoraInfo[] = [];
 type H3Task = NonNullable<VideoLoadRequest["h3_task"]>;
@@ -1378,6 +1398,11 @@ function VideoGenerator({
   const [aspect, setAspect] = useState(() => matchAspect(...FALLBACK_RESOLUTION_PRESETS[0]!).key);
   // A family's first-render size must not replace a chosen/restored one.
   const resolutionChosen = useRef(false);
+  // The clip whose size the form holds, until another size is chosen.
+  const sizeOfClip = useRef<Pick<VideoFileSettings, "model" | "conditioning"> | null>(null);
+  // The size chosen by hand on the last visit: the stored form does not say who set its size.
+  const [storedHandSize, storeHandSize] = usePersistedChoice("unsloth_video_hand_size", "");
+  const handSize = useRef<string | null>(storedHandSize);
   const durationChosen = useRef(false);
   const [sizePicked, setSizePicked] = useState(false);
   const resolutionIntentRef = useRef(resolutionIntent);
@@ -1385,8 +1410,8 @@ function VideoGenerator({
     resolutionIntentRef.current = resolutionIntent;
   }, [resolutionIntent]);
   const [portrait, setPortrait] = useState(false);
-  const arriving = useArrivingPictures();
-  const { drop: dropArriving } = arriving;
+  const arriving = usePressWhileArriving<{ form: ClipForm; model: string; drawn: boolean }>("Your video is made");
+  const { drop: dropArriving, pressed, press, forget: dropPress } = arriving;
   const [firstFrame, storeFirstFrame] = useState<string | null>(null);
   const [lastFrame, storeLastFrame] = useState<string | null>(null);
   const setFirstFrame = useCallback((next: string | null) => {
@@ -1400,6 +1425,7 @@ function VideoGenerator({
   const [continuationClip, setContinuationClip] = useState<ReferenceMedia | null>(null);
   const [continuationKeep, setContinuationKeep] = useState<VideoContinuationKeep>("last");
   const [keyframeAspect, setKeyframeAspect] = useState<[number, number] | null>(null);
+  const [measuredSource, setMeasuredSource] = useState<string | null>(null);
   // Separate lists keep Ref2VA's request order: image, video, audio.
   const [referenceImages, setReferenceImages] = useState<StagedReferenceImage[]>([]);
   const [cropPictureIndex, setCropPictureIndex] = useState<number | null>(null);
@@ -1670,6 +1696,7 @@ function VideoGenerator({
   }, [canPickReferenceSize]);
 
   const [heldStart, setHeldStart] = useState<VideoStart | null>(null);
+  const continued = useRef<VideoStart | null>(null);
   const offeredStart = useVideoStartHandoffStore((s) => s.pending);
   const [startFrom, setStartFrom] = useState<"animate" | "continue">("animate");
   const [picking, setPicking] = useState<"animate" | "continue" | null>(null);
@@ -1688,6 +1715,7 @@ function VideoGenerator({
   useEffect(() => {
     if (!heldStart || !supportsFirstFrame) return;
     setFirstFrame(heldStart.dataUrl);
+    continued.current = heldStart;
     dropContinuationClip("a start frame replaces it");
     setRestoreGeneration((n) => n + 1);
     setHeldStart(null);
@@ -1709,7 +1737,10 @@ function VideoGenerator({
       try {
         const dataUrl = await galleryVideoFrame(video.id, "last");
         if (claimed !== continueRequest.current || !isMounted.current) return;
-        holdStart({ dataUrl, prompt: video.prompt }, "continue");
+        holdStart(
+          { dataUrl, prompt: video.joined_from ? undefined : video.prompt, clipId: video.id },
+          "continue",
+        );
         toast.success("The clip's last frame is the start of the next one", {
           description: "Describe what happens next, then generate.",
         });
@@ -1728,11 +1759,14 @@ function VideoGenerator({
   useEffect(() => {
     if (!canvasSource) {
       setKeyframeAspect(null);
+      setMeasuredSource(null);
       return;
     }
     let cancelled = false;
     const done = (size: [number, number] | null) => {
-      if (!cancelled) setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      if (cancelled) return;
+      setKeyframeAspect(size && size[0] > 0 && size[1] > 0 ? size : null);
+      setMeasuredSource(canvasSource);
     };
     if (canvasKeyframe) {
       const img = new Image();
@@ -1766,12 +1800,11 @@ function VideoGenerator({
   const shownSize = (sourceSized && matchedResolution) || videoSize;
 
   const videoPresetParams = useMemo<VideoGenerationPresetParams>(() => {
-    // MiniMax-H3: the picture's shape goes with the picture, the chosen size stays for the next clip.
-    const resolution = (sourceSized && !keepsCanvas && matchedResolution) || videoSize;
+    // The picture's size goes with the picture: the next clip or visit starts from the form's own.
     return {
       negativePrompt,
-      width: resolution[0],
-      height: resolution[1],
+      width: videoSize[0],
+      height: videoSize[1],
       durationSeconds: durationIntentSeconds,
       steps,
       guidance,
@@ -1779,7 +1812,7 @@ function VideoGenerator({
       audioFlowShift,
       fps: pendingPresetFps ? pendingPresetFps.fps : status?.defaults != null && fpsOptions ? fps : null,
     };
-  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, keepsCanvas, matchedResolution, negativePrompt, sourceSized, videoSize, steps]);
+  }, [audioFlowShift, durationIntentSeconds, flowShift, fps, fpsOptions, guidance, pendingPresetFps, status?.defaults, negativePrompt, videoSize, steps]);
   const defaultSteps = status?.defaults?.steps;
   const defaultGuidance = status?.defaults?.guidance;
   const fixedNote = fixedRecipeNote(status?.defaults, steps, guidance);
@@ -1866,6 +1899,9 @@ function VideoGenerator({
       if (!statusKnown) setPendingPresetFps({ fps: rate });
       else if (rate != null) setPickedFps(rate);
       setResolutionIntent(size);
+      resolutionChosen.current = handSize.current === `${params.width}x${params.height}`;
+      sizeOfClip.current = null;
+      handSize.current = null;
       const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
       setAspect(matched.key);
       setPortrait(matched.portrait);
@@ -1914,6 +1950,9 @@ function VideoGenerator({
     normalizeParams: normalizeVideoPresetParams,
     untouchedIsFresh: true,
   });
+  useEffect(() => {
+    if (videoPresets.hydrated) storeHandSize(resolutionChosen.current ? `${videoSize[0]}x${videoSize[1]}` : "");
+  }, [sizePicked, storeHandSize, videoPresets.hydrated, videoSize]);
   const claimVideoRecipe = videoPresets.claimRecipe;
   const videoFormClaimId = videoPresets.formClaimId;
   const formSettings = useRef<{ steps: number; guidance: number }>(VIDEO_DEFAULT_GEN);
@@ -2007,10 +2046,13 @@ function VideoGenerator({
     if (has === hadKeyframeRef.current) return;
     if (has && !matchedResolution && !shapeRefused) return;
     hadKeyframeRef.current = has;
-    // A restored MiniMax-H3 clip's own size stays when its picture is added again.
-    setMatchSource(has && autoMatchSource && !(keepsCanvas && restoredSizeRef.current));
+    // A restored clip's own size stays when its picture is added again, where this model can draw it.
+    const drawable = videoSize[0] === resolutionIntent[0] && videoSize[1] === resolutionIntent[1];
+    const matches = matchedResolution?.[0] === videoSize[0] && matchedResolution[1] === videoSize[1];
+    const keepsRestored = restoredSizeRef.current && (keepsCanvas || (drawable && !matches));
+    setMatchSource(has && autoMatchSource && !keepsRestored);
     if (has) restoredSizeRef.current = false;
-  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, shapeRefused]);
+  }, [autoMatchSource, canvasSource, keepsCanvas, matchedResolution, resolutionIntent, shapeRefused, videoSize]);
 
   const restoredClipLanded = useCallback(
     (loaded: VideoStatus | null) =>
@@ -2018,6 +2060,7 @@ function VideoGenerator({
     [],
   );
   const prevFamilyRef = useRef<string | null>(null);
+  const sizedModel = useRef("");
   const prevFpsRef = useRef(fps);
   useEffect(() => {
     const familyChanged = loadedFamily !== prevFamilyRef.current;
@@ -2029,12 +2072,27 @@ function VideoGenerator({
       videoPresets.storedRecipe,
       pickRecipeSuperseded.current?.() ?? false,
     ) && !restoredClipLanded(status);
-    if (familyChanged && loadedFamily && applyFamilyDefault && !resolutionChosen.current) {
+    // Reapply and another precision load the same model again: its size stays as it is.
+    const model = loadedCheckpointKey(status);
+    const newModel = model !== "" && model !== sizedModel.current;
+    if (newModel) sizedModel.current = model;
+    const clip = newModel && !restoredClipLanded(status) ? sizeOfClip.current : null;
+    const held = heldVideoSize(...resolutionIntentRef.current, sizeLimits);
+    const undrawable = clip !== null && held.some((side, i) => side !== resolutionIntentRef.current[i]);
+    if (undrawable || (clip && /minimax[-_]?h3/i.test(clip.model ?? "") && otherH3Mode(clip, status?.h3_task))) {
+      sizeOfClip.current = null;
+      resolutionChosen.current = false;
+    }
+    if (newModel && applyFamilyDefault && !resolutionChosen.current) {
       const firstSize: [number, number] | null | undefined =
         residentWidth && residentHeight
           ? [residentWidth, residentHeight]
           : familyFirstRenderResolution(status?.defaults, resolutionPresets, resolutionIntentRef.current);
       if (firstSize) showResolution(firstSize);
+      if (firstSize && undrawable)
+        toast.info(`Video size set to ${firstSize[0]}x${firstSize[1]}`, {
+          description: "This model cannot draw the size of the restored clip.",
+        });
     }
     if (familyChanged && loadedFamily) familySeeded.current = true;
     if (familyChanged && loadedFamily && familyDefaultFrames && applyFamilyDefault && !durationChosen.current) {
@@ -2062,6 +2120,7 @@ function VideoGenerator({
     resolutionPresets,
     restoredClipLanded,
     showResolution,
+    sizeLimits,
     status,
     videoPresets.storedRecipe,
   ]);
@@ -2240,6 +2299,7 @@ function VideoGenerator({
   }, [status]);
   const restoreSettings = useCallback(
     (video: VideoFileSettings & Pick<Partial<GalleryVideo>, "generator">) => {
+      dropArriving();
       if (video.conditioning === "restyle") {
         setRestyleRecipe({ prompt: video.prompt ?? "", seed: String(video.seed ?? "") });
         setPageMode("restyle");
@@ -2285,6 +2345,7 @@ function VideoGenerator({
       if (video.width && video.height) {
         const size = fitVideoSize(video.width, video.height, sizeLimits);
         resolutionChosen.current = true;
+        sizeOfClip.current = video;
         setResolutionIntent([video.width, video.height]);
         const matched = videoSizeAspect(size[0], size[1], sizeLimits, ASPECT_RATIOS);
         setAspect(matched.key);
@@ -2312,6 +2373,7 @@ function VideoGenerator({
           setNumFrames(clipFrames);
         }
       }
+
       setHeldStart(null);
       setFirstFrame(null);
       setLastFrame(null);
@@ -2338,7 +2400,7 @@ function VideoGenerator({
         });
       }
     },
-    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf],
+    [sizeLimits, durationOptions, fpsOptions, durationTargets, frameStep, frameOffset, minFrames, maxFrames, setPickedFps, statusKnown, connectedModels, generator, localRefusal, showPrecisionOf, dropArriving],
   );
 
   const importFileRef = useRef<HTMLInputElement>(null);
@@ -3746,6 +3808,17 @@ function VideoGenerator({
     ],
   );
 
+  const handedPick = useHandedMediaPick("video");
+  useEffect(() => {
+    if (!(active && videoPresets.hydrated && handedPick)) return;
+    if (!takeMediaPick(handedPick)) return;
+    if (busy !== null) {
+      toast.info("Video is busy", { description: "Wait until it is done, then choose Run again." });
+      return;
+    }
+    handleModelSelect(handedPick.id, handedPick.meta);
+  }, [active, busy, handedPick, handleModelSelect, videoPresets.hydrated]);
+
   const loraCapable = videoLoraCapable(status);
   const loraFamily = loraCapable ? (status?.family ?? null) : null;
   const loraTask = loraCapable ? (status?.h3_task ?? null) : null;
@@ -3925,6 +3998,7 @@ function VideoGenerator({
     const size = fitVideoSize(width, height, sizeLimits);
     if (quantRevert.current) quantRevert.current.size = undefined;
     resolutionChosen.current = true;
+    sizeOfClip.current = null;
     restoredSizeRef.current = false;
     setSizePicked(true);
     setResolutionIntent(size);
@@ -3970,7 +4044,21 @@ function VideoGenerator({
     setPortrait((p) => !p);
   };
 
-  const handleGenerate = useCallback(async (confirmed = false) => {
+  const clipForm = useMemo(
+    () => ({
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    }),
+    [
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    ],
+  );
+  const handleGenerate = useCallback(async (confirmed = false, submitted?: ClipForm) => {
+    const {
+      prompt, negativePrompt, seed, runs, steps, guidance, numFrames, fps, flowShift, audioFlowShift,
+      referenceImageSize, continuationKeep, connectedSettings, livePreview,
+    } = submitted ?? clipForm;
     if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
     if (!prompt.trim()) {
       toast.error("Prompt is empty");
@@ -4012,7 +4100,7 @@ function VideoGenerator({
     }
     const summary = hosted && !confirmed ? orderSummary(hosted, connectedSettings, runs) : null;
     if (hosted && summary?.asksFirst) {
-      const order = () => void handleGenerateRef.current(true);
+      const order = () => void handleGenerateRef.current(true, submitted);
       setOrderAsk({ provider: hosted.provider_name, clips: runs, order, ...summary });
       return;
     }
@@ -4081,6 +4169,10 @@ function VideoGenerator({
     const send = async (runSeed: number) => {
       const named = {
         ...request,
+        continued_from:
+          request.first_frame && continued.current?.dataUrl === request.first_frame
+            ? continued.current.clipId
+            : undefined,
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };
@@ -4196,7 +4288,7 @@ function VideoGenerator({
     if (seeds.length > 1) await (runsQueued.current = queueRuns(seeds.slice(1)));
   }, [
     addMoreClip,
-    connectedSettings,
+    clipForm,
     defaultGuidance,
     defaultSteps,
     fixedNote,
@@ -4204,17 +4296,8 @@ function VideoGenerator({
     heldStart,
     hosted,
     modelKnown,
-    runs,
     setGenStep,
-    livePreview,
-    prompt,
-    negativePrompt,
-    guidance,
-    seed,
     generateCanvas,
-    numFrames,
-    fps,
-    steps,
     status?.supports_cfg,
     status?.model_ref,
     supportsFirstFrame,
@@ -4226,15 +4309,11 @@ function VideoGenerator({
     referenceVideos,
     referenceAudios,
     canPickReferenceSize,
-    referenceImageSize,
-    flowShift,
     defaultFlowShift,
-    audioFlowShift,
     defaultAudioFlowShift,
     canPickAudioFlowShift,
     supportsContinuation,
     continuationClip,
-    continuationKeep,
     startGenPoll,
     startQueuePoll,
     storeVideoJob,
@@ -4272,7 +4351,32 @@ function VideoGenerator({
       emptyNote
     );
   const readyToGenerate =
-    !arriving.busy && (hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null));
+    hosted !== null || (status?.loaded === true && statusKnown && pendingPresetFps == null);
+  const runHeld = recoveringVideo || addingRuns || (!hosted && busy !== null) || !readyToGenerate;
+  const canRun = !runHeld && pressed === null && Boolean(prompt.trim());
+  const pressModel = hosted ? generator : `${status?.model_ref}|${status?.h3_task}`;
+  const runOrRemember = () => {
+    if (!arriving.busy) return void handleGenerate();
+    if (admitting.current || isSecondClick(submittedAt.current, performance.now())) return;
+    press({ form: clipForm, model: pressModel, drawn: false });
+  };
+  const measuringPicture = canvasSource !== null && measuredSource !== canvasSource;
+  const inputCount =
+    [firstFrame ?? heldStart, lastFrame, continuationClip].filter(Boolean).length +
+    referenceImages.length + referenceVideos.length + referenceAudios.length;
+  const inputsBefore = useRef(0);
+  useEffect(() => {
+    const removed = inputCount < inputsBefore.current;
+    inputsBefore.current = inputCount;
+    if (pressed && (removed || pageMode !== "create")) return dropPress();
+    if (!pressed || arriving.busy) return;
+    if (pressed.model !== pressModel) return dropPress();
+    if (runHeld || measuringPicture) return;
+    // The size that follows the picture is set in this drawing and read in the next one.
+    if (!pressed.drawn) return press({ ...pressed, drawn: true });
+    dropPress();
+    void handleGenerate(false, pressed.form);
+  });
 
   const loadControls = (
     <>
@@ -4712,9 +4816,9 @@ function VideoGenerator({
       else setSelectorOpen(true);
       return;
     }
-    if (recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || !readyToGenerate) return;
+    if (!canRun) return;
     if (useCreateView.getState().dictating) return;
-    void handleGenerate();
+    runOrRemember();
   };
   // Enter flushes the typed prompt first; the run starts from the render that has it.
   const [submitAsk, setSubmitAsk] = useState(0);
@@ -4989,6 +5093,7 @@ function VideoGenerator({
                     <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
                     Continue this clip
                   </DropdownMenuItem>
+                  <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
                 </>
               )}
               more={(item) => (
@@ -5020,10 +5125,13 @@ function VideoGenerator({
               }
               menuItems={(item) =>
                 wallMedia(item.id) === "video" ? (
-                  <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
-                    <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
-                    Continue this clip
-                  </DropdownMenuItem>
+                  <>
+                    <DropdownMenuItem onClick={() => withVideo(item, continueClip)}>
+                      <HugeiconsIcon icon={ArrowRight02Icon} strokeWidth={1.75} className="size-icon" />
+                      Continue this clip
+                    </DropdownMenuItem>
+                    <JoinBeforeMenuItem item={item} label="Join with the clip before it" />
+                  </>
                 ) : null
               }
               empty={
@@ -5170,8 +5278,8 @@ function VideoGenerator({
                         </Button>
                         <RunArrow
                           label={runs > 1 ? `Queue ${runs} more` : "Queue"}
-                          disabled={recoveringVideo || addingRuns || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
-                          onClick={() => void handleGenerate()}
+                          disabled={!canRun || ideas.writing}
+                          onClick={runOrRemember}
                         />
                       </>
                     ) : needsModel ? null : (
@@ -5198,7 +5306,7 @@ function VideoGenerator({
                         <RunArrow
                           type="submit"
                           label="Generate"
-                          disabled={recoveringVideo || (!hosted && busy !== null) || !prompt.trim() || ideas.writing || !readyToGenerate}
+                          disabled={!canRun || ideas.writing}
                         />
                       </>
                     )}

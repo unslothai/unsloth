@@ -482,7 +482,7 @@ def loose_diffusion_checkpoint_rows(
     from hub.utils.comfy_models import loose_diffusion_checkpoints
 
     rows: List[LocalModelInfo] = []
-    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit):
+    for path in loose_diffusion_checkpoints(folder, entry_limit = entry_limit, unsupported = True):
         if limit is not None and len(rows) >= limit:
             break
         try:
@@ -879,12 +879,29 @@ def _scan_hf_cache(
         rows = _precision_folder_rows(model_id, repo_dir, rows)
         # Denoiser-less pipeline: partial so no picker loads it, flagged so the Hub offers no Continue.
         latest_snapshot = hf_cache_scan.latest_snapshot_dir(repo_dir)
+        no_denoiser = not snapshot_partial and hf_cache_scan.snapshot_pipeline_missing_denoiser(
+            latest_snapshot
+        )
+        # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
+        denoiser_absent = no_denoiser and not (
+            active_cache and _prequant_stands_in(model_id, latest_snapshot)
+        )
+        if no_denoiser and not denoiser_absent:
+            rows = [
+                row.model_copy(
+                    update = {
+                        "model_format": "safetensors",
+                        "runtime": model_common._runtime_for_format("safetensors"),
+                        "inventory_id": _local_inventory_id(row.source, "safetensors", model_id),
+                        "partial": False,
+                    }
+                )
+                if row.model_format == "unknown"
+                else row
+                for row in rows
+            ]
         if not snapshot_partial and (
-            (
-                hf_cache_scan.snapshot_pipeline_missing_denoiser(latest_snapshot)
-                # A cached FP8/INT8 denoiser serves only loads by repo id, which needs the active cache.
-                and not (active_cache and _prequant_stands_in(model_id, latest_snapshot))
-            )
+            denoiser_absent
             or hf_cache_scan.snapshot_is_encoder_companion(model_id, repo_dir, latest_snapshot)
         ):
             # Some denoiser shards on disk means a torn download: partial, but not flagged.
@@ -2196,12 +2213,19 @@ async def list_local_models_response(
             for model in response.models:
                 task, audio_type = catalog_classification._local_model_classification(model)
                 workflows = catalog_classification.local_audio_workflows(model, audio_type)
+                try:
+                    family, problem = catalog_classification.local_media_facts(model, task)
+                except Exception as e:  # noqa: BLE001
+                    logger.warning("Could not read a local media model: %s", scrub_paths(e))
+                    family = problem = None
                 models.append(
                     model.model_copy(
                         update = {
                             "task": task,
                             "audio_type": audio_type,
                             "audio_tools": catalog_classification.local_audio_tools(model, task),
+                            "media_family": family,
+                            "problem": problem,
                             **({"audio_workflows": workflows} if workflows else {}),
                         }
                     )

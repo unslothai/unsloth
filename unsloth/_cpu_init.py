@@ -143,6 +143,12 @@ try:
 except Exception:
     pass
 
+try:
+    from ._frame_block import install_frame_block
+    install_frame_block()
+except Exception:
+    pass
+
 # TRL's fused LM head runs `model.base_model`, the whole causal LM for Llama4ForCausalLM: run its decoder instead.
 from .import_fixes import fix_trl_fused_lm_head_backbone
 
