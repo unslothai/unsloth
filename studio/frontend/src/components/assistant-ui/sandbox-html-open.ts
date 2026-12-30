@@ -15,7 +15,12 @@ export type SandboxHtmlPorts = {
   openPage: (page: { sandbox: SandboxHtmlTarget; code: string; name: string; key: string; view: HtmlView }) => void;
 };
 
-export type SandboxHtmlTarget = { sessionId: string; file: string };
+export type SandboxHtmlTarget = {
+  sessionId: string;
+  file: string;
+  pictures?: Record<string, string>;
+  onMissing?: (name: string) => void;
+};
 
 export type StillWanted = () => boolean;
 

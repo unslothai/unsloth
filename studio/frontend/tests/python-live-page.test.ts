@@ -7,10 +7,32 @@ import test from "node:test";
 import { registerBundlerResolver } from "./helpers/kit.ts";
 
 registerBundlerResolver();
-const { loadSavedPage, savedPages } = await import("../src/features/chat/live/python-page.ts");
+const { loadSavedPage, savedPages, withPictures } = await import("../src/features/chat/live/python-page.ts");
 
 const VERSION = "a".repeat(64);
 const PAGE = { sessionId: "chat", file: "beam.html", version: VERSION };
+
+test("reopened pages and downloads never embed a replacement plot", async () => {
+  const image = "c".repeat(64);
+  const files = [{ name: "out/beam.html", version: VERSION, pictures: { "out/a b.png": image } }];
+  const result = { text: "", images: [], sessionId: "project-p", folder: 3, files };
+  const messages = [{ id: "m", parts: [{ type: "tool-call", toolName: "python", result }] }];
+  const [page] = savedPages("beam.html", messages, "m", 1)!;
+  const source = '<img src="a%20b.png">';
+  const calls: string[] = [];
+  const html = await withPictures(source, { ...page, sessionId: page.sessionId + "\u0000left" }, async (url) => {
+    calls.push(String(url));
+    return new Response(Uint8Array.of(137, 80, 78, 71), {
+      headers: { "Content-Type": "image/png", "Content-Length": "4" },
+    });
+  });
+  assert.equal(html, '<img src="data:image/png;base64,iVBORw==">');
+  assert.deepEqual(calls, [`/api/inference/sandbox-page?session_id=project-p%403&filename=out%2Fa+b.png&version=${image}`]);
+  const missing: string[] = [];
+  const target = { ...page, onMissing: (path: string) => missing.push(path) };
+  assert.equal(await withPictures(source, target, async () => new Response(null, { status: 404 })), '<img src="data:,">');
+  assert.deepEqual(missing, ["a b.png"]);
+});
 
 test("only a block that holds nothing but a file name means a saved page", () => {
   const result = { text: "", images: [], sessionId: "chat", files: [{ name: "beam.html", size: 1, version: VERSION }] };

@@ -2,7 +2,7 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import type { DefaultTreeAdapterMap } from "parse5";
-import { isLaterVersion, sandboxFilePath } from "./sandbox-files.ts";
+import { isLaterVersion, sandboxFilePath, splitSideSession } from "./sandbox-files.ts";
 import type { SandboxHtmlTarget } from "./sandbox-html-open.ts";
 
 // Set only for explicitly opened files, never inferred.
@@ -95,7 +95,7 @@ async function imageReferences(html: string) {
 
 export async function embedSandboxImages(
   html: string,
-  { sessionId, file }: SandboxHtmlTarget,
+  { sessionId, file, pictures, onMissing }: SandboxHtmlTarget,
   fetchFile: typeof fetch,
   {
     signal,
@@ -112,6 +112,7 @@ export async function embedSandboxImages(
     return html;
   }
   const refs = await imageReferences(html);
+  const missing = pictures && new Set(refs.keys());
   const patches: Array<Location & { url: string }> = [];
   const pending = refs.entries();
   let remaining = Math.min(maxBytes, MAX_BYTES);
@@ -128,10 +129,13 @@ export async function embedSandboxImages(
         return;
       }
       try {
-        const response = await fetchFile(
-          sandboxFilePath(sessionId, `${folder}${path}`),
-          { signal: stop.signal },
-        );
+        const filename = folder + path;
+        const version = pictures?.[filename];
+        if (pictures && (typeof version !== "string" || !/^[0-9a-f]{64}$/.test(version))) continue;
+        const address = version
+          ? `/api/inference/sandbox-page?${new URLSearchParams({ session_id: splitSideSession(sessionId).sessionId, filename, version })}`
+          : sandboxFilePath(sessionId, filename);
+        const response = await fetchFile(address, { signal: stop.signal });
         const mime = response.headers.get("content-type") ?? "";
         const size = Number(response.headers.get("content-length"));
         const cost = size * locations.length;
@@ -147,7 +151,7 @@ export async function embedSandboxImages(
         }
         remaining -= cost;
         const bytes = new Uint8Array(await response.arrayBuffer());
-        if (bytes.length !== size || !SIGNATURES[mime](bytes)) {
+        if (stop.signal.aborted || bytes.length !== size || !SIGNATURES[mime](bytes)) {
           continue;
         }
         let binary = "";
@@ -155,6 +159,7 @@ export async function embedSandboxImages(
           binary += String.fromCharCode(...bytes.subarray(i, i + 8192));
         }
         const url = `data:${mime};base64,${btoa(binary)}`;
+        missing?.delete(path);
         for (const loc of locations) {
           patches.push({ ...loc, url });
         }
@@ -169,6 +174,12 @@ export async function embedSandboxImages(
   } finally {
     clearTimeout(timer);
     signal?.removeEventListener("abort", abort);
+  }
+  // Don't let a downloaded report silently load a newer plot from beside it.
+  const first = missing?.values().next().value;
+  if (first && !signal?.aborted) onMissing?.(first);
+  for (const path of missing ?? []) {
+    for (const loc of refs.get(path) ?? []) patches.push({ ...loc, url: "data:," });
   }
   let result = "";
   let offset = 0;

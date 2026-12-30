@@ -35,7 +35,7 @@ import { fileNameOf } from "./live-text";
 import { useAddToMessageBox } from "./message-box";
 import type { PageLine, PageView } from "./page-manager";
 import { type PageFault, withPictures } from "./python-page";
-import { useLivePage } from "./use-live-page";
+import { pageOrigin, useLivePage } from "./use-live-page";
 
 const HOSTS_SHOWN = 3;
 
@@ -230,14 +230,14 @@ export default function LivePage({
   const openBeside = () => {
     const key = `live:${page?.id.pageKey}:${messageId}`;
     const name = file ? fileNameOf(file.file) : `${title}.html`;
-    const sandbox = file ? { sessionId: file.sessionId, file: file.file } : undefined;
+    const sandbox = file ? pageOrigin(file) : undefined;
     standalone(source).then(
       (code) => openHtmlInBrowser({ key, name, code, sandbox }),
       () => toast.error(t("browser.file.reactFailed")),
     );
   };
   const download = async () => {
-    const text = file ? await withPictures(source, file, authFetch) : source;
+    const text = file ? await withPictures(source, pageOrigin(file), authFetch) : source;
     const name = file ? fileNameOf(file.file) : getArtifactFilename({ title });
     await downloadFile(await standalone(text), name, "text/html;charset=utf-8");
   };

@@ -29,13 +29,14 @@ function listedFiles(part: unknown): SavedPage[] {
   if (typeof toolName !== "string" || !SANDBOX_FILE_TOOLS.has(toolName) || !isSandboxToolResult(result)) return [];
   const sessionId = folderSession(result);
   const { files } = result as { files?: SandboxFile[] | null };
+  const pictures = files?.[0]?.pictures;
   const page = (file: string, version?: string | null, size?: number | null): SavedPage => {
     if (version === "too-large" || (size ?? 0) > EXTERNAL_PAGE_MAX_BYTES) {
       return { sessionId, file, fault: "fileTooLarge" };
     }
     if (version === undefined) return { sessionId, file };
     return typeof version === "string" && VERSION_RE.test(version)
-      ? { sessionId, file, version }
+      ? { sessionId, file, version, ...(pictures && { pictures }) }
       : { sessionId, file, fault: "fileMissing" };
   };
   const pages = (files ?? []).map(({ name, version, size }) => page(name, version, size));

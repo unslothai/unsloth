@@ -102,6 +102,13 @@ test("a paragraph of stored images and nothing else is a gallery", () => {
 const chart = (rows: string[][], locale = "en") => chartOf(nodeOf("table", table(...rows)), locale);
 const column = (header: string, ...cells: string[]) => [["", header], ...cells.map((cell, at) => ["abcdefghi"[at], cell])];
 
+test("a long number with a currency, fraction or unit is still a measurement", () => {
+  for (const [a, b] of [["$120000000.00", "$90000000.00"], ["120000000 kg", "90000000 kg"], ["120000000.0", "90000000.0"]]) {
+    assert.deepEqual(chart(column("Sales", a, b))?.panels[0].series[0].values, [120000000, 90000000], a);
+  }
+  assert.equal(chart(column("Account", "123456789", "987654321")), null);
+});
+
 test("a chart is a line over dates or an ordered range, otherwise bars", () => {
   const over = (...labels: string[]) => {
     const found = chart([["x", "y"], ...labels.map((label) => [label, "5"])]);

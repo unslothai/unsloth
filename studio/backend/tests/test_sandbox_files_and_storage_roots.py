@@ -927,6 +927,35 @@ def test_an_overwritten_temporary_page_never_shows_the_new_answer_in_an_old_repl
     assert client.get("/sandbox-page", params = query).content == b"<p>2</p>"
 
 
+def test_a_report_keeps_its_original_plot(tmp_path, monkeypatch):
+    tools, client = _page_client(tmp_path, monkeypatch)
+    session = "__LOCALID_plots"
+    root = tools.get_sandbox_workdir(session)
+    folder = Path(root) / "out"
+    folder.mkdir()
+    plot = folder / "a b.png"
+    plot.write_bytes(b"original")
+    page = folder / "report.html"
+    page.write_bytes(b'<img src="./a%20b.png?scale=2"><img src="missing.png">')
+    name = "out/a b.png"
+    version = hashlib.sha256(b"original").hexdigest()
+    history = tools.file_history.store()
+    history.begin("chat", root, "u1", tools.file_history._probe(root, [name]))
+    for output in (
+        tools._created_file_sentinels(root, {}),
+        tools._edit_file_sentinel(str(page), root, edited = True),
+    ):
+        row = json.loads(output.partition("__FILES__:")[2].splitlines()[0])[0]
+        assert row["pictures"] == {name: version}
+    plot.write_bytes(b"replacement")
+    query = {"session_id": session, "filename": name}
+    assert client.get("/sandbox-page", params = query).status_code == 404
+    response = client.get("/sandbox-page", params = query | {"version": version})
+    assert response.headers["content-type"] == "image/png"
+    assert response.content == b"original"
+    assert client.get("/sandbox-page", params = query | {"version": "a" * 64}).status_code == 404
+
+
 def test_only_pages_inside_the_folder_and_up_to_8_mb_come_from_the_page_route(
     tmp_path, monkeypatch
 ):

@@ -13993,13 +13993,48 @@ def _edit_file_downloadable_name(target: str, workdir: str) -> "str | None":
 
 _PAGE_SUFFIXES = (".html", ".htm")
 _SANDBOX_PAGE_MAX_BYTES = 8 * 1024 * 1024
+_PAGE_IMAGES_MAX_BYTES = 48 << 20
 
 
 def _is_page(name: str) -> bool:
     return name.lower().endswith(_PAGE_SUFFIXES)
 
 
-def _page_version(workdir: "str | None", name: str, size: "int | None") -> str:
+class _PageImages(HTMLParser):
+    def __init__(self, folder, paths):
+        super().__init__()
+        self.folder = folder
+        self.paths = paths
+
+    def handle_starttag(self, tag, attrs):
+        if tag != "img" or len(self.paths) >= 256:
+            return
+        src = (dict(attrs).get("src") or "").strip().split("?", 1)[0].split("#", 1)[0]
+        if os.path.splitext(src)[1].lower() not in _IMAGE_EXTS:
+            return
+        parts = [urllib.parse.unquote(p) for p in src.split("/")]
+        if all(p == "." or (_servable_segment(p) and ":" not in p and "%" not in p) for p in parts):
+            self.paths[self.folder + "/".join(p for p in parts if p != ".")] = None
+
+
+def _page_pictures(workdir, paths, entry):
+    pictures = {}
+    remaining = _PAGE_IMAGES_MAX_BYTES
+    for name in paths:
+        if remaining <= 0:
+            break
+        try:
+            data = _read_changed_file(workdir, name, remaining)
+        except OSError:
+            continue
+        if len(data) <= remaining:
+            pictures[name] = hashlib.sha256(data).hexdigest()
+        remaining -= len(data)
+    if pictures:
+        entry["pictures"] = pictures
+
+
+def _page_version(workdir: "str | None", name: str, size: "int | None", paths: dict) -> str:
     # Omitting a version tells older replies to load the current file by name.
     if not workdir or size is None:
         return "unavailable"
@@ -14009,7 +14044,13 @@ def _page_version(workdir: "str | None", name: str, size: "int | None") -> str:
         page = _read_changed_file(workdir, name, size)
     except OSError:
         return "unavailable"
-    return hashlib.sha256(page).hexdigest() if len(page) == size else "unavailable"
+    if len(page) != size:
+        return "unavailable"
+    encoding = "utf-16" if page.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8"
+    if encoding == "utf-16" or re.search(b"<img", page, re.I):
+        with contextlib.suppress(AssertionError, ValueError):
+            _PageImages(name[: name.rfind("/") + 1], paths).feed(page.decode(encoding, "replace"))
+    return hashlib.sha256(page).hexdigest()
 
 
 def _file_entry(
@@ -14039,8 +14080,11 @@ def _edit_file_sentinel(
         size = os.stat(target).st_size
     except OSError:
         return ""
-    version = _page_version(workdir, name, size) if _is_page(name) else None
-    return "\n__FILES__:" + json.dumps([_file_entry(name, size, version, edited)])
+    paths = {}
+    version = _page_version(workdir, name, size, paths) if _is_page(name) else None
+    entry = _file_entry(name, size, version, edited)
+    _page_pictures(workdir, paths, entry)
+    return "\n__FILES__:" + json.dumps([entry])
 
 
 def _edit_file_parent(
@@ -27749,13 +27793,14 @@ def _created_file_sentinels(
     images = _card_rows(images, after)
     entries = []
     versions = {}
+    paths = {}
     budget = file_history.CALL_BUDGET_BYTES
     for name in dict.fromkeys([*pages, *html]):
         size = after[name][1]
         if size > _SANDBOX_PAGE_MAX_BYTES:
             versions[name] = "too-large"
         elif size <= budget:
-            versions[name] = _page_version(workdir, name, size)
+            versions[name] = _page_version(workdir, name, size, paths)
             budget -= size
         else:
             versions[name] = "unavailable"
@@ -27765,6 +27810,8 @@ def _created_file_sentinels(
         except OSError:
             size = None
         entries.append(_file_entry(name, size, versions.get(name)))
+    if paths:
+        _page_pictures(workdir, paths, entries[0])
     # File cards are capped; a live block can still name a page beyond the cap.
     if len(listed) < len(changed) and html:
         shown = set(listed)

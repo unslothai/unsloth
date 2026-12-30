@@ -7,6 +7,7 @@ import { useSideSession } from "@/components/assistant-ui/use-side-session";
 import { authFetch } from "@/features/auth";
 import { translate } from "@/i18n";
 import { isExpanded, subscribeExpanded } from "@/lib/expanded-surface";
+import { toast } from "@/lib/toast";
 import { useAuiState } from "@assistant-ui/react";
 import {
   type RefObject,
@@ -34,6 +35,13 @@ const FIRST_HEIGHT = 400;
 const CHAT_SHARE = 0.8;
 
 let manager: PageManager | null = null;
+
+export function pageOrigin({ sessionId, file, version, pictures }: SavedPage) {
+  return {
+    sessionId, file, pictures: version ? pictures ?? {} : undefined,
+    onMissing: (name: string) => toast.error(translate("liveReplies.page.fileMissing", { name })),
+  };
+}
 
 function pageManager(): PageManager {
   if (manager) return manager;
@@ -173,7 +181,7 @@ export function useLivePage(fence: LiveFence, place: RefObject<HTMLElement | nul
       block: { source, lang, title: titleOf({ source: written, lang: writtenLang, kind }, file, liveNames()) },
       startsItself: mark === "pages",
       clicked: againRef.current,
-      python: file ? { sessionId: file.sessionId, file: file.file } : undefined,
+      python: file ? pageOrigin(file) : undefined,
       occurrence,
     });
     againRef.current = false;

@@ -105,7 +105,7 @@ export type TableNumbers = {
 const NUMBER_HEADER = /(?:^|[\s_-])(?:ids?|uuid|no\.|nr\.?|n[°º]\.?)$|[#№]$|^(?:编号|編號|序号|序號|番号|번호)$/i;
 const CAMEL_CASE_ID = /[a-z]I[dD]$/;
 const MONTH_AND_YEAR = /^\d{1,2}\.\d{4}$/;
-const ID_DIGITS = /(?<![\d.,'’\u066B\u066C\s])(?:0\d|\d{9})/;
+const ID_DIGITS = /^(?:0\d+|\d{9,})$/;
 const PANEL_SERIES = 4;
 const PANEL_RANGE = 10;
 

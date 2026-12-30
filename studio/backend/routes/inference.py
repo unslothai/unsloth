@@ -45455,12 +45455,19 @@ async def serve_sandbox_file(
 
 def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> bytes:
     from core.inference import file_history
-    from core.inference.tools import _SANDBOX_PAGE_MAX_BYTES, _is_page, _read_changed_file
+    from core.inference.tools import (
+        _PAGE_IMAGES_MAX_BYTES,
+        _SANDBOX_PAGE_MAX_BYTES,
+        _is_page,
+        _read_changed_file,
+    )
 
-    if not _is_page(filename) or (
-        version is not None and not _re.fullmatch(r"[0-9a-f]{64}", version)
-    ):
+    image = os.path.splitext(filename)[1].lower() in _SANDBOX_MEDIA_TYPES
+    if not _is_page(filename) and not (image and version):
         raise HTTPException(status_code = 404, detail = "Not found")
+    if version is not None and not _re.fullmatch(r"[0-9a-f]{64}", version):
+        raise HTTPException(status_code = 404, detail = "Not found")
+    limit = _PAGE_IMAGES_MAX_BYTES if image else _SANDBOX_PAGE_MAX_BYTES
     sandbox_dir, _path = _contained_sandbox_path(session_id, filename)
     name = "/".join(p for p in filename.replace("\\", "/").split("/") if p not in ("", "."))
     page = None
@@ -45476,13 +45483,13 @@ def _sandbox_page(session_id: str, filename: str, version: Optional[str]) -> byt
     if page is None:
         sandbox_dir, _path = _sandbox_regular_file(session_id, filename)
         try:
-            page = _read_changed_file(sandbox_dir, name, _SANDBOX_PAGE_MAX_BYTES)
+            page = _read_changed_file(sandbox_dir, name, limit)
         except OSError:
             raise HTTPException(status_code = 404, detail = "Not found") from None
-        too_large = len(page) > _SANDBOX_PAGE_MAX_BYTES
+        too_large = len(page) > limit
         if version is not None and not too_large and _hashlib.sha256(page).hexdigest() != version:
             raise HTTPException(status_code = 404, detail = "Not found")
-    if len(page) > _SANDBOX_PAGE_MAX_BYTES:
+    if len(page) > limit:
         raise HTTPException(status_code = 413, detail = "This page is too large to show in a reply")
     return page
 
@@ -45503,7 +45510,9 @@ async def get_sandbox_page(
     page = await run_in_threadpool(_sandbox_page, session_id, filename, version)
     return Response(
         content = page,
-        media_type = "application/octet-stream",
+        media_type = _SANDBOX_MEDIA_TYPES.get(
+            os.path.splitext(filename)[1].lower(), "application/octet-stream"
+        ),
         headers = {
             "Cache-Control": "private, no-store",
             "Content-Disposition": attachment_disposition(os.path.basename(filename), "download"),
