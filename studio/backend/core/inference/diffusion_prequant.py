@@ -2241,6 +2241,10 @@ def _other_weights_cached(repo_id: str, snapshot: Any) -> bool:
                 continue
         elif hosted_text_encoder_cached(fam, repo_id, name):
             continue
+        elif name == "text_encoder" and getattr(fam, "name", None) == "ltx-2.5":
+            from .video_ltx25 import LTX25_TE_HOSTED_FILE, LTX25_TE_HOSTED_REPO
+            if _local_te_path(LTX25_TE_HOSTED_REPO, LTX25_TE_HOSTED_FILE) is not None:
+                continue
         if name == "text_encoder_4":
             # HiDream names it but takes it from the Llama repository.
             if not _dense_component_cached(HIDREAM_LLAMA_REPO, ""):

@@ -618,6 +618,23 @@ PROFILES["gfx1151_torch_pk_off"] = {
     **PROFILES["gfx1151_torch_pk"],
     "env": {"UNSLOTH_HIP_PROMPT_KERNELS": "0"},
 }
+PROFILES["gfx1151_release"] = {k: v for k, v in PROFILES["gfx1151_torch"].items() if k != "hc_lib"}
+# Built-in graphics that nobody measured, with ROCm PyTorch and as --list-devices alone names them.
+_SHARED_RAM = {"ram_mib": 64000, "avail_mib": 56000, "total_mib": 16384, "free_mib": 16000}
+PROFILES["radeon890m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon(TM) 890M Graphics",
+    "rocm_torch": "gfx1150",
+    "apu_pool_mib": (16000, 16384),
+}
+PROFILES["radeon890m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) 890M Graphics"}
+PROFILES["radeon780m_torch"] = {
+    **_SHARED_RAM,
+    "card": "AMD Radeon 780M Graphics",
+    "rocm_torch": "gfx1103",  # older ROCm takes it for a card
+}
+PROFILES["radeon780m_hip"] = {**_SHARED_RAM, "card": "AMD Radeon 780M Graphics"}
+PROFILES["radeon780m_hip_bare_name"] = {**_SHARED_RAM, "card": "AMD Radeon(TM) Graphics"}
 PROFILES["gfx1151_torch_span"] = {**PROFILES["gfx1151_torch"], "ckpt_span_lib": True}
 PROFILES["gfx1151_torch_span_off"] = {
     **PROFILES["gfx1151_torch_span"],
@@ -1234,6 +1251,15 @@ def cells(full = None):
     for group in ("cuda-linux", "cuda-win"):
         for vram in (16, 24):
             add(group, "qwen36_35b_a3b_mtp_q4kxl", vram, 4, 32)
+    for group in ("cuda-linux", "cuda-win", "rocm-linux", "vulkan-linux"):
+        for vram in (6, 8, 12):
+            add(group, "qwen35_2b_mtp_q4kxl", vram, 4, 32)
+    add("vulkan-linux", "qwen35_2b_mtp_q4kxl", 32, 4, 32, "vk_nvidia")
+    add("cpu-linux", "qwen35_2b_mtp_q4kxl", 0, 0, 32)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 100, 4, 128, "gfx1151_release")
+    for profile in ("radeon890m_torch", "radeon890m_hip", "radeon780m_torch", "radeon780m_hip"):
+        add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, profile)
+    add("rocm-linux", "qwen35_2b_mtp_q4kxl", 16, 4, 64, "radeon780m_hip_bare_name")
     for group, model, vram, profile in two_card_cells():
         add(group, model, vram, 4, 64, profile)
     pat = os.environ.get("LAUNCH_PLAN_FILTER")
@@ -2452,9 +2478,21 @@ def _run_cell(cell, models_dir, out, torch, psutil, HM, L, CQ, NV, RI, LoadReque
 
     growth = PROFILES[cell["profile"]].get("pagefile_growth")
     if growth is not None:
+        held = PROFILES[cell["profile"]].get("pagefile_held", 0)
+        below = PROFILES[cell["profile"]].get("pagefile_below", 0)
         L._windows_pagefile_state = lambda: L._WindowsPagefile(
-            "system" if growth else "none", growth
+            "system" if growth else "none",
+            growth,
+            False,
+            held,
+            "C:",
+            below,
+            PROFILES[cell["profile"]].get("pagefile_lock_held", 0),
+            PROFILES[cell["profile"]].get("pagefile_lock_below", 0),
         )
+    build = PROFILES[cell["profile"]].get("windows_build")
+    if build is not None:
+        L._windows_build = lambda: build
     wddm = PROFILES[cell["profile"]].get("wddm")
     if wddm:
         import utils.hardware.hardware as hw

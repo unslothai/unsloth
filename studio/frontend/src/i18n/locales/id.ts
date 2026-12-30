@@ -10065,6 +10065,7 @@ export const id = {
       deleteAll: "Hapus semua ({count})",
       folder: "Folder: {path}",
       reclaimed: "Mengosongkan {size} ruang disk.",
+      ownParts: "Ini termasuk file model ini di {assets} ({size}).",
       retained: "{size} aset bersama tetap di disk: {assets} masih diperlukan oleh {models}.",
       freeable: "Ini juga menyisakan {size} aset bersama ({assets}) yang tidak diperlukan lagi oleh apa pun. Hapus dengan Kosongkan ruang di tab Di Perangkat.",
     },

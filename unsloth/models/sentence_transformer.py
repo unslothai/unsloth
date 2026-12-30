@@ -506,6 +506,17 @@ def _one_process_writes(fn):
     return wrapper
 
 
+def _create_repo_before_export(api, repo_id, private):
+    """A refusal stops the push now; another failure may be over after the export, and a mirror may lack this call."""
+    try:
+        api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
+    except Exception as e:
+        status = getattr(getattr(e, "response", None), "status_code", None)
+        if status in (401, 403) or (status == 404 and not api.repo_exists(repo_id)):
+            raise
+        print(f"Unsloth Warning: Could not create repo: {e}")
+
+
 def _upload_sentence_model(
     self,
     repo_id,
@@ -533,10 +544,7 @@ def _upload_sentence_model(
     api = HfApi(token = token)
     if "/" not in repo_id:
         repo_id = f"{api.whoami()['name']}/{repo_id}"
-    try:
-        api.create_repo(repo_id = repo_id, private = private, exist_ok = True, repo_type = "model")
-    except:
-        pass
+    _create_repo_before_export(api, repo_id, private)
     _refuse_private_push_to_public_repo(repo_id, private, api = api)
     with tempfile.TemporaryDirectory(
         prefix = ".unsloth-merged-", dir = _temporary_merge_parent()
@@ -1114,15 +1122,7 @@ def _push_to_hub_gguf(
 
     model_name = full_repo_id.split("/")[-1]
 
-    try:
-        api.create_repo(
-            repo_id = full_repo_id,
-            private = private,
-            exist_ok = True,
-            repo_type = "model",
-        )
-    except Exception as e:
-        print(f"Unsloth Warning: Could not create repo: {e}")
+    _create_repo_before_export(api, full_repo_id, private)
     from ..save import (
         _hub_model_card_with,
         _keep_hub_model_card,
