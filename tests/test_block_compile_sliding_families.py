@@ -538,7 +538,6 @@ def test_every_sliding_layer_of_a_compiled_olmo3_takes_the_fast_route(
     ],
 )
 def test_layers_share_a_graph_where_no_layer_slides(types, graphs):
-    # Reading layer_idx in a compiled layer guards on it: Qwen3.5 and Qwen4 compiled every attention layer alone.
     from torch._dynamo.testing import CompileCounter
 
     config = type("Config", (), {"layer_types": types, "sliding_window": 8})()
