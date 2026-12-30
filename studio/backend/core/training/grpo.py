@@ -1153,18 +1153,18 @@ _INFINITY = _re.compile(
 )
 
 
-def _infinity_sign(text: str) -> int:
-    """1 or -1 if the last line is an infinity and nothing else, else 0."""
+def _infinity_sign(text: str) -> Optional[int]:
+    """1 or -1 if the last line is only an infinity, 0 without any infinity, else None."""
     if "∞" not in text and "inf" not in text.lower():
         return 0
     line = _re.sub(r"[*`]", "", _MATH_LAYOUT.sub(" ", text)).strip(" \r\n\t.").rpartition("\n")[2]
     if len(line) > 256:
-        return 0
+        return None
     before, box, inside = line.partition("\\boxed{")
     if box and inside.endswith("}"):
         line = before + inside[:-1]
     found = _INFINITY.fullmatch(line.strip())
-    return (-1 if found[1] else 1) if found else 0
+    return (-1 if found[1] else 1) if found else None
 
 
 def _numeric_match(spec: dict) -> Callable:
@@ -1183,9 +1183,9 @@ def _numeric_match(spec: dict) -> Callable:
             # last_number takes the full text: parse_number needs the context around the number.
             text = _numeric_answer(completion, "full" if mode == "last_number" else mode)
             if mode != "last_number":
-                want_infinity, got_infinity = _infinity_sign(reference), _infinity_sign(text)
-                if want_infinity or got_infinity:
-                    scores.append(1.0 if want_infinity == got_infinity else 0.0)
+                signs = _infinity_sign(reference), _infinity_sign(text)
+                if None not in signs and any(signs):
+                    scores.append(1.0 if signs[0] == signs[1] else 0.0)
                     continue
             named = _named_values(reference, True) if mode != "last_number" else None
             same = _named_match(named, text, completion, mode, tolerance) if named else None
