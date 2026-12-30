@@ -44,7 +44,16 @@ test("abbreviations on a line chart retain their magnitude on the axis", () => {
   for (const [suffix, factor] of Object.entries({ k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 })) {
     assert.deepEqual(axis("1" + suffix, "2" + suffix), axis(String(factor), String(2 * factor)));
   }
-  assert.deepEqual(axis("300 K", "320 K", "K"), axis("300", "320", "K"));
+  for (const [unit, symbol] of [["K", "K"], ["Kelvin", "K"], ["Bytes", "B"], ["tesla", "T"], ["molar", "M"]]) {
+    assert.deepEqual(axis("300 " + symbol, "320 " + symbol, unit), axis("300", "320", unit), unit);
+  }
+});
+
+test("XHTML labels are not SVG layout directives", () => {
+  const { all } = draw(`<svg viewBox="0 0 300 200"><foreignObject width="300" height="200">
+    <div xmlns="http://www.w3.org/1999/xhtml"><label>Quantity</label><span>42</span></div>
+  </foreignObject></svg>`);
+  assert.equal(all("label")[0]?.textContent, "Quantity");
 });
 
 test("a reference line and the bars share one scale even with mixed suffixes", () => {

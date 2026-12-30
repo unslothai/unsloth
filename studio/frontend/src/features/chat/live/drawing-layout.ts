@@ -155,7 +155,9 @@ function drawArrow(parent: Element, element: Element, points: Point[], flow = fl
 }
 
 const childBoxes = (element: Element) =>
-  Array.from(element.childNodes).filter((node) => (node as Element).localName === "box") as Element[];
+  Array.from(element.childNodes).filter(
+    (node) => (node as Element).localName === "box" && (node as Element).namespaceURI === element.namespaceURI,
+  ) as Element[];
 
 function wordsOf(element: Element): string {
   const inside = Array.from(element.childNodes).filter((node) => node.nodeType === 3 || (node as Element).localName === "text");
@@ -593,6 +595,7 @@ const ticksFor = (values: number[]) => ticksAround([0, ...values]).map((tick) =>
 const SERIES = ["var(--accent)", "var(--flow)", "var(--muted)", "var(--ink)"];
 const PLOT_HEIGHT = 230;
 const TIMES: Record<string, number> = { k: 1e3, K: 1e3, M: 1e6, B: 1e9, T: 1e12 };
+const SYMBOLS = new Map([["kelvin", "K"], ["byte", "B"], ["tesla", "T"], ["molar", "M"]]);
 
 function amountsIn(element: Element, multiple = false): string[] {
   const value = element.getAttribute("value")?.trim() ?? "";
@@ -601,11 +604,12 @@ function amountsIn(element: Element, multiple = false): string[] {
 }
 
 function readAmounts(texts: string[], unit: string): number[] {
+  const symbol = SYMBOLS.get(unit.trim().toLowerCase().replace(/s$/, "")) ?? unit.trim();
   const numbers = texts.map(readWrittenNumber);
   const mark = settledMark([numbers.filter((number) => number !== null)], ".");
   return numbers.map((number, i) => {
     const suffix = number?.unit.replace(/\p{Sc}/gu, "") ?? "";
-    const times = suffix !== unit && Object.hasOwn(TIMES, suffix) ? TIMES[suffix] : 1;
+    const times = suffix !== symbol && Object.hasOwn(TIMES, suffix) ? TIMES[suffix] : 1;
     const value = number ? (number.values[mark] ?? number.values["."] ?? number.values[","]) : Number.parseFloat(texts[i].replace(/,/g, ""));
     const amount = (value ?? Number.NaN) * times;
     return Number.isFinite(amount) ? amount : Number.NaN;
@@ -810,8 +814,11 @@ function drawLabels(page: Element, elements: Element[], [x, y, width, height]: V
 }
 
 export function layOut(svg: Element, viewBox: ViewBox, writing: boolean): ViewBox | null {
-  const named = (name: string) => Array.from(svg.getElementsByTagName(name));
-  const boxes = named("box").filter((box) => (box.parentNode as Element).localName !== "box");
+  const named = (name: string) => Array.from(svg.getElementsByTagNameNS(svg.namespaceURI, name));
+  const boxes = named("box").filter((box) => {
+    const parent = box.parentNode as Element;
+    return parent.localName !== "box" || parent.namespaceURI !== svg.namespaceURI;
+  });
   const [arrows, labels, bars, levels, events] = ["arrow", "label", "bar", "level", "event"].map(named);
   const [, kind] = /(?:^|\s)(sequence|chart|timeline)(?:\s|$)/.exec(svg.getAttribute("class") ?? "") ?? [];
   const asked = Math.min(12, Math.max(0, Math.round(Number(svg.getAttribute("cols"))) || 0));
