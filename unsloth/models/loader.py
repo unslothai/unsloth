@@ -271,6 +271,7 @@ from ._utils import (
     _apply_text_only_key_mapping,
     _get_remote_composite_text_only,
     _merge_key_mapping,
+    _nested_qwen3_5_key_mapping,
     _convert_qwen3_asr_package_config,
     _rebase_user_quantization_config,
     _drop_text_only_key_mapping,
@@ -4433,6 +4434,21 @@ class FastModel(FastBaseModel):
                     f"Unsloth: {old_model_name} uses the qwen-asr package layout; "
                     "converting it to transformers' Qwen3-ASR format while loading."
                 )
+        # Read the repo's own config before text_only replaces it; vLLM reads the files itself.
+        _nested_key_mapping = None
+        if not fast_inference:
+            _nested_key_mapping = _nested_qwen3_5_key_mapping(
+                model_config,
+                model_name,
+                key_mapping = kwargs.get("key_mapping"),
+                token = token,
+                revision = base_revision if not is_peft else adapter_base_revision,
+                local_files_only = local_files_only,
+                subfolder = kwargs.get("subfolder"),
+                variant = kwargs.get("variant"),
+                cache_dir = kwargs.get("cache_dir"),
+                use_safetensors = kwargs.get("use_safetensors"),
+            )
         # Capture the user's task attrs before text_only can replace a parent VLM config with its nested text config.
         task_config_attrs = _get_user_task_config_attrs(user_config)
         for _cfg_key in ("num_labels", "id2label", "label2id", "problem_type"):
@@ -4716,6 +4732,9 @@ class FastModel(FastBaseModel):
             )
 
         _allow_perblock_checkpoint(model_config)
+        # Ahead of the text-only renames, which expect the usual names.
+        if _nested_key_mapping:
+            _merge_key_mapping(kwargs, _nested_key_mapping)
         model, tokenizer = FastBaseModel.from_pretrained(
             model_name = model_name,
             max_seq_length = max_seq_length,
@@ -4767,6 +4786,7 @@ class FastModel(FastBaseModel):
         _drop_text_only_key_mapping(model, _text_key_mapping)
         # Saves write the native layout, matching the converted config.
         _drop_text_only_key_mapping(model, _qwen3_asr_key_mapping)
+        _drop_text_only_key_mapping(model, _nested_key_mapping)
         _record_modelscope_repo_id(model, modelscope_repo_id, modelscope_dir)
         _record_hub_location(
             model, kwargs.get("cache_dir"), kwargs.get("subfolder"), kwargs.get("variant")

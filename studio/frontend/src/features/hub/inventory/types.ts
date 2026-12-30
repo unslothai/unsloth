@@ -42,6 +42,8 @@ export interface CachedInventoryRow {
   formatVariant?: string | null;
   capabilities: ModelInventoryCapabilities;
   bytes: number;
+  totalBytes?: number;
+  elsewhereBytes?: number;
   cachePath?: string | null;
   loadCachePath?: string | null;
   lastModified?: number | null;

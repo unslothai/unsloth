@@ -29,6 +29,12 @@ function basename(path: string): string {
   return p.slice(p.lastIndexOf("/") + 1);
 }
 
+/** An MP4 saved by Studio names a GGUF without its ending, and any file without its folder. */
+function recipeFile(recipe: RecipeBuild): string {
+  const file = recipe.gguf_filename?.trim() ?? "";
+  return file && norm(recipe.model_kind) === "gguf" && !/\.gguf$/i.test(file) ? `${file}.gguf` : file;
+}
+
 function residentRunsRecipe(
   model: string,
   recipe: RecipeBuild,
@@ -41,7 +47,7 @@ function residentRunsRecipe(
   const residentKind = norm(status.model_kind);
   if (kind && residentKind && kind !== residentKind) return false;
   if (otherH3Mode(recipe, status.h3_task)) return false;
-  const file = recipe.gguf_filename?.trim();
+  const file = recipeFile(recipe);
   if (!file) return true;
   if (status.gguf_filename?.trim()) return basename(status.gguf_filename) === basename(file);
   if (kind !== "gguf") return true;
@@ -75,8 +81,11 @@ export function pickRunsRecipe(
 ): boolean {
   if (otherH3Mode(recipe, h3Task)) return false;
   const model = norm(recipe.model);
-  const made = norm(recipe.gguf_filename);
+  const recorded = norm(recipe.gguf_filename);
+  const made = norm(recipeFile(recipe));
   if (made && norm(id) === `${model}/${made}`) return true;
+  const folderUnknown = made !== "" && !made.includes("/") && !recorded.endsWith(".gguf");
+  if (folderUnknown && norm(id).startsWith(`${model}/`) && basename(id) === made) return true;
   if (norm(id) !== model && norm(loadId) !== model) return false;
   const picked = basename(filename ?? (/\.(?:gguf|safetensors)$/i.test(id) ? id : ""));
   if (made && picked) return basename(made) === picked;
@@ -111,7 +120,7 @@ export function recipeModelReloadNote(recipe: RecipeBuild, what: "image" | "clip
   if (mode) {
     return `Pick MiniMax H3 in the model picker and choose “${H3_MODE_NAMES[mode]}” to reproduce this ${what}; the restored precision applies to that load.`;
   }
-  const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipe.gguf_filename} is not loaded. ` : "";
+  const file = recipe.model_kind === "gguf" && recipe.gguf_filename ? `${recipeFile(recipe)} is not loaded. ` : "";
   return `${file}Load it from the model picker to reproduce this ${what}; the restored precision applies to that load.`;
 }
 

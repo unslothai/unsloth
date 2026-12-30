@@ -101,6 +101,9 @@ def _assert_no_patch_raised(report):
     )
 
 
+pytestmark = pytest.mark.xdist_group("test_temporary_patch_coverage")
+
+
 @pytest.fixture(scope = "module")
 def _clean_report():
     return _collect()

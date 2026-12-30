@@ -11,22 +11,26 @@ export type RunningStore = {
   subscribe(listener: (next: RunningState) => void): () => void;
 };
 
+export type SqueezeCause = "other" | "own" | "left_over";
+
 export type SqueezeStatus = {
   active_model?: string | null;
   gguf_variant?: string | null;
   gpu_memory_squeezed?: boolean | null;
+  gpu_memory_squeeze_cause?: SqueezeCause | null;
 };
 
 export function watchGpuMemory(
   store: RunningStore,
   readStatus: () => Promise<SqueezeStatus>,
-  notify: () => void,
+  notify: (cause: SqueezeCause) => void,
 ): () => void {
   let timer: ReturnType<typeof setTimeout> | null = null;
   let turn = 0;
   let running = false;
   let watched = true;
   let toldFor: string | null = null;
+  let toldCause: SqueezeCause = "other";
 
   const check = async (own: number) => {
     let status: SqueezeStatus | null = null;
@@ -39,9 +43,13 @@ export function watchGpuMemory(
     if (status) {
       watched = typeof status.gpu_memory_squeezed === "boolean";
       const model = `${status.active_model ?? ""}:${status.gguf_variant ?? ""}`;
-      if (status.gpu_memory_squeezed && toldFor !== model) {
+      const cause = status.gpu_memory_squeeze_cause ?? "other";
+      // The text for "own" already names the reload.
+      const nextStep = cause === "left_over" && toldCause === "other";
+      if (status.gpu_memory_squeezed && (toldFor !== model || nextStep)) {
         toldFor = model;
-        notify();
+        toldCause = cause;
+        notify(cause);
       } else if (status.gpu_memory_squeezed === false) {
         toldFor = null;
       }

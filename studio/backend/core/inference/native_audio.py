@@ -428,6 +428,25 @@ def is_native_audio_model(model_name: str) -> bool:
     return _native_audio_type(model_name) is not None
 
 
+def native_audio_companions(
+    model_name: str,
+    audio_type: Optional[str],
+    hf_token: Optional[str] = None,
+) -> list[str]:
+    """The codecs an audio model names; a local ``model_name`` is read from disk only."""
+    if audio_type == "moss_tts_local":
+        targets = [_moss_local_codec_target(model_name, hf_token)]
+        audio_tokenizer = _moss_local_audio_tokenizer_target(model_name, hf_token)
+        if audio_tokenizer and audio_tokenizer not in (model_name, *targets):
+            targets.append(audio_tokenizer)
+        return targets
+    if audio_type == "higgs_tts2":
+        return [_higgs_tts2_codec_target(model_name, hf_token)]
+    if audio_type == "higgs_tts3":
+        return [_higgs_tts3_codec_target(model_name, hf_token)]
+    return list(NATIVE_AUDIO_COMPANION_REPOS.get(audio_type, ()))
+
+
 def native_audio_security_targets(
     model_name: str,
     audio_type: Optional[str] = None,
@@ -439,19 +458,8 @@ def native_audio_security_targets(
     if audio_type in AUDIO_CPP_AUDIO_TYPES or looks_like_audio_cpp(model_name):
         # An umbrella id names a subfolder; the weights, and so the scan, belong to the repo that holds it.
         return [repo_of(model_name) or model_name]
-    targets = [model_name]
     resolved_type = audio_type or _native_audio_type(model_name)
-    if resolved_type == "moss_tts_local":
-        targets.append(_moss_local_codec_target(model_name, hf_token))
-        audio_tokenizer = _moss_local_audio_tokenizer_target(model_name, hf_token)
-        if audio_tokenizer and audio_tokenizer not in targets:
-            targets.append(audio_tokenizer)
-    elif resolved_type == "higgs_tts2":
-        targets.append(_higgs_tts2_codec_target(model_name, hf_token))
-    elif resolved_type == "higgs_tts3":
-        targets.append(_higgs_tts3_codec_target(model_name, hf_token))
-    else:
-        targets.extend(NATIVE_AUDIO_COMPANION_REPOS.get(resolved_type, ()))
+    targets = [model_name, *native_audio_companions(model_name, resolved_type, hf_token)]
     from utils.datasets.remote_images import is_network_share
 
     # Hub repo ids only: touching a share makes Windows sign in to its host (NTLM); a local folder is the user's own.

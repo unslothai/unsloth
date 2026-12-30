@@ -9194,6 +9194,15 @@ def _tp_length_grouped_sampler_class(base):
     return cls
 
 
+def _tp_repeat_sampler_hook(sampler):
+    hook = getattr(sampler, "_unsloth_tp_set_epoch", None)
+    cls = type(sampler)
+    if hook is None and cls.__name__ == "RepeatSampler" and cls.__module__.startswith("trl."):
+        # TRL >= 1.21 has its own, which accelerate does not reach after a resume.
+        hook = getattr(sampler, "set_epoch", None)
+    return hook if callable(hook) else None
+
+
 def _tp_forward_set_epoch(data_loader):
     """BatchSamplerShard has no set_epoch, so on resume the inner sampler would replay epoch 0."""
     shard = getattr(data_loader, "batch_sampler", None)
@@ -9202,8 +9211,8 @@ def _tp_forward_set_epoch(data_loader):
     inner = getattr(shard, "batch_sampler", None)
     if inner is None:
         # dp 1: on resume a SkipBatchSampler hides the RepeatSampler from accelerate < 1.7.
-        hook = getattr(getattr(shard, "sampler", None), "_unsloth_tp_set_epoch", None)
-        if callable(hook):
+        hook = _tp_repeat_sampler_hook(getattr(shard, "sampler", None))
+        if hook is not None:
             _tp_install_batch_set_epoch(shard, hook, through_skip = True)
         return
     from transformers import trainer_pt_utils
@@ -9216,8 +9225,8 @@ def _tp_forward_set_epoch(data_loader):
         ):
             targets.append(x.set_epoch)
             monotone = False
-        elif callable(getattr(x, "_unsloth_tp_set_epoch", None)):
-            targets.append(x._unsloth_tp_set_epoch)
+        elif _tp_repeat_sampler_hook(x) is not None:
+            targets.append(_tp_repeat_sampler_hook(x))
     if not targets:
         return
 
