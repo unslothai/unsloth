@@ -2093,6 +2093,9 @@ class MlxDiffusionBackend:
                 self._active_generate_account = current_account_id()
                 self._gen = _MlxGen(total_steps = steps * batch)
             try:
+                from core.inference.flux3_prompt_upsampler import make_room_for_render
+
+                make_room_for_render(w * h, cancel)
                 runtime = self._rt()
                 self._apply_loras(runtime, state, specs, cancel)
                 cfg = float(guidance or 0.0) if runtime.supports_guidance(state.model) else None
