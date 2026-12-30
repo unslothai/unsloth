@@ -87,7 +87,8 @@ class FakeServer:
                 return 200, {"models": [{"name": m, "model": m} for m in sorted(self.loaded)]}
             if path == "/api/tags":
                 embed = {"name": "embed:latest", "capabilities": ["embedding"]}
-                return 200, {"models": [*({"name": m} for m in every), embed]}
+                cloud = {"name": "gpt-oss:120b-cloud", "remote_host": "https://ollama.com:443"}
+                return 200, {"models": [*({"name": m} for m in every), embed, cloud]}
             if post and path == "/api/generate":
                 (self.loaded.discard if body.get("keep_alive") == 0 else self.loaded.add)(
                     body["model"]

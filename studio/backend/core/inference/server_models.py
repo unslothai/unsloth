@@ -88,7 +88,9 @@ def _ollama(running: Any, installed: Any) -> Optional[dict]:
     models = {
         _text(row.get("name")): "unloaded"
         for row in _rows(installed, "models") or []
-        if not isinstance(row.get("capabilities"), list) or "completion" in row["capabilities"]
+        # A cloud model never enters this server's memory: a load would go to ollama.com.
+        if not row.get("remote_host")
+        and (not isinstance(row.get("capabilities"), list) or "completion" in row["capabilities"])
     }
     models.update({_text(row.get("name") or row.get("model")): "loaded" for row in rows})
     return _state("ollama", True, models)
