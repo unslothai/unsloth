@@ -20,3 +20,16 @@ export function submittedForm<T extends object>(waiting: WaitingForm<T>, now: T)
   }
   return form;
 }
+
+/** Steps and guidance nobody had touched at the press become those of the loaded model, as they do in the form. */
+export function withModelDefaults<T extends { steps: number; guidance: number }>(
+  form: T,
+  untouched: { steps: number; guidance: number },
+  model: { steps: number; guidance: number },
+): T {
+  return {
+    ...form,
+    steps: form.steps === untouched.steps ? model.steps : form.steps,
+    guidance: form.guidance === untouched.guidance ? model.guidance : form.guidance,
+  };
+}

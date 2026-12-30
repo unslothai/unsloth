@@ -568,7 +568,7 @@ import {
   shouldOfferGenerateAnyway,
   shouldRunQueuedOversizedRetry,
 } from "./lib/memory-refusal";
-import { type WaitingForm, submittedForm } from "./lib/submitted-form";
+import { type WaitingForm, submittedForm, withModelDefaults } from "./lib/submitted-form";
 import { LORA_MAY_FIT_NOTE, LORA_RELOAD_ACTION, LORA_RELOAD_TITLE, LoraReloadRefusalError, isLoraEngineRefusal, loraReloadReason, lorasMayFit, waitingLorasNote } from "./lib/lora-reload";
 import { loraPresetRecipe, pickRecipe, type StepRecipe } from "./lib/lora-preset";
 import { generateGate, pickReleasedWhileNewest } from "./lib/generate-gate";
@@ -1749,7 +1749,7 @@ function reportLoadFailure(failure: unknown, fallback: string): void {
 }
 
 type Busy = "loading" | "unloading" | "generating" | null;
-/** What Generate reads from the form. The settings that only a loaded model shows are read when it has loaded. */
+/** What Generate reads from the form. The choices kept for each model (sampler, shift, enhancer) are read when it has loaded. */
 type GenerateForm = {
   workflow: WorkflowId;
   prompt: string;
@@ -1759,7 +1759,7 @@ type GenerateForm = {
   steps: number;
   guidance: number;
   seed: string;
-  batchSize: number;
+  pickedBatchSize: number;
   count: number;
   loras: LoraSpecInput[];
   initImage: string | null;
@@ -1772,7 +1772,24 @@ type GenerateForm = {
   extendSides: ExtendSides;
   upscaleFactor: number;
   upscaleStrength: number;
+  upscaleModel: string | null;
   editSizing: EditSizing;
+  matchResolution: number;
+  referenceResolution: number | null;
+  pickedLocalizedMode: LocalizedEditMode | null;
+  localizedLayer: string | null;
+  maskBlur: number;
+  inpaintOnlyMasked: boolean;
+  inpaintPadding: number;
+  hires: HiresChoice;
+  detailerOn: boolean;
+  detailerOptions: DetailerOptions;
+  sdChoice: SdControlsChoice;
+  controlnetId: string;
+  controlImage: string | null;
+  controlType: string;
+  controlStrength: number;
+  draftFirst: boolean;
 };
 type ImageLoadOptions = { kind: "gguf" | "single_file" | "pipeline"; filename?: string; displayRepoId?: string; baseRepo?: string };
 type LastLoad = { repoId: string } & ImageLoadOptions & Pick<RememberedImageModel, "textEncoderFiles" | "vaeFile"> & {
@@ -2108,8 +2125,8 @@ export function ImagesPage({
   const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
-  const [oversizedRetryQueued, setOversizedRetryQueued] = useState(false);
-  const [loraRefusal, setLoraRefusal] = useState<string | null>(null);
+  const [oversizedRetryQueued, setOversizedRetryQueued] = useState<GenerateForm | null>(null);
+  const [loraRefusal, setLoraRefusal] = useState<{ message: string; form: GenerateForm } | null>(null);
   const [modelSelectionAction, setModelSelectionAction] = useState<"load" | "download">("load");
   const [speedMode, setSpeedMode] = useState<"auto" | "off" | "eager" | "default" | "max">("auto");
   const [engineChoice, setEngineChoice] = useState<EngineChoice>("auto");
@@ -2264,8 +2281,11 @@ export function ImagesPage({
   const sizeLimits = useMemo(() => sizeLimitsFrom(conditioning), [conditioning]);
   const unifiedEdit = Boolean(conditioning?.unified_edit);
   const localizedEdit = Boolean(conditioning?.localized_edit_modes?.length);
-  const localizedMode =
-    pickedLocalizedMode && conditioning?.localized_edit_modes?.includes(pickedLocalizedMode) ? pickedLocalizedMode : null;
+  const localizedModeFor = useCallback(
+    (picked: LocalizedEditMode | null) => (picked && conditioning?.localized_edit_modes?.includes(picked) ? picked : null),
+    [conditioning],
+  );
+  const localizedMode = localizedModeFor(pickedLocalizedMode);
   const multiImageEdit = !unifiedEdit && Boolean(conditioning?.multi_image_edit);
   const referenceResolutions = conditioning?.reference_resolutions ?? [];
   const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
@@ -2752,8 +2772,12 @@ export function ImagesPage({
   const controlnetCapable = !external && controlnetSupported;
   const controlnetNote = controlnetFitNote(controlnetId, status);
   // What Create sends as a ControlNet run (strength 0 runs plain text-to-image): its SDXL pipeline has no CFG rescale.
-  const controlnetEngaged =
-    controlnetCapable && Boolean(controlnetId && controlImage) && workflow === "create" && controlStrength > 0;
+  const controlnetRuns = useCallback(
+    (form: Pick<GenerateForm, "workflow" | "controlnetId" | "controlImage" | "controlStrength">) =>
+      controlnetCapable && Boolean(form.controlnetId && form.controlImage) && form.workflow === "create" && form.controlStrength > 0,
+    [controlnetCapable],
+  );
+  const controlnetEngaged = controlnetRuns({ workflow, controlnetId, controlImage, controlStrength });
   const onlyMaskedSupported = (remote ?? (external ? null : status))?.supports_inpaint_only_masked === true;
   const negativeCapable = remote
     ? remote.supports_negative_prompt
@@ -2841,15 +2865,15 @@ export function ImagesPage({
   const detailerSegmenter = useDetailerSegmenter(detailerCapable, loadedModelKey(status) ?? "");
   const detailerReady = detailerAvailable(status, Boolean(external), detailerSegmenter);
   const negativeEngagedFor = useCallback(
-    (tab: WorkflowId, cfg: number) =>
+    (cfg: number, form: Pick<GenerateForm, "workflow" | "hires" | "detailerOn" | "detailerOptions">) =>
       negativeCapable &&
       (negativeMinGuidance === null ||
         cfg > negativeMinGuidance ||
-        hiresEngagesNegative(hires, hiresCapability, tab, negativeMinGuidance) ||
-        detailerEngagesNegative(detailerOn, detailerReady, detailerOptions, negativeMinGuidance)),
-    [negativeCapable, negativeMinGuidance, hires, hiresCapability, detailerOn, detailerReady, detailerOptions],
+        hiresEngagesNegative(form.hires, hiresCapability, form.workflow, negativeMinGuidance) ||
+        detailerEngagesNegative(form.detailerOn, detailerReady, form.detailerOptions, negativeMinGuidance)),
+    [negativeCapable, negativeMinGuidance, hiresCapability, detailerReady],
   );
-  const negativeEngaged = negativeEngagedFor(workflow, effectiveGuidance);
+  const negativeEngaged = negativeEngagedFor(effectiveGuidance, { workflow, hires, detailerOn, detailerOptions });
   const insertEmbedding = useCallback((trigger: string, target: "prompt" | "negative") => {
     if (target === "negative") setNegativePrompt((p) => withEmbeddingTrigger(p, trigger));
     else setPrompt((p) => withEmbeddingTrigger(p, trigger));
@@ -3807,6 +3831,8 @@ export function ImagesPage({
         if (loadedRecipe && !pickRecipeSuperseded.current?.()) {
           setSteps((cur) => (cur === DEFAULT_GEN.steps ? loadedRecipe.steps : cur));
           setGuidance((cur) => (cur === DEFAULT_GEN.guidance ? loadedRecipe.guidance : cur));
+          const waiting = pendingRecalledGeneration.current?.form;
+          if (waiting) waiting.atPress = withModelDefaults(waiting.atPress, DEFAULT_GEN, loadedRecipe);
         }
         const awaitsSize = pickAwaitsSize.current;
         pickAwaitsSize.current = false;
@@ -5243,20 +5269,26 @@ export function ImagesPage({
 
   const generateForm = useMemo<GenerateForm>(
     () => ({
-      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, batchSize, count, loras,
+      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
     }),
     [
-      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, batchSize, count, loras,
+      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
     ],
   );
 
   // INT8 / FP8 builds take LoRAs only at load.
   const reloadWithLoras = useCallback(
-    (thenGenerate: boolean) => {
+    (thenGenerate: boolean, submitted?: GenerateForm) => {
       if (busy !== null || !status?.loaded || !status.repo_id) return;
       const kind = status.model_kind;
       const resumable =
@@ -5271,7 +5303,7 @@ export function ImagesPage({
         pendingRecalledGeneration.current = {
           model,
           load: "next",
-          form: { atPress: generateForm, meanwhile: generateForm },
+          form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
           allowOversized: oversizedOnce.current,
         };
       }
@@ -5985,13 +6017,21 @@ export function ImagesPage({
   const modelShown = status?.loaded ? status.model_ref : null;
   const handleGenerate = useCallback(async (toQueue = false, submitted?: GenerateForm) => {
     // A Generate that had to load its model first draws what was submitted, not the next picture in the form.
+    const form = submitted ?? generateForm;
     const {
-      workflow, prompt, negativePrompt, width, height, steps, guidance, seed, batchSize, count, loras,
+      workflow, prompt, negativePrompt, width, height, guidance, seed, pickedBatchSize, count, loras,
       initImage, initSourceId, maskImage, referenceImages, strength, inpaintStrength,
       extendPct, extendSides, upscaleFactor, upscaleStrength, editSizing,
-    } = submitted ?? generateForm;
+      upscaleModel, matchResolution, referenceResolution, pickedLocalizedMode, localizedLayer,
+      maskBlur, inpaintOnlyMasked, inpaintPadding, hires, detailerOn, detailerOptions, sdChoice,
+      controlnetId, controlImage, controlType, controlStrength, draftFirst,
+    } = form;
+    const steps = maxSteps === null ? form.steps : Math.min(form.steps, maxSteps);
+    const batchSize = Math.min(pickedBatchSize, maxBatch);
+    const localizedMode = localizedModeFor(pickedLocalizedMode);
     const cfg = guidanceFixed ? effectiveGuidance : guidance;
-    const negativeEngaged = negativeEngagedFor(workflow, cfg);
+    const negativeEngaged = negativeEngagedFor(cfg, form);
+    const controlnetEngaged = controlnetRuns(form);
     const maxExtras = maxAdditionalImages(conditioning, workflow === "edit" && unifiedEdit ? localizedMode : null);
     const drafting = draftFirst && draftCapable && workflow === "create";
     const fastCfgShown = fastCfgAvailable(status, cfg, Boolean(external));
@@ -6441,7 +6481,7 @@ export function ImagesPage({
           duration: 20_000,
         });
       } else if (report && err instanceof LoraReloadRefusalError && !compare && !vary) {
-        setLoraRefusal(msg);
+        setLoraRefusal({ message: msg, form });
       } else if (report && err instanceof LoraReloadRefusalError) {
         toast.error(LORA_RELOAD_TITLE, {
           description: msg,
@@ -6456,7 +6496,7 @@ export function ImagesPage({
             label: GENERATE_ANYWAY_LABEL,
             onClick: () => {
               varyOnce.current = vary;
-              setOversizedRetryQueued(true);
+              setOversizedRetryQueued(form);
             },
           },
         });
@@ -6479,7 +6519,7 @@ export function ImagesPage({
       setGenStep(null);
       setStopping(false);
     }
-  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, queueWaiting, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, sdChoice, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, maskBlur, inpaintOnlyMasked, inpaintPadding, onlyMaskedSupported, upscaleModel, upscaleModels, hires, hiresCapability, loraCapable, controlnetCapable, controlnetEngaged, controlnetId, controlImage, controlType, controlStrength, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, localizedMode, localizedLayer, referenceResolution, conditioning, editSize, sizeLimits, detailerOn, detailerReady, detailerOptions, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftFirst, draftCapable, status, matchResolution]);
+  }, [setGenStep, computerProblem, modelShown, external, cloud, hosted, connectionChoices, snapback, queueWaiting, reloadWithLoras, allowOversized, livePreview, enhanceOn, upsamplerCapability, restoredSampler, samplerModelKey, samplerOptions, samplerChoice, sdCaps, shiftControl, shiftValue, fastCfgOn, fastCfgEnd, effectiveGuidance, onlyMaskedSupported, upscaleModels, hiresCapability, loraCapable, controlnetCapable, ensureSrc, loadGallery, refreshLoadedGallery, refreshStatus, unifiedEdit, multiImageEdit, conditioning, editSize, sizeLimits, detailerReady, loadedFamily, generateForm, guidanceFixed, negativeEngagedFor, draftCapable, status, controlnetRuns, localizedModeFor, maxBatch, maxSteps]);
 
   // Latch before the POST, so a multi-run stops even if it loses the race.
   const handleCancelGenerate = useCallback(async () => {
@@ -6658,14 +6698,14 @@ export function ImagesPage({
     [prompt, negativePrompt, negativeCapable, negativeMinGuidance, guidanceFixed, effectiveGuidance, samplerOptions, samplerChoice.sampler, samplerChoice.scheduleType, shiftControl, cfgIntervalSupported, loraCapable, loras, availableLoras, compareSdControls, controlnetEngaged, hires, hiresCapability, workflow, detailerOn, detailerReady, detailerOptions],
   );
 
-  const handleGenerateWithRecall = useCallback(async () => {
+  const handleGenerateWithRecall = useCallback(async (submitted?: GenerateForm) => {
     if (busy !== null || !imagePresets.hydrated) return;
     if (external) {
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
     if (status?.loaded && loraReload) {
-      reloadWithLoras(true);
+      reloadWithLoras(true, submitted);
       return;
     }
     if (status?.loaded) {
@@ -6691,10 +6731,10 @@ export function ImagesPage({
         rememberImageModel(model);
         setRememberedModel(model);
       }
-      await handleGenerate();
+      await handleGenerate(false, submitted);
       return;
     }
-    if (!rememberedModel || !prompt.trim()) {
+    if (!rememberedModel || !(submitted ?? generateForm).prompt.trim()) {
       toast.info(
         rememberedModel
           ? "Enter a prompt first."
@@ -6705,7 +6745,7 @@ export function ImagesPage({
     pendingRecalledGeneration.current = {
       model: rememberedModel,
       load: loadSeq.current + 1,
-      form: { atPress: generateForm, meanwhile: generateForm },
+      form: { atPress: submitted ?? generateForm, meanwhile: generateForm },
       allowOversized: oversizedOnce.current,
     };
     const recalled = recalledComponentFiles(rememberedModel);
@@ -6731,25 +6771,25 @@ export function ImagesPage({
     handleLoad,
     imagePresets.hydrated,
     loraReload,
-    prompt,
     reloadWithLoras,
     rememberedModel,
     status,
   ]);
   useEffect(() => {
-    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued, busy })) return;
-    setOversizedRetryQueued(false);
+    if (!shouldRunQueuedOversizedRetry({ queued: oversizedRetryQueued !== null, busy })) return;
+    setOversizedRetryQueued(null);
     oversizedOnce.current = true;
-    void handleGenerateWithRecall().finally(() => {
+    void handleGenerateWithRecall(oversizedRetryQueued ?? undefined).finally(() => {
       oversizedOnce.current = false;
     });
   }, [oversizedRetryQueued, busy, handleGenerateWithRecall]);
   useEffect(() => {
     if (loraRefusal === null || busy !== null) return;
     setLoraRefusal(null);
-    if (tryLoras) reloadWithLoras(true);
-    else offerLoraReload(loraRefusal);
-  }, [loraRefusal, busy, tryLoras, reloadWithLoras, offerLoraReload]);
+    // The reload takes the LoRAs of the form, so another choice since then is a new picture.
+    if (tryLoras) reloadWithLoras(true, loraRefusal.form.loras === loras ? loraRefusal.form : undefined);
+    else offerLoraReload(loraRefusal.message);
+  }, [loraRefusal, busy, tryLoras, loras, reloadWithLoras, offerLoraReload]);
 
   const offersVary = runsHere && Boolean(status?.loaded && sdCaps?.variation_seed);
   // Vary runs the image's own recipe, not the form: restore it, then generate once the form has rendered.

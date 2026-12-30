@@ -317,7 +317,7 @@ test("the Detailer's own CFG sends the main negative prompt it inherits", () => 
   assert.ok(gate > page.indexOf("const detailerReady ="));
   assert.match(
     page.slice(gate, gate + 600),
-    /detailerEngagesNegative\(detailerOn, detailerReady, detailerOptions, negativeMinGuidance\)/,
+    /detailerEngagesNegative\(form\.detailerOn, detailerReady, form\.detailerOptions, negativeMinGuidance\)/,
   );
   assert.match(page, /negative_prompt: negativeEngaged \? negativePrompt\.trim\(\) \|\| undefined : undefined/);
 });

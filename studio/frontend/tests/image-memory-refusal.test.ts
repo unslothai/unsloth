@@ -70,10 +70,10 @@ test("Generate anyway clicked during the refused run's cleanup waits for busy to
   assert.equal(shouldRunQueuedOversizedRetry({ queued: false, busy: null }), false);
   const page = readSrc("features/images/images-page.tsx");
   // The refused run already consumed Vary's one-shot: the retry gets it back, or it renders an unrelated image.
-  assert.match(page, /onClick: \(\) => \{\s*varyOnce\.current = vary;\s*setOversizedRetryQueued\(true\);/);
+  assert.match(page, /onClick: \(\) => \{\s*varyOnce\.current = vary;\s*setOversizedRetryQueued\(form\);/);
   assert.match(
     page,
-    /shouldRunQueuedOversizedRetry\(\{ queued: oversizedRetryQueued, busy \}\)[\s\S]*?\}, \[oversizedRetryQueued, busy, handleGenerateWithRecall\]\);/,
+    /shouldRunQueuedOversizedRetry\(\{ queued: oversizedRetryQueued !== null, busy \}\)[\s\S]*?\}, \[oversizedRetryQueued, busy, handleGenerateWithRecall\]\);/,
   );
 });
 
