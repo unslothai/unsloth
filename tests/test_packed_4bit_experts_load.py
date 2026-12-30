@@ -132,3 +132,49 @@ def test_the_experts_are_the_checkpoints(tmp_path, kind):
         if proj != "down_proj":
             part = part.chunk(2)[proj == "up_proj"]
         torch.testing.assert_close(part.float(), value, rtol = 2**-7, atol = 0)
+
+
+class _Group:
+    def __init__(self, *targets):
+        self.targets = list(targets)
+
+
+PLAIN = "model.layers.1.mlp.experts.gate_up_proj"
+KEYS = ["mlp.experts.*.gate_proj.weight_packed", "mlp.experts.*.up_proj.weight_packed"]
+MIXTRAL = [r"\.experts.*.w1.weight_packed", r"\.experts.*.w3.weight_packed"]
+
+
+@pytest.mark.parametrize(
+    "keys, targets",
+    [
+        (KEYS, [r"re:.*mlp\.experts\.\d+\.(gate|up|down)_proj$"]),
+        (KEYS, [r"re:^language_model\.model\.layers\.\d+\.mlp\.experts\..*"]),
+        (KEYS, [r"re:^thinker\.text\.layers\.\d+\.mlp\.experts\..*"]),
+        (KEYS, [f"model.layers.{i}.mlp.experts.0.gate_proj" for i in range(3)]),
+        (MIXTRAL, [r"re:.*block_sparse_moe\.experts\.\d+\.w[123]$"]),
+        (MIXTRAL, [r"re:.*experts\.\d+\.w1$", r"re:.*experts\.\d+\.w[23]$"]),
+    ],
+)
+@pytest.mark.parametrize("first", [True, False])
+def test_the_group_that_names_the_experts_is_taken(keys, targets, first):
+    from unsloth.import_fixes import _experts_group
+
+    experts, rest = _Group(*targets), _Group("Linear")
+    groups = [experts, rest] if first else [rest, experts]
+    assert _experts_group(groups, PLAIN, keys) is experts
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        r"re:^mtp\..*experts.*",
+        r"re:.*layers\.2\.mlp\.experts\..*",
+        r"re:.*mlp\.shared_experts\..*",
+        "model.table",
+        "lm_head",
+    ],
+)
+def test_a_group_for_other_layers_is_not_taken(other):
+    from unsloth.import_fixes import _experts_group
+    rest = _Group("Linear")
+    assert _experts_group([_Group(other), rest], PLAIN, KEYS) is rest

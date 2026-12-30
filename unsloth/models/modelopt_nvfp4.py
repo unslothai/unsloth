@@ -340,11 +340,12 @@ def arm_modelopt_nvfp4_loading(config, verbose: bool = True) -> Optional[dict]:
     return plan
 
 
-def _header_shapes(path):
+def _header_shapes(path, dtype = None):
     with open(path, "rb") as f:
         n = int.from_bytes(f.read(8), "little")
         header = json.loads(f.read(n))
-    return {k: tuple(v["shape"]) for k, v in header.items() if k != "__metadata__"}
+    header.pop("__metadata__", None)
+    return {k: tuple(v["shape"]) for k, v in header.items() if dtype in (None, v["dtype"])}
 
 
 def _files_from_name(config):
@@ -380,14 +381,18 @@ def _files_from_name(config):
     return paths if all(map(os.path.isfile, paths)) else []
 
 
-def _global_scale_index(files, suffix = ".weight_scale_2") -> dict:
+def _global_scale_index(
+    files,
+    suffix = ".weight_scale_2",
+    dtype = None,
+) -> dict:
     """{checkpoint module prefix: (file, key, shape)} for every ModelOpt ``weight_scale_2`` (or another scale)."""
     out = {}
     for path in files:
         path = str(path)
         if not path.endswith(".safetensors"):
             return {}
-        for key, shape in _header_shapes(path).items():
+        for key, shape in _header_shapes(path, dtype).items():
             if key.endswith(suffix):
                 out[key[: -len(suffix)]] = (path, key, shape)
     return out
@@ -576,12 +581,21 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
     scales = {}
     tails = {}
 
-    def scale_of(name, hit, suffix):
+    def scale_of(
+        name,
+        hit,
+        suffix,
+        dtype = None,
+    ):
         if suffix not in scales:
-            scales[suffix] = _global_scale_index(files, suffix)
+            scales[suffix] = _global_scale_index(files, suffix, dtype)
         return scales[suffix].get(hit) or _lookup(
             name, scales[suffix], tails.setdefault(suffix, {})
         )
+
+    def same_layer(name, where):
+        # `_lookup` matches the end of a name, which may be that of another layer.
+        return re.findall(r"\.(\d+)\.", name) == re.findall(r"\.(\d+)\.", where[1])
 
     def expect(module, name, dtype, shape):
         empty = torch.empty(shape, dtype = dtype, device = module.weight.device)
@@ -595,9 +609,11 @@ def _expect_blocks(model, nvfp4_names, mxfp8_names, files) -> None:
             # Exports of ModelOpt write `weight_scale_inv`, others `weight_scale`: the same exponents.
             scale_name = "weight_scale_inv"
             where = scale_of(name, hit, ".weight_scale_inv")
-            if where is None:
+            if where is None or not same_layer(name, where):
                 scale_name = "weight_scale"
-                where = scale_of(name, hit, ".weight_scale")
+                where = scale_of(name, hit, ".weight_scale", "U8")
+                if where is not None and not same_layer(name, where):
+                    where = None
             if type(module) is not torch.nn.Linear:
                 raise RuntimeError(
                     f"Unsloth: the ModelOpt checkpoint stores `{hit}` ({type(module).__name__}) in MXFP8, which is "
@@ -710,6 +726,23 @@ def arm_saved_fp8_tables(config) -> bool:
     return True
 
 
+def _refuse_compressed_scales(model, files):
+    """Only the joined experts of transformers 5 read compressed scales: a Linear would keep random ones."""
+
+    def tail(name):
+        return name[max(name.find("layers."), 0) :]
+
+    files = files or _files_from_name(model.config)
+    index = _global_scale_index(files, ".weight_scale.nvfp4_csf_fixed")
+    stored = {tail(name) for name in index if "mtp" not in name.split(".")}
+    for name, _ in _quantized_linears(model) if stored else ():
+        if tail(name) in stored:
+            raise RuntimeError(
+                f"Unsloth: the checkpoint stores the NVFP4 scales of `{name}` compressed, which is supported only "
+                "for experts that transformers 5 joins. Load a 16-bit version of the model."
+            )
+
+
 def _before_loading(model, checkpoint_files):
     config = getattr(model, "config", None)
     if config is None:
@@ -717,8 +750,11 @@ def _before_loading(model, checkpoint_files):
     not_read = config.__dict__.pop(_NOT_READ_ATTR, None)
     if not_read:
         wanted = {v: name for name in not_read for v in _variants(name, _rename_sets(config))}
-        for name, _ in model.named_modules():
-            if "mtp" in name.split(".") and _name_hit(name, wanted) is not None:
+        for name, module in model.named_modules():
+            if "mtp" in name.split(".") and (
+                _name_hit(name, wanted) is not None
+                or (module._parameters and any(v.startswith(name + ".") for v in wanted))
+            ):
                 raise RuntimeError(
                     f"Unsloth: this model loads `{name}`, which the ModelOpt checkpoint stores in a format that "
                     "cannot be read. Load a 16-bit version of the model."
@@ -740,6 +776,7 @@ def _before_loading(model, checkpoint_files):
     index = _global_scale_index(checkpoint_files) if checkpoint_files else None
     if checkpoint_files and not index:
         return
+    _refuse_compressed_scales(model, checkpoint_files)
     renamed = []
     tails = {}
     for name, module in _quantized_linears(model):

@@ -135,6 +135,29 @@ def test_wrong_block_scales_stop(checkpoint):
         _load(path)
 
 
+def test_scales_that_are_no_exponents_stop(checkpoint):
+    path, _ = checkpoint
+    file = os.path.join(path, "model.safetensors")
+    state = load_file(file)
+    base = "model.layers.1.mlp.down_proj.weight_scale"
+    code = state.pop(base) if base in state else state.pop(f"{base}_inv")
+    state[base] = torch.exp2(code.float() - 127)
+    save_file(state, file, metadata = {"format": "pt"})
+    with pytest.raises(RuntimeError, match = "in MXFP8 with scales of shape None"):
+        _load(path)
+
+
+def test_compressed_scales_of_a_linear_stop(checkpoint):
+    path, _ = checkpoint
+    file = os.path.join(path, "model.safetensors")
+    state = load_file(file)
+    scale = state.pop("model.layers.1.mlp.up_proj.weight_scale")
+    state["model.layers.1.mlp.up_proj.weight_scale.nvfp4_csf_fixed"] = scale.view(torch.uint8)
+    save_file(state, file, metadata = {"format": "pt"})
+    with pytest.raises(RuntimeError, match = "`model.layers.1.mlp.up_proj` compressed"):
+        _load(path)
+
+
 def test_a_table_shared_with_the_output_layer_stops(checkpoint):
     path, _ = checkpoint
     file = os.path.join(path, "config.json")

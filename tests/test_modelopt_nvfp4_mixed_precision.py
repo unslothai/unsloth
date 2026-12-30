@@ -293,11 +293,14 @@ def test_compressed_scales_are_the_plain_ones(tmp_path, monkeypatch, packed):
         assert torch.equal(value, got[name]), name
 
 
-def test_a_model_that_builds_an_unread_prediction_layer_stops():
+@pytest.mark.parametrize("listed", ["mtp", "mtp.experts.0.gate_proj"])
+def test_a_model_that_builds_an_unread_prediction_layer_stops(listed):
     model = torch.nn.Module()
     model.config = transformers.LlamaConfig()
-    model.mtp = torch.nn.Linear(4, 4)
-    model.config._unsloth_modelopt_not_read = ["mtp"]
+    model.mtp = torch.nn.Module()
+    model.mtp.experts = torch.nn.Module()
+    model.mtp.experts.gate_up_proj = torch.nn.Parameter(torch.zeros(2, 4, 4))
+    model.config._unsloth_modelopt_not_read = [listed]
     with pytest.raises(RuntimeError, match = "in a format that cannot be read"):
         mo._before_loading(model, [])
 
