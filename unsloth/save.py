@@ -4849,9 +4849,7 @@ _KEPT_UPLOAD = "unsloth_kept_upload_"
 
 
 def _drop_kept_upload(repo_id):
-    """A new export for `repo_id` replaces what its last failed upload left behind, so the disk does not fill up."""
     import glob
-
     parent = glob.escape(_temporary_merge_parent())
     for kept in glob.glob(os.path.join(parent, f"{_KEPT_UPLOAD}*")):
         with suppress(OSError, ValueError):
@@ -4873,7 +4871,6 @@ def _keep_failed_upload(
     refused = False,
     **where,
 ):
-    """Moves finished `files` (name: path or bytes) out of `temporary` before it is deleted; returns what to say."""
     kept, inside = None, os.path.join(os.path.realpath(temporary), "")
     parent = os.path.dirname(os.path.abspath(temporary))
     if _in_ram(parent):
@@ -4882,7 +4879,6 @@ def _keep_failed_upload(
             "set the environment variable TMPDIR to a folder on a disk."
         )
     try:
-        # Beside `temporary`: a rename needs no room for a second copy.
         kept = tempfile.mkdtemp(prefix = _KEPT_UPLOAD, dir = parent)
         note = f"{repo_id}\n{os.path.basename(kept)}"
         Path(kept, ".repo_id").write_text(note, encoding = "utf-8")
@@ -7427,7 +7423,6 @@ def _defer_to_main_process(is_main_process, model = None):
 def _open_gguf_repo(
     model, repo_id, quantization_method, imatrix_file, private, token, create_pr, revision
 ):
-    """Before the export, so a bad token, a wrong owner or a public repo costs seconds and not the whole export."""
     from huggingface_hub import HfApi
     from huggingface_hub.errors import HfHubHTTPError
     from unsloth.models.gguf_packed import is_gguf_packed_model
@@ -7461,8 +7456,6 @@ def _open_gguf_repo(
 
 
 class _AskedOnce:
-    """One request for both questions before a private upload: is the repo private, and has it a model card."""
-
     def __init__(self, api, revision):
         self.api, self.revision, self.files = api, revision, None
 
@@ -7472,9 +7465,7 @@ class _AskedOnce:
         except Exception:
             if self.revision is None:
                 raise
-            return self.api.repo_info(
-                **kwargs
-            )  # whether it is private does not depend on the revision
+            return self.api.repo_info(**kwargs)
         self.files = getattr(info, "siblings", None)
         return info
 
@@ -7666,7 +7657,6 @@ This model was finetuned and converted to GGUF format using [Unsloth](https://gi
             '[<img src="https://raw.githubusercontent.com/unslothai/unsloth/main/images/unsloth%20made%20with%20love.png" width="200"/>](https://github.com/unslothai/unsloth)\n'
         )
 
-        # Again right before the upload: the repo may have been made public during the export.
         asked = _AskedOnce(api, revision) if private else api
         _refuse_private_push_to_public_repo(full_repo_id, private, api = asked)
         refused = False

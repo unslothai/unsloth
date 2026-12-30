@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""A GGUF push asks the Hub before it converts, and a failed upload does not throw the finished files away."""
-
 import os
 import re
 import shutil
@@ -28,8 +26,6 @@ def _refusal(status):
 
 
 class _Hub:
-    """The calls of one push, in order, and the folders they would publish."""
-
     def __init__(self):
         self.calls, self.fails, self.public, self.published = [], {}, False, None
         self.exists = False
@@ -151,7 +147,7 @@ def test_a_branch_that_cannot_be_made_is_reported_before_the_conversion(hub):
     with pytest.raises(RuntimeError, match = "403"):
         _push(revision = "dev")
     assert "convert" not in hub.calls
-    _push(revision = "dev", create_pr = True)  # a pull request needs no branch of its own
+    _push(revision = "dev", create_pr = True)
     assert hub.published is not None
 
 
@@ -166,7 +162,6 @@ def test_an_unknown_type_does_not_make_a_repo(hub):
 def test_a_push_asks_the_hub_as_often_as_before(hub, private, repo):
     assert _push(repo, private = private) == REPO
     before = ["whoami"] * (repo != REPO) + ["create_repo"] + ["repo_info"] * bool(private)
-    # Second answer of a private push: still private, and has a card or not.
     after = ["repo_info" if private else "file_exists", "create_commit"]
     assert hub.calls == before + ["convert"] + after
     names = {"base.Q8_0.gguf", "base.Q4_K_M.gguf", "Modelfile", "config.json", "README.md"}
@@ -186,7 +181,6 @@ def test_a_repo_made_public_during_the_export_gets_no_private_weights(hub):
     with pytest.raises(RuntimeError, match = "already exists and is public") as error:
         _push(private = True)
     assert hub.published is None and "create_commit" not in hub.calls
-    # The files stay, but nobody is told to put them into the public repo.
     assert "upload_folder" not in str(error.value)
     assert _read(_kept(hub, str(error.value)))["base.Q8_0.gguf"] == b"GGUF q8"
 
@@ -204,18 +198,15 @@ def test_a_dropped_upload_keeps_exactly_what_it_would_have_published(hub, where)
     message = str(error.value)
     folder = _kept(hub, message)
     assert ("still private" in message) == ("private" in where)
-    assert "'x'" not in message  # the token
-    # Not the 16-bit merge.
+    assert "'x'" not in message
     (left,) = os.listdir(hub.temp)
     assert sorted(os.listdir(hub.temp / left)) == [".repo_id", "My-Model"]
-    # The printed command publishes what the push would have.
     command = next(line for line in message.splitlines() if "upload_folder(" in line)
     exec(command.strip(), {"HfApi": hub.Api})
     by_hand = hub.published
     hub.fails.clear()
     _push(**where)
     assert by_hand == hub.published
-    # The next push took the place of the kept files.
     assert not os.path.exists(folder) and os.listdir(hub.temp) == []
 
 
@@ -227,7 +218,6 @@ def test_failed_pushes_do_not_pile_up(hub):
             _push(repo)
         folders.append(_kept(hub, str(error.value)))
     assert [os.path.isdir(folder) for folder in folders] == [False, True, True]
-    # Nothing is removed while the Hub does not take a new push.
     hub.fails["create_repo"] = ConnectionError("away")
     with pytest.raises(RuntimeError, match = "away"):
         _push()
@@ -398,7 +388,7 @@ def test_an_embedding_push_stops_when_the_hub_refuses_it(hub, monkeypatch, entry
     push = lambda: getattr(st, entry)(model, REPO, *write, token = "x")
     status = getattr(getattr(error, "response", None), "status_code", None)
     if status is None or (status == 404 and exists):
-        push()  # the Hub may be back after the export, and a mirror may not know create_repo
+        push()
         assert converted
     else:
         with pytest.raises(type(error)):
