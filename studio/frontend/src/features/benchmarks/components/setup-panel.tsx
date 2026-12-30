@@ -374,7 +374,7 @@ export function SetupPanel({
       {kind === "sweep" ? (
         <Field
           label="Sweep"
-          hint={`Which load setting changes from row to row. Everything else comes from chat's Run Settings. ${SWEEP_BLURB[config.sweep]}`}
+          hint={`Which load setting changes from row to row. Everything else comes from chat's settings. ${SWEEP_BLURB[config.sweep]}`}
         >
           <Select
             value={config.sweep}

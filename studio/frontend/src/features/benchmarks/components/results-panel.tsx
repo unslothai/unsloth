@@ -87,6 +87,7 @@ function ResultsTable({
   const showVram = Object.keys(vram).length > 0;
   const { context, notes } = sharedContext(served);
   const showServed = rows.some((r) => notes[r.label]);
+  const showAccepted = rows.some((r) => r.acceptRate !== null);
   return (
     <ScrollX>
       <table className="w-full border-collapse text-ui-12">
@@ -100,7 +101,7 @@ function ResultsTable({
             <th className="text-right">First token</th>
             <th className="text-right">Load</th>
             {showVram && <th className="text-right">VRAM</th>}
-            <th className="text-right">Accepted</th>
+            {showAccepted && <th className="text-right">Accepted</th>}
           </tr>
         </thead>
         <tbody>
@@ -159,14 +160,16 @@ function ResultsTable({
                   {vram[r.label] !== undefined ? `${vram[r.label]} GB` : "–"}
                 </td>
               )}
-              <td
-                className="text-right text-muted-foreground"
-                title={acceptText(r) || undefined}
-              >
-                {r.acceptRate === null
-                  ? "–"
-                  : `${Math.round(r.acceptRate * 100)}%`}
-              </td>
+              {showAccepted && (
+                <td
+                  className="text-right text-muted-foreground"
+                  title={acceptText(r) || undefined}
+                >
+                  {r.acceptRate === null
+                    ? "–"
+                    : `${Math.round(r.acceptRate * 100)}%`}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>
