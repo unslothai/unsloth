@@ -6,6 +6,7 @@ import {
   ClosedCaptionIcon,
   LayerIcon,
   MusicNoteSquare02Icon,
+  Tag01Icon,
   UserMultipleIcon,
 } from "@hugeicons/core-free-icons";
 import { useEffect, useMemo } from "react";
@@ -81,6 +82,8 @@ export function SimpleFilterMenu({
   const resorted = useCreateView((state) => !isNewestFirst(state.sorts.audio));
   const starred = useCreateView((state) => state.starred);
   const setStarred = useCreateView((state) => state.setStarred);
+  const showMetadata = useCreateView((state) => state.showMetadata);
+  const setShowMetadata = useCreateView((state) => state.setShowMetadata);
   const setPicked = useCreateView((state) => state.setPicked);
   const plain = {
     label: "Simple icons",
@@ -151,6 +154,12 @@ export function SimpleFilterMenu({
           icon: LayerIcon,
           checked: every,
           onChange: (on) => setFilter({ every: on }),
+        },
+        {
+          label: "Show metadata",
+          icon: Tag01Icon,
+          checked: showMetadata,
+          onChange: setShowMetadata,
         },
         plain,
       ]}

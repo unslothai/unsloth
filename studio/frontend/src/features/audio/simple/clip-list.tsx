@@ -30,6 +30,11 @@ import { useSteadyActions } from "@/hooks/use-steady-actions";
 import { useLocale, useT } from "@/i18n";
 import { formatDate } from "@/lib/intl-cache";
 import { StopIcon } from "@/lib/media-control-icons";
+import {
+  formatMediaModelName,
+  formatMediaTimestamp,
+  getLibraryItemMetadata,
+} from "@/lib/media-metadata";
 import { extended, toggled } from "@/lib/strip-selection";
 import { displayDay, useTimeFormat, useTimeZone } from "@/lib/time-format";
 import { cn } from "@/lib/utils";
@@ -234,6 +239,7 @@ export function ClipList({
   });
   const t = useT();
   const locale = useLocale();
+  const showMetadata = useCreateView((state) => state.showMetadata !== false);
   const now = useMinuteClock();
   const clock = useTimeFormat();
   const zone = useTimeZone();
@@ -270,6 +276,8 @@ export function ClipList({
                 <ClipRow
                   item={item}
                   time={time}
+                  locale={locale}
+                  showMetadata={showMetadata}
                   steps={steps}
                   ticked={picked.on ? picked.ids.has(item.id) : null}
                   actions={actions}
@@ -336,12 +344,16 @@ function Since({ at }: { at: number }) {
 const ClipRow = memo(function ClipRow({
   item,
   time,
+  locale,
+  showMetadata,
   steps,
   ticked,
   actions,
 }: {
   item: LibraryItem;
   time: string;
+  locale: string;
+  showMetadata: boolean;
   steps: (item: LibraryItem) => readonly RecordStep[];
   ticked: boolean | null;
   actions: {
@@ -363,6 +375,11 @@ const ClipRow = memo(function ClipRow({
   const says = plainArt || (by !== null && WITH_ICON.has(by));
   const length = lengthOf(item);
   const next = steps(item);
+  const meta = getLibraryItemMetadata(item);
+  const modelLabel = showMetadata
+    ? formatMediaModelName(meta.model, meta.quant)
+    : "";
+  const exactTimestamp = formatMediaTimestamp(meta.createdAt, locale);
   return (
     <li
       className={cn(ROW, (loaded || menu || ticked) && "bg-wash-5")}
@@ -394,11 +411,15 @@ const ClipRow = memo(function ClipRow({
       </ArtPlay>
       <span className="pointer-events-none grid min-w-0 flex-1 gap-0.5">
         <span dir="auto" className={cn(ANY_WAY, "truncate text-ui-15 font-medium")}>{title}</span>
-        <span className="truncate text-ui-13 text-muted-foreground">
+        <span
+          className="truncate text-ui-13 text-muted-foreground"
+          title={exactTimestamp || undefined}
+        >
           {[
             (!item.audio?.voiceName && !isDesigned(item) && item.audio?.style) ||
               recordKind(item, all),
             time,
+            modelLabel,
           ]
             .filter(Boolean)
             .join(" · ")}

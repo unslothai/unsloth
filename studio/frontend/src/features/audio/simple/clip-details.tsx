@@ -49,8 +49,10 @@ import {
 import { useLibraryFavoritesStore } from "@/features/library/favorites-store";
 import { useLibraryStore } from "@/features/library/store";
 import { prefersReducedMotion } from "@/features/settings";
+import { useLocale } from "@/i18n";
 import { isImeKey } from "@/lib/ime-key";
 import { TrashIcon } from "@/lib/hugeicons-derived";
+import { formatMediaTimestamp } from "@/lib/media-metadata";
 import { toast } from "@/lib/toast";
 import { cn } from "@/lib/utils";
 import type { AudioGalleryClip } from "../api";
@@ -120,6 +122,8 @@ export function ClipDetails({
   onClose: () => void;
   onOpenItem: (id: string) => void;
 }) {
+  const locale = useLocale();
+  const createdTimestamp = formatMediaTimestamp(item.createdAt, locale);
   const items = useLibraryStore((state) => state.items);
   const record = useRecord(item, items);
   const before = useBefore(item, items, clip);
@@ -265,6 +269,12 @@ export function ClipDetails({
               <span className="max-w-[45%] shrink-0 truncate max-sm:hidden" title={`Made with ${item.audio.model}`}>
                 <span className="whitespace-pre"> · </span>
                 <span translate="no">{modelLabel(item.audio.model)}</span>
+              </span>
+            )}
+            {createdTimestamp && (
+              <span className="shrink-0 tabular-nums max-sm:hidden" title={createdTimestamp}>
+                <span className="whitespace-pre"> · </span>
+                {createdTimestamp}
               </span>
             )}
           </p>

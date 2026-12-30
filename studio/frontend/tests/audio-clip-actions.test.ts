@@ -6,6 +6,7 @@ import test from "node:test";
 
 import { clipReference } from "../src/features/audio/audio-run-request.ts";
 import type { LibraryItem } from "../src/features/library/api.ts";
+import * as mediaMetadata from "../src/lib/media-metadata.ts";
 import {
   type Props,
   jsxRuntime,
@@ -170,6 +171,8 @@ async function card(
     },
     "@/features/library/store": lib,
     "@/features/settings": { prefersReducedMotion: () => true },
+    "@/i18n": { useLocale: () => "en-US" },
+    "@/lib/media-metadata": mediaMetadata,
     "@/lib/utils": { cn: () => "" },
     "../components/waveform-peaks": { formatSeconds: String },
     "../records/record-download": { useRecordDownloads: () => [] },

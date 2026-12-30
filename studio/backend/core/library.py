@@ -563,6 +563,13 @@ def prompt_key(line: str) -> dict:
     return {"promptKey": hashlib.sha256(line.encode("utf-8", "surrogatepass")).hexdigest()}
 
 
+def _optional_str(value: object) -> Optional[str]:
+    if not isinstance(value, str):
+        return None
+    cleaned = value.strip()
+    return cleaned or None
+
+
 def _media_details(record: dict) -> dict:
     from core.inference import image_sources
 
@@ -585,6 +592,9 @@ def _media_details(record: dict) -> dict:
         "sourceId": (source or {}).get("id"),
         "continuedFrom": record.get("continued_from"),
         "joined": bool(record.get("joined_from")),
+        "model": _optional_str(record.get("model")),
+        "quant": _optional_str(record.get("transformer_quant"))
+        or _optional_str(record.get("quant")),
     }
 
 

@@ -45,6 +45,7 @@ const PAGE = {
 
 register("../bundler-resolver.mjs", import.meta.url);
 const plain = {
+  "@/lib/media-metadata": await import("../../src/lib/media-metadata.ts"),
   "@/lib/strip-selection": await import("../../src/lib/strip-selection.ts"),
   "./wall-items": await import("../../src/features/create/wall-items.ts"),
   "./wall-layout": await import("../../src/features/create/wall-layout.ts"),

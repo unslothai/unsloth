@@ -57,6 +57,8 @@ export interface LibraryMedia {
   sourceId?: string | null;
   continuedFrom?: string | null;
   joined?: boolean;
+  model?: string | null;
+  quant?: string | null;
 }
 
 export interface LibraryAudio {

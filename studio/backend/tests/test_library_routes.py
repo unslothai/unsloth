@@ -828,6 +828,8 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
         "sourceId": None,
         "continuedFrom": None,
         "joined": False,
+        "model": None,
+        "quant": None,
     }
     assert (item["archived"], items[f"video:{shelved}"]["archived"]) == (False, True)
     assert _delete(client, f"audio:{audio}") == 200
@@ -843,6 +845,90 @@ def test_generated_audio_and_video_are_listed_and_deleted(client, monkeypatch):
     assert _delete(client, f"video:{video}") == 200
     assert video_gallery.video_path(video) is None
     assert forgotten == [video, video]
+
+
+def test_generated_media_items_expose_model_and_quant_metadata(client, monkeypatch, tmp_path):
+    from PIL import Image
+
+    from core.inference import audio_gallery, image_gallery, video_gallery
+
+    monkeypatch.setattr(
+        library, "_SOURCES", (library._image_items, library._video_items, library._audio_items)
+    )
+    img_tq = image_gallery.save(
+        Image.new("RGB", (4, 4)),
+        {
+            "prompt": "Mountain sunrise",
+            "width": 4,
+            "height": 4,
+            "steps": 1,
+            "guidance": 1,
+            "seed": 1,
+            "model": "  black-forest-labs/FLUX.1-dev  ",
+            "transformer_quant": " fp8 ",
+            "quant": "q4",
+            "created_at": 1_700_000_000,
+        },
+    )["id"]
+    local_model = str(tmp_path / "models" / "custom-flux.gguf")
+    img_fallback = image_gallery.save(
+        Image.new("RGB", (4, 4)),
+        {
+            "prompt": "Fallback quant",
+            "width": 4,
+            "height": 4,
+            "steps": 1,
+            "guidance": 1,
+            "seed": 2,
+            "model": local_model,
+            "transformer_quant": "   ",
+            "quant": "Q4_K_M",
+            "created_at": 1_700_000_010,
+        },
+    )["id"]
+    video_id = video_gallery.save(
+        b"\0\0\0\x18ftypmp42",
+        {
+            "prompt": "Ocean waves",
+            "width": 1,
+            "height": 1,
+            "num_frames": 1,
+            "fps": 1,
+            "duration_s": 1,
+            "steps": 1,
+            "guidance": 1,
+            "seed": 1,
+            "model": "Wan-AI/Wan2.2-T2V-14B",
+            "transformer_quant": "Q6_K",
+            "created_at": 1_700_000_020,
+        },
+    )["id"]
+    audio_id = audio_gallery.save(
+        b"RIFF0000WAVE",
+        {
+            "prompt": "Voice line",
+            "model": "hexgrad/Kokoro-82M",
+            "quant": "  ",
+            "audio_type": "snac",
+            "sample_rate": 24000,
+            "duration_s": 1.0,
+            "created_at": 1_700_000_030,
+        },
+    )["id"]
+
+    items = _items(client)[0]
+    assert items[f"image:{img_tq}"]["media"]["model"] == "black-forest-labs/FLUX.1-dev"
+    assert items[f"image:{img_tq}"]["media"]["quant"] == "fp8"
+    assert items[f"image:{img_fallback}"]["media"]["model"] == local_model
+    assert items[f"image:{img_fallback}"]["media"]["quant"] == "Q4_K_M"
+    assert items[f"video:{video_id}"]["media"]["model"] == "Wan-AI/Wan2.2-T2V-14B"
+    assert items[f"video:{video_id}"]["media"]["quant"] == "Q6_K"
+    assert items[f"audio:{audio_id}"]["media"]["model"] == "hexgrad/Kokoro-82M"
+    assert items[f"audio:{audio_id}"]["media"]["quant"] is None
+
+    client.app.dependency_overrides[authenticated_via_api_key] = lambda: True
+    keyed = client.get("/api/library").json()["items"]
+    assert local_model not in json.dumps(keyed)
 
 
 def _chat_dir(thread: str) -> str:
