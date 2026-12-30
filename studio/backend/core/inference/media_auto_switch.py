@@ -144,8 +144,7 @@ def _single_file_row(name: str) -> Optional[MediaModelPick]:
 
 
 def _prequant_base_as_repo(pick: MediaModelPick) -> MediaModelPick:
-    """A Fast FP8/INT8 base snapshot has no denoiser and fails a local-path load, so load it by repo id: that of the
-    model where only its FP8 repository is on disk."""
+    """A Fast FP8/INT8 base has no denoiser and fails a local-path load, so load it by the repo id of its model."""
     if pick.gguf_filename or pick.model_kind not in (None, "pipeline"):
         return pick
     try:

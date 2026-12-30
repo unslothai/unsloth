@@ -20,8 +20,7 @@ import { sizeLimitsFrom } from "../image-size";
 import { type ConnectedImageModel, connectedConditioning, connectedModelId } from "../lib/connected-models";
 import { type EditDownload, useEditDownload } from "./edit-download";
 
-/** `also`: a loaded model is named by its repository, a downloaded one may be named by its folder. */
-export type EditModel = { id: string; also?: string; label: string; detail: string | null } & (
+export type EditModel ={ id: string; also?: string; label: string; detail: string | null } & (
   | { kind: "loaded"; status: DiffusionStatus }
   | { kind: "downloaded"; source: ChatImageModel }
   | { kind: "connected"; source: ConnectedImageModel }
@@ -96,7 +95,6 @@ export const arrivingModel = ({ offer: { id, label, detail }, ready }: EditDownl
 const isPicked = ({ id, also }: EditModel, picked: EditPick) =>
   [picked.id, picked.also].some((name) => name !== undefined && (name === id || name === also));
 
-/** The model the user picked, when it cannot be had now: no other one takes its place unasked. */
 export function missingPick(models: readonly EditModel[], picked: EditPick | null): EditPick | null {
   if (!picked || models[0]?.kind === "arriving" || models.some((option) => isPicked(option, picked))) return null;
   const loaded = loadedId(models);

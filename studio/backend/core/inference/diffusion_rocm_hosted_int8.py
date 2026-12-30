@@ -163,13 +163,12 @@ def rocm_native_read_scope(target: Any, scheme: Optional[str]) -> Any:
 
 
 def list_native_read_scope(fam: Any, scheme: Optional[str]) -> Any:
-    """For the lists of downloaded models: the reader an automatic load of this model gets. No probe: a card whose
-    compile check has not run counts as able, since only a load that passed it downloads this file."""
+    """No probe: a card whose compile check has not run counts as able, since only a passing load fetches this file."""
     from .diffusion_prequant import native_convrot_read
 
     try:
         active = _automatic_load_reads_hosted_int8(fam, scheme)
-    except Exception:  # noqa: BLE001 - unanswerable keeps the torchao answer
+    except Exception:  # noqa: BLE001
         active = False
     return native_convrot_read(active)
 

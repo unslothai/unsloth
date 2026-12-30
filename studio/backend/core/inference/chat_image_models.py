@@ -81,7 +81,6 @@ def chat_image_models(workflows: frozenset[str] = DRAWS) -> list[ChatImageModel]
             else:
                 found.append((repo_id, named))
     models: dict[tuple[str, Optional[str]], ChatImageModel] = {}
-    # A model with files of its own on disk is not listed again for those in its FP8 repository.
     for repo_id, pick in found + of_fp8_repos:
         model_id = repo_id or pick.model_path
         key = (identity_key(model_id), pick.gguf_filename)

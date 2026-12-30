@@ -299,7 +299,6 @@ def test_a_model_whose_denoiser_lies_in_its_fp8_repo_is_listed(library, monkeypa
 
 
 def _fp8_repo_on_disk(library, monkeypatch, model, store, pipeline, transformer):
-    """Only the FP8 repository, which holds the index: what a load by Automatic downloads."""
     from core.inference import diffusion_prequant
 
     monkeypatch.setenv("UNSLOTH_DIFFUSION_CPU_GGUF_DIFFUSERS_FALLBACK", "1")

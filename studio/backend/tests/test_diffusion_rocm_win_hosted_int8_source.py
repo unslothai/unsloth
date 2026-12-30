@@ -237,7 +237,6 @@ def qwen21_int8_on_disk(win_rocm, monkeypatch, tmp_path):
 
 
 def test_the_model_list_reads_hosted_int8_as_the_load_does(qwen21_int8_on_disk):
-    """Nothing was loaded in this process: the same answer after Studio restarts."""
     assert pq.cached_prequant_stands_in(QWEN21[0])
     assert not pq._NATIVE_CONVROT_READ.get()
     qwen21_int8_on_disk.unlink()
