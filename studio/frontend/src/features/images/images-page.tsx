@@ -414,7 +414,7 @@ import { ejectWithToast } from "@/lib/media-eject";
 import { useLoadAnywayPrompt } from "@/components/load-anyway-dialog";
 import { readAllowOversizedLoad, retryWhileCurrent, shouldOfferLoadAnyway } from "@/lib/unified-memory-load-refusal";
 import { evictedSlotsFrom, evictedToastOptions, resyncEvicted, type EvictedSlot } from "@/lib/evicted-toast";
-import { failureMessage, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
+import { failureMessage, isFilesNotHereRefusal, isLoadCancelled, isMultiModelRefusal, MULTI_MODEL_REFUSAL_TITLE, refusalHeadersOf } from "@/lib/multi-model-refusal";
 import { isLoadInFlightPhase, watchSavingPhase } from "@/lib/swap-save-phase";
 import { modelMemorySettingsAction } from "@/features/settings/lib/model-memory-action";
 import { MAX_UPLOAD_IMAGE_SIDE, blobToDataUrl, fitImageDataUrl, uploadDataUrl } from "@/lib/image-fit";
@@ -678,6 +678,7 @@ import {
   loraFuseSelection,
   type LoraFuseChoice,
 } from "./lib/lora-fuse";
+import { loadedSpeedControls } from "./lib/loaded-controls";
 import { MULTI_GPU_BATCH_NOTE, multiGpuPlacementRow } from "@/lib/multi-gpu-placement";
 import {
   ENGINE_HINT,
@@ -2196,7 +2197,7 @@ export function ImagesPage({
   const oversizedLoadOnce = useRef(false);
   const lastLoadAttempt = useRef<{ overrideSent: boolean; retry: () => void } | null>(null);
   // Synced after render (handleLoadRef is written during render).
-  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced) => Promise<boolean>) | null>(null);
+  const retryLoadRef = useRef<((repoId: string, opts: ImageLoadOptions, pinned?: LoadAdvanced, pickToastId?: string, reload?: boolean) => Promise<boolean>) | null>(null);
   const replanReloadRef = useRef<((repoId: string, opts: ImageLoadOptions, snapshot: LoadAdvanced) => Promise<boolean>) | null>(null);
   const { offer: offerLoadAnyway, dismiss: dismissLoadAnyway, dialog: loadAnywayDialog } = useLoadAnywayPrompt();
   // Queued: "Generate anyway" is clickable before the refused run releases busy.
@@ -4496,17 +4497,21 @@ export function ImagesPage({
       pickToastId?: string,
       reload = false,
     ): Promise<boolean> => {
+      const snapshot = pinned;
+      const replanReload = async (settings: LoadAdvanced): Promise<boolean> => {
+        const pending = pendingRecalledGeneration.current;
+        if (pending) pending.load = "next";
+        const started = await replanReloadRef.current?.(repoId, opts, settings) ?? false;
+        if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
+        return started;
+      };
       if (reload && pinned) {
         // Baked LoRAs can require dense weights even on Auto, and new component files need fetching.
         if (pinned.loras?.length || pinned.text_encoder_quant || pinned.transformer_quant ||
           pinned.text_encoder_file?.length || pinned.vae_file ||
           status?.resolved?.text_encoder_quant?.source === "explicit" ||
           status?.resolved?.transformer_quant?.source === "explicit") {
-          const pending = pendingRecalledGeneration.current;
-          if (pending) pending.load = "next";
-          const started = await replanReloadRef.current?.(repoId, opts, pinned) ?? false;
-          if (!started && pendingRecalledGeneration.current === pending) pendingRecalledGeneration.current = null;
-          return started;
+          return replanReload(pinned);
         }
         pinned = { ...pinned, local_files_only: true };
       }
@@ -4565,7 +4570,7 @@ export function ImagesPage({
       const retryPick = pickSeq.current;
       const retryOversized = retryWhileCurrent(
         () => retryPick === pickSeq.current && startLoad === loadSeq.current,
-        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }),
+        () => void retryLoadRef.current?.(repoId, opts, { ...picked, allow_oversized_load: true }, undefined, reload),
       );
       lastLoadAttempt.current = { overrideSent, retry: retryOversized };
       const savePoll = watchSavingPhase(getDiffusionLoadProgress, () => {
@@ -4614,6 +4619,17 @@ export function ImagesPage({
         // Reset the Engine seed or Reapply would replay the refused pick.
         setEngineSeed("");
         dismissLoadToast();
+        if (reload && snapshot && startSeq === cancelSeq.current && isFilesNotHereRefusal(err)) {
+          setBusy(null);
+          settle(false);
+          if (await replanReload({ ...snapshot, local_files_only: undefined })) return true;
+          const loaded = loadedSpeedControls(status?.resolved);
+          if (loaded.speedMode) setSpeedMode(loaded.speedMode);
+          if (loaded.transformerCache) setTransformerCache(loaded.transformerCache);
+          if (loaded.cpuOffload !== null) setCpuOffload(loaded.cpuOffload);
+          void refreshStatus().finally(() => setFailedLoadReseed((n) => n + 1));
+          return false;
+        }
         // This page's own Cancel says "Stopped loading the model" already.
         const cancelledHere = startSeq !== cancelSeq.current && isLoadCancelled(err);
         if (!cancelledHere && !offerLoadAnywayFor(err)) reportLoadFailure(err, "Failed to start load");
@@ -5443,7 +5459,8 @@ export function ImagesPage({
   const reloadPending = usePendingReload({
     loaded: status?.loaded === true,
     loading: busy === "loading",
-    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}`,
+    // A load that did not start puts the loaded model's settings back into the controls too.
+    build: `${status?.resident_load_id ?? ""}|${status?.repo_id}|${status?.gguf_filename ?? ""}|${resolvedKey}|${failedLoadReseed}`,
     settings: {
       cpuOffload,
       speedMode,
