@@ -42,9 +42,20 @@ export interface MediaGgufHost {
   budgetKnown: boolean;
   largestMediaGb?: number;
   isMac: boolean;
+  /** Set where only Vulkan reaches the card; 0 when its size is unread. */
+  vulkanCardGb?: number;
 }
 
-/** The file an image or video GGUF repository is offered with on this PC: the first one of its list. */
+/** The card of a PC whose pictures are drawn through Vulkan alone; undefined anywhere else. */
+export function vulkanMediaCardGb(
+  gpu: { imageGgufVulkan?: boolean },
+  vulkanGpu: { largestCardMemoryGb?: number },
+  isMac: boolean,
+): number | undefined {
+  return gpu.imageGgufVulkan === true && !isMac ? (vulkanGpu.largestCardMemoryGb ?? 0) : undefined;
+}
+
+/** The file an image or video GGUF repository is offered with on this PC: the first one of its list, marked Recommended there. */
 export function leadingMediaGguf<
   T extends GgufVariantSizes & { filename: string; quant: string; downloaded?: boolean },
 >(
@@ -61,7 +72,12 @@ export function leadingMediaGguf<
     budgetKnown: host.budgetKnown,
     cardGb: 0,
     hostQuantLadder: usesHostQuantLadder(image, host.isMac, host.gpuGb),
+    ladderFitOf: (bytes) =>
+      classifyMediaGgufFit(bytes, host.gpuGb, mediaRamBudgetGb(host.systemRamGb, host.hostPooledMemory)),
+    largestGb: host.largestMediaGb,
+    vulkanCardGb: host.vulkanCardGb,
     repoId,
+    recommendedLeads: true,
   });
   return ordered[0] ?? null;
 }
