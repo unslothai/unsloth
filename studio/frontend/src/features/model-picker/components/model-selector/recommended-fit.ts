@@ -170,7 +170,6 @@ export function fitsDevice(opts: {
   gpuCount?: number;
   mediaLoad?: boolean;
   hostPooledMemory?: boolean;
-  /** The server's size limit for this repo's picture GGUFs. */
   largestMediaGb?: number;
 }): boolean {
   const {

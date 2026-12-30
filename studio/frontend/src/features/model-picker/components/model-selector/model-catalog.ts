@@ -1445,7 +1445,6 @@ export function hostImageQuantPick<T extends GgufVariantSizes & { quant: string 
   repoId?: string | null,
   /** 0 when unread, undefined when no card draws through Vulkan. */
   vulkanCardGb?: number,
-  /** The server's size limit for this repo; fitOf then judges the headroom alone. */
   largestGb?: number,
 ): T | null {
   const ladder =

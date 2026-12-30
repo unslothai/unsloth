@@ -82,7 +82,6 @@ _LISTED_GGUFS_MAC = _LISTED_GGUFS + (
     "unsloth/FLUX.1-Kontext-dev-GGUF",
     "unsloth/FLUX.2-dev-GGUF",
 )
-# MiniMax-H3 has its own check of the computer: it can read its weights from the disk.
 _LISTED_VIDEO_GGUFS_MAC = (
     "unsloth/Wan2.2-TI2V-5B-GGUF",
     "unsloth/LTX-2.3-GGUF",
@@ -278,7 +277,6 @@ _LARGEST: dict[tuple, dict[str, float]] = {}
 
 
 def _mlx_draws(fam: DiffusionFamily) -> bool:
-    """The MLX engine picks its own bits and refuses no size."""
     from core.inference.diffusion_engine_router import mlx_selection
     return mlx_selection(fam, model_kind = "gguf", gguf_filename = "model-Q4_K_M.gguf")[0]
 
@@ -292,7 +290,6 @@ def _largest_that_loads(loads: Any, total_mib: int) -> float:
 
 
 def largest_gguf_gib() -> dict[str, float]:
-    """Per repo, the largest picture GGUF that a load accepts here. 0: none."""
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_families import detect_family
 
@@ -337,7 +334,6 @@ def largest_gguf_gib() -> dict[str, float]:
 
 
 def largest_video_gguf_gib() -> dict[str, float]:
-    """As above for the video GGUFs on a Mac. Raises when a size cannot be read."""
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_prequant import _LOCAL_FILES_ONLY
     from core.inference.video import _video_seed_plan
@@ -352,7 +348,6 @@ def largest_video_gguf_gib() -> dict[str, float]:
     if key in _LARGEST:
         return _LARGEST[key]
     found = {}
-    # A status request asks: never the Hub.
     local_only = _LOCAL_FILES_ONLY.set(True)
     try:
         for repo in _LISTED_VIDEO_GGUFS_MAC:

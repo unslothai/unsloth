@@ -45,7 +45,6 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
-    /** The server's size limit; ladderFitOf is then the page's own rule without it. */
     largestGb?: number;
     ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
@@ -55,7 +54,6 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const preferredByGroup = preferredGgufVariantByGroup(groups, defaultVariant);
   const recommended = new Map<string, string>();
   for (const group of groups) {
-    // The load would refuse every file, so none is recommended.
     if (largestGb !== undefined && group.variants.every((v) => classifyVariantFitOnCard(fitOf, v, cardGb) === "oom")) continue;
     const ladderPick =
       hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;

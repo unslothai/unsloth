@@ -468,7 +468,6 @@ def test_the_video_page_learns_which_files_load(mac, monkeypatch, gb, wan, ltx25
     mac(gb)
     monkeypatch.setattr(route, "_LARGEST", {})
     limits = route.largest_video_gguf_gib()
-    # Sizes of the Q4_K_M and UD-Q4_K_XL files, GiB.
     assert (3.2 <= limits["unsloth/wan2.2-ti2v-5b-gguf"]) is wan
     assert (13.0 <= limits["unsloth/ltx-2.5-gguf"]) is ltx25
     assert limits["unsloth/ltx-2.3-gguf"] < 13.2
