@@ -14982,9 +14982,10 @@ DEEP_RESEARCH_TOOL = {
 
 ASK_USER_MAX_OPTIONS = 4
 _ASK_USER_OPTION_CHARS = 400
-_ASK_USER_QUESTION_CHARS = 200
+_ASK_USER_QUESTION_CHARS = 800
 _ASK_USER_MULTI_PART = re.compile(
-    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
+    r"\n[^\S\n]*(?:[-*\u2022]|\d+[.)])\s(?!(?s:.*)[?\uff1f\u061f])"
+    r"|[?\uff1f\u061f].*\n(?s:.*)[?\uff1f\u061f]"
 )
 
 # Not in ALL_TOOLS: only the Studio chat can show the card.
@@ -15116,7 +15117,13 @@ def _ask_user_result(arguments: dict) -> str:
     options = ask_user_options(arguments.get("options"))
     if not question:
         return "Error: ask_user needs a short question for the user."
-    if len(question) > _ASK_USER_QUESTION_CHARS or _ASK_USER_MULTI_PART.search(asked):
+    if len(question) > _ASK_USER_QUESTION_CHARS:
+        return (
+            f"Error: ask_user questions can have at most {_ASK_USER_QUESTION_CHARS} characters, "
+            "and this one was not shown. Ask again with one shorter question, or answer without "
+            "asking."
+        )
+    if _ASK_USER_MULTI_PART.search(asked):
         return (
             "Error: ask_user takes one short question, and this one was not shown. "
             "Ask only the most important question, or answer without asking."
