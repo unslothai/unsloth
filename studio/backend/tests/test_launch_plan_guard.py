@@ -223,7 +223,8 @@ def test_rocm_expert_copy_kept_when_it_fits(plan):
             continue
         experts = plan["facts"][cell["model"]]["expert_bytes"]
         table = plan["facts"][cell["model"]].get("table_bytes", 0)
-        avail = H.cell_avail_gb(cell) * GIB
+        prof = H.PROFILES[cell["profile"]]
+        avail = prof.get("avail_mib", H.cell_avail_gb(cell) * 1024) * (GIB // 1024)
         if experts + max(2 * GIB, experts // 16) + table + 4 * GIB <= avail:
             bad.append(
                 f"{cid}: experts {experts / GIB:.1f} GiB, {avail / GIB:.1f} GiB available, copy skipped"
