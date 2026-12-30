@@ -637,12 +637,13 @@ def _wrappers(pipe: Any, name: str) -> Any:
 
 def _encodes_like(pipe: Any, owner: Any) -> bool:
     """``pipe`` gets the result ``owner`` gets for the same arguments, encoders and LoRAs (both are in the key)."""
+    first, workflow = type(owner).__name__, type(pipe).__name__
+    if workflow not in _SAME_ENCODE.get(first, ()):
+        return False
     import diffusers
 
-    first, workflow = type(owner).__name__, type(pipe).__name__
     return (
-        workflow in _SAME_ENCODE.get(first, ())
-        and diffusers.__version__ in _SAME_ENCODE_DIFFUSERS
+        diffusers.__version__ in _SAME_ENCODE_DIFFUSERS
         and all(isinstance(p, getattr(diffusers, n)) for p, n in ((owner, first), (pipe, workflow)))
         and all(
             getattr(pipe, a, None) is getattr(owner, a, None) for a in ("tokenizer", "tokenizer_2")
