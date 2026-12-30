@@ -1913,7 +1913,7 @@ _LISTING_CACHE_MAX = 512
 
 
 def list_public_files(repo_id: str, commit: str = "") -> tuple[list[RepoFile], bool, str]:
-    """(files, whether the Hub named them, commit) of a public repo; a saved list needs the Hub's commit."""
+    """(files, whether the Hub named them, commit); only the Hub's ``commit`` proves a saved repo public."""
     if hf_env_offline():
         return *list_files(repo_id, "", False), ""
     key = (repo_id.lower(), "", _token_id(False), commit)
