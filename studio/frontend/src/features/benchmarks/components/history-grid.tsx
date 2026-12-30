@@ -292,10 +292,10 @@ export function HistoryGrid({
                           title={best.label}
                         >
                           {best.label}
-                          {best.isBase || speedup === null || speedup <= 1
-                            ? ""
-                            : even
-                              ? " · even"
+                          {even
+                            ? " · even"
+                            : best.isBase || speedup === null || speedup <= 1
+                              ? ""
                               : ` · ${speedup.toFixed(2)}×`}
                         </span>
                       </>

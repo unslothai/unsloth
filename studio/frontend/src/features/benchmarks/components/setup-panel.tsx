@@ -330,10 +330,12 @@ export function SweepsModelPicker({
 export function SetupPanel({
   maxContext,
   shape,
+  summary,
   footer,
 }: {
   maxContext: number | null;
   shape: ModelShape | null;
+  summary: ReactNode;
   footer: ReactNode;
 }): ReactElement {
   const config = useBenchmarksStore((s) => s.config);
@@ -367,7 +369,7 @@ export function SetupPanel({
   ];
 
   return (
-    <SetupCard footer={footer}>
+    <SetupCard summary={summary} footer={footer}>
       <Tabs
         value={kind}
         onValueChange={(v) => chooseKind(v as BenchKind)}
