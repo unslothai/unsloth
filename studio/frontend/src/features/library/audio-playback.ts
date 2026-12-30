@@ -447,6 +447,15 @@ export const getPlayback = current;
 export const usePlayback = (): Playback =>
   useSyncExternalStore(subscribe, current, current);
 
+/** For lists: a row that is not the one playing sleeps through play, pause, seek and volume. */
+export function usePlaybackOf(id: string): "off" | "loaded" | "playing" {
+  const read = () => {
+    if (state.track?.id !== id || state.ended) return "off";
+    return state.playing ? "playing" : "loaded";
+  };
+  return useSyncExternalStore(subscribe, read, read);
+}
+
 if (typeof document !== "undefined")
   // Capture: media events do not bubble.
   document.addEventListener(

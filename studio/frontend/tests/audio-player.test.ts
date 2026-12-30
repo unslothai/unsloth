@@ -65,7 +65,7 @@ function player(refuse?: string, page: object[] = []) {
           release: () => undefined,
         }),
       },
-      react: {},
+      react: { useSyncExternalStore: (_subscribe: unknown, read: () => unknown) => read() },
       "./api": {
         errorMessage: String,
         fetchLibraryStreamUrl: async ({ id }: { id: string }) => `stream:${id}`,
@@ -108,6 +108,19 @@ test("a second press while a clip loads does not bring back the one before", asy
   link("b");
   await loading;
   assert.deepEqual(p.heard, ["stream:audio:a", "b"]);
+});
+
+test("a row hears only of its own clip", async () => {
+  const p = player();
+  assert.equal(p.usePlaybackOf("audio:a"), "off");
+  await p.playTrack(p.libraryTrack(clip("audio:a")));
+  p.ready();
+  assert.equal(p.usePlaybackOf("audio:a"), "playing");
+  assert.equal(p.usePlaybackOf("audio:b"), "off");
+  p.pausePlayback();
+  p.seekTo(7);
+  assert.equal(p.usePlaybackOf("audio:a"), "loaded");
+  assert.equal(p.usePlaybackOf("audio:b"), "off");
 });
 
 test("only a sound that can be heard pauses the player", async () => {

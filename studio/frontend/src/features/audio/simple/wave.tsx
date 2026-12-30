@@ -61,9 +61,16 @@ export function Wave({
   const seconds = length ?? sound?.seconds ?? null;
   useEffect(() => {
     let frame = 0;
+    let drawn = -1;
     const draw = () => {
-      if (played.current)
-        played.current.style.width = `${loaded && seconds ? Math.min(100, (playbackSeconds() / seconds) * 100) : 0}%`;
+      const share =
+        loaded && seconds ? Math.min(1, playbackSeconds() / seconds) : 0;
+      // A long song moves a few pixels a second: the frames between them change nothing.
+      const at = Math.round(share * width * 2);
+      if (played.current && at !== drawn) {
+        played.current.style.width = `${share * 100}%`;
+        drawn = at;
+      }
       if (playing && loaded) frame = requestAnimationFrame(draw);
     };
     draw();
