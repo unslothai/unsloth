@@ -74,6 +74,18 @@ def test_a_screenshot_of_two_monitors_is_read_on_the_grid_of_the_picture():
         assert not f3.reference_matches(source, *other)
 
 
+def test_the_native_qwen_edit_puts_no_white_border_on_a_wide_photo():
+    family, source = detect_family("Qwen/Qwen-Image-Edit-2511"), (3600, 600)
+    size = match_source_size(family, source, 1024)
+    for output, border in ((size, False), ((1024, 1024), True)):
+        *_, (blob,) = bk._native_condition_images(
+            family, _png(source), None, None, *output, full_fidelity = False, pad_to_output = True
+        )
+        sent = Image.open(io.BytesIO(blob))
+        assert (sent.getpixel((0, 0)) == (255, 255, 255)) is border
+        assert border or sent.size == size
+
+
 @pytest.mark.parametrize("source", [(4032, 3024), (3024, 4032)])
 def test_the_real_edit_request_hands_the_blocks_equal_grids(fake_runtime, tmp_path, source):  # noqa: F811
     backend = _flux2(fake_runtime, tmp_path)
