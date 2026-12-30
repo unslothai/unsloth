@@ -92,7 +92,8 @@ _SHARD = re.compile(r"[-_.]\d{3,}(?:-of-\d+)?(?=\.\w+$)")
 _HF_RECORDS = (".cache", "huggingface")
 # What Studio and its trainers write besides the names above. One missing here costs a needless line in a question.
 _STUDIO_FILES = re.compile(
-    r"\.?unsloth_.+|(?:drafter|ranks|q4nx_source|reap_report)\.json|\w+_config\.json|.+\.gguf|model\.q4nx|.*imatrix.*"
+    r"\.unsloth_.+|unsloth_\w+\.(?:json|pt)|(?:drafter|ranks|q4nx_source|reap_report)\.json|\w+_config\.json|.+\.gguf"
+    r"|model\.q4nx|(?:.+[-_.])?imatrix(?:[-_.]\w+)?\.(?:dat|gguf_file)"
     r"|(?:mtp_head|joint_head|ema_adapter|optimizer_state)\.safetensors|adapter_(?:config|model)\.tmp"
     r"|step-\d+-\d+\.png|(?:modeling|configuration|tokenization|processing|image_processing)_\w+\.py",
     re.IGNORECASE,

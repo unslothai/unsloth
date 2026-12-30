@@ -105,6 +105,14 @@ def test_own_files_and_folders_are_named_three_at_most(outputs):
     assert _ask(export) == ([("notes.txt", None)], 1)
 
 
+@pytest.mark.parametrize("name", ["unsloth_notes.txt", "unsloth_data.csv", "my imatrix notes.md"])
+def test_a_person_may_name_a_file_after_unsloth(outputs, name):
+    assert _ask(_write(outputs / "run", [*LORA, "imatrix_unsloth.dat", name])) == (
+        [(name, None)],
+        1,
+    )
+
+
 def test_nothing_is_read_outside_the_folders_of_the_account_that_asks(outputs, tmp_path):
     run = _write(outputs / "run", LORA + ["notes.txt"])
     outside = _write(tmp_path / "mine", ["notes.txt"])
