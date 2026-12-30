@@ -8,16 +8,20 @@ import {
   PopoverTrigger,
 } from "@/components/ui/popover";
 import { useSidebar } from "@/components/ui/sidebar";
+import { Skeleton } from "@/components/ui/skeleton";
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { UsageRing } from "@/features/chat/components/context-usage-bar";
+import { useExternalProvidersStore } from "@/features/chat/stores/external-providers-store";
 import { useLocale, useT } from "@/i18n";
-import { cn } from "@/lib/utils";
+import { UsageIcon } from "@/lib/hugeicons-derived";
 import { useTimeFormat } from "@/lib/time-format";
-import { type ReactElement, useRef, useState } from "react";
+import { cn } from "@/lib/utils";
+import { HugeiconsIcon } from "@hugeicons/react";
+import { type ReactElement, Suspense, lazy, useRef, useState } from "react";
 import { toast } from "sonner";
 import {
   SCOPE_LABELS,
@@ -27,44 +31,61 @@ import {
   fullestMeter,
   usedPercent,
 } from "./limit";
+import { isCloudConnection } from "./cloud-connection";
 import { type LimitDialog, LimitDialogs } from "./limit-dialogs";
 import { LimitMeters, periodAndReset } from "./limit-meters";
 import { continueStoppedReply } from "./stopped-reply";
-import { useTokenLimit, useTokenLimitIsOn } from "./store";
+import {
+  useTokenLimit,
+  useTokenLimitIsOn,
+  useTokenLimitSettled,
+} from "./store";
 import { SubscriptionMeters } from "./subscription-meters";
 import {
   currentWindows,
   refreshSubscriptionUsage,
   useSubscriptionUsage,
+  useSubscriptionsSettled,
   useWatchSubscriptionUsage,
   windowLabel,
   windowPercent,
 } from "./subscription-usage";
+
+const UsageSummary = lazy(() =>
+  import("@/features/usage/usage-summary").then((module) => ({
+    default: module.UsageSummary,
+  })),
+);
 
 function ringColor(percent: number): string {
   if (percent >= 90) return "stroke-[#df4530] dark:stroke-[#ef5b40]";
   return percent >= 70 ? "stroke-amber-500" : "stroke-control-accent";
 }
 
-export function useSidebarLimitShown(): boolean {
-  const usage = useSubscriptionUsage();
-  return useTokenLimitIsOn() || currentWindows(usage).length > 0;
+export function useSidebarUsageShown(): boolean {
+  const cloud = useExternalProvidersStore((state) =>
+    state.providers.some(isCloudConnection),
+  );
+  return useTokenLimitIsOn() || cloud;
 }
 
-export function SidebarLimit(): ReactElement | null {
+export function SidebarUsage(): ReactElement | null {
   const t = useT();
   const locale = useLocale();
   const limit = useTokenLimit();
   const connected = useSubscriptionUsage();
   useWatchSubscriptionUsage(connected);
   useTimeFormat();
+  const limitSettled = useTokenLimitSettled();
+  const subscriptionsSettled = useSubscriptionsSettled(connected);
+  const visible =
+    useSidebarUsageShown() && limitSettled && subscriptionsSettled;
   const { isMobile, state, setOpenMobile } = useSidebar();
   const trigger = useRef<HTMLButtonElement>(null);
   const [shown, setShown] = useState(false);
   const [dialog, setDialog] = useState<LimitDialog>(null);
   const meter = fullestMeter(limit);
   const subscriptions = currentWindows(connected);
-  if (!meter && subscriptions.length === 0) return null;
 
   const summary = (of: TokenLimitMeter) =>
     `${t(SCOPE_LABELS[of.scope] ?? "tokenLimit.title")}: ${of.reached ? t("tokenLimit.reached") : formatPercent(of, locale)}`;
@@ -88,10 +109,12 @@ export function SidebarLimit(): ReactElement | null {
       title: name,
     })),
   );
-  const fullest = [...tokens, ...windows].reduce((most, each) =>
-    each.percent > most.percent ? each : most,
-  );
-  const label = [fullest.title, fullest.text].filter(Boolean).join(" · ");
+  const fullest = [...tokens, ...windows].sort(
+    (a, b) => b.percent - a.percent,
+  )[0];
+  const label = fullest
+    ? [fullest.title, fullest.text].filter(Boolean).join(" · ")
+    : t("shell.navigation.usage");
   const show = (next: LimitDialog) => {
     trigger.current?.focus();
     setShown(false);
@@ -102,6 +125,9 @@ export function SidebarLimit(): ReactElement | null {
     if (!continueStoppedReply()) toast(t("tokenLimit.ready"));
   };
 
+  if (!visible) {
+    return null;
+  }
   return (
     <>
       <Popover
@@ -130,10 +156,14 @@ export function SidebarLimit(): ReactElement | null {
                   "group-data-[collapsible=icon]:static group-data-[collapsible=icon]:mx-auto group-data-[collapsible=icon]:mb-2 group-data-[collapsible=icon]:translate-y-0",
                 )}
               >
-                <UsageRing
-                  percent={fullest.percent}
-                  stroke={ringColor(fullest.percent)}
-                />
+                {fullest ? (
+                  <UsageRing
+                    percent={fullest.percent}
+                    stroke={ringColor(fullest.percent)}
+                  />
+                ) : (
+                  <HugeiconsIcon icon={UsageIcon} strokeWidth={1.75} />
+                )}
               </button>
             </PopoverTrigger>
           </TooltipTrigger>
@@ -142,6 +172,7 @@ export function SidebarLimit(): ReactElement | null {
             hidden={isMobile || shown}
           >
             <span className="flex flex-col">
+              {fullest ? null : <span>{label}</span>}
               {tokens.map(({ key, text }) => (
                 <span key={key}>{text}</span>
               ))}
@@ -167,9 +198,19 @@ export function SidebarLimit(): ReactElement | null {
           side="top"
           align="start"
           sideOffset={8}
-          className="w-80"
-          aria-label={t("tokenLimit.title")}
+          collisionPadding={12}
+          className="max-h-(--radix-popover-content-available-height) w-92 max-w-[calc(100vw-1.5rem)] overflow-y-auto"
+          aria-label={t("shell.navigation.usage")}
         >
+          <Suspense fallback={<Skeleton className="h-40 w-full rounded-lg" />}>
+            <UsageSummary
+              onOpen={() => {
+                setShown(false);
+                setOpenMobile(false);
+              }}
+            />
+          </Suspense>
+          <div className="border-t border-border/60" />
           {subscriptions.map((each) => (
             <SubscriptionMeters key={each.id} usage={each} />
           ))}

@@ -39,7 +39,7 @@ test("audio and making speech both read as the bars-only icon", () => {
 test("a picture sits where fit puts it before it is measured, so opening it never jumps", () => {
   const zoom = read("components/media-zoom.tsx");
   assert.doesNotMatch(zoom, /\{ inset: 0 \}/);
-  assert.match(zoom, /left: clear\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{clear\.left \+ clear\.right\}px\)`/);
+  assert.match(zoom, /left: inset\.left,\s*top: inset\.top,\s*width: `calc\(100% - \$\{inset\.left \+ inset\.right\}px\)`/);
 });
 
 test("the video player uses Studio's icons and full screen turns into exit full screen", () => {

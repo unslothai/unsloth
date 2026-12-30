@@ -33,6 +33,7 @@ export interface UnsafeFile {
 export type RemoteCodeBlockCause =
   | "unsafe_files"
   | "critical_findings"
+  | "gguf_flagged"
   | "unscanned_weights"
   | "managed_refused"
   | "not_on_source"

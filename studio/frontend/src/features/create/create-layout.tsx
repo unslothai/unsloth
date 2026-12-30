@@ -12,6 +12,7 @@ import {
   ImageIcon,
   Layers01Icon,
   Search01Icon,
+  SquareRoundCornerIcon,
   PanelLeftIcon,
   ApiIcon,
 } from "@hugeicons/core-free-icons";
@@ -303,7 +304,6 @@ const TOOL_MENUS: { value: ToolMenu; label: string }[] = [
   { value: "hover", label: "Expand on hover" },
   { value: "open", label: "Always expanded" },
   { value: "closed", label: "Always collapsed" },
-  { value: "hidden", label: "Hidden" },
 ];
 
 export function ToolMenuChoice({
@@ -344,6 +344,8 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     setStacked,
     fullWidth,
     setFullWidth,
+    rounded,
+    setRounded,
     favorites: tab,
     favoriteKind,
     setFavorites,
@@ -351,6 +353,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
     sorts,
     single,
     setSingle,
+    singleShown,
   } = useCreateView();
   const { isMobile } = useSidebar();
   const navigate = useNavigate();
@@ -366,7 +369,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
   const shelf = SHELF[kind];
   const page = MEDIA.find(({ value }) => value === kind);
   const wall = WALL[kind];
-  const one = !mixed && wall !== "audio" && single[wall];
+  const one = !mixed && wall !== "audio" && singleShown[wall];
   const kinds = tab
     ? {
         noun: "favorites",
@@ -415,7 +418,7 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
       {!one && (mixed || wall !== "audio") && <TileSize />}
       {!mixed && wall !== "audio" && (
         <DropdownMenuCheckboxItem
-          checked={one}
+          checked={single[wall]}
           onCheckedChange={(on) => setSingle(wall, on === true)}
         >
           <MenuIcon icon={CenterFocusIcon} />
@@ -429,6 +432,15 @@ function WallMenu({ kind }: { kind: MediaRailKind }) {
         >
           <MenuIcon icon={ArrowExpand01Icon} />
           Full width
+        </DropdownMenuCheckboxItem>
+      )}
+      {!one && wall === "image" && (
+        <DropdownMenuCheckboxItem
+          checked={rounded}
+          onCheckedChange={(on) => setRounded(on === true)}
+        >
+          <MenuIcon icon={SquareRoundCornerIcon} />
+          Rounded corners
         </DropdownMenuCheckboxItem>
       )}
       {!mixed && <ToolMenuChoice />}
@@ -747,7 +759,7 @@ export function CreateDock({
       <div
         ref={ref}
         className={cn(
-          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 in-data-single:pb-3 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
+          "create-dock pointer-events-none absolute bottom-0 z-20 flex flex-col items-center gap-2.5 pb-5 transition-[opacity,visibility] duration-150 max-sm:pb-2 motion-reduce:transition-none [&>*]:pointer-events-auto",
           covered && "invisible opacity-0",
           className,
           none && "hidden",
@@ -841,7 +853,7 @@ export const CREATE_PANEL_BODY = `${EVEN_LABELS} min-w-0 overflow-x-hidden pl-(-
 
 const MAIN_MIN = 440;
 const OVER_REM = 56;
-const WIDE_REM = 80;
+const WIDE_REM = 120;
 const STRIP_ROOM = 100;
 
 export function CreatePanel({

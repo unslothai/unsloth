@@ -5557,6 +5557,9 @@ def _module_sliding_window(module):
     # Cohere 2 sets None on its full layers; Mistral and Phi-3 keep the window on the config only.
     if window is None and (slides or not hasattr(module, "sliding_window")):
         types = _config_get(config, "layer_types")
+        # Keep before the layer_idx read: it guards per layer, so no two layers would share a graph.
+        if isinstance(types, (list, tuple)) and not any("sliding" in str(t) for t in types):
+            return None
         index = getattr(module, "layer_idx", None)
         if _config_get(config, "use_sliding_window") is False or (
             isinstance(types, (list, tuple))

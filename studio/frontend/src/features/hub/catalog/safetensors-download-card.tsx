@@ -42,6 +42,7 @@ import {
   DeleteConfirmDialog,
   DownloadActionButton,
   DownloadCard,
+  HostNote,
   ModelRunActionButton,
   useConfigureIntent,
 } from "./download-card";
@@ -85,6 +86,7 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel,
   cachePath,
   knownBytes,
+  knownTotalBytes,
   onRun,
   onConfigure,
   configureIntent,
@@ -109,6 +111,7 @@ export function SafetensorsDownloadCard({
   isLoadingThisModel: boolean;
   cachePath?: string | null;
   knownBytes?: number | null;
+  knownTotalBytes?: number | null;
   onRun?: () => void;
   onConfigure?: () => void;
   configureIntent?: number;
@@ -260,17 +263,14 @@ export function SafetensorsDownloadCard({
   });
   const hubPlan = useHubDownloadPlan(repoId, checkpoint?.filename);
   const repositoryBytes = info?.weightsBytes ?? null;
-  // The weights often lie in another repository, which the inventory row does not count.
   const plannedHere = (planned?.required_bytes ?? 0) - (planned?.total_bytes ?? 0);
   const ownBytes = checkpoint
     ? checkpoint.bytes
     : assetRuntime && installed
-      ? Math.max(knownBytes ?? 0, plannedHere)
+      ? knownTotalBytes || knownBytes || plannedHere
       : modelTotalBytes;
-  // Delete takes this repository only.
-  const deleteBytes = assetRuntime && installed && !checkpoint ? knownBytes : ownBytes;
   const unplanned = Boolean(assetRuntime) && !discovering && !installed;
-  const formatOwn = planned && installed && !checkpoint ? formatDownloadBytes : formatBytes;
+  const formatOwn = assetRuntime && installed && !checkpoint ? formatDownloadBytes : formatBytes;
   const ownSize = ownBytes && ownBytes > 0 ? formatOwn(ownBytes) : null;
   // Without a plan the size of the download is not known; the repository's would be wrong.
   const sizeLabel = unplanned && !planned
@@ -319,7 +319,13 @@ export function SafetensorsDownloadCard({
   return (
     <div className="flex w-full flex-col gap-2">
       <DownloadCard
-        footer={hubPlan ? <HubPlanProgress plan={hubPlan} /> : undefined}
+        footer={
+          hubPlan ? (
+            <HubPlanProgress plan={hubPlan} />
+          ) : assets.hostNote && !installed ? (
+            <HostNote text={assets.hostNote} />
+          ) : undefined
+        }
         job={job}
         progress={downloading ? progress : null}
         dialogs={
@@ -336,11 +342,7 @@ export function SafetensorsDownloadCard({
               <>
                 This will remove{" "}
                 <span className="font-medium text-foreground">{repoId}</span>{" "}
-                and its downloaded files
-                {deleteBytes && deleteBytes > 0
-                  ? ` (${formatBytes(deleteBytes)})`
-                  : ""}{" "}
-                from disk. You can re-download it later.
+                and its downloaded files from disk. You can re-download it later.
                 <DeleteImpactSummary impact={deleteImpact} />
               </>
             }

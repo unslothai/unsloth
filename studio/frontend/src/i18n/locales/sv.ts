@@ -167,7 +167,7 @@ export const sv = {
     sizeUnknown: "Det gick inte att kontrollera nedladdningen. Kontrollera anslutningen och öppna detta igen.",
     downloaded: "Redan nedladdad",
     fits: "Får plats på den här datorn",
-    fitsWithMemory: "Körs här och använder även systemminnet",
+    fitsWithMemory: "Får plats men är lite långsammare",
     download: "Ladda ner",
     load: "Läs in",
     downloading: "Laddar ner {model}",
@@ -1197,6 +1197,10 @@ export const sv = {
     title: "Modellen har blivit långsammare",
     description:
       "Ett annat program använder grafikkortets minne. Stäng det för att få tillbaka full hastighet.",
+    ownDescription:
+      "En annan Unsloth-modell, till exempel röstmodellen, använder grafikkortets minne. Ta bort den ur minnet eller kör den på processorn och ladda sedan chattmodellen igen.",
+    reloadDescription:
+      "Grafikkortets minne är ledigt igen, men en del av modellen ligger kvar i arbetsminnet. Ladda modellen igen för att få tillbaka full hastighet.",
   },
   chatMenu: {
     more: "Chattalternativ",
@@ -1453,6 +1457,8 @@ export const sv = {
       translate: "Översätt",
       characters: "Karaktärer",
       monitor: "Övervakning",
+      usage: "Användning",
+      usageDetails: "Visa användningsdetaljer",
       assistants: "Assistenter",
       imagesDescription: "Generera bilder",
       videoDescription: "Generera videor",
@@ -2398,6 +2404,10 @@ export const sv = {
         searchChats: {
           label: "Sök chattar",
           description: "Öppna dialogen för chattsökning",
+        },
+        openAudioTools: {
+          label: "Ljudverktyg",
+          description: "Öppna listan över alla ljudverktyg",
         },
         openMcpServers: {
           label: "MCP-servrar",
@@ -3536,15 +3546,18 @@ export const sv = {
         descriptionCpu:
           "Lätt installation (GGUF). Ingen GPU som stöds hittades, så den fullständiga installationen lägger till träning på CPU:n.",
         action: "Uppgradera till fullständig installation",
-        confirmTitle: "Uppgradera till den fullständiga installationen?",
+        confirmTitle: "PyTorch behöver installeras",
         confirmDescription:
-          "Den här lätta installationen kör GGUF-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
-        confirmDescriptionMlx:
-          "Den här lätta installationen kör GGUF/MLX-modeller. Den fullständiga installationen lägger till PyTorch för den här datorns GPU, vilket aktiverar träning, export, video, safetensors-modeller och fler funktioner för bildgenerering. Den laddar ner flera gigabyte (minst 5 GB diskutrymme) och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning, export, video och snabb bildgenerering behöver PyTorch, som tar 5 GB diskutrymme.",
         confirmDescriptionCpu:
-          "Den här lätta installationen kör GGUF-modeller. Ingen GPU som stöds hittades på den här datorn, så den fullständiga installationen lägger till PyTorch för CPU:n, vilket aktiverar träning på CPU:n. Träning på CPU är mycket långsammare än på GPU. Den kräver minst 5 GB diskutrymme och startar om servern. Chattar, modeller och inställningar behålls. Det kan ta flera minuter.",
+          "Träning på den här datorns CPU behöver PyTorch, som tar 5 GB diskutrymme. Det går mycket långsammare än på ett grafikkort.",
         runCommand: "Avsluta Unsloth och kör sedan detta på datorn där det är installerat:",
-        confirmAction: "Uppgradera",
+        modelTitle: "Den här modellen behöver PyTorch",
+        modelDescription: "PyTorch tar 5 GB diskutrymme. GGUF-versionen fungerar utan.",
+        modelDescriptionNoGguf:
+          "PyTorch tar 5 GB diskutrymme. Den här modellen har ingen GGUF-version.",
+        useGguf: "Använd GGUF",
+        installPyTorch: "Installera PyTorch",
         keywords:
           "full install upgrade installationstyp fullständig installation uppgradera endast chatt chat only gguf add training träning träna train fine-tune pytorch torch export video bildgenerering safetensors",
       },
@@ -3983,6 +3996,15 @@ export const sv = {
       monitorWindowOff: "Av",
       monitorRefresh: "Uppdateringsfrekvens",
       monitorRefreshDescription: "Lägre frekvens använder mindre CPU och nätverk över en fjärranslutning.",
+      monitorHistoryShort: "Spela in historik",
+      monitorHistory: "Spela in historik i bakgrunden",
+      monitorHistoryDescription: "Gör en mätning var {seconds}:e sekund medan Unsloth körs, även utan öppen övervakare, och sparar den i {days} dagar. Använder lite CPU och kan hålla GPU:n vaken i vissa bärbara datorer.",
+      monitorHistorySaved: "Sparad historik",
+      monitorHistorySavedDescription: "{size} sedan {date}",
+      monitorHistoryClear: "Rensa",
+      monitorHistoryClearTitle: "Rensa sparad historik?",
+      monitorHistoryClearDescription: "Alla inspelade mätningar raderas. Det går inte att ångra.",
+      monitorHistoryError: "Det gick inte att uppdatera övervakningshistoriken",
       monitorWindowUnit: "min",
       showFloatingWindow: "Visa flytande fönster",
       showFloatingWindowDescription: "Håll CPU-, RAM- och GPU-användning synlig ovanpå Unsloth.",
@@ -7568,6 +7590,7 @@ export const sv = {
     selectItem: "Välj {name}",
     selection: {
       startChat: "Starta chatt",
+      joinClips: "Slå ihop klipp",
       move: "Flytta",
       selectAll: "Markera alla",
       countOfTotal: "{count} av {total} markerade",
@@ -7579,6 +7602,7 @@ export const sv = {
       chatWithModel: "Chatta med den här modellen",
       editImage: "Redigera bild",
       makeVideo: "Skapa en video",
+      joinBefore: "Slå ihop med föregående klipp",
       addToFavorites: "Lägg till i Favoriter",
       regenerateTitle: "Generera om titel",
       removeFromFavorites: "Ta bort från Favoriter",
@@ -8101,6 +8125,11 @@ export const sv = {
     notOnModelScopeBody: "{model} är inte tillgänglig på ModelScope, så säkerhetskontrollerna kunde inte köras och den kan inte läsas in därifrån. Byt modellkälla till Hugging Face i Inställningar för att använda den.",
     checksFailedTitle: "Säkerhetskontrollerna kunde inte köras",
     checksFailedBody: "{model} kunde inte läsas från {source}, så säkerhetskontrollerna kunde inte slutföras och den kan inte läsas in. Kontrollera anslutningen och din token och försök igen. {note}",
+    ggufTitle: "Den här modellfilen flaggades",
+    ggufBlockedTitle: "Modellfilen blockerades",
+    ggufBody: "{model} innehåller något som en vanlig modellfil inte har. {note}",
+    ggufBlockedNote: "Den kan få modellen att ge dig kommandon som laddar ner eller startar skadliga program, så den kan inte läsas in. Om du vill använda modellen anger du en egen chattmall.",
+    loadAnyway: "Läs in ändå",
     enableAndContinue: "Aktivera och fortsätt",
   },
   tour: {
@@ -9826,7 +9855,7 @@ export const sv = {
     },
     announcement: {
       title: "Möt den nya sidopanelen",
-      createTitle: "Bilder, ljud och video, helt nytänkta",
+      createTitle: "Möt Unsloth Creative Studio",
       learnMore: "Läs mer",
       description: "Surfa på webben, öppna filer och följ varje steg, precis bredvid chatten.",
       editsTitle: "Granska, committa och pusha",
@@ -10498,6 +10527,8 @@ export const sv = {
       memoryOffHint: "Att slå på det gäller alla dina chattar.",
       apps: "Appar och MCP-servrar",
       appsHint: "Välj vad chattarna i det här projektet får använda.",
+      appsOwn: "Använd egna appar för projektet",
+      appsOwnHint: "Nya chattar här börjar med apparna som väljs nedan. Andra chattar påverkas inte.",
       appsNone: "Inga appar eller MCP-servrar är på än.",
       useMemory: "Använd minne",
       useMemoryHint: "Chattar här kommer ihåg användbara detaljer till nästa gång.",

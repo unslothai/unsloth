@@ -27,6 +27,7 @@ from core.scheduled_tasks.schedule import next_run_after, parse_schedule, resolv
 from core.training.account_jobs import job_accounts
 from loggers import get_logger
 from storage import scheduled_tasks_db as db
+from storage.api_usage_db import hour_cache_writes
 from utils.account_context import AccountContext, arun_as, current_account_id, run_as
 from utils.reasoning_levels import closest_effort
 
@@ -671,6 +672,7 @@ def _producer_request(
         "state": {
             "generation_cancel_event": cancel_event,
             "api_monitor_via_api_key": False,
+            "reply_is_saved": True,
             # Created by a signed-in user, so never classified as keyless loopback traffic.
             KEYLESS_ADMISSION_STATE_KEY: False,
         },
@@ -1970,10 +1972,14 @@ def _answer_parts(
             "cacheWriteTokens": written
             if written is not None
             else details.get("cache_write_tokens"),
+            "cacheWriteHourTokens": hour_cache_writes(usage) or None,
+            "largestPromptTokens": usage.get("largest_prompt_tokens"),
         }
         reported = {k: v for k, v in counts.items() if type(v) is int and v >= 0}
         if not reported.keys().isdisjoint(("promptTokens", "completionTokens", "totalTokens")):
             metadata["contextUsage"] = {"modelId": model, **reported}
+            if usage.get("speed") == "fast":
+                metadata["contextUsage"]["speed"] = "fast"
     parts.extend(answer.steps)
     if answer.content.strip() or not answer.steps:
         parts.append({"type": "text", "text": answer.content})

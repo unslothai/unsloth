@@ -18,6 +18,8 @@ if str(_BACKEND) not in sys.path:
 
 from utils.datasets.data_collators import DataCollatorSpeechSeq2SeqWithPadding
 
+from ._stub_unsloth import stubbed_unsloth
+
 EOT, SOT, EN, TRANSCRIBE, NO_TS = 50257, 50258, 50259, 50360, 50364
 
 
@@ -73,7 +75,8 @@ def test_strips_startoftranscript_without_a_model_config_value():
 def test_english_only_whisper_gets_no_language_or_task_token():
     from types import SimpleNamespace
 
-    from core.training.trainer import _reset_english_only_whisper_prefix
+    with stubbed_unsloth():
+        from core.training.trainer import _reset_english_only_whisper_prefix
 
     class Tokenizer:
         language, task = "english", "transcribe"

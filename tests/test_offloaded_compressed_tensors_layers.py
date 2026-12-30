@@ -154,8 +154,10 @@ def _is_an_ordinary_offloaded_layer(layer, dtype):
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
 @pytest.mark.parametrize("kind", ["fp8", "nvfp4", "int4"])
 def test_a_layer_on_disk_answers_like_one_in_memory(tmp_path, kind, dtype):
-    if kind != "fp8" and int(transformers.__version__.split(".")[0]) < 5:
-        pytest.skip("transformers 4 cannot load a packed layer to disk")
+    if kind == "nvfp4" and int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
     if kind == "nvfp4" and dtype == torch.float16:
         pytest.skip("plain transformers unpacks NVFP4 to bf16 only")
     path = _checkpoint(tmp_path, kind)
@@ -211,8 +213,8 @@ def test_an_nvfp4_layer_left_in_16_bit_can_lose_its_offloading(tmp_path):
 
 
 @pytest.mark.skipif(
-    not _converts_offloading("int4") or version("compressed-tensors").startswith("0.19"),
-    reason = "LoRA cannot train on accelerate's own offloading, nor on that of compressed-tensors 0.19",
+    not _converts_offloading("int4"),
+    reason = "LoRA cannot train on accelerate's own offloading",
 )
 def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
     peft = pytest.importorskip("peft")
@@ -239,6 +241,33 @@ def test_lora_trains_on_a_layer_on_disk_as_on_one_in_memory(tmp_path):
     assert losses(device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload")) == want
 
 
+def _trainable(model):
+    """The marks on the tensors themselves: a layer on disk hands out copies."""
+    for name, module in model.named_modules():
+        tensors = getattr(module._parameters, "offloaded_values", module._parameters)
+        yield from (
+            f"{name}.{key}" for key, t in tensors.items() if t is not None and t.requires_grad
+        )
+
+
+@pytest.mark.skipif(not _converts_offloading("int4"), reason = "needs layers on disk to be DiskCache")
+@pytest.mark.parametrize("full_finetuning", [False, True], ids = ["lora", "full"])
+def test_only_lora_on_019_freezes_and_only_layers_on_disk(tmp_path, full_finetuning):
+    path = _checkpoint(tmp_path, "int4")
+    in_memory = _load(path, torch.bfloat16)
+    _prepare_compressed_tensors_model(in_memory, full_finetuning = full_finetuning)
+    want = set(_trainable(in_memory))
+    on_disk = {name for name in want if name.startswith("model.layers.1.")}
+    assert on_disk and want - on_disk
+    model = _load(
+        path, torch.bfloat16, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload")
+    )
+    _prepare_compressed_tensors_model(model, full_finetuning = full_finetuning)
+    if version("compressed-tensors").startswith("0.19.") and not full_finetuning:
+        want -= on_disk
+    assert set(_trainable(model)) == want
+
+
 @pytest.mark.parametrize("wrapped", [False, True], ids = ["one_hook", "two_hooks"])
 def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
     from accelerate import cpu_offload
@@ -261,3 +290,35 @@ def test_an_offloaded_packed_mxfp4_layer_stays_packed(wrapped):
         assert type(layer) is Mxfp4PackedLinear
         assert layer._parameters["weight_packed"].device.type == "meta"
         assert torch.equal(model(x), want)
+
+
+@pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16], ids = ["bf16", "fp16"])
+def test_an_nvfp4_layer_on_disk_keeps_its_small_weights(tmp_path, monkeypatch, dtype):
+    if int(transformers.__version__.split(".")[0]) < 5:
+        pytest.skip(
+            "transformers 4 rounds the global scale of the layer in memory, so the two differ"
+        )
+    monkeypatch.setitem(
+        globals(), "nvfp4_tensors", lambda weight, _real = nvfp4_tensors: _real(weight * 0.2)
+    )
+    path = _checkpoint(tmp_path, "nvfp4")
+    model = _load(path, dtype)
+    assert model.model.layers[1].self_attn.q_proj.weight_global_scale.item() > 65504
+    _prepare_compressed_tensors_model(model)
+    want = model.model.layers[1].self_attn.q_proj.weight.to(dtype)
+    model = _load(path, dtype, device_map = ONE_LAYER, offload_folder = str(tmp_path / "offload"))
+    _prepare_compressed_tensors_model(model)
+    got = model.model.layers[1].self_attn.q_proj._hf_hook.weights_map["weight"]
+    assert want.abs().max() > 0 and torch.equal(got, want)
+
+
+def test_a_packed_layer_already_cast_on_disk_is_refused(tmp_path):
+    from accelerate.utils import OffloadedWeightsLoader
+
+    model = _load(_checkpoint(tmp_path, "nvfp4"), torch.bfloat16)
+    layer = model.model.layers[1].self_attn.q_proj
+    _offload_to_host_memory(layer)
+    cast = {"weight_packed": {"dtype": "bfloat16", "shape": list(layer.weight_packed.shape)}}
+    layer._hf_hook.weights_map = OffloadedWeightsLoader(index = cast, save_folder = str(tmp_path))
+    with pytest.raises(RuntimeError, match = "its values are lost"):
+        _prepare_compressed_tensors_model(model)

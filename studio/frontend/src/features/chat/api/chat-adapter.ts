@@ -88,6 +88,7 @@ import {
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { resolveSpeculativeType } from "@/lib/speculative-modes";
 
+import { settleProjectApps } from "./project-apps";
 import { settleChatSkills } from "./project-skills";
 
 const skillsForTools = async (projectId: string | null, messages: Parameters<typeof userTexts>[0]) => {
@@ -426,6 +427,7 @@ import {
   localMediaToolsForTurn,
   chatOwnedSamplingKeys,
   noteLoadedModelReasoningMode,
+  openChatTokens,
   chatOwnsReasoningEffort,
   reasoningEffortSaved,
   useChatRuntimeStore,
@@ -583,6 +585,7 @@ import {
   releaseLiveGenerationRun,
   requestParsesThinkTags,
   usageCacheWriteTokens,
+  usageRateDetails,
 } from "../utils/chat-generation-recovery";
 import {
   generateAudio,
@@ -4236,7 +4239,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
     // Background auto-load never runs custom code or unsafe files without consent.
     if (
       validation.requires_trust_remote_code ||
-      validation.requires_security_review
+      validation.requires_security_review ||
+      validation.gguf_review
     ) {
       blockedByTrustRemoteCode = true;
       validateFailures += 1;
@@ -4442,6 +4446,8 @@ async function autoLoadSmallestModel(options?: AutoLoadOptions): Promise<{
       ...nonStackEngineFields(engine),
       hf_token: hfToken,
       max_seq_length: fitMaxSeqLength,
+      open_chat_tokens:
+        candidate.kind === "gguf" ? openChatTokens(useChatRuntimeStore.getState()) : undefined,
       load_in_4bit: engine === "auto" && config.loadIn4bit !== false,
       is_lora: false,
       gguf_variant: candidate.ggufVariant,
@@ -5388,6 +5394,7 @@ export function createOpenAIStreamAdapter(
         ? creationClaim.projectId
         : (useChatRuntimeStore.getState().activeProjectId ?? null);
       await useChatRuntimeStore.getState().hydratePersistedSettings();
+      await settleProjectApps();
       // The backend reads settings from SQLite, so flush the debounced mirror.
       await flushPendingChatSettings();
       await awaitPendingQwenDefaultsMigration();
@@ -5569,11 +5576,11 @@ export function createOpenAIStreamAdapter(
             if (!resolution.loadFailureReported) {
               toast.error(
                 resolution.blockedByTrustRemoteCode
-                  ? "This model needs custom code approval"
+                  ? "This model needs your approval"
                   : "No model loaded",
                 {
                   description: resolution.blockedByTrustRemoteCode
-                    ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                    ? "Select it from the top bar to review and approve it, or pick another model."
                     : "Pick a model in the top bar, then retry.",
                 },
               );
@@ -5869,11 +5876,11 @@ export function createOpenAIStreamAdapter(
           if (!resolution.loadFailureReported) {
             toast.error(
               resolution.blockedByTrustRemoteCode
-                ? "This model needs custom code approval"
+                ? "This model needs your approval"
                 : "No model loaded",
               {
                 description: resolution.blockedByTrustRemoteCode
-                  ? "Select it from the top bar to review and approve its custom code, or pick another model."
+                  ? "Select it from the top bar to review and approve it, or pick another model."
                   : "Pick a model in the top bar, then retry.",
               },
             );
@@ -10356,6 +10363,7 @@ export function createOpenAIStreamAdapter(
                       : {}),
                     cachedTokens,
                     cacheWriteTokens,
+                    ...usageRateDetails(meta.usage),
                     modelId: params.checkpoint,
                     ...(contextReasoningKey ? { reasoningKey: contextReasoningKey } : {}),
                     ...contextUsageMarkers([

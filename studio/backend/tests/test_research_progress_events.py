@@ -329,3 +329,20 @@ def test_report_usage_names_the_model_that_answered(research_home, monkeypatch):
         assert worker._normalize_completion_usage(raw)["cached_tokens"] == 6
     # Chat replies are saved under the served id, not the path or quant a request names.
     assert usage({"model": "/models/real.gguf"})["model"] == "vendor/real"
+
+
+@pytest.mark.parametrize(("phase", "saved"), [("synthesis", True), ("planning", False)])
+def test_only_the_report_call_is_counted_by_the_chat(research_home, monkeypatch, phase, saved):
+    from core import research_runs as worker
+
+    _create()
+    _stub_transport(monkeypatch, worker, "report")
+    sent = []
+    monkeypatch.setattr(
+        worker.httpx.AsyncClient, "build_request", lambda self, *a, **k: sent.append(k["headers"])
+    )
+    supervisor = worker.ResearchSupervisor(SimpleNamespace(state = SimpleNamespace(server_port = 1)))
+    run = research_db.claim_next(supervisor.worker_id)
+    messages = [{"role": "user", "content": "q"}]
+    asyncio.run(supervisor._stream_completion(run, messages, phase = phase, report_progress = False))
+    assert (worker.REPLY_SAVED_HEADER in sent[0]) is saved

@@ -169,7 +169,7 @@ export const ko = {
     sizeUnknown: "다운로드를 확인할 수 없습니다. 연결을 확인한 후 다시 여세요.",
     downloaded: "이미 다운로드됨",
     fits: "이 컴퓨터에 적합",
-    fitsWithMemory: "시스템 메모리도 사용하여 여기서 실행",
+    fitsWithMemory: "적합하지만 조금 느림",
     download: "다운로드",
     load: "불러오기",
     downloading: "{model} 다운로드 중",
@@ -1142,6 +1142,10 @@ export const ko = {
     title: "모델이 느려졌습니다",
     description:
       "다른 프로그램이 그래픽 카드의 메모리를 사용하고 있습니다. 해당 프로그램을 닫으면 원래 속도로 돌아옵니다.",
+    ownDescription:
+      "음성 모델 같은 다른 Unsloth 모델이 그래픽 카드 메모리를 사용하고 있습니다. 그 모델을 언로드하거나 CPU에서 실행한 다음 채팅 모델을 다시 로드하세요.",
+    reloadDescription:
+      "그래픽 카드 메모리가 다시 비었지만 모델 일부가 아직 시스템 RAM에 있습니다. 모델을 다시 로드하면 원래 속도로 돌아옵니다.",
   },
   // The chat header's "…" menu.
   chatMenu: {
@@ -1398,6 +1402,8 @@ export const ko = {
       translate: "번역",
       characters: "캐릭터",
       monitor: "모니터",
+      usage: "사용량",
+      usageDetails: "사용량 자세히 보기",
       assistants: "어시스턴트",
       imagesDescription: "이미지 생성",
       videoDescription: "동영상 생성",
@@ -2301,6 +2307,10 @@ export const ko = {
         searchChats: {
           label: "채팅 검색",
           description: "채팅 검색 창을 엽니다",
+        },
+        openAudioTools: {
+          label: "오디오 도구",
+          description: "모든 오디오 도구 목록 열기",
         },
         openMcpServers: {
           label: "MCP 서버",
@@ -3361,15 +3371,17 @@ export const ko = {
         descriptionCpu:
           "가벼운 설치(GGUF). 지원되는 GPU가 없어 전체 설치에는 CPU 학습이 추가됩니다.",
         action: "전체 설치로 업그레이드",
-        confirmTitle: "전체 설치로 업그레이드할까요?",
+        confirmTitle: "PyTorch를 설치해야 합니다",
         confirmDescription:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
-        confirmDescriptionMlx:
-          "이 가벼운 설치는 GGUF/MLX 모델을 실행합니다. 전체 설치는 이 컴퓨터의 GPU에 맞는 PyTorch를 추가하여 학습, 내보내기, 동영상, safetensors 모델, 더 많은 이미지 생성 기능을 사용할 수 있게 합니다. 수 GB(디스크 공간 5GB 이상)를 다운로드하고 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "학습, 내보내기, 동영상, 빠른 이미지 생성에는 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다.",
         confirmDescriptionCpu:
-          "이 가벼운 설치는 GGUF 모델을 실행합니다. 이 컴퓨터에서 지원되는 GPU를 찾지 못했으므로 전체 설치는 CPU용 PyTorch를 추가하여 CPU에서 학습할 수 있게 합니다. CPU 학습은 GPU 학습보다 훨씬 느립니다. 디스크 공간이 5GB 이상 필요하며 서버를 다시 시작합니다. 채팅, 모델, 설정은 유지됩니다. 몇 분 정도 걸릴 수 있습니다.",
+          "이 컴퓨터의 CPU로 학습하려면 PyTorch가 필요하며, PyTorch에는 디스크 공간 5 GB가 필요합니다. 그래픽 카드보다 훨씬 느립니다.",
         runCommand: "Unsloth를 종료한 다음 설치된 컴퓨터에서 다음 명령을 실행하세요:",
-        confirmAction: "업그레이드",
+        modelTitle: "이 모델에는 PyTorch가 필요합니다",
+        modelDescription: "PyTorch는 디스크 공간 5 GB를 사용합니다. GGUF 버전은 PyTorch 없이 작동합니다.",
+        modelDescriptionNoGguf: "PyTorch는 디스크 공간 5 GB를 사용합니다. 이 모델에는 GGUF 버전이 없습니다.",
+        useGguf: "GGUF 사용",
+        installPyTorch: "PyTorch 설치",
         keywords:
           "full install upgrade 설치 유형 전체 설치 업그레이드 채팅 전용 chat only gguf add training 학습 훈련 train fine-tune pytorch torch 내보내기 동영상 이미지 생성 safetensors",
       },
@@ -3828,6 +3840,15 @@ export const ko = {
       monitorWindowOff: "끔",
       monitorRefresh: "새로고침 빈도",
       monitorRefreshDescription: "빈도를 낮추면 원격 연결에서 CPU와 네트워크를 덜 사용합니다.",
+      monitorHistoryShort: "기록 저장",
+      monitorHistory: "백그라운드에서 기록 저장",
+      monitorHistoryDescription: "Unsloth가 실행되는 동안 모니터를 열지 않아도 {seconds}초마다 측정하고 {days}일 동안 보관합니다. CPU를 조금 사용하며 일부 노트북에서는 GPU가 절전 상태로 들어가지 못할 수 있습니다.",
+      monitorHistorySaved: "저장된 기록",
+      monitorHistorySavedDescription: "{date}부터 {size}",
+      monitorHistoryClear: "지우기",
+      monitorHistoryClearTitle: "저장된 기록을 지울까요?",
+      monitorHistoryClearDescription: "기록된 측정값이 모두 삭제됩니다. 되돌릴 수 없습니다.",
+      monitorHistoryError: "모니터 기록을 업데이트할 수 없습니다",
       monitorWindowUnit: "분",
       showFloatingWindow: "플로팅 창 표시",
       showFloatingWindowDescription: "Unsloth 위에 CPU, RAM, GPU 사용량을 계속 표시합니다.",
@@ -7305,6 +7326,7 @@ export const ko = {
     selectItem: "{name} 선택",
     selection: {
       startChat: "채팅 시작",
+      joinClips: "클립 합치기",
       move: "이동",
       selectAll: "모두 선택",
       countOfTotal: "{total}개 중 {count}개 선택됨",
@@ -7316,6 +7338,7 @@ export const ko = {
       chatWithModel: "이 모델과 채팅",
       editImage: "이미지 편집",
       makeVideo: "동영상 만들기",
+      joinBefore: "이전 클립과 합치기",
       addToFavorites: "즐겨찾기에 추가",
       regenerateTitle: "제목 다시 생성",
       removeFromFavorites: "즐겨찾기에서 제거",
@@ -7826,6 +7849,11 @@ export const ko = {
     notOnModelScopeBody: "{model}은(는) ModelScope에서 사용할 수 없어 보안 검사를 실행하지 못했고 그곳에서 로드할 수도 없습니다. 설정에서 모델 소스를 Hugging Face로 전환하세요.",
     checksFailedTitle: "보안 검사를 실행할 수 없습니다",
     checksFailedBody: "{source}에서 {model}을(를) 읽지 못해 보안 검사를 완료할 수 없었으며 로드할 수 없습니다. 연결과 토큰을 확인한 후 다시 시도하세요. {note}",
+    ggufTitle: "이 모델 파일에서 문제가 발견되었습니다",
+    ggufBlockedTitle: "모델 파일 차단됨",
+    ggufBody: "{model}에 일반 모델 파일에는 없는 내용이 있습니다. {note}",
+    ggufBlockedNote: "모델이 유해한 프로그램을 다운로드하거나 실행하는 명령을 알려 줄 수 있어 불러올 수 없습니다. 이 모델을 사용하려면 직접 만든 채팅 템플릿을 설정하세요.",
+    loadAnyway: "그래도 불러오기",
     enableAndContinue: "사용 설정 후 계속",
   },
   tour: {
@@ -9513,7 +9541,7 @@ export const ko = {
     },
     announcement: {
       title: "새로운 사이드 패널을 만나 보세요",
-      createTitle: "새로워진 이미지, 오디오, 동영상",
+      createTitle: "Unsloth Creative Studio를 만나 보세요",
       learnMore: "자세히 알아보기",
       description: "채팅 바로 옆에서 웹을 탐색하고, 파일을 열고, 각 단계를 확인하세요.",
       editsTitle: "검토, 커밋, 푸시",
@@ -10185,6 +10213,8 @@ export const ko = {
       memoryOffHint: "켜면 모든 채팅에 적용됩니다.",
       apps: "앱 및 MCP 서버",
       appsHint: "이 프로젝트의 채팅에서 사용할 항목을 선택하세요.",
+      appsOwn: "이 프로젝트 전용 앱 사용",
+      appsOwnHint: "이곳의 새 채팅은 아래에서 선택한 앱으로 시작합니다. 다른 채팅에는 영향을 주지 않습니다.",
       appsNone: "아직 켜진 앱이나 MCP 서버가 없습니다.",
       useMemory: "메모리 사용",
       useMemoryHint: "이곳의 채팅은 다음을 위해 유용한 내용을 기억합니다.",

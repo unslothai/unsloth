@@ -4741,6 +4741,28 @@ def fix_transformers_bnb_dense_checkpoint_linears():
     keep_dense(getattr(quantizer_bnb_8bit, "Bnb8BitHfQuantizer", None))
 
 
+def fix_transformers_4_global_scale_cast():
+    """Transformers 4 casts the global scale of NVFP4 weights to the model dtype. In float16 it becomes infinite
+    above 65504, which makes the whole layer zero. Transformers 5 keeps the dtype of the file."""
+    try:
+        from transformers import modeling_utils
+    except Exception:
+        return
+    infer = getattr(modeling_utils, "_infer_parameter_dtype", None)
+    if infer is None or getattr(infer, "_unsloth_keeps_global_scale", False):
+        return
+
+    @functools.wraps(infer)
+    def _infer_parameter_dtype(model, param_name, *args, **kwargs):
+        contiguous, dtype = infer(model, param_name, *args, **kwargs)
+        if param_name.endswith("_global_scale"):
+            dtype = None
+        return contiguous, dtype
+
+    _infer_parameter_dtype._unsloth_keeps_global_scale = True
+    modeling_utils._infer_parameter_dtype = _infer_parameter_dtype
+
+
 _QUANTIZED_COMPANION_SUFFIXES = (
     "_packed",
     "_scale",
@@ -16259,6 +16281,33 @@ def fix_transformers_awq_gptqmodel_meta_import():
 
     validate_environment._unsloth_gptqmodel_first = True
     quantizer_awq.AwqQuantizer.validate_environment = validate_environment
+
+
+def fix_transformers_init_of_integer_weights():
+    """Transformers 5 also initializes the weights of layers on disk (meta tensors), with no effect, but torch
+    refuses to on int8 ones. Integer weights with memory are missing in the checkpoint and must still fail."""
+    try:
+        from transformers.initialization import TORCH_INIT_FUNCTIONS
+    except Exception:
+        return
+    for name in ("normal_", "trunc_normal_", "xavier_normal_", "kaiming_normal_"):
+        init = TORCH_INIT_FUNCTIONS.get(name)
+        if init is None or getattr(init, "_unsloth_skips_integers", False):
+            continue
+
+        def skip_integers(
+            tensor,
+            *args,
+            _init = init,
+            **kwargs,
+        ):
+            if tensor.is_meta and not (tensor.is_floating_point() or tensor.is_complex()):
+                return tensor
+            return _init(tensor, *args, **kwargs)
+
+        functools.update_wrapper(skip_integers, init)
+        skip_integers._unsloth_skips_integers = True
+        TORCH_INIT_FUNCTIONS[name] = skip_integers
 
 
 def fix_compressed_tensors_kv_cache_in_training():

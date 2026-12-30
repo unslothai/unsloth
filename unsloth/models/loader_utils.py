@@ -6270,13 +6270,41 @@ def _accelerate_offload_hook(module):
     return None
 
 
+def _offload_store(hook):
+    store, prefix = hook.weights_map, ""
+    while hasattr(store, "prefix") and hasattr(store, "dataset"):
+        store, prefix = store.dataset, store.prefix + prefix
+    return store, prefix
+
+
+def _read_packed_layers_in_their_own_dtype(model):
+    """Transformers 5.0 to 5.12 has accelerate cast every on-disk tensor to the model dtype: packed INT4 turns to
+    garbage, an NVFP4 scale to infinity in fp16."""
+    for name, module in model.named_modules():
+        hook = _accelerate_offload_hook(module) if _is_compressed(module) else None
+        if hook is None:
+            continue
+        store, prefix = _offload_store(hook)
+        on_disk = getattr(store, "index", None) or {}
+        for key, tensor in (*module._parameters.items(), *module._buffers.items()):
+            entry = on_disk.get(prefix + key)
+            dtype = None if tensor is None else str(tensor.dtype).removeprefix("torch.")
+            if not entry or dtype is None or entry.get("dtype", dtype) == dtype:
+                continue
+            if "safetensors_file" not in entry:
+                raise RuntimeError(
+                    f"Unsloth: `{name}.{key}` of this quantized checkpoint is on disk as {entry['dtype']} instead of "
+                    f"{dtype}, so its values are lost. Load the model with more GPU or CPU memory, so that no layer "
+                    "goes to disk, or load the 16-bit model with `load_in_4bit = True`."
+                )
+            on_disk[prefix + key] = {**entry, "dtype": dtype}
+
+
 def _store_offloaded_tensors(module, hook, old_names):
     """Swap an offloaded layer's tensors for its current ones, in the CPU or disk store that accelerate reads."""
     from accelerate.utils import named_module_tensors, offload_weight, set_module_tensor_to_device
 
-    store, prefix = hook.weights_map, ""
-    while hasattr(store, "prefix") and hasattr(store, "dataset"):
-        store, prefix = store.dataset, store.prefix + prefix
+    store, prefix = _offload_store(hook)
     in_memory = getattr(store, "state_dict", store)
     on_disk = getattr(store, "index", None) or {}
     to_disk = getattr(store, "save_folder", None) is not None and any(
@@ -6358,7 +6386,23 @@ def _unpack_offloaded_compressed_tensors(model):
     return tuple(hooks)
 
 
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
+    disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
+    onload = inspect.unwrap(getattr(disk, "onload", len))
+    if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, disk):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
+    _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
     # Routed FP8 / NVFP4 weights are frozen, so full finetuning always takes the decompressed bf16 weights.
     if full_finetuning:
@@ -6372,7 +6416,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
             _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 
