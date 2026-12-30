@@ -58,6 +58,10 @@ class Clip:
     drop_last: bool = False
 
 
+def _open(av: Any, path: Path) -> Any:
+    return av.open(str(path), container_options = {"protocol_whitelist": "file"})
+
+
 def _threads() -> int:
     """Half of the processor at most: a picture or clip may render meanwhile."""
     return min(8, max(1, _usable_cpus() // 2))
@@ -78,7 +82,7 @@ def _read(clip_id: str, number: int) -> Clip:
             f"Clip {number} is no longer in your videos. Remove it and join the others."
         )
     try:
-        with av.open(str(path), container_options = {"protocol_whitelist": "file"}) as src:
+        with _open(av, path) as src:
             video = src.streams.video[picture_track(src)]
             codec, sound = video.codec_context, _sound_of(src)
             rate = Fraction(video.average_rate or video.guessed_rate or 0)
@@ -272,24 +276,31 @@ class _Copy:
         self.dts: Optional[int] = None
 
     def begin(self, clip: Clip, stream: Any, start: Fraction, first_frame: int) -> None:
-        base = stream.time_base
-        self.shift = round(start / base) - (stream.start_time or 0)
+        # The muxer picks its own clock when it starts, and clips can have different ones.
+        self.out.start_encoding()
+        self.tick = self.stream.time_base
+        self.base = stream.time_base
+        self.shift = start - (stream.start_time or 0) * self.base
         # Cutting the last frame off would mean encoding the clip again: later pictures are stored
         # before it. So it is shown for one tick of the clock, under 0.1 ms.
         self.hidden_from = None
         if clip.drop_last:
-            end = round((start + (clip.frames - 1) / clip.rate) / base)
-            self.hidden_from = end - 1
+            self.hidden_from = round((start + (clip.frames - 1) / clip.rate) / self.tick) - 1
+        # FFmpeg 7 reads a length of 1 from files with a clock of 1/600 s.
+        self.length = round(1 / clip.rate / self.tick)
 
     def add(self, packet: Any) -> None:
         if packet.dts is None or not packet.size:
             return
-        pts, dts = packet.pts + self.shift, packet.dts + self.shift
+        pts, dts = (
+            round((t * self.base + self.shift) / self.tick) for t in (packet.pts, packet.dts)
+        )
         if self.hidden_from is not None and pts > self.hidden_from:
             pts = self.hidden_from
         if self.dts is not None:
             dts = max(dts, self.dts + 1)
         self.dts = dts
+        packet.time_base, packet.duration = self.tick, self.length
         packet.pts, packet.dts, packet.stream = max(pts, dts), dts, self.stream
         self.out.mux(packet)
 
@@ -372,7 +383,7 @@ def _write(
     total = sum(clip.path.stat().st_size for clip in clips)
     seen = first_frame = 0
     with (
-        av.open(str(clips[0].path)) as template,
+        _open(av, clips[0].path) as template,
         freed_encoders(av.open(str(dest), "w", format = "mp4")) as out,
     ):
         writer = _Copy if _copies(clips) else _Encode
@@ -381,7 +392,7 @@ def _write(
         for clip in clips:
             start = first_frame / rate
             end_frame = first_frame + _frames(clip, rate)
-            with av.open(str(clip.path)) as src:
+            with _open(av, clip.path) as src:
                 video = src.streams.video[picture_track(src)]
                 track = _sound_of(src) if sound else None
                 pictures.begin(clip, video, start, first_frame)

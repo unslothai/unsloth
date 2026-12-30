@@ -4047,13 +4047,16 @@ function VideoGenerator({
               ? audioFlowShift
               : undefined,
           ...continuationRequest(supportsContinuation, stagedClip?.dataUrl, continuationKeep),
-          continued_from: continued.current?.dataUrl === firstFrame ? continued.current?.clipId : undefined,
           live_preview: livePreview,
         };
     const seeds = runSeeds(resolvedSeed, runs);
     const send = async (runSeed: number) => {
       const named = {
         ...request,
+        continued_from:
+          request.first_frame && continued.current?.dataUrl === request.first_frame
+            ? continued.current.clipId
+            : undefined,
         seed: hosted && !hosted.supports_seed ? undefined : runSeed,
         request_id: newRequestId(),
       };

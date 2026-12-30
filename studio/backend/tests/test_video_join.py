@@ -84,10 +84,11 @@ def _cloud(
     codec = "libx264",
     pix_fmt = "yuv420p",
     rate = Fraction(24),
-    turn = 0,
+    clock = None,
 ):
     raw = tmp_path / f"{name}.mp4"
-    with av.open(str(raw), "w") as out:
+    options = {"video_track_timescale": str(clock)} if clock else {}
+    with av.open(str(raw), "w", options = options) as out:
         stream = out.add_stream(codec, rate = rate)
         stream.width, stream.height, stream.pix_fmt = 64, 48, pix_fmt
         if pix_fmt.endswith("10le"):
@@ -213,6 +214,22 @@ def test_cloud_clips_keep_their_frame_rate(tmp_path, rate):
     shown, seconds = _frames(joined["id"])
     assert len(shown) == 48 and seconds == pytest.approx(float(48 / rate), abs = 1e-3)
     assert _join([joined["id"], "a"], check = True).json()["encodes"] is False
+
+
+@pytest.mark.parametrize("clocks", [(600, 600), (12288, 600), (600, 90000), (90000, 600)])
+def test_clips_with_other_clocks_keep_their_times(tmp_path, clocks):
+    first, second = (_cloud(tmp_path, name, clock = c) for name, c in zip("ab", clocks))
+    record = _meta("c", 64, 48, 24, 24, continued_from = "a")
+    run_as(ALICE, video_gallery.save, _path(second), record, "c")
+    joined = _join([first, second]).json()["id"]
+    shown, seconds = _frames(_join([joined, second]).json()["id"])
+    assert [time for time, _ in shown] == pytest.approx([i / 24 for i in range(72)], abs = 2e-3)
+    assert seconds == pytest.approx(3, abs = 2e-3)
+    assert _join([joined, second], check = True).json()["encodes"] is False
+    shown, seconds = _frames(_join([first, "c"]).json()["id"])
+    times = [time for time, _ in shown]
+    assert len(shown) == 48 and seconds == pytest.approx(47 / 24, abs = 2e-3)
+    assert times == sorted(set(times)) and 0 < times[24] - times[23] < 2e-3
 
 
 def test_hdr_clips_stay_hdr_together_and_become_sdr_beside_others(tmp_path):
