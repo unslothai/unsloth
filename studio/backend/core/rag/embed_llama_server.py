@@ -708,6 +708,7 @@ class LlamaServerBackend:
             env["CUDA_VISIBLE_DEVICES"] = hidden_cuda()
             # HIP_VISIBLE_DEVICES overrides CUDA_VISIBLE_DEVICES; leave ROCR mask alone (#7624).
             env["HIP_VISIBLE_DEVICES"] = "-1"
+            env.setdefault("OMP_WAIT_POLICY", "PASSIVE")
             # A stale LLAMA_ARG_DEVICE/MAIN_GPU naming a hidden device makes llama.cpp exit.
             from core.inference.llama_cpp import LlamaCppBackend
 

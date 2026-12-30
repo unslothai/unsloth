@@ -167,3 +167,23 @@ def test_ld_alpha_changes_the_reference_cache(tmp_path):
     # Without LD-DPO the key, and so every existing cache, is TRL's own.
     assert _ref(trainer_cls, None, dataset) == [-1.0, -2.0, -3.0, -4.0]
     assert dataset._fingerprint == fingerprint
+
+
+@pytest.mark.parametrize("name", ["compute_ref_log_probs", "compute_reference_log_probs"])
+@pytest.mark.parametrize("precompute", [True, False])
+def test_precomputed_reference_is_scored_without_attention_dropout(name, precompute):
+    seen = []
+    trainer_cls = type(
+        "Trainer", (), {name: lambda self, batch: seen.append(self.model[0].training) or batch}
+    )
+    rl._wrap_precompute_attention_dropout(trainer_cls)
+    scorer = getattr(trainer_cls, name)
+    rl._wrap_precompute_attention_dropout(trainer_cls)
+    assert getattr(trainer_cls, name) is scorer
+
+    trainer = trainer_cls()
+    trainer.args = types.SimpleNamespace(precompute_ref_log_probs = precompute)
+    trainer.model = torch.nn.Sequential(torch.nn.Identity()).train()
+    trainer.model[0].attention_dropout = 0.1
+    assert getattr(trainer, name)("batch") == "batch"
+    assert seen == [not precompute] and trainer.model[0].training

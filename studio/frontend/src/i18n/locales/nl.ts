@@ -3289,7 +3289,7 @@ export const nl = {
         idleUnsaved: "Nog niet opgeslagen.",
         keepKv: "Chatcontext behouden bij ontladen",
         keepKvDescription:
-          "De KV-cache opslaan vóór het ontladen bij inactiviteit, of voordat een afbeeldings- of videomodel de GPU overneemt, zodat hervatte chats de geschiedenis niet opnieuw hoeven te lezen. Tot 10 GB op schijf.",
+          "De KV-cache opslaan vóór het ontladen bij inactiviteit, of voordat een afbeeldings- of videomodel de GPU overneemt, zodat hervatte chats de geschiedenis niet opnieuw hoeven te lezen. Tot 32 GB op schijf.",
         keepKvKeywords:
           "kv cache context wisselen swap hervatten afbeelding video",
         apiOnly: "Alleen modellen ontladen die via de API zijn geladen",
