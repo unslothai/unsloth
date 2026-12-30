@@ -14,7 +14,6 @@ test("only a whole model of one's own skips the plan, so a cached hub pick and a
     source,
     /if \(source !== "hub" && \(source !== "local" \|\| opts\.kind === "pipeline"\)\) \{\s*return handleLoadRef\.current\(repoId, opts, advanced\);/,
   );
-  // The text encoder and VAE of such a file download before the load makes room.
   assert.equal(source.match(/void loadOrStage\(dir, opts, meta\.source, token\)/g)?.length, 2);
   assert.doesNotMatch(source, /handleLoad\(dir,/);
   assert.doesNotMatch(source, /if \(isDownloaded !== false\) return handleLoadRef\.current/);

@@ -188,7 +188,6 @@ async def _plan_parts(
 
 
 def plan_files(plan: dict) -> list[tuple[str, list[str]]]:
-    """The repositories and files a download plan still needs."""
     entries = [as_dict(e) for e in plan.get("entries") or []]
     return [
         (e["repo_id"], strings(e.get("files")))
@@ -205,8 +204,7 @@ async def fetch_before_load(
     kind: str,
     staged: list[tuple[str, list[str]]],
 ) -> None:
-    """Download what an image or video load needs before it is sent: the load route makes room first, so a download
-    inside it that fails or takes long would leave nothing loaded. Raises when it fails; stopped with the job."""
+    """Download before the load is sent: the load makes room first, so a download that fails inside it would leave nothing loaded."""
     bodies = [
         {"repo_id": repo, "scope_id": SCOPED[1:], "files": files, "transport_mode": "auto"}
         for repo, files in staged
@@ -295,7 +293,6 @@ async def _start_parts(
     parts: list[Part],
     bodies: list[dict[str, Any]],
 ) -> tuple[DownloadRef, list[tuple[Part, Optional[int]]]]:
-    """Starts every part; also returns those that were not running before."""
     states, attached, generations = [], False, []
     started: list[tuple[Part, Optional[int]]] = []
     # Recorded before starting, so a concurrent load waits on every planned part.

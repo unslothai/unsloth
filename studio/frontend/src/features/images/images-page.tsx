@@ -2472,7 +2472,6 @@ export function ImagesPage({
   const dropDeploy = useCallback(() => {
     const deploy = pendingDeploy.current;
     pendingDeploy.current = null;
-    // Only its own selection: one made since stays.
     if (deploy) setLoras((now) => (now === deploy.loras ? deploy.before : now));
   }, []);
   const [pickGuard] = useState(createPickGuard);
@@ -5074,7 +5073,7 @@ export function ImagesPage({
             const agreed = agreedOffer.current;
             agreedOffer.current = null;
             const ownFiles = Boolean(advanced.text_encoder_file?.length || advanced.vae_file);
-            // Only missing companions, or files of one's own: nothing to choose between. Another build would load without the LoRAs.
+            // Another build would load without the LoRAs.
             const offers = canUpgrade || ownFiles || advanced.loras?.length || pinnedPipeline || source !== "hub"
               || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
               ? null

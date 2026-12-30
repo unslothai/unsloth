@@ -494,7 +494,6 @@ def _posts(studio):
 
 def test_an_image_load_sends_nothing_before_its_files_are_here(monkeypatch):
     running, done = {"state": "running"}, {"state": "complete"}
-    # A status read that fails once is asked again.
     broken = JSONResponse({"detail": "boom"}, status_code = 500)
     idle = {"state": "idle"}
     studio = _load_studio(sequence(idle, running, running, broken, done))

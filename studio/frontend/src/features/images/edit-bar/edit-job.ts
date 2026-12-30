@@ -121,7 +121,6 @@ async function load(
   return { kind: "loaded", id: source.id, label: source.label, detail: source.detail, status };
 }
 
-/** Files a downloaded model still needs on this computer come first: the load makes room before it downloads. */
 async function loadDownloaded(
   { id, label, detail, source }: Extract<EditModel, { kind: "downloaded" }>,
   stopped: () => boolean,

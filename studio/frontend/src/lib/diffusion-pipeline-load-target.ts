@@ -70,7 +70,6 @@ export function pinnedPipelinePath(
   return opts.kind === "pipeline" && opts.displayRepoId && opts.displayRepoId !== repoId ? repoId : undefined;
 }
 
-/** What a download question calls the model: a file of one's own by its name, not by its folder's path. */
 export function askedModelName(
   repoId: string,
   opts: { filename?: string; displayRepoId?: string },

@@ -143,7 +143,6 @@ test("Deploy to Create bakes the trained adapter into the load", async () => {
   );
   // A load that never starts leaves the old model, so its selection is restored.
   assert.match(deploy, /if \(!started\) \{\s*if \(pendingDeploy\.current === deploy\) dropDeploy\(\);/);
-  // So does a download that is stopped, or another pick while it runs.
   const stopped = source.slice(source.indexOf("onCancelled: () => {"));
   assert.match(stopped.slice(0, stopped.indexOf("setPlannedPrecisionOptions")), /dropDeploy\(\);/);
   const staged = source.slice(source.indexOf("const runStagedLoad = useCallback("));
@@ -194,7 +193,6 @@ function deployPage() {
     pickSeq: { current: 0 }, quant: null, steps: 1, guidance: 1,
     setExternalModelId: noOp, setPrompt: noOp, setPageMode: noOp, setPickInFlight: noOp, setQuant: noOp, dismissLoadAnyway: noOp,
     applyImageModelDefaults: noOp, revertPick: noOp, currentLoadAdvanced: () => ({}),
-    // The first lines of loadOrStage, which run before it waits for the plan.
     loadOrStage: () => {
       scope.dropDeploy();
       return new Promise<boolean>((resolve) => page.answers.push(resolve));
