@@ -406,7 +406,10 @@ def test_auto_is_named_only_where_auto_fits(hub, pc, monkeypatch):
     pc.ram = pc.ram_free = 64
     pc.card = pc.card_free = 8
     reason = _plan()["incompatible_reason"]
-    assert CARD_REFUSAL in reason and reason.endswith("Set Precision (Advanced settings) to Auto.")
+    assert CARD_REFUSAL in reason
+    assert reason.endswith("Set Precision (Advanced settings) to Auto, or pick a smaller model.")
+    reason = _plan(transformer_quant = None, speed_mode = "off")["incompatible_reason"]
+    assert reason.endswith("Set Speed to Auto, or pick a smaller model.")
     assert "incompatible_reason" not in _plan(transformer_quant = None)
     pc.card = pc.card_free = 4
     assert _plan()["incompatible_reason"].endswith("Pick a smaller model.")

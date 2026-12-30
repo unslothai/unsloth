@@ -6750,6 +6750,16 @@ def _dense_denoiser_asked(transformer_quant: Optional[str], speed_mode: Optional
     )
 
 
+def _back_to_auto(transformer_quant: Optional[str], speed_mode: Optional[str]) -> str:
+    """The settings that ask for the full-size denoiser; "" when none does."""
+    controls = []
+    if _dense_denoiser_asked(transformer_quant, None):
+        controls.append("Precision (Advanced settings)")
+    if str(speed_mode or "").strip().lower() == SPEED_OFF:
+        controls.append("Speed")
+    return f"set {' and '.join(controls)} to Auto" if controls else ""
+
+
 def _host_ram_advice(
     fam: Any,
     target: Any,
@@ -6770,12 +6780,7 @@ def _host_ram_advice(
     except Exception:  # noqa: BLE001 -- unanswerable: the general advice
         int8_here = False
     if int8_here:
-        controls = []
-        if _dense_denoiser_asked(transformer_quant, None):
-            controls.append("Precision (Advanced settings)")
-        if str(speed_mode or "").strip().lower() == SPEED_OFF:
-            controls.append("Speed")
-        change = f"set {' and '.join(controls)} to Auto" if controls else ""
+        change = _back_to_auto(transformer_quant, speed_mode)
         if loras_active:
             change = "load it without the LoRA" + (f" and {change}" if change else "")
         if change:
@@ -6966,9 +6971,10 @@ def _card_never_holds(
         message = refusal(floor, "Pick a smaller model")
         if message is None or not dense or not quantises:
             return message
-        smaller = least_mib(False)
-        if smaller is not None and refusal(smaller, "") is None:
-            return refusal(floor, "Set Precision (Advanced settings) to Auto")
+        smaller, change = least_mib(False), _back_to_auto(transformer_quant, speed_mode)
+        if smaller is not None and change and refusal(smaller, "") is None:
+            # The least of Auto is not a promise that Auto loads, so the other way is named too.
+            return refusal(floor, f"{change[0].upper()}{change[1:]}, or pick a smaller model")
         return message
 
 
