@@ -189,6 +189,27 @@ def test_resumed_accelerate_loader_delivers_the_epoch(dp, order):
         assert _own_set_epoch(trl_utils) or 1 in rows.epochs, rows.epochs
 
 
+@pytest.mark.parametrize("dp", [1, 2], ids = ["tp", "dp_x_tp"])
+def test_only_trl_repeat_samplers_get_the_epoch_forwarded(dp):
+    data_loader = pytest.importorskip("accelerate.data_loader")
+    import torch
+
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+    from test_tp_native_oracle import tpn
+
+    class RepeatSampler(torch.utils.data.SequentialSampler):
+        def set_epoch(self, epoch):
+            raise AssertionError("not TRL's: its set_epoch may rewind")
+
+    rows = list(range(8))
+    loader = torch.utils.data.DataLoader(rows, batch_size = 1, sampler = RepeatSampler(rows))
+    loader = data_loader.prepare_data_loader(
+        loader, num_processes = dp, process_index = 0, put_on_device = False
+    )
+    tpn._tp_forward_set_epoch(loader)
+    assert not hasattr(loader.batch_sampler, "set_epoch")
+
+
 def test_length_grouped_resume_ignores_the_stale_skip_loader_epoch():
     dp = 2
     data_loader = pytest.importorskip("accelerate.data_loader")

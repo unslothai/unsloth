@@ -9097,7 +9097,8 @@ def _tp_length_grouped_sampler_class(base):
 
 def _tp_repeat_sampler_hook(sampler):
     hook = getattr(sampler, "_unsloth_tp_set_epoch", None)
-    if hook is None and type(sampler).__name__ == "RepeatSampler":
+    cls = type(sampler)
+    if hook is None and cls.__name__ == "RepeatSampler" and cls.__module__.startswith("trl."):
         # TRL >= 1.21 has its own, which accelerate does not reach after a resume.
         hook = getattr(sampler, "set_epoch", None)
     return hook if callable(hook) else None
