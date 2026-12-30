@@ -981,6 +981,7 @@ def plan_precision_options(
     target: Any = None,
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> Optional[dict[str, Optional[str]]]:
     if not family:
         return None
@@ -998,6 +999,7 @@ def plan_precision_options(
             model_kind = model_kind,
             offload = offload,
             modular = modular,
+            refusal = refusal,
         )
     except Exception:  # noqa: BLE001 -- a plan never fails over its precision hints
         return None
@@ -1013,6 +1015,7 @@ def precision_options(
     model_kind: Optional[str] = "pipeline",
     offload: Optional[bool] = None,
     modular: bool = False,
+    refusal: Optional[Callable[[str], Optional[str]]] = None,
 ) -> dict[str, Optional[str]]:
     """Never raises or starts CUDA; None if an explicit request may pass or nvfp4 is only switched off."""
     options: dict[str, Optional[str]] = {scheme: None for scheme in TQ_SCHEMES}
@@ -1048,6 +1051,8 @@ def precision_options(
                 options[scheme] = (
                     f"{scheme.upper()} failed this GPU's kernel probe: the GEMM this scheme needs did not run here"
                 )
+            if options[scheme] is None and refusal is not None:
+                options[scheme] = refusal(scheme)
         except Exception:  # noqa: BLE001 -- an unanswerable lookup rules nothing out
             options[scheme] = None
     return options

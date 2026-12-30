@@ -21,7 +21,6 @@ import { sameRowProps } from "./same-row-props";
 import { ModelMemoryBar } from "@/components/model-memory-bar";
 import { shouldRefreshPickerInventoryOnMount } from "@/components/resource-picker/picker-tab-policy";
 import { Checkbox } from "@/components/ui/checkbox";
-import { Input } from "@/components/ui/input";
 import { Spinner } from "@/components/ui/spinner";
 import {
   Tooltip,
@@ -124,7 +123,6 @@ import {
   useNpuCatalog,
 } from "@/features/npu";
 import {
-  useDebouncedValue,
   useDenseQuantSchemes,
   useSlowMediaRows,
   useGpuInfo,
@@ -274,6 +272,7 @@ import {
   loadedAt,
   useModelLoadTimes,
 } from "./model-usage";
+import { PickerSearchInput } from "./picker-search-input";
 import { usePinnedConnectedModelsStore } from "./pinned-connected-models";
 import {
   makePinRank,
@@ -4154,8 +4153,7 @@ export function HubModelPicker({
   const [listScrolled, setListScrolled] = useState(false);
   const [listMoreBelow, setListMoreBelow] = useState(false);
   const hfToken = useHfTokenStore((s) => s.token);
-  const [query, setQuery] = useState("");
-  const debouncedQuery = useDebouncedValue(query);
+  const [debouncedQuery, setDebouncedQuery] = useState("");
   const onSearchMore = moreModels?.onSearch;
   useEffect(() => {
     if (open && section === "recommended") onSearchMore?.(debouncedQuery.trim());
@@ -7189,7 +7187,6 @@ export function HubModelPicker({
   useEffect(() => {
     if (
       cachedReady &&
-      !query.trim() &&
       !debouncedQuery.trim() &&
       formatFilter === "all"
     ) {
@@ -7198,7 +7195,6 @@ export function HubModelPicker({
   }, [
     cachedReady,
     deviceInventoryEmpty,
-    query,
     debouncedQuery,
     formatFilter,
     onDeviceInventoryChange,
@@ -8245,9 +8241,8 @@ export function HubModelPicker({
               icon={Search01Icon}
               className="pointer-events-none absolute left-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground"
             />
-            <Input
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
+            <PickerSearchInput
+              onSearch={setDebouncedQuery}
               placeholder={
                 showConnected
                   ? "Search connected models"
@@ -8257,8 +8252,6 @@ export function HubModelPicker({
                     ? "Search models"
                     : "Search Unsloth models"
               }
-              data-model-picker-search-input={true}
-              className="field-soft h-(--picker-control-h) border-0 pl-8 pr-8 text-sm"
             />
             {(isLoading || communitySearching) && (
               <Spinner className="pointer-events-none absolute right-2.5 top-1/2 size-4 -translate-y-1/2 text-muted-foreground" />
