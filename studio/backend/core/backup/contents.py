@@ -19,7 +19,9 @@ from utils.account_context import OWNER, AccountContext, run_as
 
 logger = get_logger(__name__)
 
-FILES = ("studio.db", "AGENTS.md", "skill-overrides.json")
+PRONUNCIATIONS = "pronunciations.json"
+VOICE_DICTIONARY = "audio/voices/" + PRONUNCIATIONS
+FILES = ("studio.db", "AGENTS.md", "skill-overrides.json", PRONUNCIATIONS)
 FOLDERS = (
     "rag",
     "library",
@@ -335,6 +337,8 @@ def sources(
 ) -> Iterator[Source]:
     from utils.paths.path_utils import is_path_within
 
+    from utils.paths import relocations
+
     moved = owner_folders(include_media)
     if include_skills and (skills := shared_skills(root)) is not None:
         moved["skills"] = skills
@@ -346,12 +350,21 @@ def sources(
         workspace = root / prefix
         for name in names:
             path = workspace / name
+            if name == PRONUNCIATIONS and not include_media and not path.exists():
+                # Legacy dictionaries live with the voice samples, even on a moved drive.
+                audio = workspace / "audio"
+                if account_id is None:
+                    audio = run_as(OWNER, relocations.chosen, "audio") or audio
+                path = audio / "voices" / PRONUNCIATIONS
             if account_id is None:
                 path = moved.get(name, path)
             elif not is_path_within(path, workspace):
                 continue
             if name not in FILES:
-                yield from _walk(path, prefix + name, skill = name == "skills")
+                for source in _walk(path, prefix + name, skill = name == "skills"):
+                    if source.name == prefix + VOICE_DICTIONARY and (workspace / PRONUNCIATIONS).is_file():
+                        continue
+                    yield source
                 continue
             try:
                 info = os.stat(path)

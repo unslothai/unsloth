@@ -529,7 +529,13 @@ class _Swap:
             for name in contents.item_names(media)
         ]
         for account_id in (None, *accounts):
-            name = contents.account_prefix(account_id) + "studio.db"
+            prefix = contents.account_prefix(account_id)
+            # Old backups without a dictionary must leave existing rules alone.
+            if not (self.staged / prefix / contents.PRONUNCIATIONS).is_file() and not (
+                self.staged / prefix / contents.VOICE_DICTIONARY
+            ).is_file():
+                names.remove(prefix + contents.PRONUNCIATIONS)
+            name = prefix + "studio.db"
             current, staged = self.root / name, self.staged / name
             if current.is_file() or staged.is_file():
                 with closing(sqlite3.connect(staged, uri = True)) as conn, conn:
