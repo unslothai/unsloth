@@ -291,6 +291,7 @@ if cfg.get("cut"):  # one process whose training batches are cut as the pipeline
         dim = 1 if cuts is not None and cuts[0] == "documents" else 0
         return BaseModelOutputWithPast(last_hidden_state = torch.cat(pieces, dim = dim))
     decoder.__dict__["forward"] = in_pieces
+prof = None
 if cfg.get("compile") and not gpu and "cp=" in os.environ.get("UNSLOTH_PARALLEL", ""):
     from torch.profiler import ProfilerActivity, profile
     prof = profile(activities = [ProfilerActivity.CPU])
@@ -299,11 +300,10 @@ if cfg.get("compile") and not gpu and "cp=" in os.environ.get("UNSLOTH_PARALLEL"
             if state.global_step == state.max_steps - 1:
                 prof.start()
     trainer.add_callback(LastStep())
-    trainer.train(resume_from_checkpoint = cfg.get("resume"))
+trainer.train(resume_from_checkpoint = cfg.get("resume"))
+if prof is not None:
     prof.stop()
     exchanges = [1 for e in prof.events() if e.name.endswith(":all_to_all")]
-else:
-    trainer.train(resume_from_checkpoint = cfg.get("resume"))
 evals = {}
 predict = trainer.prediction_step
 def prediction_step(model, inputs, *a, **k):
