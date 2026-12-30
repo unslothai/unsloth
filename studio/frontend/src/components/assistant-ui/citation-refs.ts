@@ -240,7 +240,7 @@ const singular = (term: string): string => term.replace(/s$/, "");
 const WRITTEN_UNITS: [RegExp, string][] = [
   [/^(?:usd|dollars?)$/i, "$"],
   [/^(?:eur|euros?)$/i, "€"],
-  [/^(?:gbp|pounds?)$/i, "£"],
+  [/^gbp$/i, "£"],
   [/^percent$/i, "%"],
 ];
 
@@ -343,6 +343,8 @@ function givesAnotherNumber(
     return false;
   if (!ENGLISH.test(claim) || BOUND.test(claim)) return false;
   const [unit] = units(claim);
+  // Money or weight.
+  if (unit === "pound") return false;
   // A year places a claim in time, as a heading does.
   if (/^(?:19|20)\d\d$/.test(number!) && !SIGN.test(unit!)) return false;
   const words = wanted.filter((term) => term !== number);
