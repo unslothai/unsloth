@@ -14,7 +14,7 @@
 # You should have received a copy of the GNU Affero General Public License
 # along with this program.  If not, see <https://www.gnu.org/licenses/>.
 
-"""torchao INT8 weights cannot be transposed: LoRA on them runs through the layer, and the adapter saves."""
+"""torchao INT8 / INT4 weights cannot be transposed: LoRA on them runs through the layer, and the adapter saves."""
 
 import copy
 
@@ -25,10 +25,13 @@ import torch.nn as nn
 pytest.importorskip("torchao.quantization")
 from peft import LoraConfig, get_peft_model
 from safetensors.torch import load_file
-from torchao.quantization import Int8WeightOnlyConfig, quantize_
+from torchao.quantization import Float8WeightOnlyConfig, Int8WeightOnlyConfig, quantize_
+from torchao.quantization import IntxWeightOnlyConfig
+from torchao.quantization.granularity import PerGroup
 
 from unsloth import save as unsloth_save
 from unsloth.kernels import fast_lora
+from unsloth.kernels import utils as kernel_utils
 from unsloth.kernels.fast_lora import apply_lora_mlp_swiglu, apply_lora_o, apply_lora_qkv
 
 try:
@@ -62,17 +65,26 @@ class Block(nn.Module):
         self.self_attn, self.mlp = Attention(), MLP()
 
 
-def _lora_block():
+CONFIGS = {
+    "int8": lambda: Int8WeightOnlyConfig(version = 2),
+    "int4": lambda: IntxWeightOnlyConfig(weight_dtype = torch.int4, granularity = PerGroup(16)),
+    "fp8": Float8WeightOnlyConfig,
+}
+
+
+def _lora_block(kind = "int8", blocks = 1):
     torch.manual_seed(0)
-    block = Block()
-    quantize_(block, Int8WeightOnlyConfig(version = 2))
+    block = Block() if blocks == 1 else nn.ModuleList(Block() for _ in range(blocks))
+    if kind != "plain":
+        quantize_(block, CONFIGS[kind]())
     targets = ["q_proj", "k_proj", "v_proj", "o_proj", "gate_proj", "up_proj", "down_proj"]
     model = get_peft_model(block, LoraConfig(r = 4, lora_alpha = 8, target_modules = targets))
     with torch.no_grad():
         for name, param in model.named_parameters():
             if "lora_B" in name:
                 param.normal_(std = 0.1)
-    assert isinstance(model.base_model.model.self_attn.o_proj.base_layer.weight, Int8Tensor)
+    if kind == "int8":
+        assert isinstance(model.base_model.model.self_attn.o_proj.base_layer.weight, Int8Tensor)
     return model
 
 
@@ -84,9 +96,10 @@ def _grads(model):
     }
 
 
+@pytest.mark.parametrize("kind", ["int8", "int4"])
 @pytest.mark.parametrize("part", ["o", "qkv", "mlp"])
-def test_int8_weights_train_through_their_layer(part):
-    model = _lora_block()
+def test_int8_weights_train_through_their_layer(part, kind):
+    model = _lora_block(kind)
     plain = copy.deepcopy(model)
     X = torch.randn(2, 5, DIM, generator = torch.Generator().manual_seed(1))
 
@@ -118,9 +131,40 @@ def test_int8_weights_train_through_their_layer(part):
         torch.testing.assert_close(got[2][name], want[2][name])
 
 
-def test_other_weights_keep_the_fused_kernels():
-    layer = nn.Linear(DIM, DIM, bias = False)
-    assert not fast_lora._has_activation_fake_quantizer(layer)
+@pytest.mark.parametrize("kind", ["int8", "int4"])
+@pytest.mark.parametrize("tokens", [1, 5])
+def test_int8_weights_generate_through_their_layer(tokens, kind):
+    proj = _lora_block(kind).base_model.model.self_attn.o_proj
+    X = torch.randn(2, tokens, DIM, generator = torch.Generator().manual_seed(1))
+    out = torch.empty(2, 1, DIM) if tokens == 1 else None
+    with torch.inference_mode():
+        got = kernel_utils.fast_linear_forward(proj, X, out = out)
+        torch.testing.assert_close(got, proj(X))
+    assert out is None or got is out
+
+
+@pytest.mark.parametrize("kind", ["plain", "fp8"])
+def test_other_weights_keep_the_fused_kernels_in_every_layer(kind, monkeypatch):
+    model = _lora_block(kind, blocks = 6)
+    fused, through_layer = [], []
+
+    def apply(function, X, *args):
+        fused.append(function.__name__)
+        return (X, X, X) if function is fast_lora.LoRA_QKV else X
+
+    monkeypatch.setattr(fast_lora, "_apply", apply)
+    projs = [m for n, m in model.named_modules() if n.endswith("_proj")]
+    for proj in projs:
+        proj.register_forward_hook(lambda *args: through_layer.append(1))
+    X = torch.randn(1, 3, DIM)
+    for block in model.base_model.model:
+        X = apply_lora_o(block.self_attn, apply_lora_qkv(block.self_attn, X)[0])
+        X = apply_lora_mlp_swiglu(block.mlp, X)
+    assert fused == ["LoRA_QKV", "LoRA_W", "LoRA_MLP"] * 6
+    with torch.inference_mode():
+        for proj in projs:
+            kernel_utils.fast_linear_forward(proj, torch.randn(1, 1, proj.in_features))
+    assert len(projs) == 42 and not through_layer
 
 
 @pytest.mark.parametrize("push", [False, True])

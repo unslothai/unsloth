@@ -21,6 +21,7 @@ from .utils import (
     get_lora_master_parameters_bias,
     Float8Tensor,
     _lora_fused_ok,
+    _torchao_weight_without_transpose,
     matmul_lora,
     torch_amp_custom_fwd,
     torch_amp_custom_bwd,
@@ -75,15 +76,6 @@ def _forward_fake_quant_linears():
             if isinstance(cls, type)
         )
     return _FORWARD_FAKE_QUANT_LINEARS
-
-
-def _torchao_weight_without_transpose(weight):
-    """torchao INT8 / INT4 weights only multiply through their layer: the fused kernels would transpose them."""
-    ao = sys.modules.get("torchao.utils")
-    base = getattr(ao, "TorchAOBaseTensor", None)
-    return (
-        isinstance(base, type) and isinstance(weight, base) and not isinstance(weight, Float8Tensor)
-    )
 
 
 def _has_activation_fake_quantizer(proj):
