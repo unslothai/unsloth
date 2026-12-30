@@ -6386,6 +6386,21 @@ def _unpack_offloaded_compressed_tensors(model):
     return tuple(hooks)
 
 
+def _freeze_layers_on_disk(model):
+    """compressed-tensors 0.19 casts a trainable layer from disk after marking it (0.20: before), so PEFT gets a
+    computed tensor that it cannot freeze."""
+    # Never import it here: every model load passes through.
+    disk = getattr(sys.modules.get("compressed_tensors.offload.cache"), "DiskCache", None)
+    onload = inspect.unwrap(getattr(disk, "onload", len))
+    if "to_tensor" not in getattr(getattr(onload, "__code__", None), "co_names", ()):
+        return
+    for module in model.modules():
+        if isinstance(module._parameters, disk):
+            for tensor in module._parameters.offloaded_values.values():
+                if tensor is not None and tensor.requires_grad:
+                    tensor.requires_grad_(False)
+
+
 def _prepare_compressed_tensors_model(model, full_finetuning = False):
     _read_packed_layers_in_their_own_dtype(model)
     offloaded = _unpack_offloaded_compressed_tensors(model)
@@ -6401,7 +6416,9 @@ def _prepare_compressed_tensors_model(model, full_finetuning = False):
             _leave_compressed_tensors_out(module)
         return
     if not _route_compressed_tensors_fp8_to_unsloth(model):
-        if _decompress_compressed_tensors_model(model):
+        decompressed = _decompress_compressed_tensors_model(model)
+        _freeze_layers_on_disk(model)
+        if decompressed:
             _note_fp8_decompressed_for_lora(model)
 
 

@@ -252,34 +252,6 @@ def test_the_split_keeps_every_file_once_and_never_adds_shards():
     assert len(plan.split({"tests/test_1.py"}, seconds)) == 1
 
 
-def test_zoo_worker_warms_the_requested_conftest_and_modules(tmp_path, monkeypatch):
-    import warnings
-
-    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
-    import zoo_files
-
-    fixture = tmp_path / "conftest.py"
-    fixture.write_text(
-        "from pathlib import Path\nimport warnings\n"
-        "warnings.filterwarnings('ignore', message='only in the worker')\n"
-        "Path(__file__).with_suffix('.ready').touch()\n",
-        encoding = "utf-8",
-    )
-    module = tmp_path / "zoo_warm_probe.py"
-    module.write_text(
-        "from pathlib import Path\nPath(__file__).with_suffix('.ready').touch()\n",
-        encoding = "utf-8",
-    )
-    filters = list(warnings.filters)
-    try:
-        zoo_files._warm(str(fixture), [module.stem])
-        assert fixture.with_suffix(".ready").is_file()
-        assert module.with_suffix(".ready").is_file()
-        assert warnings.filters == filters
-    finally:
-        sys.modules.pop(module.stem, None)
-
-
 @pytest.mark.parametrize("codes, code", [((0, 1), 1), ((1, 0), 1), ((0, 0), 0)])
 def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkeypatch, codes, code):
     monkeypatch.setattr(sys, "path", [*sys.path])
@@ -294,10 +266,31 @@ def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkey
     monkeypatch.chdir(tmp_path)
     assert zoo_files.main(["x", "--shard", "1/1"]) == code
     runs = [argv[: argv.index("--")] for argv in calls]
+    conftest = ["--conftest", str((tmp_path / "tests" / "conftest.py").resolve())]
     assert runs == [
-        ["-n", "4", "tests/test_a.py", "tests/test_b.py"],
-        ["-n", "1", "tests/test_hf_xet_fallback.py"],
+        ["-n", "4", *conftest, "tests/test_a.py", "tests/test_b.py"],
+        ["-n", "1", *conftest, "tests/test_hf_xet_fallback.py"],
     ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason = "forks each test file")
+def test_the_files_of_a_checkout_really_run_after_its_own_conftest(tmp_path):
+    tests = tmp_path / "tests"
+    tests.mkdir()
+    (tests / "conftest.py").write_text("import sys\nsys.zoo_conftest = True\n")
+    ran = "import sys\ndef test_it():\n    assert sys.zoo_conftest\n"
+    (tests / "test_a.py").write_text(ran)
+    (tests / "test_b.py").write_text(ran + "def test_bad():\n    assert 0, 'the reason'\n")
+    cmd = [sys.executable, str(ROOT / ".github" / "scripts" / "zoo_files.py")]
+    env = {k: v for k, v in os.environ.items() if not k.startswith("PYTEST")}
+    run = lambda *files: subprocess.run(
+        [*cmd, *files], cwd = tmp_path, env = env, capture_output = True, text = True, timeout = 300
+    )
+    good = run("tests/test_a.py")
+    assert good.returncode == 0 and "1 of 1 files passed" in good.stdout, good.stdout + good.stderr
+    bad = run("--shard", "1/1")
+    assert bad.returncode == 1 and "1 of 2 files passed" in bad.stdout, bad.stdout + bad.stderr
+    assert "the reason" in bad.stdout
 
 
 def _setup(ran, programs = ()):

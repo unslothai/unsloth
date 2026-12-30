@@ -29,10 +29,10 @@ ARGS += [
 _import_conftest = file_processes._warm
 
 
-def _warm(conftest: str, modules: list) -> None:
+def _warm(*args) -> None:
     # As under pytest, a filter that an import installs does not outlive tests/conftest.py.
     with warnings.catch_warnings():
-        _import_conftest(conftest, modules)
+        _import_conftest(*args)
 
 
 # unsloth_zoo's conftest.py knows pytest's temporary folders by this name.
@@ -50,10 +50,10 @@ def main(argv: list) -> int:
         print(f"::error::not test files of this unsloth_zoo checkout: {missing}")
         return 2
     file_processes._warm, file_processes.tempfile = _warm, _FOLDERS
-    file_processes.CONFTEST = str(Path("tests", "conftest.py").resolve())
+    conftest = ["--conftest", str(Path("tests", "conftest.py").resolve())]
     alone = [f for f in files if SERIAL.fullmatch(f)]
     codes = [
-        file_processes.main(["-n", str(workers), *some, "--", *ARGS])
+        file_processes.main(["-n", str(workers), *conftest, *some, "--", *ARGS])
         for workers, some in ((4, [f for f in files if f not in alone]), (1, alone))
         if some
     ]

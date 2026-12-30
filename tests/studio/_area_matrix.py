@@ -618,7 +618,6 @@ SHORTCUT_AREAS = {
     "toggleEditorPreview": "browser_pane",
 }
 SHORTCUT_NOT_AREAS = {
-    "the tool picker is mounted only on the Audio page": ["openAudioTools"],
     "navigation or a route change, not a surface on the chat page": [
         "newChat",
         "newTemporaryChat",
@@ -644,6 +643,9 @@ SHORTCUT_NOT_AREAS = {
         "switchToAudio",
         "switchToExport",
         "logOut",
+    ],
+    "opens only on the Audio page; this gate measures the chat page": [
+        "openAudioTools",
     ],
     "a state change on the chat row or thread with no surface of its own": [
         "archiveChat",
