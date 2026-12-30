@@ -172,6 +172,7 @@ from core.inference.auto_tensor_split import (
     nvidia_smi_rows,
 )
 from core.inference.tensor_fallback import (
+    DamagedModelFile,
     tensor_split_fallback_enabled,
     tensor_split_refused,
 )
@@ -4185,8 +4186,13 @@ _IMAGE_LIMIT_RE = re.compile(
 )
 
 
-def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Optional[int]:
-    if (projector or "").strip().lower() in _FULL_SIZE_IMAGE_PROJECTORS:
+def _image_pixels_needed(
+    lines: Iterable[str],
+    projector: Optional[str],
+    launch_args: Sequence[str] = (),
+) -> Optional[int]:
+    projector = (projector or "").strip().lower()
+    if projector in _FULL_SIZE_IMAGE_PROJECTORS:
         return None
     limits = {m[1]: int(m[2]) for m in map(_IMAGE_LIMIT_RE.search, lines) if m}
     if "preproc_tiles" in limits:
@@ -4196,6 +4202,10 @@ def _image_pixels_needed(lines: Iterable[str], projector: Optional[str]) -> Opti
     if limits.get("image_max_pixels"):
         # Twice the limit: the server resizes once more, and small text blurs when sizes are close.
         return 2 * limits["image_max_pixels"]
+    patch = _MERGED_PATCH_PX.get(projector)
+    tokens = extra_args_image_max_tokens(launch_args, {}) if patch else None
+    if tokens and tokens >= (extra_args_image_min_tokens(launch_args, {}) or 0):
+        return 2 * tokens * patch**2
     return None
 
 
@@ -6205,6 +6215,89 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
         return _LOADS_IN_FLIGHT.get(key, 0) > 0
 
 
+def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
+    """The Hub checksum of a cached file: its blob name if linked into blobs, else the download record."""
+    from core.inference.diffusion_prequant_cache import _repo_blob_name
+    from hub.utils.download_manifest import read_manifest
+    from utils.models.model_config import _gguf_variant_key
+
+    blobs = snapshot.parent.parent / "blobs"
+    blob = _repo_blob_name(str(path), str(blobs))
+    if os.path.lexists(blobs / blob):
+        return blob
+    repo = hf_cache_repo_id(str(snapshot))
+    name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+    for label in filter(None, dict.fromkeys((variant, _gguf_variant_key(name)))):
+        record = repo and read_manifest(
+            "model", repo, label, hub_cache = str(snapshot.parent.parent.parent)
+        )
+        if not record:
+            continue
+        copies = {**record.older_copies, record.commit_hash: record.expected_files}
+        for item in copies.get(snapshot.name, ()):
+            if item.path == name:
+                return item.sha256
+    return None
+
+
+def _snapshot_variant(path: str) -> Optional[str]:
+    from utils.models.model_config import _gguf_variant_key
+    snapshot = _snapshot_dir_of(path)
+    return snapshot and _gguf_variant_key(
+        Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
+    )
+
+
+def _check_cached_files(
+    paths: Iterable[Optional[str]],
+    unused_shard: Optional[str],
+    variant: Optional[str],
+    cancelled: Callable[[], bool],
+) -> None:
+    from concurrent.futures import ThreadPoolExecutor
+
+    from core.inference.offload_layout import split_shard_paths
+    from hub.utils.snapshot_reuse import (
+        _load_digest_cache,
+        _remember_digests,
+        cached_file_digest,
+        digest_kind,
+    )
+
+    files = (file for path in filter(None, paths) for file in split_shard_paths(path) or [path])
+    known = _load_digest_cache()
+    expected, found = {}, {}
+    for path in map(Path, dict.fromkeys(files)):
+        if unused_shard and path.name == os.path.basename(unused_shard):
+            continue
+        snapshot = _snapshot_dir_of(str(path))
+        checksum = snapshot and _cached_file_checksum(path, snapshot, variant)
+        if digest_kind(checksum) == "sha256":
+            expected[path] = checksum
+            found[path], _ = cached_file_digest(
+                path, "sha256", compute = False, persisted = lambda: known
+            )
+    unread = [path for path, digest in found.items() if digest is None and path.is_file()]
+    if unread:
+        logger.info("Checking %s against the checksums", ", ".join(path.name for path in unread))
+        learned: dict = {}
+
+        def read(path: Path) -> Optional[str]:
+            if cancelled():
+                return None
+            return cached_file_digest(path, "sha256", learned = learned, cancel = cancelled)[0]
+
+        with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:
+            found.update(zip(unread, pool.map(read, unread)))
+        _remember_digests(learned)
+    for path, digest in found.items():
+        if digest is not None and digest != expected[path]:
+            raise DamagedModelFile(
+                f"The model file {path.name} is damaged: it does not match its checksum. "
+                "Delete the model and download it again."
+            )
+
+
 def _with_gguf_load_marker(load: Callable):
     @functools.wraps(load)
     def wrapped(
@@ -6270,6 +6363,8 @@ def _retry_failed_auto_tensor_split(load: Callable):
         try:
             loaded = load(self, intent, load_cancel_event = load_cancel_event)
             error = None
+        except DamagedModelFile:
+            raise
         except Exception as exc:
             loaded, error = False, exc
         key = self._auto_tensor_launch_key
@@ -26025,7 +26120,11 @@ class LlamaCppBackend:
         if cached is None or cached[0] is not process:
             cached = (
                 process,
-                _image_pixels_needed(list(self._stdout_lines), self._mmproj_projector_type),
+                _image_pixels_needed(
+                    list(self._stdout_lines),
+                    self._mmproj_projector_type,
+                    getattr(process, "args", None) or (),
+                ),
             )
             if self._healthy:
                 self._image_pixels_needed = cached
@@ -64831,6 +64930,22 @@ class LlamaCppBackend:
                     if self._requests_set_reasoning_budget(binary)
                     else None
                 )
+
+                _check_cached_files(
+                    (
+                        model_path,
+                        launch_mmproj_path if effective_is_vision else None,
+                        engram_path,
+                        _extra_args_device(extra_args, _LOCAL_DRAFT_FLAGS)
+                        or _last_flag_value(spec_flags, _LOCAL_DRAFT_FLAGS),
+                    ),
+                    _engram_skip_shard,
+                    hf_variant or _snapshot_variant(model_path),
+                    _load_cancelled,
+                )
+                if _load_cancelled():
+                    logger.info("Load cancelled while its files were checked")
+                    return False
 
                 # Not on retries: a retry may use the CPU projector, no flash attention, or --fit.
                 _image_detail_flags: list = []

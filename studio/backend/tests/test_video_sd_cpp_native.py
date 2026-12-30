@@ -25,7 +25,12 @@ from core.inference import (
     video_cpu_host,
     video_sd_cpp as native,
 )
-from core.inference.sd_cpp_args import SdCppModelFiles, build_sd_cpp_clip_command
+from core.inference.sd_cpp_args import (
+    SdCppClipParams,
+    SdCppModelFiles,
+    build_clip_request,
+    build_sd_cpp_clip_command,
+)
 from core.inference.torch_free import TorchRequiredError
 from core.inference.video_families import detect_video_family
 
@@ -314,6 +319,36 @@ def test_wan_commands():
     scales = ("--high-noise-cfg-scale", "--cfg-scale")
     assert _opts(cmd, *scales, "--moe-boundary", "--flow-shift") == ["4", "3", "0.875", "5"]
     assert _opts(_argv(WAN_MOE, guidance = 3.5)[0], *scales) == ["3.5", "3.5"]
+
+
+@pytest.mark.parametrize(
+    "pick, steps, guidance", [(WAN5B, 20, 5.0), (WAN_MOE, 20, 3.5), (WAN5B, 4, 1.0)]
+)
+def test_wan_takes_the_step_grid_of_its_makers(monkeypatch, pick, steps, guidance):
+    cmd = _argv(pick, steps = steps, guidance = guidance)[0]
+    assert _opts(cmd, "--sampling-method", "--scheduler") == ["euler", "simple"]
+    monkeypatch.setenv("UNSLOTH_SD_CPP_FAMILY_SCHEDULER", "0")
+    assert "--scheduler" not in _argv(pick, steps = steps, guidance = guidance)[0]
+
+
+def test_ltx_keeps_its_own_step_grid():
+    for pick in (LTX23, LTX25):
+        assert "--scheduler" not in _argv(pick, steps = 8, guidance = 1.0)[0]
+
+
+def test_the_engine_server_gets_the_step_grid_too():
+    files = SdCppModelFiles(
+        diffusion_model = "/m/low.gguf", high_noise_diffusion_model = "/m/high.gguf"
+    )
+    params = SdCppClipParams(
+        "a cat", 832, 480, 33, steps = 20, moe_boundary = 0.875, scheduler = "simple"
+    )
+    request = build_clip_request(files, params)
+    assert request["sample_params"]["scheduler"] == "simple" and request["moe_boundary"] == 0.875
+    assert (
+        "scheduler"
+        not in build_clip_request(files, replace(params, scheduler = None))["sample_params"]
+    )
 
 
 def test_ltx_commands():

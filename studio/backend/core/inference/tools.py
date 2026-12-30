@@ -20749,6 +20749,11 @@ def _between_lines(text: str, cut: int) -> int:
     """Moves cut back to the end of a line, sentence or word."""
     if not 0 < cut < len(text) or text[cut] == "\n":
         return cut
+    from ._html_to_md import METADATA_RECORD  # noqa: PLC0415
+
+    line = text.rfind("\n", 0, cut) + 1
+    if line and METADATA_RECORD.match(text, line):
+        return line
     since = cut - min(cut // 8, 400)
     for ends in _BREAKS:
         # One further, to see the space after a sentence that ends at the cut.
@@ -20943,7 +20948,7 @@ def _render_page(
     kind, url, body = page
     if kind == "text":
         return _truncate_page_text(body, max_chars, start)
-    from ._html_to_md import SiteLinks, footer_contact, html_to_markdown
+    from ._html_to_md import SiteLinks, business_details, footer_contact, html_to_markdown
 
     if kind == "readme":
         readme_body = body
@@ -20965,6 +20970,9 @@ def _render_page(
         if summary:
             return _truncate_page_text(summary, max_chars, start)
     footer = footer_contact(body, url) if text.strip() else ""
+    details = business_details(body)
+    if details and not text.strip():
+        return _truncate_page_text(details.strip(), max_chars, start)
 
     def fits(shown: str) -> bool:
         return (
@@ -20975,10 +20983,13 @@ def _render_page(
         )
 
     # a page that fits keeps same-site links so the model can follow them.
-    if not fits(text):
+    rest = footer + details if details else ""
+    if not fits(text + rest):
         text = site_links.strip(text)
-        if not footer or not fits(text):
-            return _truncate_page_text(text + footer, max_chars, start)
+        if not fits(text + rest):
+            return _truncate_page_text(text + footer + details, max_chars, start)
+    if rest:
+        return text + rest
     if footer:
         room = max(0, _dense_char_limit(text + footer, max_chars) - len(text))
         if room < len(footer):

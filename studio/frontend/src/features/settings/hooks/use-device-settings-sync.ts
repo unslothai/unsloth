@@ -15,10 +15,15 @@ import {
 // eslint-disable-next-line no-restricted-imports
 import { useChatPreferencesStore } from "@/features/chat/stores/chat-preferences-store";
 // eslint-disable-next-line no-restricted-imports
-import { useGlobalSystemPromptStore } from "@/features/chat/stores/global-system-prompt-store";
+import {
+  type GlobalSystemPrompt,
+  isEditingGlobalPrompt,
+  useGlobalSystemPromptStore,
+} from "@/features/chat/stores/global-system-prompt-store";
 // eslint-disable-next-line no-restricted-imports
 import { usePlusMenuPrefsStore } from "@/features/chat/stores/plus-menu-prefs-store";
 import {
+  accountDatabaseName,
   accountTransitionPending,
   BROWSER_ACCOUNT_KEY,
   sameBrowserAccount,
@@ -32,8 +37,10 @@ import {
 } from "@/lib/time-format";
 import { useEffect } from "react";
 import {
+  type ClientPreferences,
   type ClientPreferencesChanges,
   loadClientPreferences,
+  PromptConflict,
   saveClientPreferences,
 } from "../api/device-sync";
 import {
@@ -49,6 +56,8 @@ import {
   type PendingFields,
   PENDING_SECTIONS,
   readPending,
+  RESET_PREFS,
+  writePending,
 } from "../lib/client-prefs-pending";
 
 const PUSH_DEBOUNCE_MS = 800;
@@ -194,32 +203,165 @@ function pendingValue(value: unknown, fields: PendingFields): unknown {
   return Object.fromEntries(fields.filter((key) => key in value).map((key) => [key, value[key]]));
 }
 
+function savedPrompt(value: Prefs | null, fallback?: GlobalSystemPrompt): GlobalSystemPrompt {
+  return {
+    systemPrompt: typeof value?.systemPrompt === "string" ? value.systemPrompt : fallback?.systemPrompt ?? "",
+    systemVariables: typeof value?.systemVariables === "string" ? value.systemVariables : fallback?.systemVariables ?? "",
+  };
+}
+
+function accountWatch() {
+  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
+  return () => accountTransitionPending() || !sameBrowserAccount(account);
+}
+
+let readSequence = 0;
+const promptReads = new WeakMap<GlobalSystemPrompt, { order: number; remote: ClientPreferences }>();
+
+function beginPromptRead() {
+  const order = ++readSequence;
+  const before = useGlobalSystemPromptStore.getState();
+  return {
+    current() {
+      const now = useGlobalSystemPromptStore.getState();
+      const applied = promptReads.get(now);
+      return applied === undefined ? now === before : applied.order < order;
+    },
+    applied: (remote: ClientPreferences) =>
+      promptReads.set(useGlobalSystemPromptStore.getState(), { order, remote }),
+  };
+}
+
+export async function refreshGlobalPrompt(confirmSave = false): Promise<void> {
+  const blocked = () => {
+    const pending = readPending();
+    return pending.globalSystemPrompt && !(confirmSave && pending.promptMigration);
+  };
+  const switched = accountWatch();
+  if (blocked() || switched()) return;
+  const read = beginPromptRead();
+  const remote = await loadClientPreferences();
+  if (switched() || !read.current() || blocked()) return;
+  if (!remote.globalSystemPrompt && !remote.restoreId) return;
+  const before = useGlobalSystemPromptStore.getState();
+  const current = savedPrompt(remote.globalSystemPrompt, remote.restoreId ? undefined : before);
+  if (before.systemPrompt !== current.systemPrompt || before.systemVariables !== current.systemVariables)
+    useGlobalSystemPromptStore.setState(current);
+  read.applied(remote);
+}
+
+let saving = Promise.resolve();
+
+function promptSnapshot() {
+  const before = useGlobalSystemPromptStore.getState();
+  const read = promptReads.get(before);
+  const { resetAt } = readPending();
+  return {
+    before,
+    current: () => {
+      // Another window's reset shows here before its storage event arrives.
+      const reset = readPending().resetAt;
+      return (reset === undefined || reset === resetAt) &&
+        before === useGlobalSystemPromptStore.getState() && read === promptReads.get(before);
+    },
+  };
+}
+
+function migratePrompt(
+  { systemPrompt, systemVariables }: GlobalSystemPrompt,
+  fields: PendingFields,
+  changes: ClientPreferencesChanges = {},
+) {
+  // An empty patch fills only fields still missing at commit time.
+  const base = pendingValue({ systemPrompt, systemVariables }, fields) as Record<string, string>;
+  return saveClientPreferences({ ...changes, globalSystemPrompt: {} }, base);
+}
+
+export async function saveGlobalPrompt(changes: Partial<GlobalSystemPrompt>, base: GlobalSystemPrompt) {
+  const switched = accountWatch();
+  const assertAccount = () => {
+    if (switched()) throw new Error("Account changed");
+  };
+  assertAccount();
+  const snapshot = promptSnapshot();
+  const result = saving.then(() => writeGlobalPrompt(changes, base, assertAccount, snapshot));
+  saving = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function writeGlobalPrompt(
+  changes: Partial<GlobalSystemPrompt>,
+  base: GlobalSystemPrompt,
+  assertAccount: () => void,
+  snapshot: ReturnType<typeof promptSnapshot>,
+) {
+  assertAccount();
+  const { globalSystemPrompt: pending, promptMigration, resetAt } = readPending();
+  if (pending && !promptMigration && snapshot.current()) {
+    const fields = pendingValue(prefsOf(snapshot.before), pending) as Prefs;
+    await saveClientPreferences({ globalSystemPrompt: fields });
+    assertAccount();
+    if (snapshot.current()) clearSent({ globalSystemPrompt: pending }, resetAt);
+  }
+  let saved;
+  try {
+    saved = await saveClientPreferences({ globalSystemPrompt: changes }, base);
+  } catch (error) {
+    if (!(error instanceof PromptConflict)) throw error;
+  }
+  assertAccount();
+  let confirmed = saved;
+  if (!saved && pending && promptMigration && snapshot.current()) {
+    confirmed = await migratePrompt(snapshot.before, pending);
+    assertAccount();
+  }
+  const migrating = promptMigration && readPending().promptMigration;
+  if (confirmed && pending && migrating) clearSent({ globalSystemPrompt: pending }, resetAt);
+  if (confirmed && migrating === promptMigration && snapshot.current()) {
+    useGlobalSystemPromptStore.setState(savedPrompt(confirmed.globalSystemPrompt));
+  } else {
+    await refreshGlobalPrompt(true);
+    assertAccount();
+  }
+  if (saved) return null;
+  const { systemPrompt, systemVariables } = useGlobalSystemPromptStore.getState();
+  return { systemPrompt, systemVariables };
+}
+
 export function startClientPreferencesSync(): () => void {
   const all = sections();
   let loaded = false;
   let applying = false;
   let cancelled = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
-  const touched = readPending();
+  const initialPending = readPending();
+  const touched = { ...initialPending };
+  let promptEdited = !!touched.globalSystemPrompt && !touched.promptMigration;
+  const restoreKey = accountDatabaseName("unsloth_client_prefs_restore");
+  const previousRestore = localStorage.getItem(restoreKey);
+  const initialPrompt = beginPromptRead();
+  const duringLoad: Partial<Pending> = {};
   let edits = 0;
   const touch = (section: keyof Pending, fields: PendingFields = true) => {
     // A menu record without its layout stamp is reset on the next load.
     if (section === "plusMenu") fields = addPending(fields, ["layout"]);
     touched[section] = addPending(touched[section], fields);
+    if (!loaded) duringLoad[section] = addPending(duringLoad[section] ?? false, fields);
     edits++;
-    markPending([section], fields);
+    markPending([section], fields, section === "globalSystemPrompt" && !promptEdited);
   };
 
-  const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
-  const switched = () => accountTransitionPending() || !sameBrowserAccount(account);
+  const switched = accountWatch();
 
-  let saving: Promise<void> = Promise.resolve();
   const pushAll = () => {
     clearTimeout(timer);
     timer = setTimeout(() => {
       saving = saving
         .then(async () => {
           const sent = edits;
+          const pending = readPending();
+          if (!pending.globalSystemPrompt || !!pending.promptMigration === promptEdited)
+            touched.globalSystemPrompt = false;
           const edited = PENDING_SECTIONS.filter(
             (section) => touched[section] !== false,
           );
@@ -227,17 +369,28 @@ export function startClientPreferencesSync(): () => void {
             edited.map((section) => [section, touched[section] as PendingFields]),
           );
           if (edited.length === 0 || switched()) return;
-          await saveClientPreferences(
-            Object.fromEntries(
-              edited.map((section) => [
-                all[section].field,
-                pendingValue(all[section].read(), masks[section]),
-              ]),
-            ),
+          const changes = Object.fromEntries(
+            edited.map((section) => [
+              all[section].field,
+              pendingValue(all[section].read(), masks[section]),
+            ]),
           );
+          const migrate = !promptEdited && masks.globalSystemPrompt;
+          const snapshot = masks.globalSystemPrompt ? promptSnapshot() : null;
+          const saved = migrate && snapshot
+            ? await migratePrompt(snapshot.before, migrate, changes)
+            : await saveClientPreferences(changes);
           if (edits === sent && !switched()) {
+            if (snapshot) {
+              const current = snapshot.current();
+              if ((!current && !migrate) || !!readPending().promptMigration !== !!migrate)
+                delete masks.globalSystemPrompt;
+              else if (current && migrate && saved.globalSystemPrompt)
+                useGlobalSystemPromptStore.setState(savedPrompt(saved.globalSystemPrompt));
+            }
+            promptEdited = false;
             for (const section of edited) touched[section] = false;
-            clearSent(masks);
+            clearSent(masks, pending.resetAt);
           }
         })
         .catch(() => undefined);
@@ -249,6 +402,10 @@ export function startClientPreferencesSync(): () => void {
     last[section] = all[section].read();
     return all[section].subscribe(() => {
       const next = all[section].read();
+      if (section === "globalSystemPrompt" && !isEditingGlobalPrompt()) {
+        last[section] = next;
+        return;
+      }
       const forced = forcedFields(section);
       if (applying || (!forced && same(next, last[section]))) return;
       if (switched()) return;
@@ -256,19 +413,55 @@ export function startClientPreferencesSync(): () => void {
       if (section === "material") fields = withStyle(fields, next);
       last[section] = next;
       if (fields !== true && fields.length === 0) return;
+      if (section === "globalSystemPrompt") promptEdited = true;
       touch(section, fields);
       if (loaded) pushAll();
     });
   });
 
+  const refresh = () => {
+    if (loaded && !switched()) void refreshGlobalPrompt().catch(() => undefined);
+  };
+  window.addEventListener("focus", refresh);
   void loadClientPreferences()
     .then((remote) => {
       if (cancelled || switched()) return;
       loaded = true;
       applying = true;
+      const restored = remote.restoreId && previousRestore !== remote.restoreId;
       const shared = readPending();
-      for (const section of PENDING_SECTIONS) {
-        const value = remote[all[section].field];
+      if (restored) {
+        const first = localStorage.getItem(restoreKey) !== remote.restoreId;
+        const reset = shared.resetAt !== undefined && shared.resetAt !== initialPending.resetAt;
+        for (const section of PENDING_SECTIONS) {
+          if (initialPending.resetRestoreId === remote.restoreId &&
+              initialPending[section] === true && shared[section] === true && section in RESET_PREFS)
+            continue;
+          touched[section] = duringLoad[section] ?? false;
+          if (!first || !initialPending[section] || (reset && shared[section] === true)) continue;
+          if (section === "globalSystemPrompt" && shared.promptMigration !== initialPending.promptMigration)
+            continue;
+          const old = initialPending[section];
+          const current = shared[section];
+          if (current === true && old === true) shared[section] = touched[section];
+          else if (Array.isArray(current) && Array.isArray(old)) {
+            const added = current.filter((key) => !old.includes(key));
+            shared[section] = added.length ? addPending(touched[section], added) : touched[section];
+          }
+        }
+        if (first) writePending(shared);
+      }
+      const sectionsToLoad = initialPrompt.current()
+        ? PENDING_SECTIONS
+        : PENDING_SECTIONS.filter((section) => section !== "globalSystemPrompt");
+      for (const section of sectionsToLoad) {
+        const saved = remote[all[section].field];
+        const fallback = all[section].fallback;
+        const value = !restored
+          ? saved
+          : isPrefs(fallback) && isPrefs(saved)
+            ? { ...fallback, ...prefsFromRemote(saved, fallback) }
+            : saved ?? fallback;
         const pending = shared[section]
           ? addPending(touched[section], shared[section])
           : touched[section];
@@ -280,17 +473,24 @@ export function startClientPreferencesSync(): () => void {
                 )
               : value,
           );
+          if (section === "globalSystemPrompt") initialPrompt.applied(remote);
         }
         last[section] = all[section].read();
       }
       applying = false;
-      for (const section of PENDING_SECTIONS) {
+      if (restored && remote.restoreId) localStorage.setItem(restoreKey, remote.restoreId);
+      for (const section of sectionsToLoad) {
         const value = remote[all[section].field];
         if (value != null && touched[section] !== true) all[section].afterLoad?.(value);
       }
-      for (const section of PENDING_SECTIONS) {
-        const value = remote[all[section].field];
-        const local = last[section];
+      for (const section of remote.restoreId ? [] : PENDING_SECTIONS) {
+        const prompt = section === "globalSystemPrompt";
+        const source = prompt && !initialPrompt.current()
+          ? promptReads.get(useGlobalSystemPromptStore.getState())?.remote
+          : remote;
+        if (!source || source.restoreId) continue;
+        const value = source[all[section].field];
+        const local = prompt ? all[section].read() : last[section];
         const fallback = all[section].fallback;
         if (value == null) {
           if (!same(local, fallback)) touch(section);
@@ -316,6 +516,7 @@ export function startClientPreferencesSync(): () => void {
 
   return () => {
     cancelled = true;
+    window.removeEventListener("focus", refresh);
     clearTimeout(timer);
     for (const stop of stops) stop();
   };

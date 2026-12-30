@@ -153,7 +153,7 @@ test("a refresh reads the selected quant, not whichever copy of its repo was use
 });
 
 test("the refresh after a load adopts the quant it just loaded", () => {
-  assert.match(SOURCE, /await refresh\(\{ signal: abortCtrl\.signal, adopting: modelId \}\);/);
+  assert.match(SOURCE, /adopting: loadResponse\.native_load_id \?\? modelId/);
 });
 
 test("a refresh in flight does not undo a newer quant pick of the same repo", () => {

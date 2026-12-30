@@ -75,6 +75,8 @@ def spawned(monkeypatch):
     monkeypatch.setattr(mtmd_mod, "ensure_engine_available", lambda: "/bin/llama-server")
     monkeypatch.setattr(mtmd_mod, "_llama_server_child_env", lambda binary: {})
     monkeypatch.setattr(mtmd_mod, "_training_active", lambda: False)
+    # Looking for a chat model probes the GPU, and those processes would land in ``made``.
+    monkeypatch.setattr("core.inference.audio_device.stt_auto_yields_gpu", lambda *a: False)
     monkeypatch.setattr(
         MtmdSttSidecar, "_ensure_model_downloaded", lambda self, model_id: ("m.gguf", "p.gguf")
     )
