@@ -112,6 +112,13 @@ test("the label row above the bar stays during the drafter phase so the card kee
   );
 });
 
+test("a run without a token count shows no count instead of 0", () => {
+  assert.match(
+    timingRow(),
+    /\{!!data\.currentNumTokens && \(\s*<span>\{t\("studio\.progress\.tokens"/,
+  );
+});
+
 test("the phase chip matches the bordered pills next to it", () => {
   assert.match(
     progress,
