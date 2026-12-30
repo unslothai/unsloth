@@ -840,6 +840,7 @@ class ValidateModelRequest(BaseModel):
     load_in_4bit: bool = Field(True)
     mlx_preserve_dtype: bool = False
     cache_type_kv: Optional[str] = Field(None)
+    chat_template_override: Optional[str] = None
     tensor_parallel: bool = Field(False)
     # Follow-up /load opens no projector when set, so do not charge for one.
     disable_vision: bool = Field(False)
@@ -1166,6 +1167,10 @@ class ValidateModelResponse(BaseModel):
         False,
         description = "Whether Hugging Face's security scan flagged unsafe files (e.g. a "
         "malicious pickle), so the load is hard-blocked pending review.",
+    )
+    gguf_review: Optional[Dict[str, Any]] = Field(
+        None,
+        description = "What the GGUF file check flagged in a downloaded file, so the UI can ask before the load.",
     )
     context_length: Optional[int] = Field(
         None,

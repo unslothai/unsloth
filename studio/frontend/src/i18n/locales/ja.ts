@@ -7782,6 +7782,11 @@ export const ja = {
     notOnModelScopeBody: "{model} は ModelScope で利用できないため、セキュリティチェックを実行できず、そこから読み込むこともできません。設定でモデルソースを Hugging Face に切り替えてください。",
     checksFailedTitle: "セキュリティチェックを実行できませんでした",
     checksFailedBody: "{source} から {model} を読み取れなかったため、セキュリティチェックを完了できず、読み込めません。接続とトークンを確認して、もう一度お試しください。{note}",
+    ggufTitle: "このモデルファイルに問題が見つかりました",
+    ggufBlockedTitle: "モデルファイルをブロックしました",
+    ggufBody: "{model} には、通常のモデルファイルにはない内容が含まれています。{note}",
+    ggufBlockedNote: "有害なプログラムをダウンロードまたは起動するコマンドをモデルに出力させる可能性があるため、読み込めません。このモデルを使うには、独自のチャットテンプレートを設定してください。",
+    loadAnyway: "それでも読み込む",
     enableAndContinue: "有効にして続行",
   },
   tour: {

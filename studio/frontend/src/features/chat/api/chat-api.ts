@@ -26,6 +26,7 @@ import { dismissCarveoutAdviceForModel, showCarveoutAdvice } from "@/features/ig
 import { consumeNativePathToken } from "@/features/native-intents/api";
 // eslint-disable-next-line no-restricted-imports
 import { checkDiskSpace } from "@/features/settings/low-disk-check";
+import { confirmGgufReview, ggufNotLoadedMessage, ggufReviewOf } from "@/features/security";
 import { formatApiErrorBody, readFastApiError } from "@/lib/format-fastapi-error";
 import {
   type ModelRuntime,
@@ -540,13 +541,27 @@ export async function loadModel(
       // the download manager's disk check, so check here (throttled).
       void checkDiskSpace();
       try {
-        const response = await authFetch("/api/inference/load", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
-          signal: options?.signal,
+        const load = async () =>
+          parseJsonOrThrow<LoadModelResponse>(
+            await authFetch("/api/inference/load", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(wireLoadRequest(payload, preparedToken.token)),
+              signal: options?.signal,
+            }),
+            "Model load",
+          );
+        const loaded = await load().catch(async (error: unknown) => {
+          // A model this request downloaded is only checked now.
+          const review = error instanceof LoadModelError ? ggufReviewOf(error.detail) : null;
+          if (!review) throw error;
+          if (await confirmGgufReview(review)) return load();
+          throw new LoadModelError(
+            ggufNotLoadedMessage(review.model_name),
+            (error as LoadModelError).status,
+            review,
+          );
         });
-        const loaded = await parseJsonOrThrow<LoadModelResponse>(response, "Model load");
         showCarveoutAdvice(loaded.carveout_advice, loaded.model, payload.model_path);
         showLoadWarning(loaded.memory_warning);
         return loaded;

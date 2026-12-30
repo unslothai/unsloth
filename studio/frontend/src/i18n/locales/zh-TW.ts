@@ -7902,6 +7902,11 @@ export const zhTW = {
     notOnModelScopeBody: "{model} 在 ModelScope 上無法使用,因此無法執行安全檢查,也無法從該來源載入。請在設定中將模型來源切換為 Hugging Face 後使用。",
     checksFailedTitle: "無法執行安全檢查",
     checksFailedBody: "無法從 {source} 讀取 {model},因此安全檢查未能完成,也無法載入。請檢查網路連線和權杖後重試。{note}",
+    ggufTitle: "此模型檔案被標記為可疑",
+    ggufBlockedTitle: "模型檔案已封鎖",
+    ggufBody: "{model} 包含一般模型檔案不會有的內容。{note}",
+    ggufBlockedNote: "它可能讓模型給出下載或啟動有害程式的指令，因此無法載入。若要使用此模型，請為它設定您自己的聊天範本。",
+    loadAnyway: "仍要載入",
     enableAndContinue: "啟用並繼續",
   },
   tour: {
