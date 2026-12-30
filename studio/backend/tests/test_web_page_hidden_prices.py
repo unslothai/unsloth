@@ -268,6 +268,16 @@ def test_a_metadata_price_is_the_value_its_element_declares(price):
     assert re.findall('"offer": "(.*?)"', out) == ["89 GBP"]
 
 
+def test_an_empty_offer_does_not_hide_the_next_one():
+    offer = '<div itemprop="offers" itemscope itemtype="https://schema.org/Offer">'
+    out = _read(
+        '<div itemscope itemtype="https://schema.org/Product"><h2 itemprop="name">Boots</h2>'
+        f'{offer}</div>{offer}<meta itemprop="priceCurrency" content="GBP">'
+        '<span itemprop="price">89</span></div></div>'
+    )
+    assert '"offer": "89 GBP"' in out
+
+
 def test_a_struck_out_offer_is_the_previous_price_and_a_fax_is_not_a_phone():
     def offer(price):
         return (

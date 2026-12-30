@@ -3589,7 +3589,7 @@ class _BusinessData(HTMLParser):
             return
         if key not in record:
             record[key] = value
-        elif value != record[key]:
+        elif isinstance(value, dict) or value != record[key]:
             record[key] = (_items(record[key]) + [value])[:16]
 
     def _pop_to(self, i):
