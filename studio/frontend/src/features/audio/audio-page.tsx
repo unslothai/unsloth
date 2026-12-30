@@ -2488,6 +2488,13 @@ export function AudioPage({
       useAudioMusicStore.getState().setMode(id === "sounds" ? "sfx" : "song");
     setViewing(null);
   };
+  const closeStory = () => {
+    const prior = useSimpleMode.getState().sides.speak;
+    setStoryOpen(null);
+    if (prior && prior !== "speak") {
+      openTool(prior);
+    }
+  };
   const changingSong = pageTool === "music" && music.rule?.id === "edit";
   const activeIntent: AudioIntentId =
     storyOpen !== null
@@ -3218,7 +3225,7 @@ export function AudioPage({
       text={prompt}
       intent={intentStrip}
       onText={(next) => setPrompt(next, "speak")}
-      onClose={() => setStoryOpen(null)}
+      onClose={closeStory}
       onMade={greetStory}
     />
   );
@@ -3270,7 +3277,7 @@ export function AudioPage({
             tools={tools}
             search={!storyOpen}
             searchName={SEARCHES[pageTool]}
-            onHome={() => setStoryOpen(null)}
+            onHome={closeStory}
           >
             <ToolJump active={active} current={activeIntent} onPick={openIntent} />
             {!storyOpen && (

@@ -219,6 +219,25 @@ test("ToolJump guards Mod+K against collisions, modifiers, IME, and closes when 
   assert.equal(prevented, false);
   assert.equal(view.find("Dialog")[0].props.open, false);
 
+  // IME Process / keyCode 229 on window Mod+K does not fall through to event.code === KeyK.
+  listeners[0].fn({
+    ctrlKey: true,
+    metaKey: false,
+    altKey: false,
+    shiftKey: false,
+    isComposing: false,
+    key: "Process",
+    keyCode: 229,
+    code: "KeyK",
+    preventDefault: () => {
+      prevented = true;
+    },
+    stopPropagation: () => {},
+  });
+  await view.settle();
+  assert.equal(prevented, false);
+  assert.equal(view.find("Dialog")[0].props.open, false);
+
   // Dvorak Ctrl/Cmd+V (physical KeyK typing "v") does not hijack Paste.
   listeners[0].fn({
     ctrlKey: true,

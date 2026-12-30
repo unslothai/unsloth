@@ -468,4 +468,16 @@ test("Speech reopens on the side used last, also after Voices, a reload on anoth
   assert.equal(started.simple.getState().sides.speak, "clone");
   await started.tool("speak");
   assert.equal(started.toolNow(), "speak");
+
+  // Opening Story from Clone and closing it preserves Clone as the remembered Speech side.
+  const page2 = await audioPage();
+  await page2.act(() => page2.find("IntentStrip")[0].props.onPick("clone"));
+  assert.equal(page2.toolNow(), "clone");
+  await page2.act(() => page2.find("IntentStrip")[0].props.onPick("story"));
+  await page2.act(() => page2.find("StoryStage")[0].props.onClose());
+  assert.equal(page2.toolNow(), "clone");
+  assert.equal(page2.simple.getState().sides.speak, "clone");
+  await page2.tool("music");
+  await page2.tool("speak");
+  assert.equal(page2.toolNow(), "clone");
 });

@@ -215,8 +215,14 @@ export function StoryStage({
   const [opening, setOpening] = useState<string | null>(null);
   const [pane, setPane] = useState<HTMLElement | null>(null);
   const [size, setSize] = useState({ width: 0, height: 0 });
+  const returnFocusRef = useRef<HTMLElement | null>(null);
   useLayoutEffect(() => {
     if (!pane) return;
+    const active = document.activeElement as HTMLElement | null;
+    returnFocusRef.current =
+      active && (typeof pane.contains !== "function" || !pane.contains(active))
+        ? active
+        : null;
     const measure = () => setSize({ width: pane.clientWidth, height: pane.clientHeight });
     measure();
     const observer = new ResizeObserver(measure);
@@ -225,12 +231,16 @@ export function StoryStage({
   }, [pane]);
   useEffect(() => {
     if (!pane) return;
-    const from = document.activeElement as HTMLElement | null;
+    const from = returnFocusRef.current;
     if (typeof pane.contains !== "function" || !pane.contains(document.activeElement)) {
       pane.focus({ preventScroll: true });
     }
     return () => {
-      requestAnimationFrame(() => document.activeElement === document.body && from?.focus({ preventScroll: true }));
+      requestAnimationFrame(() => {
+        if (document.activeElement === document.body && from && from.isConnected !== false) {
+          from.focus({ preventScroll: true });
+        }
+      });
     };
   }, [pane]);
 

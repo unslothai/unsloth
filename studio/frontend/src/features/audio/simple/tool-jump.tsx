@@ -40,7 +40,15 @@ export function ToolJump({
   useEffect(() => {
     if (!active) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing || event.repeat) return;
+      if (
+        event.defaultPrevented ||
+        event.isComposing ||
+        event.key === "Process" ||
+        event.keyCode === 229 ||
+        event.repeat
+      ) {
+        return;
+      }
       if (event.altKey || event.shiftKey) return;
       const mod = IS_MAC
         ? event.metaKey && !event.ctrlKey
