@@ -2333,7 +2333,9 @@ def h3_gguf_host_fit(
         ):
             live, live_swap = h3.h3_native_host_budgets()
             if live is not None:
-                ram, swap = min(ram, live + h3.h3_process_held_host_bytes()), live_swap
+                # On a Mac the load reads the free memory again, with Studio's own share still held.
+                held = 0 if target.backend == "mps" else h3.h3_process_held_host_bytes()
+                ram, swap = min(ram, live + held), live_swap
 
         offload = offload_flags("model" if mode == "low_vram" else "group", vae_on_cpu = False)
 

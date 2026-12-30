@@ -7639,6 +7639,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "Default steps and guidance for the loaded model (file header before base repo); "
         "null when unloaded or on an engine that does not report it.",
     )
+    generation_defaults_from_header: bool = Field(
+        False,
+        description = "The loaded file's header names its model, so its file name does not decide the defaults",
+    )
 
 
 class DiffusionLoadUnloadedResponse(DiffusionStatusResponse):
