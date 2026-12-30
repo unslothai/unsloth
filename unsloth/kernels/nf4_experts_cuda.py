@@ -354,8 +354,7 @@ _SOURCE = C.MATRIX_OPS + HELPERS + _BODY
 
 
 def _spots_source():
-    """STACKED 2: the codes of an expert may lie anywhere, its scales are in one stack. _SOURCE itself stays as it is, so
-    the other kernels keep their machine code and their place in the disk cache."""
+    """STACKED 2: codes are found through spots. _SOURCE stays as it is, so other kernels keep their disk cache."""
     source = _SOURCE
     for old, new, times in (
         ("__restrict__ Y,\n", "__restrict__ Y, const long long* __restrict__ spots,\n", 2),

@@ -893,7 +893,6 @@ def test_long_generates_of_several_rows_borrow_the_layers_on_the_card(mod, rows,
     gen = mod.generate_with_decode_promote(lambda self, *a, **k: seen.append(sw._experts) or "x")
     gen(model, input_ids = torch.zeros(rows, 10, dtype = torch.long), max_new_tokens = new)
     assert seen[0].asked is on and seen[0].calls == [on] + ["rest"] * on
-    # The reader stays for the next call, which decides for itself.
     gen(model, input_ids = torch.zeros(1, 10, dtype = torch.long), max_new_tokens = 256)
     assert seen[1] is seen[0] and seen[0].calls[-1] is False
 

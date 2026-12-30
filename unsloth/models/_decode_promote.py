@@ -472,9 +472,7 @@ def _lift_experts(
 
 
 def _borrows(swapper, rows, new_tokens):
-    """Whether a generate is long enough for the expert cache to also take the memory of layers that stay on the card:
-    their experts are copied back at its end. One or two rows route to few experts, which fit without it.
-    Disk layers and several cards never do: lift_experts declines them, but the reader's `lending` does not."""
+    """Never with disk layers or several cards: lift_experts declines them, but the reader's `lending` does not."""
     return (
         rows >= 3
         and new_tokens >= 64
@@ -686,7 +684,7 @@ def generate_with_decode_promote(generate, for_training = None):
             return generate(self, *args, **kwargs)
         rows = _rows(self, kwargs, batch)
         if getattr(swapper, "lent_ram_is_needed", bool)():
-            demote_for_training(self)  # gives the RAM back
+            demote_for_training(self)
         key = (rows, _bucket(prompt_len))
         working = _working_set(self, key, _floor_bytes(swapper))
         # A disk tier keeps its estimate: its layers cannot come back during a generate.

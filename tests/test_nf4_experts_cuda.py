@@ -49,9 +49,7 @@ def test_the_kernels_build(capability, bf16, share, gate, act, stacked):
         "S": share,
     }
     source = E._SPOTS_SOURCE if stacked == 2 else E._SOURCE
-    assert ("spots" in source) is (
-        stacked == 2
-    )  # a new text compiles and caches every kernel again
+    assert ("spots" in source) is (stacked == 2)
     assert len(C._compile(source, C.options_for(capability, defines))) > 1000
 
 
@@ -98,7 +96,7 @@ def _experts(n, N, K, nested, stacked, g, device):
         "nested": nested,
         "stacked": stacked,
     }
-    if stacked == 2:  # only the scales are in one stack
+    if stacked == 2:
         apart = [H.aligned(codes[e].cpu().clone()).to(device) for e in reversed(range(n))][::-1]
         home = torch.zeros(n + n % 2, dtype = torch.int64)
         home = H.aligned(home).to(device)
