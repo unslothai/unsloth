@@ -351,9 +351,6 @@ class NativeClefAgent:
             raise NativeError("llama-server is not installed; Unsloth installs it with llama.cpp.")
         if not Path(model).is_file():
             raise NativeError(f"The decision GGUF is missing: {model}")
-        from utils.models.gguf_metadata import check_gguf_sidecar_template
-
-        check_gguf_sidecar_template(str(model))
         env = LlamaCppBackend._llama_server_env_for_binary(binary)
         LlamaCppBackend._clear_device_placement_env(env)
         if gpu:

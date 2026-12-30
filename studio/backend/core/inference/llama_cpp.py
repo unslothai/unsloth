@@ -4564,6 +4564,7 @@ _MISS = object()
 _GGUF_UINT_WIDTHS = {0: 1, 2: 2, 4: 4, 10: 8}
 # GGUF-declared counts above these caps are treated as absent.
 _GGUF_MAX_LAYERS = 1 << 16
+_GGUF_MAX_TEXT_BYTES = 16 * 1024 * 1024
 _GGUF_MARKUP_FIRST_BYTES = frozenset(b"<[")
 
 
@@ -25514,7 +25515,6 @@ class LlamaCppBackend:
         self._requested_cache_ram: Optional[int] = None
         self._idle_slot_clearing_active: bool = False
         self._chat_template: Optional[str] = None
-        self._gguf_template_warning: Optional[str] = None
         self.passthrough_tool_format = None
         self._markup_tokens: list = []
         self._markup_profile = None
@@ -26533,27 +26533,6 @@ class LlamaCppBackend:
     @property
     def chat_template_override(self) -> Optional[str]:
         return self._chat_template_override
-
-    def _template_refusal(
-        self,
-        args: Optional[Iterable[str]],
-        env: Mapping[str, str],
-        override: Optional[str] = None,
-    ) -> Optional[str]:
-        warning = getattr(self, "_gguf_template_warning", None)
-        if not warning:
-            return None
-        # An empty override tells llama.cpp to read both default and tool_use again.
-        # Explicit flags follow the bundled template on argv and take precedence.
-        chosen = _user_chat_template(args, {} if override else env)
-        if chosen is None:
-            chosen = override
-        if not (chosen or "").strip():
-            return (
-                f"{warning} Model load blocked. Choose a trusted chat template "
-                "compatible with this model or use a different GGUF."
-            )
-        return None
 
     def _effective_chat_template(
         self,
@@ -37163,7 +37142,6 @@ class LlamaCppBackend:
     @property
     def last_load_warning(self) -> Optional[str]:
         notices = (
-            getattr(self, "_gguf_template_warning", None),
             self._variant_fallback_warning,
             self._tensor_parallel_notice,
             self._last_load_warning,
@@ -42980,29 +42958,13 @@ class LlamaCppBackend:
 
     @classmethod
     def _non_chat_gguf_refusal_for_path(
-        cls,
-        gguf_path: str,
-        model_identifier: Optional[str],
-        intent: Optional[GgufLoadIntent] = None,
-        *,
-        handoff: Optional[tuple[str, Optional[str]]] = None,
+        cls, gguf_path: str, model_identifier: Optional[str]
     ) -> Optional[str]:
         """Uses a probe object because reading into self would overwrite live metadata."""
         probe = object.__new__(cls)
         probe._model_identifier = model_identifier
         probe._read_gguf_metadata(gguf_path)
-        refusal = probe._non_chat_gguf_refusal(gguf_path)
-        if handoff is not None:
-            # Only the model verdict is reusable. The override belongs to this request.
-            cls._hand_over_route_verdict(*handoff, refusal)
-        # A remote prefix can end before the template. Only decide for a local load.
-        if refusal or intent is None:
-            return refusal
-        return probe._template_refusal(
-            getattr(intent, "extra_args", None),
-            os.environ,
-            getattr(intent, "chat_template_override", None),
-        )
+        return probe._non_chat_gguf_refusal(gguf_path)
 
     @classmethod
     def _verified_cached_gguf(cls, intent, hf_repo, hf_variant) -> Optional[str]:
@@ -43047,14 +43009,14 @@ class LlamaCppBackend:
             hf_repo = getattr(intent, "hf_repo", None)
             identifier = getattr(intent, "model_identifier", None)
             if gguf_path and not hf_repo and Path(gguf_path).is_file():
-                return cls._non_chat_gguf_refusal_for_path(gguf_path, identifier, intent)
+                return cls._non_chat_gguf_refusal_for_path(gguf_path, identifier)
             if hf_repo:
                 hf_variant = getattr(intent, "hf_variant", None)
                 verified = cls._verified_cached_gguf(intent, hf_repo, hf_variant)
                 if verified:
-                    return cls._non_chat_gguf_refusal_for_path(
-                        verified, identifier, intent, handoff = (hf_repo, hf_variant)
-                    )
+                    verdict = cls._non_chat_gguf_refusal_for_path(verified, identifier)
+                    cls._hand_over_route_verdict(hf_repo, hf_variant, verdict)
+                    return verdict
                 # Same offline window as the download, so Hub calls do not wait out retry backoff.
                 with _hf_offline_if_unreachable():
                     verdict = cls._remote_non_chat_gguf_verdict(
@@ -43212,15 +43174,6 @@ class LlamaCppBackend:
             return None
 
     def _read_gguf_metadata(self, gguf_path: str) -> None:
-        from utils.models.gguf_metadata import (
-            GGUFChatTemplates,
-            GGUF_MAX_TEXT_BYTES,
-            GGUF_TEMPLATE_UNCHECKED,
-        )
-
-        templates = GGUFChatTemplates()
-        self._gguf_template_warning = None
-        self._gguf_rerank_refusal = None
         self._context_length = None
         self._chat_template = None
         self._gguf_name = None
@@ -43297,6 +43250,7 @@ class LlamaCppBackend:
                 "general.architecture",
                 "general.name",
                 "general.type",
+                "tokenizer.chat_template",
                 "tokenizer.ggml.tokens",
                 # Block-diffusion marker (DiffusionGemma).
                 "diffusion.canvas_length",
@@ -43330,8 +43284,6 @@ class LlamaCppBackend:
                 _version = struct.unpack("<I", f.read(4))[0]
                 _tensor_count, kv_count = struct.unpack("<QQ", f.read(16))
 
-                # An incomplete walk cannot rule out a later named template.
-                self._gguf_template_warning = GGUF_TEMPLATE_UNCHECKED
                 # Set by the loop's `else` below: True only if no truncation `break` fired.
                 kv_complete = False
                 for _ in range(kv_count):
@@ -43362,8 +43314,6 @@ class LlamaCppBackend:
                         break
 
                     try:
-                        if templates.read_if_template(f, key, vtype):
-                            continue
                         if (
                             key in WANTED
                             or key in arch_keys
@@ -43373,7 +43323,7 @@ class LlamaCppBackend:
                         ):
                             if vtype == 8:  # STRING
                                 slen = struct.unpack("<Q", f.read(8))[0]
-                                if slen > GGUF_MAX_TEXT_BYTES:
+                                if slen > _GGUF_MAX_TEXT_BYTES:
                                     f.seek(slen, 1)
                                     continue
                                 val_s = f.read(slen).decode("utf-8")
@@ -43430,6 +43380,8 @@ class LlamaCppBackend:
                                         f"{arch}.loop.core_end": "loop_end",
                                         f"{arch}.num_loops": "loop_count",
                                     }
+                                elif key == "tokenizer.chat_template":
+                                    self._chat_template = val_s
                             elif vtype in (4, 10):  # UINT32 or UINT64
                                 val_i = (
                                     struct.unpack("<I", f.read(4))[0]
@@ -43491,9 +43443,6 @@ class LlamaCppBackend:
                         break
                 else:
                     kv_complete = True
-                    self._chat_template = templates.default
-                    self._gguf_template_warning = templates.warning
-                    self._gguf_rerank_refusal = templates.rerank_refusal
 
             if self._n_layers is not None and self._n_layers > _GGUF_MAX_LAYERS:
                 logger.warning(
@@ -45421,8 +45370,6 @@ class LlamaCppBackend:
         )
 
     def _non_chat_gguf_refusal(self, gguf_path: str) -> Optional[str]:
-        if getattr(self, "_gguf_rerank_refusal", None):
-            return self._gguf_rerank_refusal
         # Metadata, not filenames: an adapter may declare a chat arch, and a merged LoRA is a full model.
         if getattr(self, "_gguf_type", None) == "adapter":
             from utils.models.gguf_lora import missing_base_refusal, resolve_gguf_lora
@@ -49888,9 +49835,7 @@ class LlamaCppBackend:
                 raise ValueError(_PARAVIRTUAL_DIFFUSION_NO_NGL_ERROR)
 
             if gguf_path and not hf_repo and Path(gguf_path).is_file():
-                _early_non_chat = self._non_chat_gguf_refusal_for_path(
-                    gguf_path, model_identifier, intent
-                )
+                _early_non_chat = self._non_chat_gguf_refusal_for_path(gguf_path, model_identifier)
                 if _early_non_chat:
                     logger.error(
                         "Refusing non-chat GGUF before teardown: %s (%s)",
@@ -49905,7 +49850,7 @@ class LlamaCppBackend:
                 with _hf_offline_if_unreachable():
                     _early_non_chat = (
                         self._non_chat_gguf_refusal_for_path(
-                            _preflight_model_path, model_identifier, intent
+                            _preflight_model_path, model_identifier
                         )
                         if _preflight_model_path
                         else self._remote_non_chat_gguf_refusal(
@@ -50406,6 +50351,14 @@ class LlamaCppBackend:
             if _load_cancelled():
                 logger.info("Load cancelled before teardown")
                 return False
+
+            from utils.security.gguf_scan import require_reviewed_gguf
+
+            require_reviewed_gguf(
+                model_path,
+                hf_repo or hf_cache_repo_id(model_path),
+                own_template = _user_chat_template(extra_args, os.environ) or chat_template_override,
+            )
 
             # Fail fast before killing the live server; an explicit reload retries.
             _abort_memo_model = repr(
@@ -65301,11 +65254,6 @@ class LlamaCppBackend:
                         f"Appending user extra args to llama-server: {list(_emit_extra_args)}"
                     )
                 cmd.extend(_as_auto_switches)
-                # Recheck the downloaded file against the final argv, including user flags.
-                if refusal := self._template_refusal(cmd, env):
-                    raise ValueError(refusal)
-                if self._gguf_template_warning:
-                    logger.warning(self._gguf_template_warning)
                 # Extras can enable the fitter or add a margin; reserve must match the child.
                 _sidecar_user_tokens = list(_emit_extra_args) if _mem_extras else []
                 if (
@@ -72417,7 +72365,6 @@ class LlamaCppBackend:
             self._requested_cache_type_kv = None
             self._kv_cache_context_total = None
             self._chat_template = None
-            self._gguf_template_warning = None
             self._markup_tokens = []
             self._markup_profile = None
             self._chat_template_override = None

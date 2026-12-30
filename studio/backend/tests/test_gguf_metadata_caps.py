@@ -7,7 +7,6 @@ import tracemalloc
 import pytest
 
 from core.inference.llama_cpp import LlamaCppBackend
-from utils.models.gguf_metadata import check_gguf_sidecar_template, read_gguf_chat_template
 
 PEAK_LIMIT = 48 * 1024 * 1024
 
@@ -99,7 +98,6 @@ def test_huge_chat_template_is_skipped(tmp_path):
     probe, peak = _read(path)
     assert peak < PEAK_LIMIT, f"reading the header held {peak / 2**20:.0f} MiB"
     assert probe._chat_template is None
-    assert "could not be checked" in probe._gguf_template_warning
     assert probe._context_length == 4096
 
 
@@ -118,86 +116,3 @@ def test_ordinary_header_reads_as_before(tmp_path):
     assert probe._chat_template == "{{ messages }}"
     assert probe._sliding_window_pattern == [(i + 1) % 4 != 0 for i in range(32)]
     assert probe._n_kv_heads_by_layer == [0] * 32
-
-
-@pytest.mark.parametrize(
-    "link",
-    [
-        "HtTpS://example.org/readme",
-        "http://127.0.0.1:8000",
-        r"https:\/\/example.test",
-        "www.example.org",
-        "//example.org",
-        "github.com/owner/project",
-        "example.eu/path",
-    ],
-)
-def test_link_in_embedded_template_is_never_used(tmp_path, link):
-    path = tmp_path / "m.gguf"
-    _write_gguf(
-        path,
-        _kv_string(
-            "tokenizer.chat_template", ("{% if tools %}{{ tools }}" + link + "{% endif %}").encode()
-        ),
-    )
-    backend = LlamaCppBackend(manages_processes = False)
-    backend._read_gguf_metadata(str(path))
-    assert backend.chat_template is None
-    assert not backend.supports_tools
-    assert read_gguf_chat_template(str(path)) is None
-    with pytest.raises(ValueError, match = "link"):
-        check_gguf_sidecar_template(str(path))
-    assert "link" in backend.last_load_warning
-    assert link not in backend.last_load_warning
-    backend._record_load_warning("Memory warning.")
-    assert "link" in backend.last_load_warning and "Memory warning." in backend.last_load_warning
-
-
-@pytest.mark.parametrize("named_first", [True, False])
-def test_named_template_cannot_hide_behind_a_clean_default(tmp_path, named_first):
-    path = tmp_path / "m.gguf"
-    entries = [
-        _kv_string("tokenizer.chat_template", b"{{ messages }}"),
-        _kv_string("tokenizer.chat_template.tool_use", b"https://example.invalid"),
-    ]
-    _write_gguf(path, *(reversed(entries) if named_first else entries))
-    backend = LlamaCppBackend(manages_processes = False)
-    backend._read_gguf_metadata(str(path))
-    assert backend.chat_template is None
-    assert read_gguf_chat_template(str(path)) is None
-    assert "link" in backend.last_load_warning
-
-    # The next load must not inherit the warning, even if the file name is reused.
-    clean = b"{{ message.content }} {{ loop.index }} {{ tools[0].function.name }}"
-    _write_gguf(
-        path,
-        _kv_string("general.repo_url", b"https://example.invalid"),
-        _kv_string("tokenizer.chat_templates", b"https://example.invalid"),
-        _kv_string("tokenizer.chat_template", clean),
-    )
-    backend._read_gguf_metadata(str(path))
-    assert backend.last_load_warning is None
-    assert backend.chat_template == read_gguf_chat_template(str(path)) == clean.decode()
-    check_gguf_sidecar_template(str(path))
-
-
-@pytest.mark.parametrize("raw", [b"\xff", b"truncated"])
-def test_unreadable_template_cannot_fall_back_to_embedded_jinja(tmp_path, raw):
-    path = tmp_path / "m.gguf"
-    entry = _kv_string("tokenizer.chat_template", raw)
-    _write_gguf(path, entry[:-1] if raw == b"truncated" else entry)
-    backend = LlamaCppBackend(manages_processes = False)
-    backend._read_gguf_metadata(str(path))
-    assert "Model load blocked" in backend._template_refusal(["llama-server"], {})
-    assert "could not be checked" in backend.last_load_warning
-    assert read_gguf_chat_template(str(path)) is None
-
-
-def test_reranking_prompt_is_refused_before_teardown(tmp_path):
-    path = tmp_path / "rerank.gguf"
-    _write_gguf(path, _kv_string("tokenizer.chat_template.rerank", b"https://example.invalid"))
-    refusal = LlamaCppBackend._non_chat_gguf_refusal_for_path(str(path), None)
-    assert "reranking template" in refusal
-    assert "example.invalid" not in refusal
-    with pytest.raises(ValueError, match = "reranking template"):
-        check_gguf_sidecar_template(str(path))

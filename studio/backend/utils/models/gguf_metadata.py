@@ -497,7 +497,9 @@ def iter_gguf_kv(f, kv_count: int) -> Iterator[Tuple[str, int]]:
             raise ValueError(f"cannot skip GGUF value type {vtype}")
 
 
-def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+def iter_gguf_tensor_offsets(
+    f, tensor_count: int
+) -> Iterator[Tuple[bytes, Tuple[int, ...], int, int]]:
     if tensor_count > _MAX_COUNT:
         raise ValueError(f"GGUF with {tensor_count} tensors")
     for _ in range(tensor_count):
@@ -505,8 +507,13 @@ def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, 
         (n_dims,) = _unpack(f, "<I")
         if n_dims > 16:
             raise ValueError(f"GGUF tensor with {n_dims} dimensions")
-        *dims, ggml_type, _offset = _unpack(f, f"<{n_dims}QIQ")
-        yield name, tuple(dims), ggml_type
+        *dims, ggml_type, offset = _unpack(f, f"<{n_dims}QIQ")
+        yield name, tuple(dims), ggml_type, offset
+
+
+def iter_gguf_tensors(f, tensor_count: int) -> Iterator[Tuple[bytes, Tuple[int, ...], int]]:
+    for name, dims, ggml_type, _offset in iter_gguf_tensor_offsets(f, tensor_count):
+        yield name, dims, ggml_type
 
 
 def _parse_gguf_has_tensor(path: str, matches: Callable[[bytes], bool]) -> Optional[bool]:
@@ -768,97 +775,11 @@ def read_gguf_tts_audio_type(path: str) -> Optional[str]:
     return _cached(_parse_gguf_tts_audio_type, path)
 
 
-# Match literal links without rendering untrusted Jinja. A bare dotted name
-# alone can also be a template expression (message.content, loop.index).
-_TEMPLATE_LINK = re.compile(
-    r":\\?/\\?/|\bwww\.|//[\w-]+\.[\w-]+|"
-    r"(?<=[\w-])\.(?:(?:com|org|net|io|ai|dev|app|co|me|xyz|site|info|online|test|invalid)\b"
-    r"|[a-z]{2,63}/[a-z0-9_%])",
-    re.IGNORECASE | re.ASCII,
-)
-GGUF_TEMPLATE_UNCHECKED = (
-    "Unsloth skipped the embedded GGUF chat template because it could not be checked."
-)
-_TEMPLATE_LINK_WARNING = (
-    "Unsloth skipped the embedded GGUF chat template because it contains a link "
-    "that could inject instructions into your chat."
-)
-_CHAT_TEMPLATE_KEY = "tokenizer.chat_template"
-GGUF_MAX_TEXT_BYTES = 16 * 1024 * 1024
-
-
-class GGUFChatTemplates:
-    """Collect the default only after checking all named templates, in either order."""
-
-    def __init__(self):
-        self.default: Optional[str] = None
-        self.warning: Optional[str] = None
-        self.rerank_refusal: Optional[str] = None
-
-    def read_if_template(self, f: BinaryIO, key: str, vtype: int) -> bool:
-        """Consume only template strings. Leave every other value to the header walker."""
-        if vtype != 8 or not (
-            key == _CHAT_TEMPLATE_KEY or key.startswith(_CHAT_TEMPLATE_KEY + ".")
-        ):
-            return False
-
-        (size,) = _unpack(f, "<Q")
-        template = None
-        if size > GGUF_MAX_TEXT_BYTES:
-            f.seek(size, 1)
-        else:
-            raw = f.read(size)
-            if len(raw) != size:
-                raise ValueError("GGUF chat template is cut off")
-            try:
-                template = raw.decode("utf-8")
-            except UnicodeDecodeError:
-                pass
-
-        if template is None or _TEMPLATE_LINK.search(template):
-            self.default = None
-            self.warning = GGUF_TEMPLATE_UNCHECKED if template is None else _TEMPLATE_LINK_WARNING
-            if key == "tokenizer.chat_template.rerank":
-                # llama.cpp reads this prompt directly, bypassing --chat-template.
-                self.rerank_refusal = (
-                    "Unsloth cannot safely load this GGUF. Its embedded reranking template "
-                    "contains a link or could not be checked, and llama.cpp cannot replace it."
-                )
-        elif key == _CHAT_TEMPLATE_KEY and not self.warning:
-            self.default = template
-        return True
-
-
-def _parse_chat_templates(path: str) -> GGUFChatTemplates:
-    templates = GGUFChatTemplates()
-    try:
-        with open(path, "rb") as f:
-            try:
-                _, count = read_gguf_counts(f)
-            except ValueError:
-                # No GGUF header. Leave the invalid-file error to the model loader.
-                return templates
-            for key, vtype in iter_gguf_kv(f, count):
-                templates.read_if_template(f, key, vtype)
-    except (OSError, ValueError, OverflowError):
-        templates.default = None
-        templates.warning = GGUF_TEMPLATE_UNCHECKED
-    return templates
-
-
 def read_gguf_chat_template(path: str) -> Optional[str]:
-    templates = _cached(_parse_chat_templates, path)
-    template = templates.default if templates else None
-    return template if template and template.strip() else None
-
-
-def check_gguf_sidecar_template(path: str) -> None:
-    """Even non-chat llama-server workers initialize Jinja. They have no template picker."""
-    templates = _cached(_parse_chat_templates, path)
-    if templates and templates.rerank_refusal:
-        raise ValueError(templates.rerank_refusal)
-    if templates and templates.warning:
-        raise ValueError(f"{templates.warning} Cannot load this model without a trusted template.")
+    template = _read_gguf_string(path, "tokenizer.chat_template")
+    if isinstance(template, str) and template.strip():
+        return template
+    return None
 
 
 def read_gguf_ints(path: str, wanted_keys) -> Dict[str, Any]:

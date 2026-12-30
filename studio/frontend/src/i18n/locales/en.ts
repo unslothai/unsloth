@@ -7917,6 +7917,11 @@ export const en = {
     notOnModelScopeBody: "{model} is not available on ModelScope, so its security checks could not run and it cannot be loaded from there. Switch the model source to Hugging Face in Settings to use it.",
     checksFailedTitle: "Security checks could not run",
     checksFailedBody: "{model} could not be read from {source}, so its security checks could not finish and it cannot be loaded. Check your connection and token, then try again. {note}",
+    ggufTitle: "This model file was flagged",
+    ggufBlockedTitle: "Model file blocked",
+    ggufBody: "{model} contains something a normal model file does not. {note}",
+    ggufBlockedNote: "It can make the model give you commands that download or start harmful programs, so it cannot be loaded. To use this model, set your own chat template for it.",
+    loadAnyway: "Load anyway",
     enableAndContinue: "Enable and continue",
   },
   tour: {

@@ -3,6 +3,7 @@
 
 import type { TransformersUpgradeInfo } from "@/features/transformers-upgrade";
 import type { ManagedEngineOffer } from "@/features/model-picker";
+import type { GgufReviewResponse } from "@/features/security";
 import type { InferenceEngineId } from "@/lib/managed-engine";
 import type { CustomReasoningConfig } from "../custom-reasoning";
 import type { CpuFallbackReason } from "../lib/gpu-placement";
@@ -145,6 +146,7 @@ export interface ValidateModelResponse {
   requires_trust_remote_code?: boolean;
   custom_code_fallback?: boolean | null;
   requires_security_review?: boolean;
+  gguf_review?: GgufReviewResponse | null;
   context_length?: number | null;
   /** Max gpu-layers is this + 1 (output layer). */
   layer_count?: number | null;

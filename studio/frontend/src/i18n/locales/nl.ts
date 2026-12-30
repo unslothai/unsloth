@@ -8305,6 +8305,11 @@ export const nl = {
     notOnModelScopeBody: "{model} is niet beschikbaar op ModelScope, dus de beveiligingscontroles konden niet worden uitgevoerd en het kan daar niet worden geladen. Stel in Instellingen Hugging Face in als modelbron om het te gebruiken.",
     checksFailedTitle: "Beveiligingscontroles konden niet worden uitgevoerd",
     checksFailedBody: "{model} kon niet worden gelezen van {source}, dus de beveiligingscontroles konden niet worden voltooid en het kan niet worden geladen. Controleer je verbinding en token en probeer het opnieuw. {note}",
+    ggufTitle: "Dit modelbestand is gemarkeerd",
+    ggufBlockedTitle: "Modelbestand geblokkeerd",
+    ggufBody: "{model} bevat iets wat een normaal modelbestand niet heeft. {note}",
+    ggufBlockedNote: "Het kan het model opdrachten laten geven die schadelijke programma's downloaden of starten, dus het kan niet worden geladen. Stel een eigen chatsjabloon in om dit model te gebruiken.",
+    loadAnyway: "Toch laden",
     enableAndContinue: "Inschakelen en doorgaan",
   },
   tour: {

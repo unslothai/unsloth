@@ -838,9 +838,6 @@ class MtmdSttSidecar:
                     raise SttLoadCancelledError("Dictation model loading was cancelled.")
                 # Before the release: a 409 for an undownloaded model must not cost the current server.
                 model_path, mmproj_path = self._ensure_model_downloaded(model_id)
-                from utils.models.gguf_metadata import check_gguf_sidecar_template
-
-                check_gguf_sidecar_template(model_path)
                 # Only guard a live server: a request against one that already died must not block recovery.
                 if other_requests > 0 and self._process_alive():
                     raise SttModelBusyError(

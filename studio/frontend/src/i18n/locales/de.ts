@@ -7938,6 +7938,11 @@ export const de = {
     notOnModelScopeBody: "{model} ist auf ModelScope nicht verfügbar, daher konnten die Sicherheitsprüfungen nicht laufen und es kann von dort nicht geladen werden. Wechsle in den Einstellungen die Modellquelle zu Hugging Face, um es zu verwenden.",
     checksFailedTitle: "Sicherheitsprüfungen konnten nicht laufen",
     checksFailedBody: "{model} konnte nicht von {source} gelesen werden. Die Sicherheitsprüfungen konnten daher nicht abgeschlossen werden und es kann nicht geladen werden. Prüfe deine Verbindung und dein Token und versuche es erneut. {note}",
+    ggufTitle: "Diese Modelldatei wurde beanstandet",
+    ggufBlockedTitle: "Modelldatei blockiert",
+    ggufBody: "{model} enthält etwas, das in einer normalen Modelldatei nicht vorkommt. {note}",
+    ggufBlockedNote: "Das Modell kann Ihnen dadurch Befehle geben, die schädliche Programme herunterladen oder starten. Deshalb kann es nicht geladen werden. Um dieses Modell zu verwenden, legen Sie eine eigene Chat-Vorlage dafür fest.",
+    loadAnyway: "Trotzdem laden",
     enableAndContinue: "Aktivieren und fortfahren",
   },
   tour: {

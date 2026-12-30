@@ -805,9 +805,6 @@ class LlamaServerBackend:
     ) -> None:
         binary = self._resolve_binary()
         model_path = self._resolve_model_path(model_name)
-        from utils.models.gguf_metadata import check_gguf_sidecar_template
-
-        check_gguf_sidecar_template(model_path)
         # Read once per spawn: flag and identity must agree.
         pooling = _gguf_pooling(model_path)
         self._model_pooling = pooling

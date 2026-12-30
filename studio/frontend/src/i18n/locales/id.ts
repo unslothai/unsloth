@@ -8250,6 +8250,11 @@ export const id = {
     notOnModelScopeBody: "{model} tidak tersedia di ModelScope, sehingga pemeriksaan keamanannya tidak dapat dijalankan dan tidak dapat dimuat dari sana. Ubah sumber model ke Hugging Face di Pengaturan untuk menggunakannya.",
     checksFailedTitle: "Pemeriksaan keamanan tidak dapat dijalankan",
     checksFailedBody: "{model} tidak dapat dibaca dari {source}, sehingga pemeriksaan keamanannya tidak dapat diselesaikan dan tidak dapat dimuat. Periksa koneksi dan token Anda, lalu coba lagi. {note}",
+    ggufTitle: "File model ini ditandai",
+    ggufBlockedTitle: "File model diblokir",
+    ggufBody: "{model} berisi sesuatu yang tidak ada di file model biasa. {note}",
+    ggufBlockedNote: "File ini dapat membuat model memberi Anda perintah yang mengunduh atau menjalankan program berbahaya, sehingga tidak dapat dimuat. Untuk memakai model ini, atur templat obrolan Anda sendiri.",
+    loadAnyway: "Tetap muat",
     enableAndContinue: "Aktifkan dan lanjutkan",
   },
   tour: {
