@@ -42,7 +42,8 @@ def load_triton_kernels_on_a_full_card():
     except Exception:
         return
     load = getattr(CompiledKernel, "_init_handles", None)
-    if load is None or getattr(load, "_unsloth_full_card", False):
+    # unsloth_zoo sets the same mark on its own retry: only one of the two is installed.
+    if load is None or getattr(load, "_unsloth_loads_again", False):
         return
 
     @functools.wraps(load)
@@ -58,5 +59,5 @@ def load_triton_kernels_on_a_full_card():
         torch.cuda.empty_cache()
         load(self)
 
-    _init_handles._unsloth_full_card = True
+    _init_handles._unsloth_loads_again = True
     CompiledKernel._init_handles = _init_handles

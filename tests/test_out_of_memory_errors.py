@@ -236,9 +236,21 @@ def test_other_load_errors_are_raised_at_once(triton_loads):
     assert not emptied
 
 
+def test_the_retry_of_unsloth_zoo_is_not_wrapped_again(triton_loads):
+    CompiledKernel, _ = triton_loads
+
+    def zoo_retry(self):
+        pass
+
+    zoo_retry._unsloth_loads_again = True
+    CompiledKernel._init_handles = zoo_retry
+    O.load_triton_kernels_on_a_full_card()
+    assert CompiledKernel._init_handles is zoo_retry
+
+
 def test_tritons_own_kernel_class_is_covered():
     compiler = pytest.importorskip("triton.compiler")
-    assert compiler.CompiledKernel._init_handles._unsloth_full_card
+    assert compiler.CompiledKernel._init_handles._unsloth_loads_again
 
 
 def _files_with_a_stand_in():
