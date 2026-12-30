@@ -12,7 +12,7 @@ import type { IconSvgElement } from "@hugeicons/react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import type { ReactNode } from "react";
 import { useUiSpaceScale } from "@/hooks/use-ui-space-scale";
-import { useLayoutEffect, useRef, useState } from "react";
+import { memo, useLayoutEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useHubAvailability } from "../hooks/use-online-status";
 import {
@@ -462,7 +462,7 @@ function clampSkeletonCount(height: number, scale: number): number {
   );
 }
 
-export function SkeletonList({ count }: { count?: number }) {
+export const SkeletonList = memo(function SkeletonList({ count }: { count?: number }) {
   const ref = useRef<HTMLUListElement>(null);
   const [autoCount, setAutoCount] = useState(count ?? DEFAULT_SKELETON_ROWS);
   const rowCount = count ?? autoCount;
@@ -509,4 +509,4 @@ export function SkeletonList({ count }: { count?: number }) {
       ))}
     </ul>
   );
-}
+});

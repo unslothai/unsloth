@@ -5,7 +5,7 @@ import type { SelectOption } from "./nvfp4-options.ts";
 
 export type PrecisionOptions = Record<string, string | null | undefined> | null | undefined;
 
-function deniedReason(value: string, denials: PrecisionOptions): string | null {
+export function deniedReason(value: string, denials: PrecisionOptions): string | null {
   const reason = denials?.[value.trim().toLowerCase()];
   return typeof reason === "string" && reason.trim() ? reason.trim() : null;
 }
@@ -24,6 +24,7 @@ export function deniedSelectionFallback<T extends string>(value: T, denials: Pre
 export type PlannedPrecision = {
   gpu: string;
   options: PrecisionOptions;
+  encoderOptions?: PrecisionOptions;
   repos?: readonly (string | null | undefined)[];
 } | null;
 
@@ -55,7 +56,13 @@ export function activePrecisionDenials(
     | undefined,
   planned: PlannedPrecision,
   targetGpu = "auto",
+  restoredModel: string | null = null,
 ): PrecisionOptions {
+  // A recipe waits for its own model: the loaded one must not judge it.
+  if (restoredModel) {
+    const own = (planned?.repos ?? []).some((repo) => repo?.toLowerCase() === restoredModel.toLowerCase());
+    return own && planned?.gpu === targetGpu ? (planned.options ?? null) : null;
+  }
   const resident = status?.loaded ? [status.repo_id, status.display_repo_id].filter(Boolean) : [];
   const plannedForResident = (planned?.repos ?? []).some((repo) => repo && resident.includes(repo));
   if (planned && planned.gpu === targetGpu && !plannedForResident) return planned.options ?? null;
@@ -64,4 +71,27 @@ export function activePrecisionDenials(
   if (status?.loaded && status.precision_options && residentTarget) return status.precision_options;
   if (planned && planned.gpu === targetGpu) return planned.options ?? null;
   return null;
+}
+
+export function activeEncoderDenials(
+  status: (Parameters<typeof activePrecisionDenials>[0] & { text_encoder_options?: PrecisionOptions }) | null | undefined,
+  planned: PlannedPrecision,
+  targetGpu = "auto",
+  restoredModel: string | null = null,
+): PrecisionOptions {
+  return activePrecisionDenials(
+    status && { ...status, precision_options: status.text_encoder_options },
+    planned && { ...planned, options: planned.encoderOptions },
+    targetGpu,
+    restoredModel,
+  );
+}
+
+export function encoderChoiceHints(denials: PrecisionOptions, nvfp4Enabled: boolean): string {
+  const hints: [value: string, text: string][] = [
+    ["fp8", " FP8 (storage) works with CPU offload."],
+    ["fp8_dynamic", " FP8 (compute) needs an RTX 40 series or newer."],
+    ["nvfp4", nvfp4Enabled ? " NVFP4 is the smallest." : ""],
+  ];
+  return hints.map(([value, text]) => (deniedReason(value, denials) ? "" : text)).join("");
 }

@@ -789,10 +789,11 @@ test("a Claude tool step that arrives after a reload keeps its signed thinking",
     start("toolu_1"),
     end("toolu_1"),
     { choices: [{ delta: { content: "done" } }] },
-  ]);
+  ], { metadata: { claudeParent: "parent" } });
   assert.deepEqual(snapshots.at(-1)?.metadata.claudeSteps, {
     toolu_1: [thinking, { type: "tool_use", id: "toolu_1" }],
   });
+  assert.equal(snapshots.at(-1)?.metadata.claudeParent, "parent");
 });
 
 test("a run recovered while another chat is on screen saves without touching that chat", async () => {

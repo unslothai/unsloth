@@ -598,12 +598,7 @@ export function DatasetPreviewDialog({
                   className="size-5 text-destructive"
                 />
               </div>
-              <div className="text-center space-y-1">
-                <p className="text-sm font-medium text-destructive">{error}</p>
-                <p className="text-xs text-muted-foreground">
-                  Make sure the backend is running and reachable.
-                </p>
-              </div>
+              <p className="text-sm text-center font-medium text-destructive">{error}</p>
             </div>
           )}
 

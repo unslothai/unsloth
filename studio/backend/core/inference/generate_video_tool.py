@@ -138,6 +138,8 @@ def _run(arguments: dict, workdir: str, cancel_event, timeout: Optional[float]) 
     loop = server_loop()
     if loop is None:
         return NO_LOOP_MSG
+    if cancel_event is not None and cancel_event.is_set():
+        return STOPPED_MSG
     if run_as(acct, media_chat_status, "text-to-video") is None:
         return NOT_LOADED_MSG
 

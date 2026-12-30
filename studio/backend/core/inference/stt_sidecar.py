@@ -1420,6 +1420,7 @@ class WhisperSttSidecar:
         self._model_id: Optional[str] = None
         self._device: Optional[str] = None
         self._device_preference: Optional[str] = None
+        self.yielded_gpu = False
         self._lock = threading.RLock()
         self._load_state_lock = threading.Lock()
         self._loading = False
@@ -1532,6 +1533,7 @@ class WhisperSttSidecar:
             self._model_id = None
             self._device = None
             self._device_preference = None
+            self.yielded_gpu = False
             self._survivor = False
         else:
             self._survivor = True
@@ -1665,6 +1667,7 @@ class WhisperSttSidecar:
         from core.inference.audio_device import (
             audio_device_forces_cpu,
             normalize_audio_device,
+            stt_auto_yields_gpu,
             stt_device_default,
         )
 
@@ -1692,6 +1695,7 @@ class WhisperSttSidecar:
             cancel_event = self._begin_load(request_cancel_event)
             candidate = None
             device: Optional[str] = None
+            yields = False
             resident_released = False
             self._start_survivor = None
             try:
@@ -1728,6 +1732,10 @@ class WhisperSttSidecar:
                         "memory. Try again shortly."
                     )
                 resident_released = True
+                if device != "cpu" and not cached.is_mlx:
+                    yields = stt_auto_yields_gpu(preference, snapshot_path)
+                    if yields:
+                        device, dtype = _pick_device("cpu")
                 logger.info("Loading STT model %s (%s) on %s", model_id, snapshot_path, device)
 
                 def not_downloaded(cause: BaseException) -> SttModelNotDownloadedError:
@@ -1788,6 +1796,7 @@ class WhisperSttSidecar:
                     self._model_id = model_id
                     self._device = device
                     self._device_preference = preference
+                    self.yielded_gpu = yields
                     self._survivor = False
                     self._load_cancel_event = None
                     self._load_owner_cancel_event = None

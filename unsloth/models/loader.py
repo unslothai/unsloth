@@ -824,10 +824,19 @@ _ADAPTER_VOCAB_SUFFIXES = (
     "word_embeddings.weight",
     "embed_in.weight",
     "embed_out.weight",
+    "tok_embeddings.weight",
 )
 
 
-def _adapter_vocab_rows(adapter_name, **hub_kwargs):
+def _adapter_vocab_rows(
+    adapter_name,
+    model = None,
+    **hub_kwargs,
+):
+    suffixes = _ADAPTER_VOCAB_SUFFIXES
+    if isinstance(model, torch.nn.Module):
+        from ._utils import _own_embedding_names
+        suffixes += tuple(f"{name}.weight" for name in _own_embedding_names(model)[:2] if name)
     rows = []
     for key, shape in (_adapter_weight_shapes(adapter_name, **hub_kwargs) or {}).items():
         if len(shape) != 2:
@@ -837,7 +846,7 @@ def _adapter_vocab_rows(adapter_name, **hub_kwargs):
             .replace(".token_adapter.", ".")
             .replace(".lora_B.", ".")
         )
-        if key.endswith(_ADAPTER_VOCAB_SUFFIXES):
+        if key.endswith(suffixes):
             rows.append(shape[0])
         elif key.endswith("lora_embedding_A") or ".lora_embedding_A." in key:
             rows.append(shape[1])
@@ -969,7 +978,7 @@ def _replay_added_rows(model, gguf_load = False):
 
 def _grow_vocab_for_adapter(model, adapter_name, **hub_kwargs):
     """An adapter with added tokens has more rows than its base, which PeftModel refuses to load (#1215)."""
-    rows = _adapter_vocab_rows(adapter_name, **hub_kwargs)
+    rows = _adapter_vocab_rows(adapter_name, model = model, **hub_kwargs)
     trained_rows_only = rows is None
     if trained_rows_only:
         rows = _adapter_token_rows(adapter_name, **hub_kwargs)
@@ -2500,7 +2509,12 @@ class FastLanguageModel(FastLlamaModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 # The converted copy is a local folder: it has no hub revision and no 4-bit twin.
@@ -3525,7 +3539,12 @@ class FastModel(FastBaseModel):
         if not kwargs.get("gguf_file"):
             from .nemochonk import resolve_nemochonk
             resolved_name = resolve_nemochonk(
-                model_name, token, revision, kwargs.get("cache_dir"), kwargs.get("local_files_only")
+                model_name,
+                token,
+                revision,
+                kwargs.get("cache_dir"),
+                kwargs.get("local_files_only"),
+                full_finetuning = full_finetuning,
             )
             if resolved_name != model_name:
                 model_name, revision, use_exact_model_name = resolved_name, None, True
