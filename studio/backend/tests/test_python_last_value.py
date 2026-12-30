@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
+import json
 import os
 import re
 import sys
@@ -168,7 +169,14 @@ def test_wide_frame_preview_is_bounded_and_reports_shape(run):
     pytest.importorskip("pandas")
     code = "import pandas as pd\ntable = pd.DataFrame([range(56)] * 65).add_prefix('field_')\n"
     preview = run(code + "table", timeout = 120)
-    assert "field_49" in preview and "field_50" not in preview
-    assert re.match(r"\[Showing first \d+ of 65 rows, 50 of 56 columns\]", preview)
-    assert "truncated to" not in preview
-    assert "field_25" not in run(code + "pd.set_option('display.max_columns', 4)\ntable", timeout = 120)
+    table = json.loads(preview)
+    assert table["type"] == "studio.table.v1"
+    assert table["shape"] == [65, 56]
+    assert table["columns"] == [f"field_{i}" for i in range(50)]
+    assert 0 < len(table["rows"]) <= 60
+    assert len(preview) <= 9700
+    for i, row in enumerate(table["rows"]):
+        assert row == [str(i), *map(str, range(50))]
+    # A display option changes the printed representation, not the underlying data.
+    altered = run(code + "pd.set_option('display.max_columns', 4)\ntable", timeout = 120)
+    assert json.loads(altered) == table
