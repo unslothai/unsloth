@@ -5,7 +5,6 @@ import type { CachedModelRepo } from "../../chat/api/chat-api.ts";
 import { epochMillisecondsToSeconds } from "../../hub/inventory/inventory-timestamps.ts";
 import type { LocalInventoryRow } from "../../hub/inventory/types.ts";
 
-/** LTX-2.3 and LTX-2.5 are one file without a config, so only the local list knows that they are whole. */
 export function oneFileModelRepos(
   localRows: readonly LocalInventoryRow[],
 ): CachedModelRepo[] {

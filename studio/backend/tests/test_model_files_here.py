@@ -648,7 +648,6 @@ def test_a_quant_beside_ltx25_keeps_the_row_of_its_repository(tmp_path, monkeypa
     hub_folder(tmp_path / "a", LTX25_HOME, {**LTX25_WHOLE, **quant})
     rows = hub_rows(tmp_path / "a", monkeypatch)
     assert [(row.model_id, row.model_format) for row in rows] == [(LTX25_HOME, "gguf")]
-    # A quant whose download broke off.
     monkeypatch.setattr(
         local_inventory, "_gguf_variant_state_summary", lambda *_a, **_k: (True, 130)
     )
@@ -674,7 +673,6 @@ def test_two_copies_of_a_one_file_model_are_one_name(tmp_path, monkeypatch):
     listed = shown(hub_rows(tmp_path, monkeypatch))
     assert listed["Lightricks/LTX-2.3"] == (610, True, [])
     assert "unsloth/LTX-2.3-FP8" not in listed
-    # The model's own repository, whole as well, keeps the name.
     hub_folder(tmp_path, "Lightricks/LTX-2.3", LTX23_FILE)
     names = [row.model_id for row in hub_rows(tmp_path, monkeypatch) if row.one_file_ready]
     assert sorted(names) == ["Lightricks/LTX-2.3", "unsloth/LTX-2.3-FP8"]

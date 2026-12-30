@@ -115,7 +115,6 @@ def _weight_folders(names: Iterable[str]) -> set[str]:
 
 
 def one_file_model_id(repo_id: str) -> str:
-    """The model whose single file lies in ``repo_id``: Studio keeps LTX-2.5 in ``unsloth/LTX-2.5-GGUF``."""
     from core.inference.diffusion_families import canonical_base
     return canonical_base(repo_id)
 
@@ -304,7 +303,6 @@ class ModelFilesHere:
                 found.update(self._of_pipeline(fam, repo_id, parts))
             found.update(self._separate_parts(fam, repo_id, names or singles, found, own))
         blobs = {blob for blob, _size in own.values()}
-        # The same repository can lie in a second cache folder.
         other = self.files(repo_id)
         blobs |= {other[name][0] for name in own if name in other}
         return {blob: size for blob, size in found.items() if blob not in blobs}
@@ -324,7 +322,6 @@ class ModelFilesHere:
             if not _families(repo_id, names):
                 return 0, 0
             others = self.elsewhere(repo_id, names, own = own)
-            # A row counts one weight format, but an INT8 file is .pt and its text encoder is not.
             formats = {name.rpartition(".")[2] for name in own if _is_weight(name)}
             if not (others or gguf or len(formats) > 1 or self.older_bytes(repo_info, snapshot)):
                 return 0, 0

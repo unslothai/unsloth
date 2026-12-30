@@ -87,7 +87,6 @@ test("the Video page lists a one-file model that is whole, once and with its ful
     [LTX, 61.4e9, false, ready.path],
     ["Lightricks/LTX-2.5", 71.1e9, false, path],
   ]);
-  // Unfinished, in a cache that a load by id does not read, or a person's own file.
   assert.deepEqual(
     listed(
       single(video),
