@@ -243,16 +243,17 @@ function numericSupport(
 ) {
   const match = bestSentence(wanted, passage.sentences());
   if (!match || NEGATION.test(match.sentence)) return -1;
-  const highlighted = phrasing(match.sentence);
-  if (highlighted === phrase || phrasing(passage.text) === phrase) return 1;
+  // An exact line inside a longer passage can be a superseded price.
+  if (phrasing(passage.text) === phrase) return 1;
   // The subject and price can match even if the billing period is paraphrased.
   const amount = wanted.indexOf(single);
   if (wanted.every((term, i) => i > amount || match.found.has(term))) return 0;
 
   const pattern = fact(phrase);
-  return passage.sentences().some((other) =>
+  const evidence = /^\p{L}/u.test(single) ? [match] : passage.sentences();
+  return evidence.some((other) =>
     !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
-    fact(other === match ? highlighted : phrasing(other.sentence)) === pattern
+    fact(phrasing(other.sentence)) === pattern
   ) ? -1 : 0;
 }
 

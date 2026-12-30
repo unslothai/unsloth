@@ -271,6 +271,11 @@ test("a matching price cannot outweigh a better match for the plan", () => {
   const basic = "Basic costs $45 per month.";
   const family = "Family costs $45 per month.";
   const old = basic.replace("$45", "$25");
+  const current = basic.replace("costs", "currently costs");
+  assert.equal(addMissingCitations(basic, [
+    { number: 1, text: current },
+    { number: 2, text: "Previous pricing\n" + basic + "\nCurrent pricing\n" + current.replace("$45", "$25") },
+  ]), basic + " [1]");
   assert.equal(addMissingCitations(basic, [{
     number: 1, text: old + " Basic currently costs $45 each month.",
   }]), basic + " [1]");
@@ -329,7 +334,7 @@ test("a number naming the subject need not be repeated in the supporting sentenc
   const qwen = "Qwen3 supports tool calling and long context windows.";
   const description = "Qwen3 is a model family. It supports tool calling and long context windows.";
   assert.equal(addMissingCitations(qwen, [
-    { number: 1, text: description },
+    { number: 1, text: description + " " + qwen.replace("Qwen3", "Qwen2") },
     { number: 2, text: "Qwen3 supports tool calling but has a short context. Qwen2 supports long context windows." },
   ]), qwen + " [1]");
   for (const [claim, text] of [
