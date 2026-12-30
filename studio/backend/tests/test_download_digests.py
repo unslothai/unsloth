@@ -231,6 +231,21 @@ def test_a_file_changed_after_the_download_is_read_again(root):
         _check(snapshot)
 
 
+def test_a_file_changed_while_its_digest_is_stored_is_read_again(root, monkeypatch):
+    snapshot = _model(root)
+    changed = snapshot / NAMES[0]
+
+    def damage(path):
+        if path.name == changed.name:
+            path.write_bytes(path.read_bytes()[:-1] + b"\xff")
+
+    monkeypatch.setattr(snapshot_reuse, "_flush", damage)
+    _finish_download(root)
+    _wait_for_digests()
+    with pytest.raises(DamagedModelFile, match = "00001-of-00002"):
+        _check(snapshot)
+
+
 def test_a_load_goes_on_where_the_background_was(root, read_bytes):
     snapshot = _model(root)
     size = sum((snapshot / n).stat().st_size for n in NAMES)

@@ -249,9 +249,10 @@ def digest_in_background(path: Path, stopped: Callable[[], bool]) -> None:
                 _turn.wait(0.2)
                 continue
             try:
-                key = _digest_cache_key(path, "sha256", os.stat(path))
+                st = os.stat(path)
             except OSError:
                 return
+            key = _digest_cache_key(path, "sha256", st)
             if key in _load_digest_cache():
                 return
             position = _left_off.pop(key, None) or _Position()
@@ -279,7 +280,7 @@ def digest_in_background(path: Path, stopped: Callable[[], bool]) -> None:
             real = Path(os.path.realpath(path.parent)) / path.name
             with contextlib.suppress(OSError):
                 _flush(path)
-                learned[_digest_cache_key(real, "sha256", os.stat(real))] = digest
+                learned[_digest_cache_key(real, "sha256", st)] = digest
                 _remember_digests(learned)
         if learned or not left:
             with _turn:
