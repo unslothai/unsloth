@@ -3,11 +3,12 @@
 
 import { createAnnotationsFile, parseAnnotationsContent } from "./document-annotations.ts";
 import { createPastedTextFile, pastedTextContentBody } from "./pasted-text.ts";
+import { type ProjectPlace, withProjectPlace } from "./project-files.ts";
 
 type SentMessage = {
   role: string;
   content: readonly unknown[];
-  attachments?: readonly { content?: readonly { type: string; text?: string }[] }[];
+  attachments?: readonly { content?: readonly { type: string; text?: string }[]; projectPlace?: ProjectPlace }[];
 };
 
 export type RecalledMessage = {
@@ -47,7 +48,7 @@ function recallCards(message: SentMessage) {
       } else {
         const notes = parseAnnotationsContent(part.text);
         if (notes?.items.length)
-          cards.push({ body: part.text, file: () => createAnnotationsFile(notes) });
+          cards.push({ body: part.text, file: () => withProjectPlace(createAnnotationsFile(notes), attachment.projectPlace) });
       }
     }
   }

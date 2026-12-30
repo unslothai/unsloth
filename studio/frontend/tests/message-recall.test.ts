@@ -8,6 +8,7 @@ import * as documentAnnotations from "../src/features/chat/utils/document-annota
 import * as messageRecall from "../src/features/chat/utils/message-recall.ts";
 import { completeTextAttachment } from "../src/features/chat/utils/queued-text-attachments.ts";
 import * as pastedText from "../src/features/chat/utils/pasted-text.ts";
+import { projectPlaceOf } from "../src/features/chat/utils/project-files.ts";
 import { loadWithStubs } from "./helpers/module-stubs.ts";
 
 const { annotationsContentText, annotationsOfFile } = documentAnnotations;
@@ -80,6 +81,18 @@ test("multiple pastes stay condensed and ordered around annotations without expa
   assert.equal(pastedTextOf(next.files[0]), long);
   assert.deepEqual(annotationsOfFile(next.files[1]), annotations);
   assert.equal(pastedTextOf(next.files[2]), large);
+});
+
+test("a recalled annotation card still belongs to its project file", () => {
+  const notes = { file: "offer.md", items: [{ quote: "Dear", request: "Shorten" }] };
+  const place = { sessionId: "project-1", file: "letters/offer.md" };
+  const sent = user("", annotationsContentText(notes));
+  const turns = JSON.parse(JSON.stringify([
+    { ...sent, attachments: [{ ...sent.attachments[0], projectPlace: place }] },
+  ]));
+  const card = recallMessage("ArrowUp", "", null, turns)?.files[0];
+  assert.deepEqual(annotationsOfFile(card), notes);
+  assert.deepEqual(projectPlaceOf(card), place);
 });
 
 test("arrows walk ordinary messages and clear the latest one", () => {
