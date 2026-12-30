@@ -28,9 +28,12 @@ def _reply(text, *, finish_extra = None):
     return [*words, _sse(finish = "stop", **(finish_extra or {})), _DONE]
 
 
-def _call(call_id):
-    call = {"index": 0, "id": call_id, "function": {"name": "web_search", "arguments": "{}"}}
-    return [_sse({"tool_calls": [call]}), _sse(finish = "tool_calls"), _DONE]
+def _call(*call_ids):
+    calls = [
+        {"index": n, "id": call_id, "function": {"name": "web_search", "arguments": "{}"}}
+        for n, call_id in enumerate(call_ids)
+    ]
+    return [_sse({"tool_calls": calls}), _sse(finish = "tool_calls"), _DONE]
 
 
 @pytest.mark.parametrize("second", [ANSWER, AGAIN])
@@ -72,6 +75,18 @@ def test_the_same_stall_on_each_new_page_is_nudged_every_time(executed, monkeypa
     lines = _run(transport, tools = [WEB], nudge_tool_calls = True, deduplicate_tool_calls = False)
 
     assert next(pages, None) is None
+    assert _visible_text(lines).endswith("All pages read.")
+
+
+def test_a_new_page_counts_when_a_later_call_returns_the_same_as_before(executed, monkeypatch):  # noqa: F811
+    results = iter([result for n in range(6) for result in (f"page {n}", "Memory updated")])
+    monkeypatch.setattr(loop_mod, "execute_tool", lambda *a, **k: next(results))
+    stall = "I'll open the next page."
+    turns = [turn for n in range(6) for turn in (_reply(stall), _call(f"p{n}", f"m{n}"))]
+    transport = FakeTransport([*turns, _reply("All pages read.")])
+    lines = _run(transport, tools = [WEB], nudge_tool_calls = True, deduplicate_tool_calls = False)
+
+    assert next(results, None) is None
     assert _visible_text(lines).endswith("All pages read.")
 
 

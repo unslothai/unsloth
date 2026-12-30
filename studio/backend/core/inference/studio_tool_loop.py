@@ -1697,9 +1697,9 @@ async def _stream_with_studio_tools(
     last_reprompt_text = ""
     # The reply a nudge followed, until a tool runs.
     nudged_reply = ""
-    # By reply and the tool result before it: the same words on a new page are a new step.
-    nudged_counts: dict[tuple[str, str], int] = {}
-    last_result = ""
+    # Per reply, until a tool brings something new: the same words on a new page are a new step.
+    nudged_counts: dict[str, int] = {}
+    seen_results: set[tuple[str, str]] = set()
     thought_nudged = False
     reply_before_tools = ""
     provider_turns = 0
@@ -2107,7 +2107,7 @@ async def _stream_with_studio_tools(
             # A turn that only thought leaves a blank reply (#23890).
             thought_only = not visible_answer.strip() and bool("".join(turn.thought).strip())
             intent_text = "".join(turn.thought) if thought_only else visible_answer
-            stall = (_normalize_for_repeat(visible_answer), last_result)
+            stall = _normalize_for_repeat(visible_answer)
             # Not nudged when truncated: the next round's stop would hide the length stop.
             if (
                 tools_available
@@ -2650,7 +2650,10 @@ async def _stream_with_studio_tools(
             turn_executed_real_tool = True
             executed_any = True
             last_reprompt_text = nudged_reply = ""
-            last_result = str(completion.result)
+            seen_result = (decision.key, str(completion.result))
+            if seen_result not in seen_results:
+                seen_results.add(seen_result)
+                nudged_counts.clear()
             yield _sse(completion.tool_end_event())
             tool_messages.append(completion.tool_message())
             _completion_images = (
