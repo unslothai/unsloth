@@ -4097,8 +4097,9 @@ const Composer: FC<{
   const requestedThread =
     threadId == null || threadId === threadListItemRemoteId ? composerIdentity : threadId;
   const dictationEntryDisabled = !chatActive;
+  const audioOwner = draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity;
   const audioUpload = useChatAudioUpload({
-    owner: draftEmpty && !inSideChat ? `${composerIdentity}:${draftEpoch}` : composerIdentity,
+    owner: audioOwner,
     chatId: referenceThreadId,
     disabled: dictationEntryDisabled || isDictating,
     readDraft: readAudioUploadDraft,
@@ -4118,8 +4119,10 @@ const Composer: FC<{
   const openRecording = audioUpload.openRecording;
   const canOpenRecording = !(dictationEntryDisabled || audioUpload.busy);
   useEffect(() => {
-    if (canOpenRecording) return setRecordingTranscriptTarget(openRecording);
-  }, [canOpenRecording, openRecording]);
+    if (canOpenRecording && composerIdentity) {
+      return setRecordingTranscriptTarget(openRecording, composerIdentity);
+    }
+  }, [canOpenRecording, openRecording, composerIdentity, audioOwner]);
   // Read at Send time so a send materializing after a project switch is filed where made.
   const projectScope = useChatProjectScope();
   const sideOrigin = useContext(SideChatOriginContext);

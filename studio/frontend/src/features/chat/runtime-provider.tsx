@@ -3447,7 +3447,7 @@ function useStudioRuntimeAdapters(
       new PreStreamAwareAttachmentAdapter(
         new CompositeAttachmentAdapter([
           new VisionImageAdapter(),
-          new AudioAttachmentAdapter(),
+          new AudioAttachmentAdapter(() => aui.threadListItem().getState().id),
           // Before document adapters, or first match lets .mkv/.mov fall through.
           new VideoAttachmentAdapter(),
           // Before text (claims .mht) and tool-only (lists .epub/.docm/.odp).

@@ -77,7 +77,7 @@ const inBox = (from: string, to: string) => {
 };
 
 test("a recording belongs to the unsent chat it was given to, and to a chat once it has messages", () => {
-  const owner = inBox("useChatAudioUpload({\n    owner: ", ",\n    chatId");
+  const owner = inBox("const audioOwner = ", ";\n");
   const unsent = { composerIdentity: "local", draftEpoch: 1, draftEmpty: true, inSideChat: false };
   assert.notEqual(owner(unsent), owner({ ...unsent, draftEpoch: 2 }), "the next unsent chat has the same thread");
   const sent = { ...unsent, draftEmpty: false };

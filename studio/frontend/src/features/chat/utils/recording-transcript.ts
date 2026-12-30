@@ -27,15 +27,19 @@ export function transcriptFileName(recordingName: string): string {
 }
 
 type OpenRecording = (file: File) => void;
-let openRecording: OpenRecording | null = null;
+const targets = new Map<string, OpenRecording>();
 
-export function setRecordingTranscriptTarget(open: OpenRecording): () => void {
-  openRecording = open;
+export function setRecordingTranscriptTarget(open: OpenRecording, threadId: string): () => void {
+  // A toast can outlive a draft, even when the next draft reuses its local id.
+  const target = (file: File) => {
+    if (targets.get(threadId) === target) open(file);
+  };
+  targets.set(threadId, target);
   return () => {
-    if (openRecording === open) openRecording = null;
+    if (targets.get(threadId) === target) targets.delete(threadId);
   };
 }
 
-export function recordingTranscriptTarget(): OpenRecording | null {
-  return openRecording;
+export function recordingTranscriptTarget(threadId: string): OpenRecording | null {
+  return targets.get(threadId) ?? null;
 }
