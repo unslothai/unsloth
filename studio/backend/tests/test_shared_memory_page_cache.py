@@ -11,6 +11,8 @@ import core.inference.diffusion_memory as dm
 import pytest
 import torch
 
+from ._stub_unsloth import stubbed_unsloth
+
 GIB = 1 << 30
 TOTAL, DRIVER_FREE, AVAILABLE = 121 * GIB, 17 * GIB, 115 * GIB
 
@@ -117,7 +119,8 @@ def test_unpacked_gguf_weights_and_the_reload_check_count_the_page_cache(monkeyp
 
 @pytest.mark.parametrize("integrated", [True, False])
 def test_a_chat_model_that_fits_is_not_planned_off_the_chip(monkeypatch, integrated):
-    from core.inference import inference
+    with stubbed_unsloth():
+        from core.inference import inference
 
     _card(monkeypatch, integrated = integrated)
     monkeypatch.setattr(inference, "_checkpoint_bytes", lambda *_a: 40 * GIB)

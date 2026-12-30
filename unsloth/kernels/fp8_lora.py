@@ -1055,15 +1055,16 @@ def _fp8_base_forward(self, x):
     return y
 
 
-def eligible_base(module) -> Optional[str]:
+def eligible_base(module, streamed = False) -> Optional[str]:
+    """streamed: offload_layers holds the weight, so it may be empty now."""
     if type(module) is not torch.nn.Linear:
         return f"{type(module).__name__} is not a plain nn.Linear"
     weight = module.weight
     if type(weight) not in (torch.Tensor, torch.nn.Parameter):
         return f"weight is a {type(weight).__name__}"
-    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or tuple(weight.shape) != (
-        module.out_features,
-        module.in_features,
+    if getattr(weight, "_unsloth_fsdp2_preload", None) is not None or (
+        tuple(weight.shape) != (module.out_features, module.in_features)
+        and not (streamed and weight.numel() == 0)
     ):
         return f"weight is a {tuple(weight.shape)} shard of {module.out_features} x {module.in_features}"
     if not weight.is_contiguous():

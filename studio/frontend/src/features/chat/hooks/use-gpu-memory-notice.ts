@@ -5,8 +5,14 @@ import { useT } from "@/i18n";
 import { toast } from "@/lib/toast";
 import { useEffect } from "react";
 import { getInferenceStatus } from "../api/chat-api";
-import { watchGpuMemory } from "../lib/gpu-memory-notice";
+import { type SqueezeCause, watchGpuMemory } from "../lib/gpu-memory-notice";
 import { useChatRuntimeStore } from "../stores/chat-runtime-store";
+
+const DESCRIPTIONS = {
+  other: "gpuMemoryNotice.description",
+  own: "gpuMemoryNotice.ownDescription",
+  left_over: "gpuMemoryNotice.reloadDescription",
+} as const satisfies Record<SqueezeCause, string>;
 
 export function useGpuMemoryNotice(): void {
   const t = useT();
@@ -16,10 +22,10 @@ export function useGpuMemoryNotice(): void {
       watchGpuMemory(
         useChatRuntimeStore,
         () => getInferenceStatus(),
-        () =>
+        (cause) =>
           toast.warning(t("gpuMemoryNotice.title"), {
             id: "gpu-memory-squeezed",
-            description: t("gpuMemoryNotice.description"),
+            description: t(DESCRIPTIONS[cause]),
             duration: 20_000,
             closeButton: true,
           }),

@@ -27,7 +27,7 @@ from .diffusion_content import ROLE_LORA, inspect_checkpoint
 from .diffusion_families import DIFFUSION_CANCELLED_MSG
 from .sd_cpp_args import strip_lora_tags
 from .sd_cpp_lora_copies import KeptLoraCopies, file_identity
-from utils.paths.path_utils import is_appledouble_metadata
+from utils.paths.path_utils import is_appledouble_metadata, names_own_place
 from utils.scan_listing import is_unlisted
 
 _ALL_EXTS = (".safetensors", ".gguf")
@@ -705,7 +705,7 @@ def _lora_source(
                 ".." in weight_name
                 or weight_name.startswith(("/", "\\", "~"))
                 or "\\" in weight_name
-                or os.path.isabs(weight_name)
+                or names_own_place(weight_name)
             ):
                 raise ValueError(f"invalid LoRA weight file path '{weight_name}'")
         if weight_name is None:

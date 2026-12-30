@@ -1223,8 +1223,17 @@ def _status_sse(text: str) -> str:
 def _merge_usage(totals: dict[str, Any], usage: Any) -> None:
     if not isinstance(usage, dict):
         return
+    if usage.get("speed") == "fast":
+        totals["speed"] = "fast"
+    # Long prompts cost more, and the sum of several short ones is not a long one.
+    prompts = [
+        _usage_int(each, "largest_prompt_tokens") or _usage_int(each, "prompt_tokens")
+        for each in (totals, usage)
+    ]
+    if all(prompts):
+        totals["largest_prompt_tokens"] = max(prompts)
     for field, value in usage.items():
-        if isinstance(value, bool) or field == "context_tokens":
+        if isinstance(value, bool) or field in ("context_tokens", "largest_prompt_tokens"):
             continue
         if isinstance(value, int):
             totals[field] = totals.get(field, 0) + value
@@ -1244,6 +1253,8 @@ def _update_usage_snapshot(snapshot: dict[str, Any], usage: dict[str, Any]) -> N
         if isinstance(value, bool):
             continue
         if isinstance(value, int):
+            snapshot[field] = value
+        elif field == "speed":
             snapshot[field] = value
         elif field in _USAGE_DETAIL_FIELDS and isinstance(value, dict):
             bucket = snapshot.setdefault(field, {})
