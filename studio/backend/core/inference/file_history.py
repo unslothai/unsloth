@@ -766,6 +766,15 @@ class FileHistory:
             (workdir, rel, chat_id) * 3,
         ).fetchone()
 
+    @classmethod
+    def later_write(cls, db, workdir, rel, checkpoint):
+        return db.execute(
+            f"SELECT 1 {cls._VERSIONS} AND c.id>? UNION ALL SELECT 1 {cls._REWRITES} AND c.id>?"
+            " UNION ALL SELECT 1 FROM trimmed_writes"
+            " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
+            (workdir, rel, checkpoint) * 3,
+        ).fetchone()
+
     def version_of(self, chat_id, workdir, rel, path) -> "tuple[Optional[bytes], bool]":
         """What this chat last wrote there; without a copy of it, whether *path* is a later version."""
         workdir = os.path.realpath(workdir)
@@ -780,12 +789,7 @@ class FileHistory:
                 with contextlib.suppress(OSError):
                     return self._get_blob(blob), False
                 return None, now is None or now.blob != blob
-            changed = self._db.execute(
-                f"SELECT 1 {self._VERSIONS} AND c.id>? UNION ALL SELECT 1 {self._REWRITES} AND c.id>?"
-                " UNION ALL SELECT 1 FROM trimmed_writes"
-                " WHERE workdir=? AND rel_path=? AND checkpoint_id>? LIMIT 1",
-                (workdir, rel, checkpoint) * 3,
-            ).fetchone()
+            changed = self.later_write(self._db, workdir, rel, checkpoint)
         # A write outside Unsloth is recorded only when the next call starts.
         with contextlib.suppress(OSError):
             live = os.stat(path)

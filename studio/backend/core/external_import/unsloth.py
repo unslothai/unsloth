@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import re
@@ -404,8 +405,9 @@ def _tool_results(message):
 
 def _copy_chat_files(
     db: Path,
-    sessions: dict[str, str],
+    sessions: set[str],
     session_id: str,
+    thread_id: str,
     messages: list[dict],
     stored: list[dict],
     summary: ImportSummary,
@@ -415,7 +417,6 @@ def _copy_chat_files(
     projects = {}
     prefix = tools.project_session_id("")
     files: dict[str, set[str]] = {}
-    thread_id = sessions[session_id]
     version = (
         messages[0]["id"]
         if any(result.get("files") for message in stored for result in _tool_results(message))
@@ -426,8 +427,8 @@ def _copy_chat_files(
         if version:
             return f"{thread_id}@{stable_id('workspace', old, version)}"
         owner, workspace = studio_db.split_import_session(old)
-        if owner in sessions:
-            return sessions[owner] + (f"@{workspace}" if workspace else "")
+        if owner == session_id:
+            return thread_id + (f"@{workspace}" if workspace else "")
         # Subdirectories keep the chat's downloads together for Library and backups.
         return f"{thread_id}@{stable_id('workspace', old)}"
 
@@ -501,12 +502,23 @@ def _saved_versions(home: Path, folder: Path, project, chat: str, files: set[str
     if root:
         path = PurePosixPath(root) if root.startswith("/") else PureWindowsPath(root)
         workdir = str(path / "sandbox")
+    versions = {}
     with read_only_db(index) as conn:
-        return {
-            name: wrote[1]
-            for name in files
-            if (wrote := FileHistory.last_write(conn, workdir, name, chat))
-        }
+        for name in files:
+            wrote = FileHistory.last_write(conn, workdir, name, chat)
+            if not wrote:
+                continue
+            checkpoint, digest = wrote
+            if digest is None and not FileHistory.later_write(conn, workdir, name, checkpoint):
+                state = conn.execute(
+                    "SELECT mtime_ns, size FROM workdir_state WHERE workdir=? AND rel_path=?",
+                    (workdir, name),
+                ).fetchone()
+                if state:
+                    versions[name] = tuple(state)
+                    continue
+            versions[name] = digest
+    return versions
 
 
 def _download_source(home: Path, folder: Path, versions: dict, name: str):
@@ -516,12 +528,24 @@ def _download_source(home: Path, folder: Path, versions: dict, name: str):
     if name not in versions:
         return library._open_regular(str(folder / name))
     digest = versions[name]
+    if isinstance(digest, tuple):
+        info = (folder / name).stat()
+        if digest == (info.st_mtime_ns, info.st_size):
+            return library._open_regular(str(folder / name))
+        raise OSError("The live file changed")
     if not isinstance(digest, str) or not re.fullmatch("[0-9a-f]{64}", digest):
         raise OSError("No saved copy")
     blob = home / "file_history" / "objects" / digest[:2] / digest[2:]
-    with library._open_regular(str(blob)) as handle:
-        payload = handle.read(MAX_FILE_BYTES + (1 << 20))
-    return io.BytesIO(FileHistory.unpack(digest, payload, MAX_FILE_BYTES))
+    try:
+        with library._open_regular(str(blob)) as handle:
+            payload = handle.read(MAX_FILE_BYTES + (1 << 20))
+        return io.BytesIO(FileHistory.unpack(digest, payload, MAX_FILE_BYTES))
+    except (OSError, LookupError):
+        with library._open_regular(str(folder / name)) as handle:
+            data = handle.read(MAX_FILE_BYTES + 1)
+        if len(data) > MAX_FILE_BYTES or hashlib.sha256(data).hexdigest() != digest:
+            raise OSError("No matching live copy")
+        return io.BytesIO(data)
 
 
 def _copy_downloads(
@@ -553,7 +577,7 @@ def _copy_downloads(
         if folder.resolve() != folder:
             raise OSError("Linked chat directory")
         versions = _saved_versions(home, folder, project, chat, files)
-        names = set(versions)
+        names = {name for name, digest in versions.items() if isinstance(digest, str)}
         if files - names:
             names.update(_sandbox_listing_names(str(folder)))
         include = contents.chat_file_filter(include_media = False)
@@ -597,10 +621,10 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         if row is None:
             raise OSError(f"chat {session_id} is gone")
         thread = studio_db._chat_thread_from_row(row)
-        sessions = {session_id: thread_id}
+        sessions = {session_id}
         ancestor = thread["forkedFromThreadId"]
         while ancestor and ancestor not in sessions:
-            sessions[ancestor] = thread_id_for(SOURCE, ancestor)
+            sessions.add(ancestor)
             parent = conn.execute(
                 "SELECT forked_from_thread_id FROM chat_threads WHERE id=?", (ancestor,)
             ).fetchone()
@@ -642,7 +666,7 @@ def read_transcript(path: Path, thread_id: str, session_id: str) -> Transcript:
         thread = _thread_fields(thread, tools_off = scene is not None),
         by_time = True,
         on_new = partial(_save_scene, db, thread_id, scene) if scene else None,
-        on_messages = partial(_copy_chat_files, db, sessions, session_id),
+        on_messages = partial(_copy_chat_files, db, sessions, session_id, thread_id),
     )
 
 

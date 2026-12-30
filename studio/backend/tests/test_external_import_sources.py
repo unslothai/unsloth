@@ -1448,14 +1448,18 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     summary = run_import(unsloth.SOURCE, home = other)
     assert set(summary.missing_documents) == {"missing.txt"}
     tid = _thread(unsloth.SOURCE, "t2")["id"]
+    listed = set()
     for sid in ["t2"] if reimport else ["fork", "t2"]:
         saved = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, sid))[-1]
-        assert saved["content"][0]["result"]["sessionId"] == tid
-        assert saved["metadata"]["responseDetails"] == {"sessionId": tid, "tokens": 12}
+        session = saved["content"][0]["result"]["sessionId"]
+        owner, workspace = studio_db.split_import_session(session)
+        assert owner == thread_id_for(unsloth.SOURCE, sid)
+        assert saved["metadata"]["responseDetails"] == {"sessionId": session, "tokens": 12}
+        listed.update(
+            f"sandbox:{owner}:{(Path(workspace) / name).as_posix()}" for name in originals
+        )
     local = Path(tools.managed_workdir(tid))
-    assert {item["id"] for item in library._sandbox_items()} == {
-        f"sandbox:{tid}:{name}" for name in originals
-    }
+    assert {item["id"] for item in library._sandbox_items()} == listed
     for name, data in originals.items():
         assert (local / name).read_bytes() == data
     (local / "March.csv").write_bytes(b"Edited")
@@ -1478,21 +1482,24 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch, reimport):
     assert (local / "March.csv").read_bytes() == b"Edited"
 
 
-@pytest.mark.parametrize("case", ["compare", "move", "fork"])
+@pytest.mark.parametrize("case", ["compare", "move", "fork", "orphan", "no_blob"])
 def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
     from core.backup import contents
     from core.inference import file_history, tools
     from routes.inference import _contained_sandbox_path
 
-    moved = case != "compare"
+    moved = case not in ("compare", "no_blob")
+    fork = case in ("fork", "orphan")
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         m.setenv("UNSLOTH_STUDIO_PROJECTS_HOME", str(other / "Projects"))
         history = file_history.store()
         for n, data in enumerate((b"first" * 1000, b"second")):
+            if n and case == "no_blob":
+                m.setattr(file_history, "MAX_FILE_BYTES", 1)
             tid = "t1" if moved or not n else "t2"
             pid = "p4" if moved and n else "p3"
-            if case == "fork" and n:
+            if fork and n:
                 pid = None
             elif not n or moved:
                 studio_db.upsert_chat_project(
@@ -1517,14 +1524,16 @@ def test_unsloth_keeps_each_project_result_version(other, monkeypatch, case):
         file_history.close_store(history.root)
         if case == "move":
             (Path(workdir) / "report.csv").unlink()
-        if case == "fork":
+        if fork:
             ids = iter(f"copy-{i}" for i in range(4))
             studio_db.fork_chat_thread("t1", "t1-m4", "fork", 40, lambda: next(ids))
+            if case == "orphan":
+                studio_db.delete_chat_threads(["t1"])
     summary = run_import(unsloth.SOURCE, home = other)
     assert not summary.warnings and not summary.missing_documents
     for n, data in enumerate((b"first" * 1000, b"second")):
         tid = "t1" if moved or not n else "t2"
-        if case == "fork":
+        if fork:
             tid = "fork"
         message = studio_db.list_chat_messages(thread_id_for(unsloth.SOURCE, tid))[
             2 + n if moved else 2
