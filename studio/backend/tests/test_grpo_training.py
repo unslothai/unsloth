@@ -699,6 +699,33 @@ def test_numeric_match_reads_eulers_number(answer, equal, wrong):
     assert _score(spec, [answer], [equal]) == [1]
 
 
+@pytest.mark.parametrize(
+    "answer, equal, wrong",
+    [
+        (r"\(\ln 2\)", "0.69314718", "2"),
+        (r"\frac{\pi}{8} \ln 2", r"\boxed{\dfrac{\pi \ln 2}{8}}", "2"),
+        (r"2\ln\frac{3}{2}", r"ln(2.25)", "2"),
+        (r"\frac{12}{\text{ln } 2}", r"\frac{12}{\ln 2}", "2"),
+        (r"\ln\sqrt{2}", r"\frac{\ln 2}{2}", "2"),
+        (r"\ln{1}", "0", "1"),
+        (r"\ln(e^{-2})", "-2", "2"),
+        (r"e^{\ln 3}", "3", "1"),
+    ],
+)
+def test_numeric_match_reads_natural_logarithms(answer, equal, wrong):
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [_chat(equal), _chat(wrong)], [answer] * 2) == [1, 0]
+    assert _score(spec, [answer], [equal]) == [1]
+
+
+def test_numeric_match_ln_domain_and_scope():
+    spec = {"type": "numeric_match"}
+    assert _score(spec, [r"\ln(0)", "ln(-1)", r"\ln 2\pi"], ["0", "-1", "2.17758609"]) == [0, 0, 0]
+    assert _score(spec, [r"\ln 2", "kiln 2"], [r"\log 2", "2"]) == [1, 1]
+    assert _score(spec, ["ln(" * 10 + "2" + ")" * 10], ["2"]) == [0]
+    assert _score(spec, ["Try log 2.\nAnswer: 0.69314718"], [r"\ln 2"]) == [1]
+
+
 def test_eulers_number_does_not_replace_scientific_notation_or_prose():
     spec = {"type": "numeric_match"}
     assert (

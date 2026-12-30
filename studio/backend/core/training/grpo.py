@@ -561,6 +561,7 @@ _EULER_OR_AND = _re.compile(r"(?:[\d)}π]|pi)\s+e\s+(?:[-+]\S|\\(?:sqrt|pi)|sqrt
 _ROOT_TOKEN = _re.compile(
     rf"\s*(?:(?P<number>{_DECIMAL})|(?P<root>\\sqrt(?:\s*\[\s*\d+\s*\])?|sqrt|√)|(?P<pi>\\pi|pi|π)|(?P<pair>\\[dt]?(?:frac|binom))"
     rf"|(?P<euler>{_EULER.pattern})"
+    r"|(?P<ln>\\?ln(?![a-zA-Z])|\\(?:text|mathrm|operatorname)\{\s*ln\s*\})"
     r"|(?P<times>[×*·]|\\times|\\cdot)|(?:\\left\s*|\\right\s*)?(?P<mark>[-+/^(){}]))\s*"
 )
 
@@ -590,6 +591,7 @@ class _RootExpression:
         self.tokens.append((None, ""))
         self.at = self.depth = 0
         self.has_euler = ("euler", "e") in self.tokens
+        self.strict_limits = self.has_euler or "ln" in text
 
     def take(self, *kinds):
         kind = self.tokens[self.at][0]
@@ -611,7 +613,7 @@ class _RootExpression:
     def sum(self) -> float:
         self.depth += 1
         if self.depth > 8:
-            raise (OverflowError if self.has_euler else ValueError)("not a number")
+            raise (OverflowError if self.strict_limits else ValueError)("not a number")
         value = self.signed_term()
         while sign := self.take("+", "-"):
             value += self.term() if sign == "+" else -self.term()
@@ -632,7 +634,7 @@ class _RootExpression:
     def product(self, divisor: bool) -> float:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
-        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "("):
+        while (kind := self.tokens[self.at][0]) in ("root", "pi", "euler", "ln", "("):
             # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
             if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
                 raise ValueError("not a number")
@@ -671,6 +673,18 @@ class _RootExpression:
             return math.e
         if kind == "pi":
             return math.pi
+        if kind == "ln":
+            # ln(1+√2), \ln{2}, \ln 2, \ln√2 and \ln\frac{3}{2}. The scope of ln 2π is not guessed.
+            operand = self.tokens[self.at][0]
+            if operand not in ("(", "{", "number", "root", "pi", "euler", "pair"):
+                raise ValueError("not a number")
+            inside = self.factor()
+            following = self.tokens[self.at][0]
+            if operand not in ("(", "{") and following not in (None, ")", "}", "+", "-", "times"):
+                raise ValueError("not a number")
+            if inside <= 0:
+                raise OverflowError("not a real logarithm")
+            return math.log(inside)
         if kind in ("(", "{"):
             return self.group(")" if kind == "(" else "}")
         if kind == "pair":
@@ -696,9 +710,16 @@ class _RootExpression:
         return math.sqrt(inside) if index == 2 else inside ** (1 / index)
 
 
-def _root_or_pi_number(text: str, euler_in_both: bool = False):
+def _root_or_pi_number(
+    text: str,
+    euler_in_both: bool = False,
+    other: str = "",
+):
     """False for unsupported symbolic expressions, None for invalid real values."""
-    markers = ("sqrt", "√", "pi", "π", "binom")
+    markers = ("sqrt", "√", "pi", "π", "binom", "ln")
+    # A bare log may mean ln or log10: against an ln, both sides keep the last number.
+    if "ln" in other:
+        markers += ("log",)
     if not any(mark in text for mark in markers) and not ("e" in text and _EULER.search(text)):
         return parse_number(text)
     # Closing prose or a lone "\]" may follow the answer line.
@@ -742,11 +763,15 @@ def _root_or_pi_number(text: str, euler_in_both: bool = False):
             raise ValueError("not a number")
         expression = _RootExpression(answer)
         if too_long:
-            raise (OverflowError if expression.has_euler else ValueError)("not a number")
+            raise (OverflowError if expression.strict_limits else ValueError)("not a number")
         value = expression.value()
     except (ValueError, IndexError):
         # Plain "pi", "binom" and "e" also occur in prose ("spin", "the binomial theorem", "option e").
-        if not euler_in_both and not any(mark in answer for mark in ("sqrt", "√", r"\pi", "π")):
+        if "ln" in other and _re.search(r"(?<![A-Za-z])log(?![A-Za-z])", answer):
+            return False
+        if not euler_in_both and not any(
+            mark in answer for mark in ("sqrt", "√", r"\pi", "π", r"\ln")
+        ):
             return parse_number(text)
         return False
     except (ZeroDivisionError, OverflowError):
@@ -865,7 +890,8 @@ def _numeric_values(reference: str, text: str):
         return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     both = bool(_EULER.search(reference) and _EULER.search(text))
-    want, got = _root_or_pi_number(reference, both), _root_or_pi_number(text, both)
+    want = _root_or_pi_number(reference, both, text)
+    got = _root_or_pi_number(text, both, reference)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
