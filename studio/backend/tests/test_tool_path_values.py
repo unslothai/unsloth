@@ -362,6 +362,19 @@ def test_unaligned_returns_are_not_definite_writes(body):
     assert set(_host_path_operands("python", code)) == {(_A, False), (_B, False), ("/**", False)}
 
 
+@pytest.mark.parametrize(
+    "options, expected",
+    [
+        ("{'path': output_name()}", []),
+        ("{}", [(_A, True)]),
+        (f"{{'path': '{_B}'}}", [(_B, True)]),
+    ],
+)
+def test_dict_default_only_applies_to_missing_keys(options, expected):
+    code = f"def save(opts): open(opts.get('path', '{_A}'), 'w')\nsave({options})"
+    assert _host_path_operands("python", code) == expected
+
+
 def test_dict_default_belongs_to_the_caller():
     code = (
         "def path(p, opts): return opts.get('path', p)\nopts = {'format': 'csv'}\n"

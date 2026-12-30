@@ -158,6 +158,7 @@ def _picked(
     values,
     index,
     in_turn = False,
+    missing = None,
 ) -> list:
     try:
         at = _index(index)
@@ -170,7 +171,9 @@ def _picked(
             out += [value] if isinstance(at, slice) else _placed(value)
             continue
         try:
-            out.append(dict(value).get(at) if isinstance(value, _Pairs) else _items(value)[at])
+            out.append(
+                dict(value).get(at, missing) if isinstance(value, _Pairs) else _items(value)[at]
+            )
         except (IndexError, TypeError):
             out.append(None)
     return out
@@ -622,12 +625,13 @@ class _Values:
         if isinstance(func, ast.Attribute) and name in ("items", "values", "get"):
             held = [v for v in self._values(func.value, scope) if isinstance(v, _Pairs)]
             if name == "get":
-                found = _picked(held, node.args[0]) if node.args else []
-                if not found or len(given) < 2:
-                    return found
+                if not held or not node.args:
+                    return []
+                found = _picked(held, node.args[0], missing = _OMITTED)
+                defaults = given[1] if len(given) > 1 else []
                 return [
-                    default if value is None else value
-                    for value, default in _rows((found, given[1]))
+                    default if value is _OMITTED else value
+                    for value, default in _rows((found, defaults))
                 ]
             return [tuple(v if name == "items" else (item for _k, item in v)) for v in held]
         return self._texts(node, scope) if name in self._folds else []
