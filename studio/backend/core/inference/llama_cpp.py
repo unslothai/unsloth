@@ -17372,6 +17372,8 @@ def _inkling_mapped_fits(
 
 # Locked experts no longer count as available RAM, so llama.cpp reads them from disk again (#28207).
 _MOE_CACHE_LOCKED_RAM_ENV = "UNSLOTH_MOE_CACHE_LOCKED_RAM"
+# llama.cpp locks nothing when the weights are larger than the free RAM it reads a moment later.
+_MLOCK_FITS_MARGIN_MIB = 512
 
 
 def _moe_cache_reads_locked_experts(argv: Sequence[str], env: Mapping[str, str]) -> bool:
@@ -38190,6 +38192,15 @@ class LlamaCppBackend:
             avail -= self._other_sized_cache_mib()
         return avail
 
+    def _mlock_fits_ram(self, model_path: Optional[str], lazy_bytes: int) -> bool:
+        """Whether --mlock can hold every weight but the lazily read tables."""
+        avail = self._host_ram_budget_mib()
+        if avail is None or not model_path:
+            return False
+        weights = self._get_gguf_size_bytes(model_path)
+        need = weights - max(0, lazy_bytes) + _MLOCK_FITS_MARGIN_MIB * 1024**2
+        return weights > 0 and need <= avail * 1024**2
+
     def _windows_commit_room_mib(self) -> Optional[int]:
         """Commit a launch can take, page file growth included; None off Windows or unread."""
         headroom = _windows_host_commit_headroom_mib()
@@ -52025,7 +52036,6 @@ class LlamaCppBackend:
                 _pin_ram_notice: Optional[str] = None
                 _pin_cache_ram_cap = False
                 _moe_cache_on_mmap = _moe_cache_uncopied = False
-                _moe_cache_mapped_in_ram = False
                 _moe_expert_bytes = 0
                 _moe_cache_on_mmap_rocm = False
                 _rocm_pin_spare_bytes = 0
@@ -62710,7 +62720,7 @@ class LlamaCppBackend:
                             # RAM holds all mapped routed experts plus the server's baseline: no disk thrash.
                             _moe_cache_ram_ok = True
                             _moe_cache_lazy_table = _mapped_cache_lazy
-                            _moe_cache_on_mmap = _moe_cache_mapped_in_ram = True
+                            _moe_cache_on_mmap = True
                             # Check llama-server's device list, so a CUDA server misread as ROCm keeps its copy.
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
@@ -62837,7 +62847,6 @@ class LlamaCppBackend:
                                     # On CUDA in this band, auto beats a fixed cache that fits RAM.
                                     _moe_cache_fixed_mib = None
                                     _moe_cache_fixed_host_bytes = 0
-                                    _moe_cache_mapped_in_ram = _lowram_short_frac <= 0
                             _moe_cache_on_mmap_rocm = _moe_on_rocm and self._lists_only_rocm_gpus(
                                 binary, _fit_env
                             )
@@ -63530,7 +63539,7 @@ class LlamaCppBackend:
                     _managed_lazy_flags = None
                     _moe_cache_candidate = _moe_cache_ram_ok = _moe_cache_lazy_table = False
                     _moe_cache_on_mmap = _moe_cache_on_mmap_rocm = _moe_cache_copy_cuda = False
-                    _moe_cache_uncopied = _moe_cache_mapped_in_ram = False
+                    _moe_cache_uncopied = False
                     _moe_cache_fixed_mib = None
                     _moe_cache_fixed_host_bytes = 0
                     _rocm_copy_peak = _rocm_cache_fit = None
@@ -69269,12 +69278,21 @@ class LlamaCppBackend:
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _INKLING_MAPPED_ONCE_ENV,
                             )
-                        if _moe_cache_mapped_in_ram and _moe_cache_reads_locked_experts(
+                        if _moe_cache_reads_locked_experts(
                             run_cmd, _attempt_env
+                        ) and self._mlock_fits_ram(
+                            model_path,
+                            self._lazy_read_host_bytes(
+                                model_path,
+                                caps = server_caps,
+                                extra_args = run_cmd,
+                                env = _attempt_env,
+                                auto_resolves_off = _launch_auto_unmapped,
+                            ),
                         ):
                             _attempt_env = {**_attempt_env, _MOE_CACHE_DIRECT_IO_ENV: "0"}
                             logger.info(
-                                "MoE cache: 'Keep model in GPU memory' holds the experts in RAM, launching "
+                                "MoE cache: the experts are locked in RAM, launching "
                                 "with %s=0 so they are not read from disk again (%s=0 skips it).",
                                 _MOE_CACHE_DIRECT_IO_ENV,
                                 _MOE_CACHE_LOCKED_RAM_ENV,

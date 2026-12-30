@@ -27,6 +27,11 @@ PROFILES = {
     "locked_short": {**_CARD, "avail_mib": 13000, "keep_resident": True},
     "unlocked": {**_CARD, "avail_mib": 24000},
 }
+_TYPED = {**_CARD, "keep_resident": True, "extra_args": ["--moe-cache-mib", "3000"]}
+TYPED = {
+    "typed": {**_TYPED, "avail_mib": 24000},
+    "typed_short": {**_TYPED, "avail_mib": 13000},
+}
 CELLS = [
     f"{group}|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}"
     for group in ("cuda-linux", "cuda-win")
@@ -49,6 +54,30 @@ def test_locked_experts_are_read_from_ram(tmp_path):
         assert DIO not in off[cell][0]["env_added"], cell
         assert user[cell][0]["env_added"].get(DIO) != "0", cell
         assert argv == off[cell][2]
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason = "Linux launch harness")
+def test_a_typed_cache_size_counts_too(tmp_path):
+    cells = {name: f"cuda-win|qwen4_35b_a3b_iq3xxs|v8|g4|r32|{name}" for name in TYPED}
+    [plans] = H.plan_variants(tmp_path, [(list(cells.values()), {})], profiles = TYPED)
+    for name, cell in cells.items():
+        row, summ, argv = plans[cell]
+        assert H.flag(argv, "--moe-cache-mib") == "3000", summ
+        assert H.flag(argv, "--load-mode") == "mmap+mlock", summ
+        assert row["env_added"].get(DIO) == ("0" if name == "typed" else None), summ
+
+
+@pytest.mark.parametrize(
+    "avail_mib,lazy_gib,expected",
+    [(20992, 0, True), (20991, 0, False), (10752, 10, True), (10751, 10, False), (None, 0, False)],
+)
+def test_the_weights_that_are_locked_have_to_fit(monkeypatch, avail_mib, lazy_gib, expected):
+    backend = lc.LlamaCppBackend.__new__(lc.LlamaCppBackend)
+    monkeypatch.setattr(backend, "_host_ram_budget_mib", lambda: avail_mib)
+    monkeypatch.setattr(backend, "_get_gguf_size_bytes", lambda _path: 20 << 30)
+    assert backend._mlock_fits_ram("m.gguf", lazy_gib << 30) is expected
+    monkeypatch.setattr(backend, "_get_gguf_size_bytes", lambda _path: 0)
+    assert backend._mlock_fits_ram("m.gguf", 0) is False
 
 
 ARGV = ["llama-server", "-m", "m.gguf", "--load-mode", "mmap+mlock", "--moe-cache-mib", "auto"]
