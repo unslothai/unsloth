@@ -3015,6 +3015,21 @@ def _run_attention(
     ):
         backend = SDPA
 
+    # xformers' backward draws another dropout mask than its forward, and one mask for all heads and rows.
+    if (
+        backend == XFORMERS
+        and (config.xformers_kwargs or {}).get("p")
+        and (
+            _sdpa_replaces_xformers(config, context)
+            # Mistral's own window mask: SDPA builds the same window from sliding_window.
+            or (
+                context.sliding_window is not None
+                and type(context.causal_mask).__name__ == "BlockDiagonalCausalLocalAttentionMask"
+            )
+        )
+    ):
+        backend = SDPA
+
     int32_groups = None
     # Both varlen backends hit the flash-attn 2 backward kernel, so guard both.
     if backend in (FLASH_VARLEN, XFORMERS) and not _VARLEN_INT32_GUARD_DISABLED:

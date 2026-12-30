@@ -1,0 +1,103 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
+
+"""xformers draws one dropout mask in the forward and another one in the backward, so dropout goes to SDPA."""
+
+import pytest
+import torch
+import unsloth  # noqa: F401
+
+from unsloth.utils import attention_dispatch as ad
+
+HEADS, TOKENS = 4, 24
+
+
+class LowerTriangularMask:
+    pass
+
+
+class BlockDiagonalCausalLocalAttentionMask:
+    pass
+
+
+def _seq_info(lengths):
+    lengths = torch.tensor(lengths, dtype = torch.int32)
+    ends = torch.nn.functional.pad(lengths.cumsum(0, dtype = torch.int32), (1, 0))
+    return lengths, ends, int(lengths.max())
+
+
+CASES = {
+    "dense": dict(),
+    "dense, xformers' causal mask": dict(causal_mask = LowerTriangularMask()),
+    "packed": dict(seq_info = _seq_info([10, 14])),
+    "packed, both directions": dict(seq_info = _seq_info([10, 14]), is_causal = False),
+    "Mistral's window": dict(causal_mask = BlockDiagonalCausalLocalAttentionMask(), sliding_window = 8),
+}
+
+
+def _run(monkeypatch, kv_heads, config_kwargs, **case):
+    calls = []
+
+    def kernel(q, k, v, **kwargs):
+        calls.append(kwargs.get("p"))
+        return torch.zeros_like(q)
+
+    monkeypatch.setattr(ad, "xformers_attention", kernel, raising = False)
+    monkeypatch.setattr(ad, "build_xformers_block_causal_mask", lambda *a, **k: None, raising = False)
+    monkeypatch.setattr(
+        ad, "move_xformers_attention_bias", lambda bias, device: bias, raising = False
+    )
+    torch.manual_seed(0)
+    q = torch.randn(1, HEADS, TOKENS, TOKENS)
+    k = torch.randn(1, kv_heads, TOKENS, TOKENS)
+    # One-hot values: the output is the attention matrix after dropout.
+    v = torch.eye(TOKENS).expand(1, kv_heads, TOKENS, TOKENS).clone().requires_grad_()
+    context = ad.AttentionContext(
+        **{
+            **dict(
+                bsz = 1,
+                q_len = TOKENS,
+                kv_seq_len = TOKENS,
+                n_heads = HEADS,
+                head_dim = TOKENS,
+                requires_grad = True,
+                seq_info = None,
+                attention_mask = None,
+                causal_mask = None,
+                training = True,
+            ),
+            **case,
+        }
+    )
+    config = ad.AttentionConfig(
+        backend = ad.XFORMERS, n_kv_heads = kv_heads, n_groups = HEADS // kv_heads, **config_kwargs
+    )
+    out = ad.run_attention(config = config, context = context, Q = q, K = k, V = v)
+    return calls, out.reshape(TOKENS, HEADS, TOKENS), v
+
+
+@pytest.mark.parametrize("kv_heads", [4, 2])
+@pytest.mark.parametrize("case", CASES.values(), ids = CASES)
+def test_backward_uses_the_dropout_mask_of_the_forward(monkeypatch, case, kv_heads):
+    kwargs = dict(xformers_kwargs = {"p": 0.3}, sdpa_kwargs = {"dropout_p": 0.3})
+    calls, weights, v = _run(monkeypatch, kv_heads, kwargs, **case)
+    assert calls == []
+    masks = (weights == 0).transpose(0, 1)
+    assert not torch.equal(masks[0], masks[1])  # each head drops other weights
+    cotangent = torch.randn(TOKENS, HEADS, TOKENS)
+    (weights * cotangent).sum().backward()
+    want = torch.einsum("qht,qhd->htd", weights.detach(), cotangent)
+    want = want.view(kv_heads, HEADS // kv_heads, TOKENS, TOKENS).sum(1)
+    torch.testing.assert_close(v.grad[0], want)
+
+
+@pytest.mark.parametrize("case", CASES.values(), ids = CASES)
+def test_no_dropout_keeps_xformers(monkeypatch, case):
+    for kwargs in ({}, dict(xformers_kwargs = {"p": 0.0}, sdpa_kwargs = {"dropout_p": 0.0})):
+        assert len(_run(monkeypatch, 4, kwargs, **case)[0]) == 1
+
+
+def test_attention_that_sdpa_cannot_do_keeps_xformers(monkeypatch):
+    for extra in ({"softcap": 50.0}, {"scale": 0.5}):
+        kwargs = dict(xformers_kwargs = {"p": 0.1, **extra}, sdpa_kwargs = {"dropout_p": 0.1})
+        assert _run(monkeypatch, 4, kwargs)[0] == [0.1]
