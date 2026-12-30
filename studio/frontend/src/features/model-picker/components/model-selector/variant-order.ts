@@ -33,6 +33,8 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     cardGb,
     hostQuantLadder = false,
     vulkanCardGb,
+    largestGb,
+    ladderFitOf = fitOf,
     repoId = null,
     tablesStream = false,
   }: {
@@ -43,6 +45,9 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
     /** CPU-only or Mac image GGUFs start from the accuracy-first ladder. */
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    /** The server's size limit; ladderFitOf is then the page's own rule without it. */
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
   },
@@ -51,7 +56,7 @@ export function recommendedQuantByGroup<T extends OrderableVariant>(
   const recommended = new Map<string, string>();
   for (const group of groups) {
     const ladderPick =
-      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, fitOf, repoId, vulkanCardGb) : null;
+      hostQuantLadder && anyBudget ? hostImageQuantPick(group.variants, ladderFitOf, repoId, vulkanCardGb, largestGb) : null;
     const preferred = ladderPick ?? preferredByGroup.get(group.key) ?? null;
     const pick =
       !anyBudget && !budgetKnown
@@ -115,6 +120,8 @@ export function pickerOrderedGgufVariants<T extends OrderableVariant>(
     cardGb: number;
     hostQuantLadder?: boolean;
     vulkanCardGb?: number;
+    largestGb?: number;
+    ladderFitOf?: (sizeBytes: number) => GgufFitClass;
     repoId?: string | null;
     tablesStream?: boolean;
   },

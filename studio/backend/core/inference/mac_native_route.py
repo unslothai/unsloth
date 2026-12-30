@@ -70,6 +70,17 @@ _LISTED_GGUFS = (
     "unsloth/Qwen-Image-2.1-Turbo-GGUF",
 )
 _LISTED_UP_TO_RAM_MIB = 20480
+_LISTED_GGUFS_MAC = _LISTED_GGUFS + (
+    "unsloth/Z-Image-GGUF",
+    "unsloth/MiniMax-H3-Image-GGUF",
+    "unsloth/Qwen-Image-GGUF",
+    "unsloth/Qwen-Image-2512-GGUF",
+    "unsloth/Qwen-Image-Edit-2511-GGUF",
+    "unsloth/FLUX.1-schnell-GGUF",
+    "unsloth/FLUX.1-dev-GGUF",
+    "unsloth/FLUX.1-Kontext-dev-GGUF",
+    "unsloth/FLUX.2-dev-GGUF",
+)
 
 _GGUF_BYTES: dict[tuple[str, str], int] = {}
 
@@ -256,36 +267,48 @@ def gguf_outgrows_torch(
         return False
 
 
-_LARGEST: dict[int, dict[str, float]] = {}
+_LARGEST: dict[tuple, dict[str, float]] = {}
+
+
+def _mlx_draws(fam: DiffusionFamily) -> bool:
+    """The MLX engine picks its own bits and refuses no size."""
+    from core.inference.diffusion_engine_router import mlx_selection
+    return mlx_selection(fam, model_kind = "gguf", gguf_filename = "model-Q4_K_M.gguf")[0]
 
 
 def largest_gguf_gib() -> dict[str, float]:
+    """Per repo, the largest picture GGUF that a load accepts here. 0: none."""
     from core.inference import diffusion_memory as dm
     from core.inference.diffusion_families import detect_family
 
     target = resolve_diffusion_device_target()
+    mac = target.backend == "mps"
     total, _free = dm._system_memory_mib()
-    if target.backend != "rocm" or total is None or total > _LISTED_UP_TO_RAM_MIB:
+    if total is None:
         return {}
-    best = dm.apu_memory_at_best(target)
-    if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
-        return {}
-    if total in _LARGEST:
-        return _LARGEST[total]
-    native = os.environ.get(APU_NATIVE_WHEN_SHORT_ENV, "").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
-    )
+    best = working_set = None
+    if not mac:
+        if target.backend != "rocm" or total > _LISTED_UP_TO_RAM_MIB:
+            return {}
+        best = dm.apu_memory_at_best(target)
+        if best is None or total + dm.apu_dedicated_mib() > _LISTED_UP_TO_RAM_MIB:
+            return {}
+    else:
+        working_set, _in_use = dm._metal_working_set_mib()
+    key = (total, working_set)
+    if key in _LARGEST:
+        return _LARGEST[key]
+    switch = MAC_NATIVE_WHEN_SHORT_ENV if mac else APU_NATIVE_WHEN_SHORT_ENV
+    native = os.environ.get(switch, "").strip().lower() not in ("0", "false", "no", "off")
     found = {}
-    for repo in _LISTED_GGUFS:
+    for repo in _LISTED_GGUFS_MAC if mac else _LISTED_GGUFS:
         fam = detect_family(repo)
-        if fam is None:
+        if fam is None or (mac and _mlx_draws(fam)):
             continue
         base = resolve_base_repo(fam, named_variant_base(fam, repo, None))
+        engine = native and family_sd_cpp_supported(fam)
         loads = lambda mib: (  # noqa: E731, B023
-            (native and _native_holds(fam, base, mib << 20, target, best))
+            (engine and _native_holds(fam, base, mib << 20, target, best))
             or not _outgrows(fam, base, mib << 20, target, best)
         )
         low, high = 0, total
@@ -293,5 +316,5 @@ def largest_gguf_gib() -> dict[str, float]:
             middle = (low + high) // 2
             low, high = (middle, high) if loads(middle) else (low, middle)
         found[repo.lower()] = round(low / 1024, 2)
-    _LARGEST[total] = found
+    _LARGEST[key] = found
     return found

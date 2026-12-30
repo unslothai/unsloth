@@ -19421,6 +19421,13 @@ class DiffusionBackend:
                 explicit_offload = bool(cpu_offload),
             )
             plan = replace(plan, device_memory = replace(capacity, free_mib = None))
+            if kind == "gguf":
+                from .mac_native_route import largest_gguf_gib
+
+                # A smaller file can load on the native engine, whose text encoder is another one.
+                largest = largest_gguf_gib().get(repo_id.lower(), 0)
+                if largest < int(dict(declared_files).get(gguf_filename) or 0) / 1024**3:
+                    plan.estimates["largest_gguf_gib"] = largest
         except Exception:  # noqa: BLE001 -- failed sizing must not refuse a load
             return None
         message = unified_memory_shortfall_message(plan, family = fam.name)

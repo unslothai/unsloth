@@ -3801,7 +3801,13 @@ def _unified_memory_shortfall_text(plan: Any, family: Optional[str]) -> Optional
         )
     # Text encoders and VAE load dense whatever the quant, so past this floor no quant fits.
     floor = int(companions or 0) + int(overhead or 0)
-    if companions and floor > int(budget):
+    largest = float(estimates.get("largest_gguf_gib") or 0)
+    if largest:
+        advice = (
+            "A smaller GGUF file of this model loads on this device: pick one of up to "
+            f"{largest * 1.024**3:.1f} GB."
+        )
+    elif companions and floor > int(budget):
         advice = (
             f"Its text encoders and VAE alone need about {floor / 1024:.0f} GB, so a lower quant of "
             "the main model will not fit either. Use a smaller model, or free memory by closing "

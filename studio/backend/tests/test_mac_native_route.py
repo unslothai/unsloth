@@ -382,3 +382,75 @@ def test_a_stalled_hub_keeps_pytorch_and_never_holds_the_load(mac, monkeypatch):
     monkeypatch.setattr(huggingface_hub.HfApi, "model_info", stalled)
     assert [_outgrows(KLEIN), _outgrows(KLEIN)] == [False, False]
     assert asked == [hub.METADATA_TIMEOUT_SECONDS]
+
+
+KLEIN_4B = ("unsloth/FLUX.2-klein-4B-GGUF", "flux-2-klein-4b-Q4_K_M.gguf", 2483)
+KLEIN_4B_Q3 = (KLEIN_4B[0], "flux-2-klein-4b-Q3_K_M.gguf", 1974)
+
+
+@pytest.mark.parametrize("gb", [8, 16, 18, 24, 32, 36])
+def test_the_page_learns_which_files_load(mac, monkeypatch, gb):
+    from core.inference import mac_native_route as route
+
+    picks = (KLEIN, KLEIN_Q2, QWEN21, QWEN21_Q3, QWEN, QWEN_Q5, FLUX_Q2, KLEIN_4B, KLEIN_4B_Q3)
+    mac(gb, sizes = picks)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    limits = route.largest_gguf_gib()
+    loads = {}
+    for repo, name, mib in picks:
+        fam = detect_family(repo)
+        base = route.resolve_base_repo(fam, route.named_variant_base(fam, repo, name))
+        loads[name] = _outgrows((repo, name)) or not route._outgrows(
+            fam, base, mib * MIB, _target()
+        )
+        assert (mib / 1024 <= limits[repo.lower()]) is loads[name], (gb, name)
+    if gb == 8:
+        assert [name for name, ok in loads.items() if ok] == [KLEIN_4B_Q3[1]]
+
+
+def test_the_page_keeps_its_own_rule_for_what_mlx_draws(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    mac(8)
+    turbo = "unsloth/z-image-turbo-gguf"
+    monkeypatch.setattr(route, "_LARGEST", {})
+    assert route.largest_gguf_gib()[turbo] == 0
+    monkeypatch.setattr(route, "_LARGEST", {})
+    monkeypatch.setenv("UNSLOTH_DIFFUSION_MLX", "auto")
+    monkeypatch.setattr(r, "_mlx_host_refusal", lambda: None)
+    monkeypatch.setattr(r, "_mlx_runtime_refusal", lambda: None)
+    limits = route.largest_gguf_gib()
+    assert turbo not in limits and limits[KLEIN[0].lower()] == 0
+
+
+def test_without_the_native_engine_the_limit_is_pytorchs(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+
+    mac(24)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    both = route.largest_gguf_gib()[QWEN21[0].lower()]
+    monkeypatch.setattr(route, "_LARGEST", {})
+    monkeypatch.setenv(route.MAC_NATIVE_WHEN_SHORT_ENV, "0")
+    assert QWEN21_Q3[2] / 1024 < route.largest_gguf_gib()[QWEN21[0].lower()] < both
+
+
+def test_a_refused_file_names_the_size_that_loads(mac, monkeypatch):
+    from core.inference import mac_native_route as route
+    from core.inference.diffusion import DiffusionBackend
+
+    answer = lambda *_a, **_k: _target()  # noqa: E731
+    monkeypatch.setattr(DiffusionBackend, "_target_for_ordinal", answer)
+    monkeypatch.setattr(route, "_LARGEST", {})
+    mac(8)
+
+    def refused(pick):
+        repo, name, mib = pick
+        fam = detect_family(repo)
+        files = [(name, mib * MIB), ("text_encoder/model.safetensors", 7672 * MIB)]
+        return DiffusionBackend().declared_footprint_shortfall(
+            fam, repo, fam.base_repo, kind = "gguf", declared_files = files, gguf_filename = name
+        )
+
+    klein = refused(KLEIN_4B)
+    assert "pick one of up to 2.1 GB" in klein and "lower quant" not in klein
+    assert "Use a smaller model" in refused(KLEIN)
