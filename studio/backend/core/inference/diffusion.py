@@ -23265,6 +23265,10 @@ class DiffusionBackend:
                         "active_loras": _active_lora_pairs(state.pipe),
                         "workflow": workflow,
                         "reference_resolution": ref_resolution,
+                        # Match Image 1 can use a different grid than the same explicit size.
+                        "edit_match_source": True
+                        if ideogram46_source_size and workflow == "edit"
+                        else None,
                         "localized_edit": localized_edit.mode
                         if localized_edit is not None
                         else None,

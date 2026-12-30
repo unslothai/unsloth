@@ -3234,7 +3234,7 @@ export function ImagesPage({
     setControlImage(null);
     const rescaled = overLimit
       ? { description: `${base.width} × ${base.height} is over this model's limit, so the output matches Image 1.` }
-      : restored.width !== base.width || restored.height !== base.height
+      : shown.editSizing !== "source" && (restored.width !== base.width || restored.height !== base.height)
         ? { description: `Size scaled to ${restored.width} × ${restored.height} to fit the ${MIN_DIM}-${limits.maxSide} range.` }
         : undefined;
     const conditioned =

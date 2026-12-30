@@ -6568,6 +6568,9 @@ class GalleryImage(BaseModel):
     reference_resolution: Optional[int] = Field(
         None, description = "Condition-image preprocessing resolution, when the model has one"
     )
+    edit_match_source: Optional[bool] = Field(
+        None, description = "The edit took its size from Image 1, not an explicit width and height"
+    )
     localized_edit: Optional[str] = Field(
         None, description = "Localized edit convention used: annotate, paint or mask"
     )

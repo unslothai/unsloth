@@ -61410,6 +61410,7 @@ async def _generate_diffusion_image_run(
                                 "base_shift",
                                 "max_shift",
                                 "embeddings",
+                                "edit_match_source",
                                 "mask_blur",
                                 "inpaint_only_masked",
                                 "inpaint_padding",

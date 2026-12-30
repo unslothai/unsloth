@@ -404,6 +404,7 @@ export interface GalleryImage {
   hires_guidance?: number | null;
   hires_base_width?: number | null;
   hires_base_height?: number | null;
+  edit_match_source?: boolean | null;
   snapback?: boolean | null;
   sources?: {
     init?: ImageSourceRef;
