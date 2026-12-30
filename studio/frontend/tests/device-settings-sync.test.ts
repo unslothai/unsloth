@@ -851,6 +851,25 @@ test("a debounced migration cannot overwrite a direct save awaiting its reply", 
   }
 });
 
+test("an explicit revert to the draft base still checks for a conflicting edit", async () => {
+  freshBrowser();
+  const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
+  useGlobalSystemPromptStore.setState(updated);
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (_url, init) => {
+    if (init?.method === "PUT") {
+      const patch = JSON.parse(String(init.body)).globalSystemPrompt;
+      if (patch.systemPrompt === original.systemPrompt) return new Response(null, { status: 409 });
+    }
+    return Response.json({ ...empty, globalSystemPrompt: updated });
+  };
+  try {
+    assert.deepEqual(await saveGlobalPrompt({ systemPrompt: original.systemPrompt }, original), updated);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
 test("a partial prompt save finishes a pending reset instead of restoring old variables", async () => {
   freshBrowser();
   const { saveGlobalPrompt } = await import("../src/features/settings/hooks/use-device-settings-sync.ts");
@@ -863,7 +882,7 @@ test("a partial prompt save finishes a pending reset instead of restoring old va
     return Response.json({ ...empty, globalSystemPrompt: server });
   };
   try {
-    await saveGlobalPrompt(updated, blank);
+    await saveGlobalPrompt({ systemPrompt: updated.systemPrompt }, blank);
     assert.deepEqual(server, updated);
     assert.equal(useGlobalSystemPromptStore.getState().systemVariables, "");
     assert.equal(readPending().globalSystemPrompt, false);

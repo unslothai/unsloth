@@ -264,17 +264,17 @@ function migratePrompt(
   return saveClientPreferences({ ...changes, globalSystemPrompt: {} }, base);
 }
 
-export async function saveGlobalPrompt(value: GlobalSystemPrompt, base: GlobalSystemPrompt) {
+export async function saveGlobalPrompt(changes: Partial<GlobalSystemPrompt>, base: GlobalSystemPrompt) {
   const account = localStorage.getItem(BROWSER_ACCOUNT_KEY);
   if (accountTransitionPending()) throw new Error("Account changed");
   const snapshot = promptSnapshot();
-  const result = saving.then(() => writeGlobalPrompt(value, base, account, snapshot));
+  const result = saving.then(() => writeGlobalPrompt(changes, base, account, snapshot));
   saving = result.then(() => undefined, () => undefined);
   return result;
 }
 
 async function writeGlobalPrompt(
-  value: GlobalSystemPrompt,
+  changes: Partial<GlobalSystemPrompt>,
   base: GlobalSystemPrompt,
   account: string | null,
   snapshot: ReturnType<typeof promptSnapshot>,
@@ -287,9 +287,6 @@ async function writeGlobalPrompt(
     if (accountTransitionPending() || !sameBrowserAccount(account)) throw new Error("Account changed");
     if (snapshot.current()) clearSent({ globalSystemPrompt: pending });
   }
-  const changes = Object.fromEntries(
-    Object.entries(value).filter(([key, text]) => base[key as keyof GlobalSystemPrompt] !== text),
-  );
   let saved;
   try {
     saved = await saveClientPreferences({ globalSystemPrompt: changes }, base);

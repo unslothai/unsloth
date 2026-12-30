@@ -76,11 +76,13 @@ beforeEach(() => {
   const known: Props = {
     "../hooks/use-device-settings-sync": {
       refreshGlobalPrompt: async () => {},
-      saveGlobalPrompt: async (value: {systemPrompt: string}, base: {systemPrompt: string}) => {
+      saveGlobalPrompt: async (value: {systemPrompt?: string}, base: {systemPrompt: string}) => {
         writes.push(value);
         await inFlight;
-        if (base.systemPrompt !== saved.prompt) return { systemPrompt: saved.prompt, systemVariables: "" };
-        saved.prompt = value.systemPrompt;
+        if (value.systemPrompt !== undefined) {
+          if (base.systemPrompt !== saved.prompt) return { systemPrompt: saved.prompt, systemVariables: "" };
+          saved.prompt = value.systemPrompt;
+        }
         return null;
       },
     },
@@ -331,7 +333,7 @@ test("editing variables in the reopened dialog keeps the submitted inline prompt
   await next.settle();
   await next.click("save");
   assert.equal(saved.prompt, "submitted");
-  assert.deepEqual(writes.at(-1), { systemPrompt: "submitted", systemVariables: "{}" });
+  assert.deepEqual(writes.at(-1), { systemVariables: "{}" });
 });
 
 test("a reopened prompt draft can revert a completed save", async () => {

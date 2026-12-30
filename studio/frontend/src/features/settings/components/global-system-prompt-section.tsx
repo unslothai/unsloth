@@ -61,10 +61,11 @@ export function GlobalSystemPromptSection() {
   const dirty = text !== systemPrompt || variablesDirty;
 
   const save = async (input: SystemPromptEditorValue) => {
-    const value = {
-      systemPrompt: promptEdited ? input.systemPrompt : original.systemPrompt,
-      systemVariables: variablesEdited ? input.systemVariables : original.systemVariables,
+    const changes = {
+      ...(promptEdited && input.systemPrompt !== systemPrompt && { systemPrompt: input.systemPrompt }),
+      ...(variablesEdited && input.systemVariables !== savedVariables && { systemVariables: input.systemVariables }),
     };
+    const value = { ...original, ...changes };
     if (variablesDirty && getPromptVariablesError(value.systemVariables)) {
       setEditorOpen(true);
       return;
@@ -74,7 +75,7 @@ export function GlobalSystemPromptSection() {
     setDrafts({ promptSaving: value });
     setSaving(true);
     try {
-      const conflict = await saveGlobalPrompt(value, original);
+      const conflict = await saveGlobalPrompt(changes, original);
       const current = usePersonalizationDraftsStore.getState();
       if (current.promptSaving !== value) return;
       if (
