@@ -55,6 +55,9 @@ import warnings
 
 import pytest
 
+# Imported under both names.
+pytest.register_assert_rewrite("tests._cp_tp_rl_runs", "_cp_tp_rl_runs")
+
 # Else model loads hit Hugging Face's limit of 500 requests in 5 minutes.
 os.environ.setdefault("UNSLOTH_DISABLE_STATISTICS", "1")
 os.environ.setdefault("UNSLOTH_NVIDIA_LIBRARY_PROBE", "0")
