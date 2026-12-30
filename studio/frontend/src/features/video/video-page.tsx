@@ -2608,6 +2608,12 @@ function VideoGenerator({
             duration: 15000,
           });
         }
+        if (loaded.slower_notice) {
+          toast.warning("Videos take longer on this computer", {
+            description: loaded.slower_notice,
+            duration: 30000,
+          });
+        }
         if (loaded.processor_notice) {
           toast.warning("Graphics card not used", {
             description: loaded.processor_notice,

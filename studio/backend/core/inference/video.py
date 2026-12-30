@@ -57,6 +57,7 @@ from loggers import get_logger
 from utils.gpu_memory_events import invalidates_gpu_memory as _invalidates_gpu_memory
 from utils.native_parts import is_installed
 
+from .._triton_guard import slower_notice
 from .diffusion_int8_attention import annotate_resolved as int8_annotate_resolved
 from .diffusion_int8_cutlass_preraced import video_load_scope as preraced_video_load_scope
 from .diffusion_int8_attention import resolve_policy as int8_attention_policy
@@ -24780,6 +24781,9 @@ class VideoBackend:
             "request_prefetch": request_prefetch_status(getattr(state, "pipe", None)),
             "resolved": resolved,
             "load_notice": getattr(state, "load_notice", None),
+            "slower_notice": None
+            if getattr(state, "engine", None) == "sd_cpp"
+            else slower_notice(),
             "processor_notice": getattr(state, "processor_notice", None),
             "engine_build": getattr(state, "engine_build", None),
         }

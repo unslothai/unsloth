@@ -34,6 +34,7 @@ TRITON_MIN_CAPABILITY = (7, 0)
 _LOCK = threading.Lock()
 _CHECKED = False
 _OFF_REASON: str | None = None
+_NOTICE: str | None = None
 
 # Memoised answers that may predate the check.
 _STALE_CACHE_NAMES = ("kernel", "triton", "toolchain", "torch_compile_runtime")
@@ -45,6 +46,11 @@ def triton_off_reason() -> str | None:
     if _OFF_REASON is not None or not _enabled():
         return _OFF_REASON
     return _too_old_for_smart_app_control() or _off_already()
+
+
+def slower_notice() -> str | None:
+    """For the page: why pictures and videos are slower, where the user can change it."""
+    return _NOTICE
 
 
 def _enabled() -> bool:
@@ -284,15 +290,20 @@ def _package_spec() -> str:
     return "triton"
 
 
+def _install_command(flag: str = "") -> str:
+    """For Studio's own environment, which uv makes without pip."""
+    python = f'"{sys.executable}"' if " " in sys.executable else sys.executable
+    if importlib.util.find_spec("pip") is None:
+        return f'uv pip install --python {python} {flag}"{_package_spec()}"'
+    return f'{python} -m pip install {flag}"{_package_spec()}"'
+
+
 def _explain_import(exc: BaseException) -> tuple[str, str]:
     if isinstance(exc, ModuleNotFoundError) and exc.name == "triton":
-        return (
-            "the triton package is not installed",
-            f'Install it (pip install "{_package_spec()}")',
-        )
+        return "the triton package is not installed", f"Install it: {_install_command()}"
     return (
         f"the triton package cannot be imported ({type(exc).__name__}: {str(exc)[:200]})",
-        f'Install it again (pip install --force-reinstall "{_package_spec()}")',
+        f"Install it again: {_install_command('--force-reinstall ')}",
     )
 
 
@@ -391,8 +402,10 @@ def _give_up(
     log: logging.Logger,
     explain = _explain,
 ) -> None:
+    global _NOTICE
     reason, fix = explain(exc)
     _switch_off(reason)
+    _NOTICE = f"Triton cannot build GPU kernels here: {reason}. {fix}, then restart Studio."
     log.warning(
         "Triton cannot build GPU kernels on this machine: %s. %s. %s, then restart Studio.",
         reason,

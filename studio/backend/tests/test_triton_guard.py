@@ -581,7 +581,9 @@ def test_a_load_without_the_triton_package_never_compiles(backend, broken):
         _NO_TRITON.format(broken = broken)
         + _LOAD_THEN_RENDER.format(backend = backend).replace(
             "load.join()", "load.join()\ntorch.cuda.is_available = lambda: CARD"
-        ),
+        )
+        + "from core import _triton_guard\nout(**json.loads(json.dumps(dict(result = [add, compiled, bmm], "
+        "have_triton = bias._HAVE_TRITON, compile = torch_compile_runtime_available(), notice = _triton_guard.slower_notice()))))\n",
         {"TORCHDYNAMO_DISABLE": ""},
     )
     assert got["result"] == [64.0, 96.0, 54.0]
@@ -590,6 +592,8 @@ def test_a_load_without_the_triton_package_never_compiles(backend, broken):
     assert len(told) == 1, got
     assert "pip install" in told[0] and "Pictures and videos still work" in told[0]
     assert ("cannot be imported" if broken else "is not installed") in told[0]
+    assert ("cannot be imported" if broken else "is not installed") in got["notice"]
+    assert "pip install" in got["notice"] and sys.executable in got["notice"]
 
 
 def test_a_healthy_machine_keeps_triton_and_runs_no_compiler():
