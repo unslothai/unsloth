@@ -60,7 +60,7 @@ export function useDownloadOffers(scope: MediaScope, card?: number | null) {
   return useCallback(
     async (pick: OfferPick, plan: PlanOffer): Promise<DownloadOffersRequest | null> => {
       if (!now.current.host.mediaOffers && (await measuredSystemInfo())?.media_offers) {
-        for (let i = 0; i < 20 && !now.current.host.mediaOffers; i++)
+        for (let i = 0; i < 100 && !now.current.host.mediaOffers; i++)
           await new Promise((drawn) => setTimeout(drawn, 50));
       }
       const found = offersOfPick(

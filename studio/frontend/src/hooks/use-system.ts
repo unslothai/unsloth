@@ -364,7 +364,7 @@ export async function probeMediaCapabilities(
 }
 
 /** The PC was measured, by this call when nobody asked before; null after `limitMs`. */
-export async function measuredSystemInfo(limitMs = 15_000): Promise<SystemInfoResponse | null> {
+export async function measuredSystemInfo(limitMs = 45_000): Promise<SystemInfoResponse | null> {
   const known = () =>
     cachedSystem && (cachedSystem.media_offers || cachedSystem.media_capabilities_pending !== true)
       ? cachedSystem
@@ -372,8 +372,13 @@ export async function measuredSystemInfo(limitMs = 15_000): Promise<SystemInfoRe
   if (known()) return known();
   const limit = new AbortController();
   const timer = window.setTimeout(() => limit.abort(), limitMs);
+  const ask = async () => {
+    // A server that has measured already says so at once; its probe can take many seconds.
+    await fetchSystemInfo();
+    if (!known()) await probeMediaCapabilities(limit.signal);
+  };
   await Promise.race([
-    probeMediaCapabilities(limit.signal),
+    ask(),
     new Promise<void>((done) => limit.signal.addEventListener("abort", () => done(), { once: true })),
   ]);
   window.clearTimeout(timer);
