@@ -2981,7 +2981,7 @@ export function AudioPage({
       audioToolPanelsFor("speak", toolContext).some(({ id }) => isInstructionPanel(id)));
   const missing = inputsThere && modelFits && !busyIsOpening ? generateBlocker : null;
   const emptyCard = (picked: AudioSourceSelection | null, status: AudioSourceStatus) =>
-    picked === null || sourceCardEmpty(status);
+    picked === null || sourceCardEmpty(status) || status.phase === "recording";
   const convertSourceEmpty = emptyCard(convert.source, convert.sourceStatus);
   const slot =
     toolKey === "clone"

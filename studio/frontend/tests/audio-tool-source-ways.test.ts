@@ -58,6 +58,12 @@ test("convert: the buttons serve the sound that is missing", async () => {
   assert.equal(ways(), "target");
   await say("setSourceStatus", deleted);
   assert.equal(ways(), "source");
+  const record = () => page.find("RecordButton").at(-1)?.props;
+  let stopped = 0;
+  page.find("ConvertBox")[0].props.convert.sourceHandle.current = { stop: () => void stopped++ };
+  await say("setSourceStatus", { phase: "recording", startedAt: 1 });
+  record()?.onStop();
+  assert.equal(stopped, 1, "Stop must reach the recording that replaces the lost source");
   await say("setSourceStatus", { phase: "ready" });
   await page.act(() => useAudioConvertStore.setState({ target: clip("b") }));
   assert.equal(ways(), "none");
