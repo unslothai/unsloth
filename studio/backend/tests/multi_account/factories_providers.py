@@ -470,8 +470,27 @@ _SPEECH_MODELS_REASON = (
     "a saved key would send the lookup to api.openai.com, so the keyless connection's 400 "
     "shows the caller reached alice's row; every other caller is refused before that"
 )
+_SERVER_MODELS_REASON = (
+    "owner-only route: a managed account gets 403 whether or not the connection is its own, and "
+    "the owner still cannot reach alice's connection"
+)
+
+
+def _server_models(body = None) -> Factory:
+    return Factory(
+        "prov-provider",
+        body,
+        right = (403,),
+        wrong = (403,),
+        fragment = "Only the installation owner",
+        reason = _SERVER_MODELS_REASON,
+    )
+
 
 FACTORIES = {
+    "routes.providers:GET:/{provider_id}/server-models": _server_models(),
+    "routes.providers:POST:/{provider_id}/server-models/load": _server_models({"model": "m"}),
+    "routes.providers:POST:/{provider_id}/server-models/unload": _server_models({"model": "m"}),
     "routes.providers:PUT:/{provider_id}": Factory(
         "prov-provider", {"display_name": EDITED}, fragment = EDITED
     ),

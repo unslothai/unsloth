@@ -103,7 +103,12 @@ async def scene(
         await add.click()
         dialog = page.get_by_role("dialog", name = "Link a server folder")
         await expect(dialog).to_be_visible()
-        assert await dialog.evaluate("el => el.getBoundingClientRect().right <= innerWidth")
+        # On a phone the dialog is as wide as the screen, so rounding while it zooms in can pass the edge.
+        right, screen = await dialog.evaluate(
+            "async el => { await Promise.all(el.getAnimations().map(a => a.finished));"
+            " return [el.getBoundingClientRect().right, innerWidth]; }"
+        )
+        assert right <= screen, (right, screen)
         await page.screenshot(path = str(output / f"{width}-picker.png"), animations = "disabled")
         await dialog.get_by_role("button", name = "Manuals").click()
         await expect(dialog).not_to_be_visible()

@@ -483,6 +483,7 @@ def engine(monkeypatch, tmp_path):
     monkeypatch.setattr(native, "_native_accelerator", lambda: "auto")
     monkeypatch.setattr(sd_cpp_backend, "ensure_sd_cpp_binary", lambda **_: str(cli))
     monkeypatch.setattr(native, "_publish_expected_bytes", lambda *_a: None)
+    monkeypatch.setattr(video_cpu_host, "cpu_video_host_capacity_mib", lambda *_a: 64 * 1024)
 
     def fetch(_repo, filename, *_a, **_k):
         path = tmp_path / "models" / filename

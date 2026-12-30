@@ -21,7 +21,9 @@ def test_generate_continues_the_cache_it_returned():
         "-m",
         "pytest",
         "-q",
-        "-rs",
+        "-rsfE",
+        "--tb=short",
+        "--disable-warnings",  # they filled the part of the output that is kept
         "-p",
         "no:cacheprovider",
         "-o",

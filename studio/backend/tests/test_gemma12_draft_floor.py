@@ -23,6 +23,7 @@ def test_gemma12_one_row_floor(tmp_path):
     cases = {
         "auto": ("cuda-linux", 10, {}),
         "windows": ("cuda-win", 10, {}),
+        "neutral": ("cuda-linux", 10, {"extra_args": ["--metrics"]}),
         "amd": ("vulkan-linux", 10, {"card": "AMD Radeon RX 6700"}),
         "arc": ("vulkan-win", 10, {"card": "Intel(R) Arc(TM) B570 Graphics"}),
         "rocm": ("rocm-linux", 10, {}),
@@ -50,7 +51,7 @@ def test_gemma12_one_row_floor(tmp_path):
         if name == "width":
             assert h.flag(after, "-c") == h.flag(on[ids["auto"]][2], "-c")
             continue
-        if name != "auto":
+        if name not in ("auto", "neutral"):
             assert after == before
             continue
         assert "--no-mmproj-offload" in before

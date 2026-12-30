@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
+import functools
 import sys
 from pathlib import Path
 
@@ -23,12 +24,19 @@ OPTIONS = dict(
 )
 
 
+@functools.lru_cache(maxsize = None)
+def _folder(repo):
+    """One download for all tests: a request that the Hub refuses would fail one of 16 loads."""
+    from huggingface_hub import snapshot_download
+    return snapshot_download(repo)
+
+
 @pytest.fixture(params = ["tiny-Gemma3ForConditionalGeneration", "tiny-LlamaForCausalLM-3.2"])
 def model(request):
     from unsloth import FastModel
 
     model, _ = FastModel.from_pretrained(
-        f"trl-internal-testing/{request.param}",
+        _folder(f"trl-internal-testing/{request.param}"),
         load_in_4bit = False,
         dtype = torch.float32,
         max_seq_length = 2048,
