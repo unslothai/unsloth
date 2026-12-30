@@ -2205,7 +2205,8 @@ def slow_name(monkeypatch):
 
 
 def test_a_slow_name_keeps_the_same_tunnel_until_it_answers(monkeypatch, slow_name):
-    answers = iter([None, False, None, False, None, True])
+    # One good answer, then an error again: only two good ones in a row count.
+    answers = iter([None, False, None, True, None, False, None, True, None, True])
     seen, waits = [], []
 
     def _probe(_address, host, *_a):
@@ -2215,6 +2216,7 @@ def test_a_slow_name_keeps_the_same_tunnel_until_it_answers(monkeypatch, slow_na
     monkeypatch.setattr(ct, "_probe_edge", _probe)
     url = ct.start_studio_tunnel(8080, address_wait = 60, on_address_wait = lambda: waits.append(1))
     assert url == "https://words.trycloudflare.com"
+    assert next(answers, "all asked") == "all asked"
     assert len(slow_name) == 1 and slow_name[0].running and waits == [1]
     assert {host for host, _status in seen} == {"words.trycloudflare.com"}
     assert all(

@@ -877,6 +877,7 @@ def _wait_for_address(
         on_wait()
     deadline = time.monotonic() + seconds
     unreachable = 0
+    served = False
     while time.monotonic() < deadline and unreachable < _ADDRESS_MAX_UNREACHABLE:
         _cancel_retry.wait(_ADDRESS_POLL_DELAY)
         with _active_lock:
@@ -887,9 +888,11 @@ def _wait_for_address(
         answers = [_probe_edge(address, host) for address in _edge_addresses()]
         if True not in answers and False not in answers:
             answers = [_probe_through_proxy(url, host)]
-        if True in answers:
+        # A new name still answers 530 now and then for a few seconds, so one good answer is not enough.
+        if served and True in answers:
             return True
-        unreachable = 0 if False in answers else unreachable + 1
+        served = True in answers
+        unreachable = 0 if served or False in answers else unreachable + 1
     return False
 
 
