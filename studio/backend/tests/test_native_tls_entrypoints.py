@@ -123,7 +123,6 @@ def test_prebuilt_installer_core_injects_at_import():
 
 @pytest.mark.parametrize("flag, module", [("1", "truststore._api"), ("0", "ssl")])
 def test_the_package_installer_checks_certificates_like_the_system(flag, module):
-    """GitHub's chain fails in Python alone when Windows still holds an expired copy of its root (#28213)."""
     code = (
         "import os, ssl, sys; sys.path.insert(0, 'studio'); import install_python_stack; "
         "print(ssl.SSLContext.__module__, 'UV_SYSTEM_CERTS' in os.environ)"
