@@ -223,6 +223,28 @@ export function stageLegacyHfTokenForMigration(value: string): void {
 
 
 
+// Studio cannot read the saved token for a while (503), e.g. when Windows holds a library back at start.
+const UNAVAILABLE_RETRY_MS = 60_000;
+const UNAVAILABLE_RETRIES = 15;
+let unavailableRetry: ReturnType<typeof setTimeout> | null = null;
+let unavailableRetriesLeft = UNAVAILABLE_RETRIES;
+
+function forgetUnavailableRetry(): void {
+  if (unavailableRetry !== null) clearTimeout(unavailableRetry);
+  unavailableRetry = null;
+  unavailableRetriesLeft = UNAVAILABLE_RETRIES;
+}
+
+function readAgainLater(error: unknown): void {
+  if ((error as { status?: number } | null)?.status !== 503) return;
+  if (unavailableRetry !== null || unavailableRetriesLeft <= 0) return;
+  unavailableRetriesLeft -= 1;
+  unavailableRetry = setTimeout(() => {
+    unavailableRetry = null;
+    void hydrateHfTokenFromBackend().catch(() => undefined);
+  }, UNAVAILABLE_RETRY_MS);
+}
+
 let hydrationPromise: Promise<void> | null = null;
 let hydrationReplayRequested = false;
 
@@ -272,9 +294,15 @@ export function hydrateHfTokenFromBackend(): Promise<void> {
         removeLegacyToken(expectedToken);
       },
     });
-  })().finally(() => {
-    if (sessionRevision === authSessionRevision) hydrationPromise = null;
-  });
+    if (sessionRevision === authSessionRevision) forgetUnavailableRetry();
+  })()
+    .catch((error: unknown) => {
+      if (sessionRevision === authSessionRevision) readAgainLater(error);
+      throw error;
+    })
+    .finally(() => {
+      if (sessionRevision === authSessionRevision) hydrationPromise = null;
+    });
   return hydrationPromise;
 }
 
@@ -297,6 +325,7 @@ export async function refreshHfTokenFromBackend(): Promise<void> {
 function resetHfCredentialSession(): void {
   authSessionRevision += 1;
   persistenceRevision += 1;
+  forgetUnavailableRetry();
   hydrationPromise = null;
   hydrationReplayRequested = false;
   serverCredentialHydrated = false;

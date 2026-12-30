@@ -439,6 +439,41 @@ async function settled(
   }
 }
 
+test("a saved token that Studio cannot read yet arrives without a reload", async (t) => {
+  const { store } = installLocalStorageFake();
+  store.set("unsloth_auth_token", "session-token");
+  const originalFetch = globalThis.fetch;
+  let reads = 0;
+  globalThis.fetch = (async () => {
+    reads += 1;
+    const [body, status] = reads < 3
+      ? [{ detail: "Encryption for saved keys is not available." }, 503]
+      : [{ token: "hf_server", has_token: true }, 200];
+    return new Response(JSON.stringify(body), {
+      status: status as number,
+      headers: { "Content-Type": "application/json" },
+    });
+  }) as typeof fetch;
+  const hfStore = await import("../src/features/hub/stores/hf-token-store.ts");
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const settle = async () => {
+    for (let i = 0; i < 50; i += 1) await new Promise((resolve) => setImmediate(resolve));
+  };
+  try {
+    await assert.rejects(hfStore.hydrateHfTokenFromBackend(), /not available/);
+    for (const [seen, arrived] of [[2, false], [3, true], [3, true]] as const) {
+      t.mock.timers.tick(60_000);
+      await settle();
+      assert.equal(reads, seen);
+      assert.equal(hfStore.getHfToken() === "hf_server", arrived);
+    }
+  } finally {
+    globalThis.fetch = originalFetch;
+    Reflect.deleteProperty(globalThis, "window");
+    Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
+
 test("HF hydration does not overwrite an in-flight user edit", async () => {
   const { store } = installLocalStorageFake();
   store.set("unsloth_auth_token", "session-token");
