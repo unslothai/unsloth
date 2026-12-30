@@ -7,16 +7,17 @@ import type { Element, Root } from "hast";
 
 import {
   CITATION_REF_TAG,
+  addMissingCitations,
   rehypeCitationRefs,
-  rememberCitedReply,
   supportingSentence,
-  withoutCitationMarkers,
   withoutSourceMarks,
 } from "../src/components/assistant-ui/citation-refs.ts";
 import {
   citationsByNumber,
   numberedCitations,
 } from "../src/components/assistant-ui/citation-utils.ts";
+import { markdownToSpeechText } from "../src/features/chat/utils/speech-text.ts";
+import { holdBackSourceMark, readableSourceMarks } from "../src/lib/source-marks.ts";
 
 const el = (tagName: string, ...children: (Element | string)[]): Element => ({
   type: "element",
@@ -27,13 +28,14 @@ const el = (tagName: string, ...children: (Element | string)[]): Element => ({
   ),
 });
 
+const cite = rehypeCitationRefs as unknown as (options: {
+  numbers: number[];
+  bracketed?: boolean;
+}) => (tree: Root) => void;
+
 function run(numbers: number[], ...children: (Element | string)[]): Root {
   const tree: Root = { type: "root", children: [el("p", ...children)] };
-  (
-    rehypeCitationRefs as unknown as (options: { numbers: number[] }) => (
-      tree: Root,
-    ) => void
-  )({ numbers })(tree);
+  cite({ numbers })(tree);
   return tree;
 }
 
@@ -90,10 +92,27 @@ const PASSAGES = [
   },
 ];
 
-test("similar wording never creates a citation", () => {
-  for (const passage of PASSAGES) {
-    assert.equal(withoutSourceMarks(passage.text, PASSAGES), passage.text);
-    assert.equal(show(run([4, 5], passage.text)), "<p>" + passage.text);
+test("a reply without numbers gets only the ones it plainly comes from", () => {
+  assert.equal(
+    addMissingCitations(
+      "The Falcon speaker has a mass of 495 grams. A full charge gives 14 hours.\nFaults on the Harbor are repaired free for 40 months.",
+      PASSAGES,
+    ),
+    "The Falcon speaker has a mass of 495 grams. A full charge gives 14 hours. 【source:4】\nFaults on the Harbor are repaired free for 40 months. 【source:5】",
+  );
+  assert.match(
+    addMissingCitations(
+      "- Speakers\n    - The Falcon speaker has a mass of 495 grams.",
+      PASSAGES,
+    ),
+    /grams\. 【source:4】$/,
+  );
+  for (const [open, close] of [
+    ["`", "`"],
+    ["[", "](/a)"],
+  ]) {
+    const text = `Intro.\n${open}The Falcon speaker has a mass of 495 grams. Falcon grams${close}.`;
+    assert.equal(addMissingCitations(text, PASSAGES), `${text} 【source:4】`);
   }
   for (const text of [
     "The documents do not say how long the Falcon speaker is under guarantee.",
@@ -103,19 +122,8 @@ test("similar wording never creates a citation", () => {
     "Run this:\n\n    Falcon speaker mass 495 grams strap attached",
     "| Falcon speaker | mass 495 grams | strap attached |",
   ]) {
-    assert.equal(withoutSourceMarks(text, PASSAGES), text);
+    assert.equal(addMissingCitations(text, PASSAGES), text);
   }
-});
-
-test("read aloud leaves out citations, and only in replies that have them", () => {
-  const reply = "It weighs 495 g 【source:2】.";
-  assert.equal(withoutCitationMarkers(reply), reply);
-  rememberCitedReply(reply, [1, 2]);
-  assert.equal(withoutCitationMarkers(reply), "It weighs 495 g.");
-  assert.equal(
-    withoutCitationMarkers("The output is [2]."),
-    "The output is [2].",
-  );
 });
 
 test("a number that two searches of an old reply share names no passage", () => {
@@ -140,8 +148,6 @@ test("a number that two searches of an old reply share names no passage", () => 
   );
   assert.deepEqual(numbers(search([1, "a"]), search([2, "d"])), [1, 2]);
 });
-
-const LEASE = [1, 2, 3].map((number) => ({ number, text: "The rent is due on the 5th." }));
 
 test("a copied reply loses its source marks", () => {
   for (const [written, copied] of [
@@ -180,7 +186,7 @@ test("a copied reply loses its source marks", () => {
     ["It costs 5【source:1】, 【source:2】. Pay【source:1】; 【source:2】now.", "It costs 5. Pay now."],
     ["A <code>b</code> c 【source:1】, <code>d</code>.", "A <code>b</code> c, <code>d</code>."],
   ])
-    assert.equal(withoutSourceMarks(written, LEASE), copied);
+    assert.equal(withoutSourceMarks(written), copied);
 });
 
 test("a copied reply keeps numbers that are no source marks", () => {
@@ -220,36 +226,79 @@ test("a copied reply keeps numbers that are no source marks", () => {
     "| Name |\n| --- |\n| <code>argv[1]</code> |",
     "~~[1]~~\n\nPay by Friday.",
   ])
-    assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th 【source:2】.`, LEASE), `${kept}\n\nDue on the 5th.`);
-  const rules = [{ number: 1, text: "[1] Quiet hours start at 22:00.\n[2] The door stays shut." }, LEASE[1]];
-  assert.equal(withoutSourceMarks("Clauses [1], [2] govern the rent 【source:1】.", rules), "Clauses [1], [2] govern the rent.");
-  assert.equal(withoutSourceMarks("Clauses [1, 2] govern the rent 【source:1】.", rules), "Clauses [1, 2] govern the rent.");
-  assert.equal(withoutSourceMarks("Rule [1] covers noise 【source:1】.", rules), "Rule [1] covers noise.");
-  assert.equal(withoutSourceMarks("Clause [1].", []), "Clause [1].");
-  assert.equal(withoutSourceMarks("Try 【source:1】. Use `values[2]", LEASE), "Try. Use `values[2]");
-  const code = [{ number: 1, text: 'Read argv[1], grid[1], grid[1][2] and row["1"].' }, LEASE[1]];
-  assert.equal(withoutSourceMarks('return row["1"]; 【source:1】', code), 'return row["1"];');
-  assert.equal(withoutSourceMarks("資料【source:1】です。 Run 【source:1】 now.", code), "資料です。 Run now.");
+    assert.equal(withoutSourceMarks(`${kept}\n\nDue on the 5th 【source:2】.`), `${kept}\n\nDue on the 5th.`);
+  assert.equal(withoutSourceMarks("Clauses [1], [2] govern the rent 【source:1】."), "Clauses [1], [2] govern the rent.");
+  assert.equal(withoutSourceMarks("Clauses [1, 2] govern the rent 【source:1】."), "Clauses [1, 2] govern the rent.");
+  assert.equal(withoutSourceMarks("Rule [1] covers noise 【source:1】."), "Rule [1] covers noise.");
+  assert.equal(withoutSourceMarks("Clause [1]."), "Clause [1].");
+  assert.equal(withoutSourceMarks("Try 【source:1】. Use `values[2]"), "Try. Use `values[2]");
+  assert.equal(withoutSourceMarks('return row["1"]; 【source:1】'), 'return row["1"];');
+  assert.equal(withoutSourceMarks("資料【source:1】です。 Run 【source:1】 now."), "資料です。 Run now.");
   assert.equal(
-    withoutSourceMarks("Read argv[1]【source:2】. Use grid[1][2]【source:1】.", code),
+    withoutSourceMarks("Read argv[1]【source:2】. Use grid[1][2]【source:1】."),
     "Read argv[1]. Use grid[1][2].",
   );
-  assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n", LEASE), "$$5 \\[ w[1] \\]\n");
+  assert.equal(withoutSourceMarks("$$5 \\[ w[1] \\]\n"), "$$5 \\[ w[1] \\]\n");
 });
 
-test("read aloud drops the marks of a reply split by a tool call", () => {
-  const parts = ["Rent is £950 【source:1】.", "The deposit is £1,200 【source:2】."];
-  parts.forEach((part) => rememberCitedReply(part, [1, 2]));
-  assert.equal(withoutCitationMarkers(parts.join("\n\n")), "Rent is £950.\n\nThe deposit is £1,200.");
+test("read aloud drops the marks of every part of a reply", () => {
+  assert.equal(
+    markdownToSpeechText("Rent is £950 【source:1】.\n\nThe deposit is £1,200 【source:2】. See rule [1]."),
+    "Rent is £950.\nThe deposit is £1,200. See rule [1].",
+  );
 });
 
-test("explicit passage references preserve unrelated numbers and protected Markdown", () => {
-  const sources = [{ number: 1, text: "Rent" }];
+test("a mark never reaches the reader as written", () => {
   const raw = "Rent is £950 【source:1】. See rule [1], argv[1], [1](url), $x[1]$ and `【source:1】`. 【source:9】";
-  const expected = raw.replace(" 【source:1】.", ".");
-  assert.equal(withoutSourceMarks(raw, sources), expected);
-  assert.equal(withoutCitationMarkers(raw, [1]), expected);
-  assert.equal(show(run([1], "See rule [1]. Rent 【source:1】.")), "<p>See rule [1]. Rent{1}.");
-  assert.equal(withoutSourceMarks("Rent 【source:", sources), "Rent 【source:");
-  assert.equal(withoutSourceMarks(raw, [{ number: 2, text: "" }]), raw);
+  assert.equal(
+    withoutSourceMarks(raw),
+    "Rent is £950. See rule [1], argv[1], [1](url), $x[1]$ and `【source:1】`.",
+  );
+  assert.equal(withoutSourceMarks("Rent 【source:"), "Rent 【source:");
+  assert.equal(show(run([1], "See rule [1]. Rent 【source:1】, 【source:9】.")), "<p>See rule [1]. Rent{1}, [9].");
+  assert.equal(show(run([], "Rent 【source:2】.")), "<p>Rent [2].");
+  assert.equal(readableSourceMarks("Rent 【source:12】."), "Rent [12].");
+  for (const part of ["【", "【sour", "【source:", "【source:12"])
+    assert.equal(holdBackSourceMark("Rent " + part), "Rent");
+  for (const kept of ["Rent", "Rent 【note", "Rent 【source:1】"]) assert.equal(holdBackSourceMark(kept), kept);
+});
+
+test("a reply saved before the source mark keeps its buttons", () => {
+  const tree: Root = { type: "root", children: [el("p", "Rent [1, 2]. See [9] and ", el("code", "x[1]"))] };
+  cite({ numbers: [1, 2], bracketed: true })(tree);
+  assert.equal(show(tree), "<p>Rent{1}{2}. See [9] and <code>x[1]");
+});
+
+test("an amount the passage gives to something else is not cited", () => {
+  const cited = (claim: string, ...texts: string[]) =>
+    addMissingCitations(claim, texts.map((text, i) => ({ number: i + 1, text }))).slice(claim.length);
+  const basic = "The Basic plan costs $45 per month.";
+  const wrong = "The Basic plan costs $25 per month. The Family plan costs $45 per month.";
+  const swapped = "The Family plan costs $45 per month. The Basic plan costs $25 per month.";
+  const terse = "The Basic plan costs $25. Family costs $45 per month.";
+  for (const text of [wrong, swapped, terse, wrong.replace("costs", "currently costs")]) {
+    assert.equal(cited(basic, text), "");
+    assert.equal(cited(basic, text, basic), " 【source:2】");
+    assert.equal(cited(basic, basic, text), " 【source:1】");
+  }
+  assert.equal(cited("The Family plan costs $45 per month.", wrong), " 【source:1】");
+  assert.equal(cited("The Basic plan costs $25 per month and Family costs $45.", wrong), " 【source:1】");
+  for (const text of [
+    "The Basic plan costs $45.00 per month. The Family plan costs $65 per month.",
+    "The Basic plan includes 100 API calls per month. It costs $45 per month.",
+    "Before May the Basic plan costs $25 per month. The current monthly price of the Basic plan is $45.",
+    "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
+  ])
+    assert.equal(cited(basic, text), " 【source:1】");
+});
+
+test("a number in a name or heading need not be in the supporting sentence", () => {
+  for (const [claim, text] of [
+    ["Qwen3 supports tool calling and long context windows.", "Qwen3 is a model family. It supports tool calling and long context windows with up to 128K tokens."],
+    ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
+    ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
+    ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
+    ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
+  ])
+    assert.equal(addMissingCitations(claim!, [{ number: 1, text: text! }]), claim + " 【source:1】");
 });

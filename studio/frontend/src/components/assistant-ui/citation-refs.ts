@@ -11,6 +11,11 @@ import { math } from "micromark-extension-math";
 import type { Plugin } from "unified";
 import { normalizeEscapedInlineMath } from "../../lib/escaped-inline-math.ts";
 import { preprocessLaTeX } from "../../lib/latex.ts";
+import {
+  SOURCE_REF,
+  readableSourceMarks,
+  sourceMark,
+} from "../../lib/source-marks.ts";
 import { type TextEdit, spansBeforeEdits } from "../../lib/text-edits.ts";
 
 export const CITATION_REF_TAG = "citation-ref";
@@ -20,12 +25,11 @@ export interface NumberedPassage {
   text: string;
 }
 
-// Only the reserved RAG marker can designate a source. Ordinary numbers are literal.
-const SOURCE_REF = /【source:(\d{1,6})】/gi;
-
-export function hasSourceRef(text: string): boolean {
-  return /【source:\d{1,6}】/i.test(text);
-}
+// Replies from before the source mark cite as [3] or [1, 2].
+const BRACKETED = new RegExp(
+  String.raw`\[(\d{1,4}(?:\s*[,;]\s*\d{1,4})*)\]|${SOURCE_REF.source}`,
+  "gi",
+);
 
 const SENTENCE_END = /[.!?。！？।؟]["'”’)\]]*(?=\s|$)|[。！？]|\n/g;
 
@@ -52,24 +56,27 @@ const BLOCKS = new Set(
 );
 
 export const rehypeCitationRefs: Plugin<
-  [{ numbers: number[]; explicit?: boolean }],
+  [{ numbers: number[]; bracketed?: boolean }],
   Root
-> = function rehypeCitationRefs({ numbers }) {
+> = function rehypeCitationRefs({ numbers, bracketed }) {
   const known = new Set(numbers);
+  const marker = bracketed ? BRACKETED : SOURCE_REF;
   return (tree) => {
-    if (known.size === 0) return;
     let said = "";
     const split = (node: Text): ElementContent[] => {
+      if (node.value.search(marker) < 0) {
+        said += node.value;
+        return [node];
+      }
       const out: ElementContent[] = [];
       let at = 0;
-      const marker = SOURCE_REF;
       for (const match of node.value.matchAll(marker)) {
         const cited = citedNumbers(match);
         if (!cited.every((number) => known.has(number))) continue;
         const before = node.value.slice(at, match.index);
         said += before;
         if (before.trimEnd())
-          out.push({ type: "text", value: before.trimEnd() });
+          out.push({ type: "text", value: readableSourceMarks(before.trimEnd()) });
         const claim = splitSentences(said.trimEnd()).at(-1) ?? "";
         for (const number of new Set(cited)) {
           out.push({
@@ -86,7 +93,7 @@ export const rehypeCitationRefs: Plugin<
       }
       const rest = node.value.slice(at);
       said += rest;
-      if (rest) out.push({ type: "text", value: rest });
+      if (rest) out.push({ type: "text", value: readableSourceMarks(rest) });
       return out;
     };
     const walk = (node: Root | Element): void => {
@@ -113,42 +120,12 @@ export const rehypeCitationRefs: Plugin<
   };
 };
 
-const citedReplies = new Map<string, readonly number[]>();
-const MAX_CITED_REPLIES = 200;
-
-export function rememberCitedReply(
-  text: string,
-  numbers: readonly number[],
-): void {
-  citedReplies.delete(text);
-  citedReplies.set(text, numbers);
-  if (citedReplies.size > MAX_CITED_REPLIES)
-    citedReplies.delete(citedReplies.keys().next().value as string);
-}
-
-export function withoutCitationMarkers(
-  text: string,
-  numbers?: readonly number[],
-): string {
-  // Read aloud joins the parts of a reply, which are remembered one by one.
-  const known =
-    numbers ??
-    [...citedReplies].flatMap(([reply, cited]) =>
-      text.includes(reply.trim()) ? [...cited] : [],
-    );
-  return known.length
-    ? withoutSourceMarks(
-        text,
-        known.map((number) => ({ number, text: "" })),
-      )
-    : text;
-}
-
 export function hasCitationMarker(
   text: string,
   numbers: ReadonlySet<number>,
+  bracketed = false,
 ): boolean {
-  for (const match of text.matchAll(SOURCE_REF)) {
+  for (const match of text.matchAll(bracketed ? BRACKETED : SOURCE_REF)) {
     if (citedNumbers(match).every((number) => numbers.has(number))) return true;
   }
   return false;
@@ -168,7 +145,7 @@ function terms(text: string): string[] {
   for (const [word] of text.normalize("NFKC").toLowerCase().matchAll(WORD)) {
     if (UNSPACED.test(word)) {
       for (let i = 0; i + 1 < word.length; i++) out.push(word.slice(i, i + 2));
-    } else if (HAS_NUMBER.test(word)) out.push(word);
+    } else if (HAS_NUMBER.test(word)) out.push(word.replace(/[.,]00$/, ""));
     else if (word.length > 2 && !COMMON.has(word))
       out.push(word.length > 5 ? word.replace(/(?:ing|ed|es|s)$/, "") : word);
   }
@@ -186,8 +163,7 @@ const indexSentences = (passage: string): IndexedSentence[] =>
 export const supportingSentence = (
   claim: string,
   passage: string,
-): string | null =>
-  bestSentence(new Set(terms(claim)), indexSentences(passage));
+): string | null => bestSentence(new Set(terms(claim)), indexSentences(passage));
 
 function bestSentence(
   wanted: ReadonlySet<string>,
@@ -203,6 +179,102 @@ function bestSentence(
   }
   return best;
 }
+
+const NEGATION =
+  /(?<!\p{L})(?:not?|never|none|cannot|without|nicht|kein\p{L}*|ohne|pas|jamais|sans|nunca|sin|não|sem|non|senza|не|нет|без)(?!\p{L})|n['’]t(?!\p{L})|[不没沒未無]|ない|ません|않|없|ไม่/iu;
+
+type IndexedPassage = {
+  number: number;
+  terms: ReadonlySet<string>;
+  sentences: () => IndexedSentence[];
+};
+
+function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
+  let sentences: IndexedSentence[] | undefined;
+  return {
+    number,
+    terms: new Set(terms(text)),
+    sentences: () => (sentences ??= indexSentences(text)),
+  };
+}
+
+/** Shared words alone would let "is not covered" or "99 months" cite a passage that says otherwise. */
+function contradicts(
+  sentence: string,
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  if (wanted.some((term) => HAS_NUMBER.test(term) && !passage.terms.has(term)))
+    return true;
+  const support = bestSentence(new Set(wanted), passage.sentences()) ?? "";
+  return NEGATION.test(sentence) !== NEGATION.test(support);
+}
+
+const MIN_TERMS = 3;
+const MIN_SHARE = 0.7;
+const QUANTITY = /^\p{N}/u;
+const PRONOUN = /(?<!\p{L})(?:it|this|they|these)(?!\p{L})/iu;
+
+/** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
+function givesAnotherNumber(
+  wanted: readonly string[],
+  passage: IndexedPassage,
+): boolean {
+  const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
+  const [number] = numbers;
+  if (numbers.length !== 1 || !QUANTITY.test(number!) || !passage.terms.has(number!))
+    return false;
+  const words = wanted.filter((term) => term !== number);
+  const sentences = passage.sentences();
+  const other = sentences.find(
+    ({ found }) =>
+      !found.has(number!) &&
+      [...found].some((term) => QUANTITY.test(term)) &&
+      words.filter((term) => found.has(term)).length * 2 >= words.length,
+  );
+  const subject = words.find((term) => other?.found.has(term));
+  if (!subject) return false;
+  return !sentences.some(({ sentence, found }) => {
+    if (!found.has(number!)) return false;
+    if (found.has(subject) || PRONOUN.test(sentence)) return true;
+    const said = [...found];
+    return said.slice(0, said.indexOf(number!)).every((term) => wanted.includes(term));
+  });
+}
+
+function passageMatcher(
+  passages: readonly NumberedPassage[],
+): (sentence: string) => number | null {
+  const indexed = passages.map(indexPassage);
+  const weight = (term: string) => {
+    const holders = indexed.filter((passage) => passage.terms.has(term)).length;
+    return (
+      Math.log(1 + (indexed.length + 1) / (holders + 0.5)) *
+      (HAS_NUMBER.test(term) ? 2 : 1)
+    );
+  };
+  return (sentence) => {
+    const wanted = [...new Set(terms(sentence))];
+    if (wanted.length < MIN_TERMS) return null;
+    const weights = wanted.map(weight);
+    const total = weights.reduce((sum, w) => sum + w, 0);
+    let best: IndexedPassage | undefined;
+    let most = MIN_SHARE;
+    for (const passage of indexed) {
+      const held = weights.filter((_, i) => passage.terms.has(wanted[i]!));
+      const share = held.reduce((sum, w) => sum + w, 0) / total;
+      const wins =
+        share === most ? !(best && best.number < passage.number) : share > most;
+      if (!wins) continue;
+      if (!givesAnotherNumber(wanted, passage)) [best, most] = [passage, share];
+      else if (share > most) [best, most] = [undefined, share];
+    }
+    return best && !contradicts(sentence, wanted, best) ? best.number : null;
+  };
+}
+
+const PLAIN_LINE =
+  /^(?!\s*(?:#{1,6}\s|```|~~~|\||>|<|\$\$|!\[|-{3,}\s*$|\*{3,}\s*$|\[[^\]]+\]:)).*[\p{L}\p{N}]/u;
 
 const UNBROKEN = new Set(["inlineCode", "link", "linkReference", "image"]);
 const HIDDEN_IN_HTML = /<\/?[a-z][^<>]*$|<(a|code|pre|script|style)\b(?:(?!<\/\1)[^])*$/i;
@@ -229,13 +301,28 @@ function unbrokenHtml(nodes: readonly Nodes[]): [number, number][] {
 }
 
 /** Where a number would change what is written: 1-based lines of code blocks, and offsets of inline spans. */
+function untouchable(markdown: string) {
+  const codeLines = new Set<number>();
+  const spans: { start: number; end: number }[] = [];
+  const visit = (node: Nodes) => {
+    if (node.position) {
+      const { start, end } = node.position;
+      if (node.type === "code")
+        for (let line = start.line; line <= end.line; line++)
+          codeLines.add(line);
+      else if (UNBROKEN.has(node.type))
+        spans.push({ start: start.offset ?? 0, end: end.offset ?? 0 });
+    }
+    if ("children" in node) node.children.forEach(visit);
+  };
+  visit(fromMarkdown(markdown));
+  return { codeLines, spans };
+}
+
 export function withoutSourceMarks(
   markdown: string,
-  passages: readonly NumberedPassage[],
 ): string {
-  if (!passages.length) return markdown;
-  const known = new Set(passages.map(({ number }) => number));
-  if (!hasCitationMarker(markdown, known)) return markdown;
+  if (markdown.search(SOURCE_REF) < 0) return markdown;
   const escapes: TextEdit[] = [];
   const passes = [escapes];
   const shown = preprocessLaTeX(
@@ -289,7 +376,6 @@ export function withoutSourceMarks(
     const spans: [number, number][] = [];
     let last: [number, number] | undefined;
     for (const match of text.matchAll(SOURCE_REF)) {
-      if (!known.has(Number(match[1]))) continue;
       if (node.type === "html" && HIDDEN_IN_HTML.test(text.slice(0, match.index))) continue;
       const from = start + match.index;
       if (literal.some(([open, close]) => open < from && from < close))
@@ -323,34 +409,70 @@ export function withoutSourceMarks(
     const line = markdown.lastIndexOf("\n", from - 1) + 1;
     const before = markdown.slice(line, from);
     const after = markdown.slice(to);
-    {
-      const end = found[index][1];
-      let boundary = end;
-      while (closing.has(boundary)) boundary = closing.get(boundary)!;
-      const close = after.slice(0, boundary - end);
-      let right = boundary;
-      while (opening.has(right)) right = opening.get(right)!;
-      const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(
-        shown.slice(right),
+    const end = found[index][1];
+    let boundary = end;
+    while (closing.has(boundary)) boundary = closing.get(boundary)!;
+    const close = after.slice(0, boundary - end);
+    let right = boundary;
+    while (opening.has(right)) right = opening.get(right)!;
+    const next = /^(?:[*_~`]*!?\[)?[*_~`]*\\?([\p{Sc}\p{L}\p{N}])/u.exec(
+      shown.slice(right),
+    )?.[1];
+    const trim = close || !next;
+    kept +=
+      markdown.slice(at, trim ? line + before.trimEnd().length : from) +
+      close;
+    if (next) {
+      const prefix = (close ? before.trimEnd() : before).replace(
+        /[*_~`]+$/,
+        "",
+      );
+      let leftEdge = found[index][0] - (before.length - prefix.length);
+      while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
+      const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
+        shown.slice(0, leftEdge),
       )?.[1];
-      const trim = close || !next;
-      kept +=
-        markdown.slice(at, trim ? line + before.trimEnd().length : from) +
-        close;
-      if (next) {
-        const prefix = (close ? before.trimEnd() : before).replace(
-          /[*_~`]+$/,
-          "",
-        );
-        let leftEdge = found[index][0] - (before.length - prefix.length);
-        while (labelEnds.has(leftEdge)) leftEdge = labelEnds.get(leftEdge)!;
-        const prev = /([\p{Sc}\p{L}\p{M}\p{N}])[*_~`]*$/u.exec(
-          shown.slice(0, leftEdge),
-        )?.[1];
-        if (prev && !UNSPACED.test(prev + next)) kept += " ";
-      }
-      at = to + close.length;
+      if (prev && !UNSPACED.test(prev + next)) kept += " ";
     }
+    at = to + close.length;
   }
   return kept + markdown.slice(at);
+}
+
+export function addMissingCitations(
+  markdown: string,
+  passages: readonly NumberedPassage[],
+): string {
+  if (passages.length === 0) return markdown;
+  const match = passageMatcher(passages);
+  const { codeLines, spans } = untouchable(markdown);
+  let lineStart = 0;
+  return markdown
+    .split("\n")
+    .map((line, index) => {
+      let at = lineStart;
+      lineStart += line.length + 1;
+      if (codeLines.has(index + 1) || !PLAIN_LINE.test(line)) return line;
+      const sentences: string[] = [];
+      let open = "";
+      for (const piece of splitSentences(line)) {
+        const end = at + piece.trimEnd().length;
+        at += piece.length;
+        open += piece;
+        if (spans.some((span) => span.start < end && end < span.end)) continue;
+        sentences.push(open);
+        open = "";
+      }
+      if (open) sentences.push(open);
+      const cited = sentences.map(match);
+      return sentences
+        .map((sentence, i) => {
+          const number = cited[i];
+          if (number == null || cited[i + 1] === number) return sentence;
+          const body = sentence.trimEnd();
+          return `${body} ${sourceMark(number)}${sentence.slice(body.length)}`;
+        })
+        .join("");
+    })
+    .join("\n");
 }

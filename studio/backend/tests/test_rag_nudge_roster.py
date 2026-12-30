@@ -346,8 +346,8 @@ def test_every_citation_instruction_asks_for_the_marker_the_chat_renders():
     from core.rag.citation_numbers import CITE_REMINDER
     from routes import inference
 
-    refs = Path(__file__).parents[2] / "frontend/src/components/assistant-ui/citation-refs.ts"
-    pattern = re.search(r"const SOURCE_REF = /(.+?)/gi;", refs.read_text(encoding = "utf-8"))[1]
+    marks = Path(__file__).parents[2] / "frontend/src/lib/source-marks.ts"
+    pattern = re.search(r"const SOURCE_REF = /(.+?)/gi;", marks.read_text(encoding = "utf-8"))[1]
     for prompt in (inference._RAG_GROUNDING_NUDGE, CITE_REMINDER.format(example = 3)):
         assert re.findall(pattern, prompt) == ["3"]
         assert "[3]" not in prompt

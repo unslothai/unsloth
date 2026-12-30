@@ -62,6 +62,13 @@ export function applySidebarRowQuery<T extends QueryRow>(
   return out.sort((a, b) => (rank.get(a.id) ?? -1) - (rank.get(b.id) ?? -1));
 }
 
+/** Whether the query can list a chat that just stored a message, which also ends its sleep. */
+export function mayListSavedChat(query: SidebarRowQuery, chat: QueryRow): boolean {
+  if (query.sleeping) return false;
+  const awake = { ...chat, sleepUntil: null, sleepEvent: null };
+  return applySidebarRowQuery([awake], query).length > 0;
+}
+
 export function mergeManualOrderTail(
   next: readonly string[],
   full: readonly string[],

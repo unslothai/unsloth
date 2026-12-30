@@ -42,6 +42,7 @@ from hub.schemas.inventory import (
     CheckpointUpdateResponse,
     ConfirmedCopy,
     DeleteCachedModelResponse,
+    LocalDeletePlanResponse,
     DeleteEngramTableResponse,
     DeleteImpactResponse,
     GgufVariantsResponse,
@@ -472,6 +473,18 @@ async def reveal_local_model(
 ):
     """Reveal an on-device model outside the HF cache. `id` picks one of several rows sharing a path."""
     return await local_model_actions.reveal_local_model_response(
+        resolve_host_path_reference(path) or path, resolve_host_path_reference(id) or id
+    )
+
+
+@router.post("/local/delete-plan", response_model = LocalDeletePlanResponse)
+async def local_delete_plan(
+    path: str = Body(...),
+    id: Optional[str] = Body(None),
+    current_subject: str = Depends(get_current_subject),
+):
+    """What /local/delete with the same body would remove, and what it would leave."""
+    return await local_model_actions.local_delete_plan_response(
         resolve_host_path_reference(path) or path, resolve_host_path_reference(id) or id
     )
 

@@ -406,6 +406,10 @@ export class LoadModelError extends Error {
   }
 }
 
+export const isChatNotArchived = (error: unknown): boolean =>
+  error instanceof LoadModelError &&
+  (error.detail as { code?: unknown } | null)?.code === "chat_not_archived";
+
 /** Only the two padded routes may pass `paddedLabel`: elsewhere truncation is valid. */
 async function parseJsonOrThrow<T>(
   response: Response,
@@ -834,6 +838,8 @@ export async function getLoadProgress(): Promise<LoadProgressResponse> {
 export interface LocalModelInfo {
   is_strata_ple?: boolean;
   id: string;
+  /** Tells the rows of a folder with two formats apart; they share path and id. */
+  inventory_id?: string | null;
   display_name: string;
   path: string;
   source: "models_dir" | "hf_cache" | "lmstudio" | "omlx" | "ollama" | "hermes" | "custom";
@@ -1444,7 +1450,7 @@ export async function getThreadForkCounts(
 /** Returns thread ids whose sandbox still holds files. */
 export async function deleteChatThreads(
   threadIds: string[],
-  args: { deleteFiles?: boolean } = {},
+  args: { deleteFiles?: boolean; archivedOnly?: boolean } = {},
 ): Promise<string[]> {
   if (threadIds.length === 0) return [];
   const response = await threadWriteFetch(
@@ -1452,7 +1458,11 @@ export async function deleteChatThreads(
     {
       method: "DELETE",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ ids: threadIds, delete_files: !!args.deleteFiles }),
+      body: JSON.stringify({
+        ids: threadIds,
+        delete_files: !!args.deleteFiles,
+        archived_only: !!args.archivedOnly,
+      }),
     },
     threadIds,
   );
