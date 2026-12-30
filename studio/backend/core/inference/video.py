@@ -837,6 +837,7 @@ def _h3_card_shortfall(
     lora_dense: bool = False,
     **request: Any,
 ) -> Optional[str]:
+    """Generate's own refusal price for a clip of size 0, against the whole card, not its free part."""
     try:
         from .video_minimax_h3 import H3_TEXT_ENCODER_BF16_GB, estimate_h3_diffusers_vram_gb
         from .video_minimax_h3_te import h3_te_read_layers_gb
