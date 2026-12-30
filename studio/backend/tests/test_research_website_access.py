@@ -433,7 +433,10 @@ def test_pages_read_by_themselves_after_a_search_follow_the_same_rule(web, monke
     from core.rag import web_rank
 
     monkeypatch.setattr(web_rank, "retrieve_web_chunks", lambda *_a, **_k: ("<chunk/>", []))
-    _say(f"What about other.test? {ASKED}" if typed else ASKED, selected = ["other.test"] if typed else [])
+    _say(
+        f"What about other.test? {ASKED}" if typed else ASKED,
+        selected = ["other.test"] if typed else [],
+    )
     _start(budgets = {"maxAutoScrape": 1})
     done = _work(monkeypatch, FOUND)
     assert web.opened == (["other.test"] if typed else [])
@@ -542,7 +545,9 @@ def test_automatic_decision_checks_saved_text_and_thread(web):
         ("thread-1", "other.test", False),
         ("thread-2", "example.org", False),
     ]:
-        key, _ = network_requests.begin_request("session", "alice", host, thread_id = thread, user_message_id = "user-1")
+        key, _ = network_requests.begin_request(
+            "session", "alice", host, thread_id = thread, user_message_id = "user-1"
+        )
         try:
             assert network_requests.selected_in_chat(key, "user-1", "alice") is expected
         finally:

@@ -26842,7 +26842,9 @@ async def network_decision(
             or kind != "website"
             or not await asyncio.to_thread(
                 network_requests.selected_in_chat,
-                body.request_id, body.source_message_id, account_id,
+                body.request_id,
+                body.source_message_id,
+                account_id,
             )
         ):
             # A missing or edited message still needs the ordinary approval card.

@@ -406,13 +406,18 @@ def _agreed_site(account_id: str, run: dict, refused: list[str], host: str) -> b
     config = run["config"]
     policy = config.get("websitePolicy") or {}
     interactive = "namedSites" in config and not config.get("viaApiKey")
-    approved = interactive and network_requests.granted(account_id, run["threadId"], host, "clicked")
-    if site_decision(
-        host,
-        selected = config["namedSites"] if interactive else (),
-        approved = approved or bool(interactive and policy.get("allowedDomains")),
-        policy = policy,
-    ) == "allow":
+    approved = interactive and network_requests.granted(
+        account_id, run["threadId"], host, "clicked"
+    )
+    if (
+        site_decision(
+            host,
+            selected = config["namedSites"] if interactive else (),
+            approved = approved or bool(interactive and policy.get("allowedDomains")),
+            policy = policy,
+        )
+        == "allow"
+    ):
         return True
     refused.append(host)
     return False

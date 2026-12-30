@@ -36,7 +36,13 @@ def selected_sites(text: str, metadata: Any) -> set[str]:
     return named_sites(text, marked = True).intersection(s for s in sites if isinstance(s, str))
 
 
-def site_decision(host: str, *, selected = (), approved = False, policy = None) -> str:
+def site_decision(
+    host: str,
+    *,
+    selected = (),
+    approved = False,
+    policy = None,
+) -> str:
     """Apply live blocks and run constraints before any per-message or user grant."""
     try:
         host = normalize_domain(host)
