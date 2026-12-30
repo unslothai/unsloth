@@ -8340,6 +8340,7 @@ def _windows_private_memory(pid: int) -> Optional[tuple[int, int]]:
 
 
 def _own_private_mib() -> Optional[int]:
+    """RAM this process holds, without mapped files, untouched commit and its children (llama-server)."""
     try:
         if sys.platform == "win32":
             counters = _windows_private_memory(os.getpid())
@@ -38546,6 +38547,7 @@ class LlamaCppBackend:
             + LlamaCppBackend._own_ram_hint()
         )
 
+    # A running backend without an image or voice model holds about 1 to 2 GB.
     _OWN_RAM_HINT_MIN_MIB = 4096
 
     @staticmethod
