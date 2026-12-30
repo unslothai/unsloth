@@ -25,6 +25,7 @@ from .fp8_lora import (
     _opaque_under_compile,
     offload_supported,
 )
+from ..out_of_memory import out_of_memory_errors
 
 try:
     import triton
@@ -1755,7 +1756,7 @@ def attach_int8_lora_base(module, offload: Optional[bool] = None) -> Int8LoRABas
             state = _fp8.unpark_fp8_lora_base(module, to_host, Int8LoRABaseState)
             if state is None:
                 state = Int8LoRABaseState(module.weight)
-        except torch.cuda.OutOfMemoryError:
+        except out_of_memory_errors():
             if not to_host or not (module.weight.is_cuda or _fp8._OFFLOAD_CPU_WEIGHTS):
                 raise
             state = None

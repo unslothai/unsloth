@@ -24,6 +24,9 @@ REFUSED_ENV = "UNSLOTH_TRITON_REFUSED"
 
 
 def _is_out_of_memory(exc):
+    # This file has to work before torch does. The driver's own error names it in the text only.
+    if isinstance(exc, RuntimeError) and "out of memory" in str(exc).lower():
+        return True
     torch = sys.modules.get("torch")
     oom = getattr(torch, "OutOfMemoryError", None)
     return isinstance(exc, MemoryError) or (isinstance(oom, type) and isinstance(exc, oom))

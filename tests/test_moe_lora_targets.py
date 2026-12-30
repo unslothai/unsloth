@@ -54,6 +54,68 @@ def test_regex_keeps_different_expert_leaves_in_their_own_layers(prefix):
     ]
 
 
+@pytest.mark.parametrize(
+    "suffix, leaves",
+    [
+        (r"(?:self_attn|mlp)\..*proj", ("gate_up_proj", "down_proj")),
+        (r"mlp\.(gate_proj|up_proj|down_proj)", ("gate_up_proj", "down_proj")),
+        (r"mlp\.down_proj", ("down_proj",)),
+        (r"mlp\.experts\.\d+\.(gate_proj|up_proj)", ("gate_up_proj",)),
+        (r"mlp\.experts\..*proj", ("gate_up_proj", "down_proj")),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["", "thinker."])
+def test_a_regex_for_one_layer_trains_the_experts_of_that_layer(prefix, suffix, leaves):
+    from unsloth.models._utils import get_moe_target_parameters
+
+    pattern = re.escape(prefix) + r"model\.layers\.1\." + suffix
+    for model, bank in ((_SharedExpertMoeModel(), "mlp."), (_SiblingExpertMoeModel(), "")):
+        assert get_moe_target_parameters(model, pattern, path_prefix = prefix) == [
+            f"model.layers.1.{bank}experts.{leaf}" for leaf in leaves
+        ]
+    whole = pattern.replace(r"layers\.1", r"layers\.\d+")
+    assert get_moe_target_parameters(_SharedExpertMoeModel(), whole, path_prefix = prefix) == [
+        f"mlp.experts.{leaf}" for leaf in leaves
+    ]
+
+
+@pytest.mark.parametrize(
+    "layers, requested",
+    [("[12]", [2]), ("[12]", [1, 2]), ("2", [1, 2]), (r"\d+", [2]), (r"\d+", [0, 1, 2])],
+)
+def test_the_same_layered_regex_again_matches_the_adapter(layers, requested):
+    from peft import LoraConfig, get_peft_model
+    from transformers import GptOssConfig, GptOssForCausalLM
+
+    from unsloth.models._utils import get_moe_target_parameters
+    from unsloth.models.llama import _layered_request_matches_adapter
+    from unsloth.models.vision import _regex_targets_as_names, _target_parameters_in_layers
+
+    config = GptOssConfig(
+        vocab_size = 64,
+        hidden_size = 16,
+        intermediate_size = 32,
+        num_hidden_layers = 3,
+        num_attention_heads = 2,
+        num_key_value_heads = 2,
+        head_dim = 8,
+        num_local_experts = 4,
+        num_experts_per_tok = 2,
+        pad_token_id = 0,
+    )
+    model = GptOssForCausalLM(config)
+    pattern = rf"model\.layers\.{layers}\.(?:self_attn|mlp)\..*proj"
+    parameters = get_moe_target_parameters(model, pattern)
+    lora = LoraConfig(
+        r = 2,
+        target_modules = _regex_targets_as_names(model, pattern, requested),
+        target_parameters = _target_parameters_in_layers(model, parameters, requested),
+    )
+    wrapped = get_peft_model(model, lora)
+    assert _layered_request_matches_adapter(wrapped, pattern, requested)
+    assert not _layered_request_matches_adapter(wrapped, pattern, [0])
+
+
 def test_explicit_dotted_module_target_does_not_discover_moe_parameters():
     from unsloth.models._utils import get_moe_target_parameters
     assert (

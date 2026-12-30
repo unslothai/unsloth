@@ -11,6 +11,8 @@ import os
 import platform
 import re
 import tempfile
+import threading
+import time
 import weakref
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -531,12 +533,69 @@ def h3_gguf_host_room_bytes() -> Optional[int]:
     return int(ram) + int(swap) + int(held)
 
 
+class _TorchlessCards:
+    """nvidia-smi asked once per step of a clip; a driver that does not answer in time is left alone for a while."""
+
+    WAIT_S, KEEP_S, PAUSE_S = 3.0, 2.0, 600.0
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._kept: Optional[tuple[float, int, list[dict[str, Any]]]] = None
+        self._paused_until = 0.0
+
+    def forget(self) -> None:
+        self._kept = None
+
+    def read(self) -> list[dict[str, Any]]:
+        from utils import gpu_memory_events
+
+        from .diffusion_device import torchless_cuda_cards
+        with self._lock:
+            now = time.monotonic()
+            if now < self._paused_until:
+                return []
+            kept, generation = self._kept, gpu_memory_events.generation()
+            if kept is not None and now < kept[0] and kept[1] == generation:
+                return kept[2]
+            found: list[list[dict[str, Any]]] = []
+
+            def ask() -> None:
+                try:
+                    found.append(torchless_cuda_cards() or [])
+                except Exception:  # noqa: BLE001 -- unreadable cards leave the plan as it is
+                    found.append([])
+
+            reader = threading.Thread(
+                target = contextvars.copy_context().run, args = (ask,), daemon = True
+            )
+            reader.start()
+            reader.join(self.WAIT_S)
+            if not found:
+                self._paused_until = time.monotonic() + self.PAUSE_S
+                return []
+            self._kept = (time.monotonic() + self.KEEP_S, generation, found[0])
+            return found[0]
+
+
+_torchless_cards = _TorchlessCards()
+
+
+def h3_visible_cards(*, no_context: bool = True) -> list[dict[str, Any]]:
+    """Without PyTorch the hardware reading lists no card, so the NVIDIA cards come from nvidia-smi."""
+    from .torch_free import torch_absent
+
+    if not torch_absent():
+        from utils.hardware import get_visible_gpu_utilization
+        return get_visible_gpu_utilization(no_context = no_context).get("devices", [])
+    return [
+        {**card, "vram_total_gb": card.get("memory_total_gb")} for card in _torchless_cards.read()
+    ]
+
+
 def _h3_gguf_fits_a_gpu() -> bool:
     """Auto renders from a GPU that holds the whole default GGUF pair, and needs no RAM for it."""
     try:
-        from utils.hardware import get_visible_gpu_utilization
-
-        devices = get_visible_gpu_utilization(no_context = True).get("devices", [])
+        devices = h3_visible_cards()
         need = sum(H3_NATIVE_AUTO_PAIR_BYTES) + H3_NATIVE_VAE_PAIR_BYTES
         return any(float(d.get("vram_total_gb") or 0) * 1024**3 >= need for d in devices)
     except Exception:  # noqa: BLE001 - unreadable: judge by RAM alone
@@ -599,12 +658,12 @@ def h3_gguf_host_advice(room_bytes: Optional[int], maps_from_disk: Optional[bool
     if q2_need <= room_bytes:
         return (
             f" The GGUF artifact's default quant (UD-Q3_K_XL) needs about {_gib(auto_need)} of system RAM, so it does"
-            f" not fit here either; only the Q2_K denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
-            " Auto never picks it, as its output is visibly worse, so to run it here choose Q2_K in the GGUF"
+            f" not fit here either; only the UD-Q2_K_XL denoiser (with its Q2_K_M encoder) fits, at about {_gib(q2_need)}."
+            " Auto never picks it, as its output is visibly worse, so to run it here choose UD-Q2_K_XL in the GGUF"
             " artifact's quant list."
         )
     return (
-        f" The GGUF artifact does not fit either: even its smallest pair, the Q2_K denoiser with its Q2_K_M encoder,"
+        f" The GGUF artifact does not fit either: even its smallest usable pair, the UD-Q2_K_XL denoiser with its Q2_K_M encoder,"
         f" needs about {_gib(q2_need)} of system RAM."
     )
 
@@ -2466,8 +2525,8 @@ H3_NATIVE_METAL_MIN_RAM_BYTES = 10 << 30
 H3_NATIVE_SHARED_CARD_MIN_BYTES = 6 << 30
 H3_NATIVE_SHARED_CARD_LAYER_BYTES = H3_NATIVE_SHARED_CARD_MIN_BYTES - H3_NATIVE_DIT_COMPUTE_BYTES_H1
 H3_NATIVE_FIT_ENV = "UNSLOTH_H3_NATIVE_FIT_CHECK"
-# Published sizes of the smallest pair: pruned Q2_K and its Q2_K_M encoder.
-H3_NATIVE_Q2_PAIR_BYTES = (int(6.26 * 1024**3), int(12.2 * 1024**3))
+# Exact file sizes: rounded ones let a refused UD-Q2_K_XL load suggest itself.
+H3_NATIVE_Q2_PAIR_BYTES = (8_063_029_344, 13_102_161_024)
 
 
 def _sysfs_int(path: Path) -> Optional[int]:
@@ -2654,9 +2713,10 @@ def h3_native_memory_fit(
     reserve_pinned: bool = False,
     pageable_offload: bool = False,
     mappable: bool = False,
+    references: bool = False,
     env: Optional[dict] = None,
 ) -> H3NativeFit:
-    """Pinned weights must fit RAM alone; swap cannot hold them."""
+    """Pinned weights must fit RAM alone; swap cannot hold them. ``references``: that file has no UD-Q2_K_XL to suggest."""
     flags = tuple(flags)
     if not h3_native_fit_check_enabled(env):
         return H3NativeFit(flags)
@@ -2859,9 +2919,9 @@ def h3_native_memory_fit(
         )
     if problem == "total":
         smaller = (
-            f" The Q2_K denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
-            f" output is visibly worse, so to run it here choose Q2_K in the model's quant list."
-            if q2_total < total + gpu_copy + overhead
+            f" The UD-Q2_K_XL denoiser (with its Q2_K_M encoder) needs about {_gib(q2_total)}; Auto never picks it, as its"
+            f" output is visibly worse, so to run it here choose UD-Q2_K_XL in the model's quant list."
+            if not references and q2_total < total + gpu_copy + overhead
             else ""
         )
         return H3NativeFit(
@@ -2874,8 +2934,8 @@ def h3_native_memory_fit(
         )
     if problem == "pinned":
         smaller = (
-            f" The Q2_K denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
-            if q2_pinned < pinned(True)
+            f" The UD-Q2_K_XL denoiser locks about {_gib(q2_pinned + overhead)} with Memory mode Low VRAM."
+            if not references and q2_pinned < pinned(True)
             else ""
         )
         return H3NativeFit(
@@ -2887,8 +2947,8 @@ def h3_native_memory_fit(
             ),
         )
     smaller = (
-        f" The Q2_K denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
-        if budget is not None and q2_pinned <= budget
+        f" The UD-Q2_K_XL denoiser needs about {_gib(q2_pinned)} with Memory mode Low VRAM."
+        if not references and budget is not None and q2_pinned <= budget
         else ""
     )
     return H3NativeFit(
@@ -2917,6 +2977,7 @@ class H3NativeFitInputs:
     pageable_offload: bool = False
     mappable: bool = False
     plain_attn_bytes: int = 0
+    references: bool = False
     split: Any = field(default = None, compare = False, hash = False)
 
 
@@ -2986,6 +3047,7 @@ def h3_native_live_fit(
         reserve_pinned = inputs.check_gtt and inputs.uma,
         pageable_offload = inputs.check_gtt and inputs.pageable_offload,
         mappable = inputs.mappable,
+        references = inputs.references,
     )
 
 
@@ -3141,8 +3203,6 @@ class H3NativeServerSlot:
         pressure_probe: Optional[Callable[[], Optional[str]]] = None,
         extra_args: "tuple[str, ...]" = (),
     ) -> None:
-        import threading
-
         self.server_binary = server_binary
         self.files = files
         self.offload_flags = tuple(offload_flags)
@@ -3194,8 +3254,6 @@ class H3NativeServerSlot:
         launch_transform: "Optional[Callable[[tuple[str, ...]], Any]]" = None,
     ) -> Any:
         """pre_spawn runs only before a start; it returns the flags or raises to refuse."""
-        import threading
-
         from .sd_cpp_backend import register_tree_holder, unregister_tree_holder
         from .sd_cpp_engine import SdCppCancelled, is_managed_binary
         from .sd_cpp_server import SdCppServer
@@ -3283,6 +3341,7 @@ class H3NativeServerSlot:
                 return None
             reason = self._release_pending
         if reason is None and self.pressure_probe is not None:
+            _torchless_cards.forget()
             try:
                 reason = self.pressure_probe()
             except Exception:  # noqa: BLE001 -- an unreadable probe keeps the idle timeout as the bound
@@ -3358,6 +3417,7 @@ class H3NativeServerSlot:
             server.stop()
         finally:
             self._stopping = None
+            _torchless_cards.forget()
             unregister_tree_holder(self)
 
     def _cancel_timer_locked(self) -> None:
@@ -3367,8 +3427,6 @@ class H3NativeServerSlot:
             timer.cancel()
 
     def _arm_timer_locked(self, idle_s: float) -> None:
-        import threading
-
         self._cancel_timer_locked()
         token = self._timer_token
         ref = weakref.ref(self)

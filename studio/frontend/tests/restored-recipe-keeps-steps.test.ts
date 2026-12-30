@@ -3,6 +3,8 @@
 
 // The pages cannot load under stubs, so their own callbacks and effects run here against plain state.
 
+import { pickReleasedWhileNewest } from "../src/features/images/lib/generate-gate.ts";
+import { createPickGuard } from "../src/lib/diffusion-gguf-pick.ts";
 import assert from "node:assert/strict";
 import test from "node:test";
 
@@ -137,6 +139,7 @@ function images() {
     cancelSeq: { current: 0 },
     statusTicket: { current: 0 },
     lastLoad: { current: null },
+    seededModel: { current: { ref: null, restored: null } },
     pendingEvicted: { current: [] },
     lastLoadRevert: { current: null },
     pendingDeploy: { current: null },
@@ -157,6 +160,7 @@ function images() {
   return {
     form,
     values,
+    seededModel: form.seededModel,
     preset: page.applyImagePresetParams,
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
@@ -183,6 +187,18 @@ function images() {
   };
 }
 
+test("Images: Ideogram 4.6 restores Match Image 1, not a custom size with the same dimensions", () => {
+  const { form, restore } = images();
+  form.recipeWorkflowTab = () => "edit";
+  form.externalModelId = null;
+  form.sizeLimits = { maxSide: 6272, maxPixels: 4096 ** 2 };
+  const edit = { ...image, model: "ideogram-ai/Ideogram-4.6-dev", workflow: "edit", width: 768, height: 432 };
+  restore({ ...edit, edit_match_source: true });
+  assert.equal(form.editSizing, "source");
+  restore(edit);
+  assert.equal(form.editSizing, "custom");
+});
+
 const RESTORED = { steps: 12, guidance: 5 };
 
 test("Images: loading the restored picture's model keeps its steps and guidance", async () => {
@@ -208,6 +224,14 @@ test("Images: steps typed after a restore stay when its model is loaded", async 
   page.pick(SDXL);
   await page.loaded({ repo_id: SDXL });
   assert.equal(page.form.steps, 4);
+});
+
+test("Images: the seeding of a model loaded elsewhere is told that the restored picture's model landed", async () => {
+  const { restore, loaded, seededModel, values } = images();
+  restore(image);
+  await loaded({ repo_id: SDXL, model_ref: SDXL });
+  assert.equal(seededModel.current.restored, SDXL);
+  assert.deepEqual(values(), RESTORED);
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {
@@ -692,4 +716,55 @@ test("Video: a failed load of another model keeps the restored precision", () =>
   reseedAfterFailure(form, reseed);
   assert.deepEqual(sent(loadOptions("Wan-AI/wan", { kind: "pipeline", displayRepoId: clip.model })), ["int8", "fp8"]);
   assert.deepEqual(sent(loadOptions("Lightricks/ltx", { kind: "pipeline" })), [undefined, undefined]);
+});
+
+test("Video: a cancelled pick gives back the size too, unless another one was chosen meanwhile", () => {
+  // Choosing the size the pick already shows is a choice too.
+  for (const chosen of [null, [960, 544], [1280, 704]]) {
+    const { form, pick } = video();
+    const page = openPage("features/video/video-page.tsx", /^(revertPick|applySize)$/, {}, form);
+    form.savedSettingsFor = () => ({ steps: 8, guidance: 1, width: 1280, height: 704 });
+    form.showResolution = (size: number[]) => void (form.resolutionIntentRef.current = size);
+    form.setResolutionIntent = form.showResolution;
+    form.restoredSizeRef = { current: false };
+    pick("org/one");
+    pick("org/two");
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [8, 1, 1280, 704]);
+    if (chosen) page.applySize(...chosen);
+    page.revertPick(form.quantRevert.current);
+    assert.deepEqual([form.steps, form.guidance, ...form.resolutionIntentRef.current], [30, 3, ...(chosen ?? [832, 480])]);
+  }
+});
+
+test("Video: leaving the page at the download question undoes the pick, a newer pick keeps its own", async () => {
+  for (const [end, undone] of [["release", 1], ["claim", 0], ["cancel", 0]] as const) {
+    const pickGuard = createPickGuard();
+    const reverted: unknown[] = [];
+    const picked = { prev: null };
+    const form: Scope = {
+      pickGuard, pickReleasedWhileNewest,
+      pickSeq: { current: 0 },
+      quantRevert: { current: picked },
+      revertPick: (revert: unknown) => reverted.push(revert),
+      dismissLoadAnyway: () => undefined,
+      pendingStagedLoad: { current: null }, stagedLoadDeferred: { current: false },
+      stagedQuantRevert: { current: null }, pendingConsent: { current: null },
+      pickToast: { dismissAll: () => undefined, dismiss: () => undefined, show: () => "toast" },
+      currentLoadAdvanced: () => ({}),
+      downloadRepoIdFor: () => "org/one", currentMediaCatalog: () => ({ video: [] }),
+      getHfToken: () => null, hfApiToken: () => null, videoLoraKind: () => false,
+      gpuSelectionKey: () => "auto",
+      getVideoDownloadPlan: async () => ({ entries: [{}] }),
+      diffusionStagingEntries: (entries: unknown[]) => entries,
+      requestConsent: async () => {
+        form.pendingConsent.current.abort();
+        pickGuard[end]();
+        return null;
+      },
+    };
+    const page = openPage("features/video/video-page.tsx", /^loadOrStage$/, {}, form);
+    assert.equal(await page.loadOrStage("org/one", { kind: "pipeline" }, "hub", pickGuard.claim()), true);
+    assert.equal(reverted.length, undone, end);
+    assert.equal(form.quantRevert.current, undone ? null : picked, end);
+  }
 });

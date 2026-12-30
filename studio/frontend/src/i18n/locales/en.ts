@@ -823,6 +823,7 @@ export const en = {
     ask: "{tool} wants to connect to {host}.",
     upload: "{tool} has sent {size} to {host} and wants to send more.",
     page: "The model wants to open {host}.",
+    pickSites: "Allow for this message:",
     allow: "Allow in this chat",
     always: "Always allow",
     deny: "Deny",
@@ -3019,6 +3020,7 @@ export const en = {
         datasetsDescription: "Prepare Datasets and its dependencies for previews and processing.",
         mediaLabel: "Image and video models",
         mediaDescription: "Prepare Diffusers and shared model dependencies.",
+        mediaAutomatic: "On automatically because an image or video model was loaded in the last 14 days.",
         advanced: "Advanced",
         quantizationLabel: "Image quantization prechecks",
         quantizationDescription:
@@ -10095,6 +10097,9 @@ export const en = {
       updating: "Updating…",
     },
     deleteImpact: {
+      localCounting: "Checking which files belong to this model…",
+      localFiles: "Files that will be deleted: {count} ({size})",
+      localKept: "Not part of this model, stays in the folder: {names}",
       namesPair: "{first} and {second}",
       namesMore: "{first}, {second} and {count} more",
       blocked: "These are shared assets that {models} still needs, so they cannot be removed yet. Delete those models first.",

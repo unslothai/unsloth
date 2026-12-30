@@ -67,7 +67,7 @@ from utils.account_context import (
 )
 from utils.security.consent import MANAGED_REMOTE_CODE_REFUSAL, managed_remote_code_refused
 from loggers import get_logger
-from utils.scan_memo import in_scan_memo
+from utils.scan_memo import in_scan_memo, scan_memo
 from loggers.media_progress import (
     log_media_generation_progress,
     log_media_load_progress,
@@ -1909,8 +1909,22 @@ def _rewrite_cmpl_id(raw: bytes) -> bytes:
     )
 
 
-def _cmpl_stream_event_out(event: bytes, include_usage: bool) -> Optional[bytes]:
-    if include_usage:
+def _intermediate_timings(data: dict) -> bool:
+    return (
+        isinstance(data.get("timings"), dict)
+        and not data.get("usage")
+        and bool(data.get("choices"))
+        and all(isinstance(c, dict) and not c.get("finish_reason") for c in data["choices"])
+    )
+
+
+def _cmpl_stream_event_out(
+    event: bytes,
+    include_usage: bool,
+    *,
+    hide_timings: bool = False,
+) -> Optional[bytes]:
+    if include_usage and not hide_timings:
         return _rewrite_cmpl_id(event)
     lines = event.split(b"\n")
     changed = False
@@ -1924,11 +1938,16 @@ def _cmpl_stream_event_out(event: bytes, include_usage: bool) -> Optional[bytes]
             obj = json.loads(payload)
         except Exception:
             continue
-        if not isinstance(obj, dict) or obj.get("usage") is None:
+        if not isinstance(obj, dict):
             continue
-        if obj.get("choices") == [] and not is_sse_error(obj.get("error")):
-            return None
-        obj.pop("usage", None)
+        if hide_timings and _intermediate_timings(obj):
+            obj.pop("timings")
+        elif not include_usage and obj.get("usage") is not None:
+            if obj.get("choices") == [] and not is_sse_error(obj.get("error")):
+                return None
+            obj.pop("usage", None)
+        else:
+            continue
         lines[i] = b"data: " + json.dumps(obj, separators = (",", ":")).encode("utf-8")
         changed = True
     return _rewrite_cmpl_id(b"\n".join(lines) if changed else event)
@@ -3956,6 +3975,7 @@ from models.inference import (
     ToolConfirmRequest,
     BrowserActionResultRequest,
     NetworkDecisionRequest,
+    NetworkSitesRequest,
     ChatMessage,
     ChunkChoice,
     ChoiceDelta,
@@ -4179,7 +4199,12 @@ from state.tool_approvals import (
     tool_decision_is_pending,
 )
 
-from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
+from core.inference.model_ids import (
+    display_model_name,
+    model_changed_msg,
+    model_id_matches,
+    public_model_id,
+)
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
@@ -8956,7 +8981,7 @@ def _monitor_usage(
             total_tokens = usage.get("total_tokens"),
             context_length = context_length,
         )
-    tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = None
+    tok_per_sec = prompt_tok_per_sec = prompt_ms = decode_ms = predicted_n = None
     if isinstance(timings, dict):
         tok_per_sec = timings.get("predicted_per_second")
         prompt_tok_per_sec = timings.get("prompt_per_second")
@@ -8965,6 +8990,8 @@ def _monitor_usage(
         # Studio-measured spans omit bursts and hidden reasoning that usage still counts.
         if timings.get("source") != "studio":
             decode_ms = timings.get("predicted_ms")
+            if not usage and not timings.get("prompt_progress"):
+                predicted_n = timings.get("predicted_n")
         prompt_progress = timings.get("prompt_progress")
         if isinstance(prompt_progress, dict):
             api_monitor.set_prompt_progress(
@@ -8981,6 +9008,7 @@ def _monitor_usage(
         or prompt_tok_per_sec is not None
         or prompt_ms is not None
         or decode_ms is not None
+        or predicted_n is not None
         or stop_reason is not None
     ):
         api_monitor.set_perf(
@@ -8989,22 +9017,35 @@ def _monitor_usage(
             prompt_tok_per_sec = prompt_tok_per_sec,
             prompt_ms = prompt_ms,
             decode_ms = decode_ms,
+            predicted_n = predicted_n,
             stop_reason = stop_reason,
         )
 
 
+def _expect_terminal_usage(monitor_id: Optional[str]) -> None:
+    """No live counter: the rate is unknown until usage arrives. A wrapper hides the inner row, so mark its owner."""
+    api_monitor.expect_terminal_usage(
+        monitor_id or (_monitor_perf_sink.get() or {}).get("monitor_id")
+    )
+
+
 def _monitor_perf_callback(monitor_id: Optional[str], context_length):
-    if not monitor_id and _monitor_perf_sink.get() is None:
+    # Capture now: a streaming body can iterate after the wrapper resets its context var.
+    sink = _monitor_perf_sink.get() if not monitor_id else None
+    if not monitor_id and sink is None:
         return None
+    target = monitor_id or (sink or {}).get("monitor_id")
 
     def _callback(timings: dict) -> None:
+        if sink is not None:
+            sink["timings"] = timings
         # Report the decode phase once per prefill round, not on every token.
         if "prompt_progress" in timings:
             _callback.needs_phase = True
         elif timings.get("running_phase") == "token_generation":
             _callback.needs_phase = False
         _monitor_usage(
-            monitor_id,
+            target,
             None,
             context_length,
             timings = timings,
@@ -9999,6 +10040,7 @@ async def _monitored_media_request(
             model = model or "",
             prompt = prompt,
             subject = subject,
+            generates_text = False,
         )
     try:
         yield monitor_id
@@ -12958,6 +13000,7 @@ def _record_refused_request(
         prompt = "",
         subject = current_subject,
         via_api_key = _request_used_api_key(fastapi_request),
+        generates_text = False,
     )
     api_monitor.fail(entry_id, refusal.message)
 
@@ -26820,6 +26863,13 @@ async def browser_action_result(
     return {"resolved": True}
 
 
+@studio_router.post("/network-sites")
+def network_sites(body: NetworkSitesRequest, current_subject: str = Depends(get_current_subject)):
+    from utils import network_firewall
+    asked = (host for host in body.hosts if network_firewall.decide(host) == "ask")
+    return {"sites": list(dict.fromkeys(host.removeprefix("www.") for host in asked))}
+
+
 @studio_router.post("/network-decision")
 async def network_decision(
     body: NetworkDecisionRequest, current_subject: str = Depends(get_current_subject)
@@ -26833,6 +26883,22 @@ async def network_decision(
     if question is None:
         raise HTTPException(status_code = 404, detail = "No pending network request")
     host, kind = question
+    decision = body.decision
+    if body.source_message_id is not None:
+        if (
+            decision != "allow"
+            or body.clicked
+            or via_api_key_context()
+            or kind != "website"
+            or not await asyncio.to_thread(
+                network_requests.selected_in_chat,
+                body.request_id,
+                body.source_message_id,
+                account_id,
+            )
+        ):
+            return {"resolved": False}
+        decision = "selected"
     if body.decision == "always":
         if kind != "website" or not is_owner_context() or via_api_key_context():
             raise HTTPException(
@@ -26845,10 +26911,11 @@ async def network_decision(
             raise HTTPException(status_code = 400, detail = str(exc)) from exc
     if not network_requests.resolve_request(
         body.request_id,
-        body.decision,
+        decision,
         body.session_id,
         account_id,
         clicked = body.clicked and not via_api_key_context(),
+        require_click = True,
     ):
         raise HTTPException(status_code = 404, detail = "No pending network request")
     if body.decision == "always":
@@ -26903,6 +26970,21 @@ async def _forward_remote_approval_call(
     return content
 
 
+def _monitor_serving_model() -> Optional[str]:
+    model = _monitor_active_model()
+    if routed_slot.get() is None and account_access.resident_hidden("chat", model):
+        return None
+    return model
+
+
+def _bind_monitor_owner() -> None:
+    """A wrapper opens its row before the model switch: name the server once it is known."""
+    sink = _monitor_perf_sink.get() or {}
+    if sink.get("monitor_id"):
+        sink["context_length"] = _monitor_context_length()
+        api_monitor.set_server(sink["monitor_id"], _monitor_serving_model(), sink["context_length"])
+
+
 def _monitor_additional_models() -> list[dict]:
     def describe() -> Optional[dict]:
         model = _monitor_active_model()
@@ -26919,7 +27001,11 @@ def _monitor_additional_models() -> list[dict]:
 
 
 @studio_router.get("/monitor")
-async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
+async def get_api_monitor(
+    current_subject: str = Depends(get_current_subject),
+    window_seconds: int = 0,
+    since: Optional[float] = None,
+):
     """Return recent OpenAI-compatible API activity for Unsloth."""
     # Off-loop: first get_inference_backend() waits on hardware detection.
     active_model, context_length, queue, direct_busy, additional = await asyncio.to_thread(
@@ -26957,6 +27043,11 @@ async def get_api_monitor(current_subject: str = Depends(get_current_subject)):
         "additional_models": additional,
         "logging_enabled": api_monitor.enabled,
         "entries": api_monitor.snapshot(include_details = False, subject = current_subject),
+        **(
+            {"activity": api_monitor.activity(current_subject, window_seconds, since)}
+            if window_seconds > 0
+            else {}
+        ),
     }
 
 
@@ -37237,6 +37328,8 @@ async def _proxy_to_external_provider(
             await asyncio.sleep(0.1)
 
     async def _stream():
+        if not payload.stream:
+            _expect_terminal_usage(monitor_id)
         _provider_kwargs = dict(
             temperature = (
                 None
@@ -37802,6 +37895,8 @@ def _relay_to_remote_unsloth(
             prompt = _monitor_prompt_from_messages(payload.messages),
             subject = current_subject,
         )
+    if not payload.stream:
+        _expect_terminal_usage(monitor_id)
     cancel_event = _external_cancel_event(request)
     account_id = current_account_id()
     approvals: list[str] = []
@@ -39653,6 +39748,7 @@ async def produce_openai_chat_completions(
         npu_request_check = _npu_switch_check,
         cancel_id = payload.cancel_id,
     )
+    _bind_monitor_owner()
     if _audio_preflight is not None:
         _predecoded_audio = _audio_preflight.get("decoded")
         _preprepared_audio = _audio_preflight.get("prepared")
@@ -39721,6 +39817,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = context_length,
                 subject = current_subject,
+                generates_text = False,
             )
         try:
             response = await generate_audio(payload, request)
@@ -39900,6 +39997,7 @@ async def produce_openai_chat_completions(
                 prompt = _monitor_prompt_from_messages(payload.messages),
                 context_length = _monitor_context_length(),
                 subject = current_subject,
+                server_model = _monitor_serving_model(),
             )
 
         # With auto-switch off the capability check never ran.
@@ -40316,6 +40414,7 @@ async def produce_openai_chat_completions(
                             text_parts.append(chunk_text)
                         return "".join(text_parts)
 
+                    _expect_terminal_usage(monitor_id)
                     full_text = await _run_blocking_generation(
                         _drain_audio_input,
                         cancel_event,
@@ -40422,6 +40521,7 @@ async def produce_openai_chat_completions(
             prompt = _monitor_prompt_from_messages(payload.messages),
             context_length = _monitor_context_length(),
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     def _reject(status_code: int, detail: Any) -> "HTTPException":
@@ -43736,6 +43836,7 @@ async def produce_openai_chat_completions(
             disconnect_watcher = asyncio.create_task(
                 _await_disconnect_then_cancel(request, cancel_event)
             )
+            _expect_terminal_usage(monitor_id)
             try:
                 content_text, _sf_drain_prefilled = await asyncio.to_thread(_drain_to_text)
             finally:
@@ -44459,6 +44560,7 @@ async def produce_openai_chat_completions(
         )
 
     else:
+        _expect_terminal_usage(monitor_id)
         # Register so a swap returns 409 instead of cancelling (/unload runs no idle drain).
         _cancel_keys = (payload.cancel_id, payload.session_id, completion_id)
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, *_cancel_keys)
@@ -45718,6 +45820,8 @@ def _advertised_local_path(model: str) -> Optional[str]:
 
 
 _CATALOG_TTL_S = 30.0
+# Files added or removed outside Studio move no counter, so an idle server's old list needs a bound.
+_CATALOG_MAX_STALE_S = 300.0
 # Per-loop lock: a module-level asyncio.Lock binds to the first loop and can hang others.
 _catalog_locks: "weakref.WeakKeyDictionary" = weakref.WeakKeyDictionary()
 _catalog_locks_guard = threading.Lock()
@@ -45747,6 +45851,20 @@ def _catalog_lock() -> asyncio.Lock:
         if lock is None:
             lock = _catalog_locks[loop] = asyncio.Lock()
         return lock
+
+
+def _account_stamped_cache(owner_cache: dict, name: str) -> dict:
+    """catalog_at -> what was scanned for that catalog."""
+    if not account_access.managed_account():
+        return owner_cache
+    return _account_catalog_cache().setdefault(name, {})
+
+
+def _keep_for_stamp(cache: dict, catalog_at: float, value) -> None:
+    """Keeps two: the listed catalog's and the one being rebuilt behind it. Call under the cache's lock."""
+    cache[catalog_at] = value
+    while len(cache) > 2:
+        cache.pop(next(iter(cache)))
 
 
 def _classified_catalog(models: list) -> list:
@@ -45796,16 +45914,19 @@ def _resident_media_status(task: str) -> Optional[dict]:
     return status if status and status.get("loaded") else None
 
 
-_MEDIA_PICK_CACHE: dict = {"at": None, "picks": {}}
+_MEDIA_PICK_CACHE: dict = {}
 _MEDIA_PICK_CACHE_LOCK = threading.Lock()
 
 
 def _validated_media_picks(catalog_at: float) -> dict:
-    if _MEDIA_PICK_CACHE["at"] == catalog_at:
-        return _MEDIA_PICK_CACHE["picks"]
+    cache = _account_stamped_cache(_MEDIA_PICK_CACHE, "media")
+    known = cache.get(catalog_at)
+    if known is not None:
+        return known
     with _MEDIA_PICK_CACHE_LOCK:
-        if _MEDIA_PICK_CACHE["at"] == catalog_at:
-            return _MEDIA_PICK_CACHE["picks"]
+        known = cache.get(catalog_at)
+        if known is not None:
+            return known
         from core.inference.media_locality import (
             _PLANNED_ORDINAL,
             cached_build,
@@ -45839,7 +45960,7 @@ def _validated_media_picks(catalog_at: float) -> dict:
                     _PLANNED_ORDINAL.reset(planned)
                 rows.append((model_id, pick, local))
             picks[task] = rows
-        _MEDIA_PICK_CACHE.update(at = catalog_at, picks = picks)
+        _keep_for_stamp(cache, catalog_at, picks)
         return picks
 
 
@@ -45913,16 +46034,19 @@ def _media_model_objects(catalog: list, created: int, catalog_at: float) -> list
     return objects
 
 
-_CUSTOM_STT_CACHE: dict = {"at": None, "ids": ()}
+_CUSTOM_STT_CACHE: dict = {}
 _CUSTOM_STT_CACHE_LOCK = threading.Lock()
 
 
 def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
-    if catalog_at is not None and _CUSTOM_STT_CACHE["at"] == catalog_at:
-        return _CUSTOM_STT_CACHE["ids"]
+    cache = _account_stamped_cache(_CUSTOM_STT_CACHE, "speech")
+    known = cache.get(catalog_at)
+    if known is not None:
+        return known
     with _CUSTOM_STT_CACHE_LOCK:
-        if catalog_at is not None and _CUSTOM_STT_CACHE["at"] == catalog_at:
-            return _CUSTOM_STT_CACHE["ids"]
+        known = cache.get(catalog_at)
+        if known is not None:
+            return known
         from core.inference import stt_sidecar
         from hub.services.models.cache_inventory import _scan_cached_models
 
@@ -45940,7 +46064,8 @@ def _downloaded_custom_stt_ids(catalog_at: Optional[float]) -> tuple[str, ...]:
         except Exception as exc:  # noqa: BLE001
             logger.debug("custom stt cache scan unavailable for /v1/models: %s", exc)
             ids = ()
-        _CUSTOM_STT_CACHE.update(at = catalog_at, ids = ids)
+        if catalog_at is not None:
+            _keep_for_stamp(cache, catalog_at, ids)
         return ids
 
 
@@ -46069,32 +46194,115 @@ def _stt_model_objects(created: int, catalog_at: Optional[float] = None) -> list
     return objects
 
 
+def _catalog_is_current(cache: dict) -> bool:
+    """Keyed on 'at', so an empty scan counts too."""
+    return bool(
+        cache["at"]
+        and time.monotonic() - cache["at"] <= _CATALOG_TTL_S
+        and cache.get("generation") == _inventory_generation()
+    )
+
+
 async def _cached_local_catalog() -> list:
     """Runs the scan in a worker thread so the event loop is not blocked; a lock collapses bursts."""
-    # Keyed on 'at' so an empty/errored scan is still cached.
-    now = time.monotonic()
-    if _account_catalog_cache()["at"] and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S:
-        return _account_catalog_cache()["models"]
+    cache = _account_catalog_cache()
+    if _catalog_is_current(cache):
+        return cache["models"]
     async with _catalog_lock():
-        now = time.monotonic()
-        if (
-            _account_catalog_cache()["at"]
-            and (now - _account_catalog_cache()["at"]) <= _CATALOG_TTL_S
-        ):
-            return _account_catalog_cache()["models"]
-        try:
+        if _catalog_is_current(cache):
+            return cache["models"]
+        # Read before the scan, so a download or delete during it leaves the catalog outdated.
+        generation = _inventory_generation()
+
+        def _scan() -> list:
             from routes.models import collect_local_models
-            _account_catalog_cache()["models"] = await asyncio.to_thread(
-                lambda: _classified_catalog(
-                    collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
-                )
+            if cache.get("generation") != generation:
+                # Its own short cache would list a removed image model for this catalog's lifetime.
+                from core.inference.media_model_index import invalidate_index
+                invalidate_index()
+            return _classified_catalog(
+                collect_local_models(Path("./models").resolve(), materialize_ollama_links = False)
             )
+
+        try:
+            models, scanned = await asyncio.to_thread(_scan), True
         except Exception as exc:
             logger.debug("model catalog scan failed: %s", exc)
-            _account_catalog_cache()["models"] = []
+            if cache.get("scanned") and time.monotonic() - cache["at"] <= _CATALOG_MAX_STALE_S:
+                # Keeps the last good catalog's own age and generation, so the next lookup scans again.
+                cache["failed_at"] = time.monotonic()
+                return cache["models"]
+            models, scanned = [], False
         # Stamp after the scan, else a scan slower than the TTL leaves the cache already expired.
-        _account_catalog_cache()["at"] = time.monotonic()
-    return _account_catalog_cache()["models"]
+        cache.update(
+            models = models,
+            generation = generation,
+            scanned = scanned,
+            failed_at = None,
+            at = time.monotonic(),
+        )
+    return cache["models"]
+
+
+class _ListedCatalog(NamedTuple):
+    models: list
+    at: float
+    generation: Optional[tuple]
+    scanned: bool  # False: the scan failed with no earlier catalog to keep
+
+
+def _as_listed(cache: dict, models: list) -> _ListedCatalog:
+    return _ListedCatalog(models, cache["at"], cache.get("generation"), bool(cache.get("scanned")))
+
+
+async def _listed_local_catalog() -> tuple[list, float]:
+    """(catalog, stamp). An expired catalog is returned and rebuilt behind it (#28279); lookups must not use this."""
+    cache = _account_catalog_cache()
+    listed = cache.get("listed")
+    if listed is not None and cache["at"] and listed.generation == _inventory_generation():
+        age = time.monotonic() - listed.at
+        if age <= _CATALOG_TTL_S:
+            return listed.models, listed.at
+        if listed.scanned and age <= _CATALOG_MAX_STALE_S:
+            _refresh_listed_catalog_soon(cache)
+            return listed.models, listed.at
+    models = await _cached_local_catalog()
+    cache["listed"] = _as_listed(cache, models)
+    return models, cache["at"]
+
+
+def _refresh_listed_catalog_soon(cache: dict) -> None:
+    failed_at = cache.get("failed_at")
+    if failed_at is not None and time.monotonic() - failed_at <= _CATALOG_TTL_S:
+        return
+    running = cache.get("refresh")
+    # A finished loop leaves its task behind, and a second server thread has its own loop.
+    if running is None or running.done() or running.get_loop() is not asyncio.get_running_loop():
+        cache["refresh"] = asyncio.create_task(_refresh_listed_catalog(cache))
+
+
+async def _refresh_listed_catalog(cache: dict) -> None:
+    def _scan_dependents(listed: _ListedCatalog) -> tuple:
+        # Keyed on the catalog stamp: unless built first, the next request would build them.
+        _validated_media_picks(listed.at)
+        _downloaded_custom_stt_ids(listed.at)
+        return _servable_scan_entry(listed.models, listed.at)
+
+    entry = None
+    with scan_memo(fresh = True):
+        models = await _cached_local_catalog()
+        listed = _as_listed(cache, models)
+        try:
+            entry = await asyncio.to_thread(_scan_dependents, listed)
+        except Exception as exc:  # noqa: BLE001 - the next listing retries it and reports it
+            logger.debug("model list refresh incomplete: %s", exc)
+    if cache["listed"].at > listed.at:
+        # A request that had to wait has listed a newer scan meanwhile.
+        return
+    # Published with the list: until then the one entry and its lock serve the old catalog's readers.
+    if entry is not None:
+        _SERVABLE_SCAN_CACHE["entry"] = entry
+    cache["listed"] = listed
 
 
 # One-assignment tuple keeps the lock-free read whole; TTL catches file changes outside Studio.
@@ -46103,28 +46311,58 @@ _SERVABLE_SCAN_CACHE: dict = {"entry": None}  # (catalog_at, catalog, generation
 _SERVABLE_SCAN_CACHE_LOCK = threading.Lock()
 
 
-def _servability_generation() -> tuple[int, int, int]:
-    """Nothing is caught, since a missing counter would pin the cache key."""
+def _inventory_generation() -> tuple[int, int]:
+    """Moves when Studio downloads or deletes a model, or its scan folders change."""
     from core.inference.local_model_resolver import index_generation
-    from utils.hardware import hardware as hw
 
     from hub.utils.inventory_scan import hf_cache_scans_epoch
 
-    return (
-        index_generation(),
-        int(hf_cache_scans_epoch()),
-        int(hw.DETECTION_GENERATION),
-    )
+    return index_generation(), int(hf_cache_scans_epoch())
+
+
+def _servability_generation() -> tuple[int, int, int]:
+    """Nothing is caught, since a missing counter would pin the cache key."""
+    from utils.hardware import hardware as hw
+    return (*_inventory_generation(), int(hw.DETECTION_GENERATION))
+
+
+def _servable_scan_entry(catalog, catalog_at: Optional[float]) -> tuple:
+    from core.inference.local_model_resolver import local_servable_model
+    from hub.services.models.catalog_classification import _UNSUPPORTED_DIFFUSION_TASK
+    from utils.hardware import hardware as hw
+
+    # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
+    hw.ensure_hardware_detected()
+    # Captured before the scan so an invalidation during it leaves the entry stale.
+    generation = _servability_generation()
+    scanned = []
+    for info in catalog:
+        if getattr(info, "task", None) in (
+            *_MEDIA_MODEL_TASKS,
+            _STT_MODEL_TASK,
+            _TTS_MODEL_TASK,
+            _SEP_MODEL_TASK,
+            _UNSUPPORTED_DIFFUSION_TASK,
+        ):
+            continue
+        servable = local_servable_model(info)
+        if servable is None:
+            continue
+        is_gguf, quants = servable
+        # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
+        row_id = getattr(info, "id", None)
+        scanned.append(
+            (
+                info,
+                is_gguf,
+                quants,
+                row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
+            )
+        )
+    return catalog_at, catalog, generation, time.monotonic(), scanned
 
 
 def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
-    from core.inference.local_model_resolver import (
-        index_generation,
-        local_load_dir,
-        local_servable_model,
-    )
-    from hub.services.models.catalog_classification import _UNSUPPORTED_DIFFUSION_TASK
-
     # Check catalog identity too, not just its stamp, which only the cached scan advances.
     def _fresh():
         """Read the generation before and after: invalidate_index does not take this lock."""
@@ -46147,45 +46385,10 @@ def _servable_catalog_scan(catalog, catalog_at: Optional[float]):
         hit = _fresh()
         if hit is not None:
             return hit
-        from utils.hardware import hardware as hw
-
-        # Non-GGUF servability needs the device; undetected hardware would list GGUF only.
-        hw.ensure_hardware_detected()
-        # Captured before the scan so an invalidation during it leaves the entry stale.
-        generation = _servability_generation()
-        scanned = []
-        for info in catalog:
-            if getattr(info, "task", None) in (
-                *_MEDIA_MODEL_TASKS,
-                _STT_MODEL_TASK,
-                _TTS_MODEL_TASK,
-                _SEP_MODEL_TASK,
-                _UNSUPPORTED_DIFFUSION_TASK,
-            ):
-                continue
-            servable = local_servable_model(info)
-            if servable is None:
-                continue
-            is_gguf, quants = servable
-            # Source path: HF snapshot pointers can move, making a loaded model look unloaded.
-            row_id = getattr(info, "id", None)
-            scanned.append(
-                (
-                    info,
-                    is_gguf,
-                    quants,
-                    row_id if is_ollama_manifest_ref(row_id or "") else getattr(info, "path", None),
-                )
-            )
+        entry = _servable_scan_entry(catalog, catalog_at)
         if catalog_at is not None:
-            _SERVABLE_SCAN_CACHE["entry"] = (
-                catalog_at,
-                catalog,
-                generation,
-                time.monotonic(),
-                scanned,
-            )
-        return scanned
+            _SERVABLE_SCAN_CACHE["entry"] = entry
+        return entry[-1]
 
 
 def _servable_catalog_rows(
@@ -46251,8 +46454,16 @@ def _audio_cpp_speech_model_objects(created: int) -> list[dict]:
         return []
 
 
-async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
-    """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows for multi-quant GGUF repos."""
+class _CatalogRows(list):
+    """Model rows with the catalog they describe, which a refresh may replace before an alias reads it."""
+
+    def __init__(self, rows, catalog: Optional[list]) -> None:
+        super().__init__(rows)
+        self.catalog = catalog
+
+
+async def _openai_catalog_objects(quant_pins: bool = False, stale_ok: bool = False) -> list[dict]:
+    """Ids are public, never absolute paths; quant_pins adds <id>:<quant> rows; stale_ok is for listings only."""
     _created = int(time.time())
     # Loaded models go first.
     by_id: dict[str, dict] = {}
@@ -46262,8 +46473,11 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
     orchestrator = _peek_inference_backend()
     resident_id = _orchestrator_public_model_id(orchestrator) if orchestrator else None
 
-    catalog = await _cached_local_catalog()
-    catalog_at = _account_catalog_cache()["at"]
+    if stale_ok:
+        catalog, catalog_at = await _listed_local_catalog()
+    else:
+        catalog = await _cached_local_catalog()
+        catalog_at = _account_catalog_cache()["at"]
     rows = await asyncio.to_thread(_servable_catalog_rows, catalog, catalog_at)
     if account_access.managed_account():
         catalog = await asyncio.to_thread(account_access.filter_model_rows, catalog)
@@ -46316,8 +46530,8 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
 
     media = await asyncio.to_thread(
         lambda: (
-            _media_model_objects(catalog, _created, _account_catalog_cache()["at"])
-            + _stt_model_objects(_created, _account_catalog_cache()["at"])
+            _media_model_objects(catalog, _created, catalog_at)
+            + _stt_model_objects(_created, catalog_at)
             + _audio_cpp_speech_model_objects(_created)
         )
     )
@@ -46327,11 +46541,13 @@ async def _openai_catalog_objects(quant_pins: bool = False) -> list[dict]:
     rows = list(by_id.values())
     if quant_pins and pins:
         # Off-loop: a loaded row on a cold index reads residency from every slot.
-        rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins)
-    return [_with_openai_residency(entry) for entry in rows]
+        rows = await asyncio.to_thread(_with_quant_pin_rows, rows, pins, catalog)
+    return _CatalogRows([_with_openai_residency(entry) for entry in rows], catalog)
 
 
-def _with_quant_pin_rows(objects: list[dict], pins: dict[str, tuple[str, ...]]) -> list[dict]:
+def _with_quant_pin_rows(
+    objects: list[dict], pins: dict[str, tuple[str, ...]], catalog: list
+) -> list[dict]:
     """Dropdown clients cannot type a quant pin, so list each as a row (#9340)."""
     from core.inference.local_model_resolver import (
         index_is_built,
@@ -46350,7 +46566,7 @@ def _with_quant_pin_rows(objects: list[dict], pins: dict[str, tuple[str, ...]]) 
         if obj.get("task"):
             continue
         out.extend(
-            _quant_pin_object(obj, quant, resident_quants)
+            _quant_pin_object(obj, quant, resident_quants, catalog)
             for quant in pins.get(obj["id"], ())
             if f"{obj['id']}:{quant}" not in listed
             and local_gguf_pinned_variant(f"{obj['id']}:{quant}", allow_scan = allow_scan) == quant
@@ -46370,26 +46586,26 @@ async def loaded_inference_models(current_subject: str = Depends(get_current_sub
     return {"object": "list", "data": [{**entry, "loaded": True} for entry in models]}
 
 
-async def _openai_catalog_with_aliases(quant_pins: bool = False) -> list[dict]:
+async def _openai_catalog_with_aliases(listing: bool = False) -> list[dict]:
     from utils.model_aliases import alias_model_objects
 
-    if quant_pins:
-        objects = await _openai_catalog_objects(quant_pins = True)
+    if listing:
+        objects = await _openai_catalog_objects(quant_pins = True, stale_ok = True)
     else:
         objects = await _openai_catalog_objects()
+    catalog = getattr(objects, "catalog", None)
     # Never cache one key's connected models for another.
     connected = await asyncio.to_thread(connection_api.catalog)
     if connected:
-        objects = [*objects, *connected]
+        objects = _CatalogRows([*objects, *connected], catalog)
+    pinned_row = functools.partial(_pinned_quant_row, listing = listing)
     aliases = await asyncio.to_thread(
-        lambda: [
-            _alias_row_for_its_launch(row)
-            for row in alias_model_objects(objects, _pinned_quant_row)
-        ]
+        lambda: [_alias_row_for_its_launch(row) for row in alias_model_objects(objects, pinned_row)]
     )
     # The rewrite gives an alias precedence, so a same-named model row would never be served.
     shadowed = {row["id"].lower() for row in aliases}
-    return [o for o in objects if str(o.get("id", "")).lower() not in shadowed] + aliases
+    rows = [o for o in objects if str(o.get("id", "")).lower() not in shadowed]
+    return _CatalogRows(rows + aliases, catalog)
 
 
 # Some clients (DEVONthink) skip the slash redirect; register /models/ so model discovery works.
@@ -46407,10 +46623,10 @@ async def openai_list_models(
     """
     wanted = {m.strip() for m in (output_modalities or "").split(",")}
     if not wanted & {"all", "decisions"}:
-        return {"object": "list", "data": await _openai_catalog_with_aliases(quant_pins = True)}
+        return {"object": "list", "data": await _openai_catalog_with_aliases(listing = True)}
     from routes.systemone import decision_model_objects
 
-    data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(quant_pins = True)
+    data = [] if wanted == {"decisions"} else await _openai_catalog_with_aliases(listing = True)
     data += await asyncio.to_thread(decision_model_objects)
     return {"object": "list", "data": data}
 
@@ -46432,7 +46648,11 @@ def _resident_gguf_quants() -> dict[str, str]:
     return resident
 
 
-def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
+def _pinned_quant_object(
+    model_id: str,
+    objects: list[dict],
+    allow_scan: bool = True,
+) -> Optional[dict]:
     from core.inference.local_model_resolver import local_gguf_pinned_variant
 
     base, sep, _ = model_id.rpartition(":")
@@ -46444,19 +46664,33 @@ def _pinned_quant_object(model_id: str, objects: list[dict]) -> Optional[dict]:
     )
     if listed is None:
         return None
-    variant = local_gguf_pinned_variant(f"{listed['id']}:{model_id[len(base) + 1:]}")
+    variant = local_gguf_pinned_variant(
+        f"{listed['id']}:{model_id[len(base) + 1:]}", allow_scan = allow_scan
+    )
     if not variant:
         return None
-    return _quant_pin_object(listed, variant, _resident_gguf_quants)
+    catalog = getattr(objects, "catalog", None)
+    if catalog is None:
+        catalog = _account_catalog_cache()["models"]
+    return _quant_pin_object(listed, variant, _resident_gguf_quants, catalog)
 
 
-def _pinned_quant_row(model_id: str, objects: list[dict]) -> Optional[dict]:
-    pinned = _pinned_quant_object(model_id, objects)
+def _pinned_quant_row(
+    model_id: str,
+    objects: list[dict],
+    listing: bool = False,
+) -> Optional[dict]:
+    allow_scan = True
+    if listing:
+        from core.inference.local_model_resolver import index_is_built, warm_index_soon
+        allow_scan = not index_is_built()
+        warm_index_soon()
+    pinned = _pinned_quant_object(model_id, objects, allow_scan)
     return None if pinned is None else _with_openai_residency(pinned)
 
 
-def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
-    for info in _account_catalog_cache()["models"] or ():
+def _scanned_capabilities(model_id: str, variant: str, catalog: list) -> Optional[dict]:
+    for info in catalog or ():
         found = getattr(info, "_scan_chat_capabilities", None)
         if (
             found
@@ -46467,7 +46701,7 @@ def _scanned_capabilities(model_id: str, variant: str) -> Optional[dict]:
     return None
 
 
-def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
+def _quant_pin_object(listed: dict, variant: str, resident_quants, catalog: list) -> dict:
     pinned_id = f"{listed['id']}:{variant}"
     if listed.get("loaded"):
         # A cold index leaves "quant" off the loaded row until it can prove the pin.
@@ -46484,7 +46718,7 @@ def _quant_pin_object(listed: dict, variant: str, resident_quants) -> dict:
         shared.update(
             (k, listed[k]) for k in ("native_context_length", "max_context_length") if k in listed
         )
-    capabilities = _scanned_capabilities(listed["id"], variant)
+    capabilities = _scanned_capabilities(listed["id"], variant, catalog)
     if capabilities is not None:
         shared["capabilities"] = capabilities
     return {"id": pinned_id, **shared, "loaded": False, "quant": variant}
@@ -46715,6 +46949,13 @@ def _llama_read_fields(body: dict) -> dict:
 def _llama_value(body: dict, name: str):
     names = next((group for group in _LLAMA_ALIASES if group[0] == name), (name,))
     return next((body[n] for n in names if body.get(n) is not None), None)
+
+
+def _one_completion(body: dict) -> bool:
+    """Per-token counters are per choice, so they measure a request only when it has one."""
+    prompt = body.get("prompt")
+    batched = isinstance(prompt, list) and len(prompt) > 1 and not all(map(_is_token_id, prompt))
+    return not batched and _llama_value(body, "n_cmpl") in (None, 1)
 
 
 # llama-server's defaults, so MLX samples unset fields as the GGUF route would.
@@ -47043,6 +47284,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
         else "\n\n".join(f"Prompt {i + 1}:\n{r['text']}" for i, r in enumerate(resolved)),
         context_length = _monitor_context_length(),
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     n_probs = _llama_value(body, "n_probs") or 0
@@ -47168,6 +47410,7 @@ async def _mlx_completions(request, current_subject, backend, body: dict, refusa
 
         return _sse_streaming_response(stream_chunks(), unstarted_cleanup = unstarted_cleanup)
 
+    _expect_terminal_usage(monitor_id)
     # llama-server's order: each prompt's n choices in turn, choice j seeded as chat seeds it.
     rows = [
         {"prompt_ids": resolved[i // n]["ids"], "seed": _choice_seed(sampling["seed"], i % n)}
@@ -47428,6 +47671,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
         prompt = prompt_text,
         context_length = llama_backend.context_length,
         subject = current_subject,
+        server_model = _monitor_serving_model(),
     )
 
     if is_stream:
@@ -47439,6 +47683,13 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             upstream_body = dict(body)
             _client_wants_progress = bool(body.get("return_progress"))
             upstream_body["return_progress"] = True
+            extra_timings = bool(
+                monitor_id and not body.get("timings_per_token") and _one_completion(body)
+            )
+            if extra_timings:
+                upstream_body["timings_per_token"] = True
+            if not _one_completion(body):
+                api_monitor.expect_many_outputs(monitor_id)
             upstream_stream_options = dict(body.get("stream_options") or {})
             upstream_stream_options["include_usage"] = True
             upstream_body["stream_options"] = upstream_stream_options
@@ -47522,7 +47773,9 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                             if progress_keepalive.due():
                                 yield _OPENAI_PREFILL_PROGRESS_SSE.encode()
                             continue
-                        out = _cmpl_stream_event_out(event, _include_usage)
+                        out = _cmpl_stream_event_out(
+                            event, _include_usage, hide_timings = extra_timings
+                        )
                         if out is not None:
                             yield out + b"\n\n"
                 if not disconnect_event.is_set() and buffer:
@@ -47535,7 +47788,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
                         == "error"
                     ):
                         mark_response_failed(getattr(request, "scope", None))
-                    out = _cmpl_stream_event_out(buffer, _include_usage)
+                    out = _cmpl_stream_event_out(buffer, _include_usage, hide_timings = extra_timings)
                     if out is not None:
                         yield out + b"\n\n"
                 if disconnect_event.is_set():
@@ -47591,6 +47844,7 @@ async def openai_completions(request: Request, current_subject: str = Depends(ge
             model = monitor_model,
             kind = "completions",
         ) as upstream:
+            api_monitor.expect_terminal_usage(monitor_id)
             resp = await upstream.post(body, timeout = _llama_non_streaming_generation_timeout())
 
         if resp.status_code != 200:
@@ -48004,6 +48258,7 @@ async def _studio_embeddings(
             model = label,
             prompt = _flatten_monitor_prompt(body.get("input", "")),
             subject = current_subject,
+            generates_text = False,
         )
     # Release on the worker's lifetime: cancelling does not stop the to_thread worker.
     semaphore = _studio_embed_semaphore()
@@ -48350,6 +48605,7 @@ async def _resident_embeddings(request, current_subject, llama_backend, body, me
             prompt = prompt_text,
             context_length = llama_backend.context_length,
             subject = current_subject,
+            generates_text = False,
         )
 
     hf_repo = gguf_path = None
@@ -50638,6 +50894,8 @@ async def _responses_stream(
             chat_req, backend_ctx = llama_backend.context_length, llama_backend = llama_backend
         )
         body["stream_options"] = {"include_usage": True}
+        if monitor_id:
+            body["timings_per_token"] = True
         # Lets a non-forced /unload see this run; entered in the body so an unstarted response leaks nothing.
         cancel_event = threading.Event()
         _tracker = _TrackedCancel.for_payload(cancel_event, payload, resp_id)
@@ -51120,6 +51378,7 @@ async def openai_responses(
                 prompt = _monitor_prompt_from_messages(messages),
                 context_length = None if connection else _monitor_context_length(),
                 subject = current_subject,
+                server_model = None if connection else _monitor_serving_model(),
             )
         try:
             response = await _responses_stream(
@@ -54173,6 +54432,7 @@ async def _anthropic_in_process_messages(
             prompt = _monitor_prompt_from_messages(fields["messages"]),
             context_length = context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
     cancel_event = threading.Event()
     try:
@@ -54199,6 +54459,7 @@ async def _anthropic_in_process_messages(
                 server_tools = server_tools,
             )
         elif server_tools:
+            _expect_terminal_usage(monitor_id)
             response = await _anthropic_in_process_tool_message(
                 chat_req,
                 request,
@@ -54640,6 +54901,7 @@ async def anthropic_messages(
             prompt = _monitor_prompt_from_messages(openai_messages),
             context_length = monitor_context_length,
             subject = current_subject,
+            server_model = _monitor_serving_model(),
         )
 
     async def _monitored_anthropic(coro):
@@ -54962,6 +55224,7 @@ async def anthropic_messages(
                 context_overflow = _overflow_truncation_policy(payload),
                 payload = payload,
                 **_reasoning_args,
+                monitor_id = monitor_id,
             )
         )
 
@@ -56636,6 +56899,7 @@ async def _anthropic_passthrough_non_streaming(
     thinking_budget_tokens = None,
     context_overflow = None,
     payload = None,
+    monitor_id = None,
 ):
     body = _build_passthrough_payload(
         openai_messages,
@@ -56672,6 +56936,7 @@ async def _anthropic_passthrough_non_streaming(
         _uncut_messages, _cut_scope, _truncated_messages = await _prepare_passthrough_cut(
             llama_backend, body, context_overflow, payload, thinking_budget_tokens
         )
+        _expect_terminal_usage(monitor_id)
         resp = await upstream.post(body, timeout = _timeout, answer_stops = answer_stops)
         while (
             resp.status_code != 200
@@ -57710,6 +57975,15 @@ async def _openai_passthrough_stream_admitted(
         # The body builder is allowlisted, so the caller's opt-in lives in the extra fields.
         client_wants_progress = bool((payload.model_extra or {}).get("return_progress"))
         body["return_progress"] = True
+        extra_timings = bool(
+            monitor_id
+            and not body.get("timings_per_token")
+            and not _wants_multiple_choices(payload)
+        )
+        if extra_timings:
+            body["timings_per_token"] = True
+        if _wants_multiple_choices(payload):
+            api_monitor.expect_many_outputs(monitor_id)
         client_wants_usage = _wants_stream_usage(payload)
         upstream_stream_options = dict(body.get("stream_options") or {})
         upstream_stream_options["include_usage"] = True
@@ -58053,6 +58327,9 @@ async def _openai_passthrough_stream_admitted(
                         except json.JSONDecodeError:
                             chunk_data = None
                     if isinstance(chunk_data, dict):
+                        if extra_timings and _intermediate_timings(chunk_data):
+                            _monitor_usage(monitor_id, None, timings = chunk_data.pop("timings"))
+                            raw_line = "data: " + json.dumps(chunk_data, separators = (",", ":"))
                         if isinstance(chunk_data.get("id"), str):
                             last_chunk_id = chunk_data["id"]
                         if isinstance(chunk_data.get("model"), str):
@@ -58351,6 +58628,7 @@ async def _openai_passthrough_non_streaming(
             request = request,
             cancel_event = cancel_event,
         )
+        _expect_terminal_usage(monitor_id)
         return await _openai_passthrough_non_streaming_upstream(
             llama_backend,
             payload,
@@ -59223,6 +59501,8 @@ async def diffusion_download_plan(
                     base_repo = request.base_repo,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         from core.inference.diffusion_memory import unified_oversize_scoped
 
@@ -59243,6 +59523,7 @@ async def diffusion_download_plan(
             memory_mode = request.memory_mode,
             cpu_offload = request.cpu_offload,
             transformer_prequant_path = request.transformer_prequant_path,
+            display_repo_id = request.display_repo_id,
             # Forced accumulate the checkpoint cannot bake declines the seed, else the plan stages a refused file
             transformer_quant_fast_accum = request.transformer_quant_fast_accum,
             loras = request.loras,
@@ -59698,6 +59979,8 @@ async def load_diffusion_model_gated(
                 local_files_only = not allow_network,
                 text_encoder_files = request.supplied_text_encoder_files(),
                 gguf_filename = request.gguf_filename,
+                display_repo_id = request.display_repo_id,
+                transformer_prequant_path = request.transformer_prequant_path,
             )
         elif fam is not None and pending_name in (ENGINE_SD_CPP, ENGINE_MLX):
             _refuse_native_component_files(request)
@@ -59826,6 +60109,8 @@ async def load_diffusion_model_gated(
                     local_files_only = not allow_network,
                     text_encoder_files = request.supplied_text_encoder_files(),
                     gguf_filename = request.gguf_filename,
+                    display_repo_id = request.display_repo_id,
+                    transformer_prequant_path = request.transformer_prequant_path,
                 )
         if off_torch is not None:
             if activated == ENGINE_SD_CPP:
@@ -60237,6 +60522,11 @@ _GENERATE_OOM_DETAIL = (
 _GENERATE_OOM_NEEDLES = (
     "out of memory",
     "outofmemory",
+    # How the Vulkan driver spells it.
+    "outofdevicememory",
+    "out_of_device_memory",
+    "outofhostmemory",
+    "out_of_host_memory",
     "oom",
     "cannot make enough memory available",
 )
@@ -60931,15 +61221,23 @@ async def generate_diffusion_image(
     request: DiffusionGenerateRequest,
     http_request: Request,
     current_subject: str = Depends(get_current_subject),
+    expect_model: Annotated[Optional[str], Query(max_length = 1024)] = None,
 ):
+    """``expect_model`` (``model_ref`` of GET /images/status) refuses the request when another model is loaded."""
     from core.inference import temporary_media
     with temporary_media.made_in(request.temporary_chat):
         return await _padded_for_page(
-            http_request, _generate_direct_image(request, http_request), label = "Image generation"
+            http_request,
+            _generate_direct_image(request, http_request, expect_model),
+            label = "Image generation",
         )
 
 
-async def _generate_direct_image(request: DiffusionGenerateRequest, http_request: Request):
+async def _generate_direct_image(
+    request: DiffusionGenerateRequest,
+    http_request: Request,
+    expect_model: Optional[str] = None,
+):
     if request.provider_id:
         return await _external_image_generation(request, http_request)
     headers = http_request.headers if http_request is not None else {}
@@ -60962,6 +61260,17 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
                 detail = IMAGE_LOAD_IN_FLIGHT_MSG,
                 headers = problem_headers("loading", kind = "image"),
             )
+    expected = None
+    if expect_model is not None:
+        from core.inference.diffusion_engine_router import get_active_diffusion_engine
+
+        status = await asyncio.to_thread(get_active_diffusion_engine().status)
+        try:
+            _require_expected_image_model(status, expect_model)
+        except HTTPException:
+            _direct_sequences.pop(sequence, None)
+            raise
+        expected = _resident_load(status)
     global _direct_image_runs, _direct_image_last_end, _direct_image_last_account
     _direct_image_runs += 1
     if _image_queue is not None:
@@ -60971,10 +61280,15 @@ async def _generate_direct_image(request: DiffusionGenerateRequest, http_request
     stops = _direct_stops
     finished = False
     try:
-        if request.xy is not None:
-            response = await _generate_xy_grid(request)
-        else:
-            response = await _generate_diffusion_image_core(request, coalesce = True)
+        from core.inference.diffusion_families import pin_checkpoint
+
+        load, checkpoint = expected or (None, None)
+        # A model swapped in while the prompt is enhanced, or between the cells of a grid, is refused as well.
+        with pin_checkpoint(checkpoint) if expected else nullcontext():
+            if request.xy is not None:
+                response = await _generate_xy_grid(request, load)
+            else:
+                response = await _generate_diffusion_image_core(request, load, coalesce = True)
         finished = True
         return response
     finally:
@@ -61039,7 +61353,9 @@ def _loaded_diffusion_layer_count() -> int:
     return int(getattr(family, "layer_count", 0) or 0)
 
 
-async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGenerateResponse:
+async def _generate_xy_grid(
+    request: DiffusionGenerateRequest, pinned_load = None
+) -> DiffusionGenerateResponse:
     """A Stop or failing cell ends the grid; earlier cells stay in the gallery."""
     from core.inference import diffusion_xy, image_gallery
     from core.inference.diffusion_families import DIFFUSION_CANCELLED_MSG
@@ -61073,7 +61389,7 @@ async def _generate_xy_grid(request: DiffusionGenerateRequest) -> DiffusionGener
                 # Cells after the first continue the grid, so they go first in line.
                 with generation_ticket(ticket), _follow_up_pass() if position else nullcontext():
                     result = await _generate_diffusion_image_run(
-                        plan.cells[index].request, captured = captured
+                        plan.cells[index].request, captured = captured, pinned_load = pinned_load
                     )
                 records[index] = result.images[0]
                 pictures[index] = await asyncio.to_thread(diffusion_xy.fit_cell, captured[0], plan)
@@ -61411,6 +61727,7 @@ async def _generate_diffusion_image_run(
                                 "base_shift",
                                 "max_shift",
                                 "embeddings",
+                                "edit_match_source",
                                 "mask_blur",
                                 "inpaint_only_masked",
                                 "inpaint_padding",
@@ -61994,13 +62311,18 @@ async def update_gallery_image_flags(
 
 
 @studio_router.delete("/images/gallery/{image_id}")
-async def delete_gallery_image(image_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_image(
+    image_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import image_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(image_gallery.delete, image_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Image not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, image_gallery, image_id, archived_only, "Image not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/images/gallery")
@@ -62233,13 +62555,18 @@ async def add_gallery_audio_to_project(
 
 
 @studio_router.delete("/audio/gallery/{audio_id}")
-async def delete_gallery_audio(audio_id: str, current_subject: str = Depends(get_current_subject)):
+async def delete_gallery_audio(
+    audio_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
+):
     from core.inference import audio_gallery
+    from routes.gallery_delete import delete_gallery_item
 
-    deleted = await asyncio.to_thread(audio_gallery.delete, audio_id)
-    if not deleted:
-        raise HTTPException(status_code = 404, detail = "Audio not found.")
-    return {"deleted": True}
+    deleted = await asyncio.to_thread(
+        delete_gallery_item, audio_gallery, audio_id, archived_only, "Audio not found."
+    )
+    return {"deleted": deleted}
 
 
 @studio_router.delete("/audio/gallery/group/{group_id}")
@@ -62656,21 +62983,39 @@ async def archive_gallery_transcript(
 
 @studio_router.delete("/audio/transcripts/{transcript_id}")
 async def delete_gallery_transcript(
-    transcript_id: str, current_subject: str = Depends(get_current_subject)
+    transcript_id: str,
+    current_subject: str = Depends(get_current_subject),
+    archived_only: bool = False,
 ):
     from core.inference import transcript_gallery
-    if not await asyncio.to_thread(transcript_gallery.delete, transcript_id):
-        raise HTTPException(status_code = 404, detail = "Transcript not found.")
-    return {"deleted": True}
+    from routes.gallery_delete import delete_gallery_item
+
+    deleted = await asyncio.to_thread(
+        delete_gallery_item,
+        transcript_gallery,
+        transcript_id,
+        archived_only,
+        "Transcript not found.",
+    )
+    return {"deleted": deleted}
+
+
+class TranscriptClearRequest(BaseModel):
+    ids: list[str] = Field(max_length = 200_000)
 
 
 @studio_router.delete("/audio/transcripts")
-async def clear_gallery_transcripts(current_subject: str = Depends(get_current_subject)):
+async def clear_gallery_transcripts(
+    payload: Optional[TranscriptClearRequest] = None,
+    current_subject: str = Depends(get_current_subject),
+):
     from core.inference import transcript_gallery
     from core.inference.gallery_flags import FlagsUnavailable
 
     try:
-        removed = await asyncio.to_thread(transcript_gallery.clear)
+        removed = await asyncio.to_thread(
+            transcript_gallery.clear, None if payload is None else payload.ids
+        )
     except FlagsUnavailable as exc:
         logger.warning("transcript_gallery.clear_blocked: %s", exc)
         raise HTTPException(
@@ -63170,6 +63515,9 @@ async def diffusion_status(
         **status_dict,
         "load_id": load_id,
         "resident_load_id": resident_load_id,
+        "model_ref": (
+            remote_unsloth_images.model_id(status_dict) if status_dict.get("loaded") else None
+        ),
         "chat_swap_available": can_swap,
         "chat_swap_model": swap_model,
     }
@@ -63480,6 +63828,14 @@ def _resident_load(status: dict):
     )
 
 
+def _require_expected_image_model(status: dict, expect_model: str) -> None:
+    from core.inference.diffusion_engine_router import annotate_status
+    if status.get("loaded") and (
+        remote_unsloth_images.model_id(annotate_status(status)) != expect_model
+    ):
+        raise HTTPException(status_code = 409, detail = model_changed_msg("image"))
+
+
 def _engine_rendering() -> bool:
     from core.inference.gpu_arbiter import DIFFUSION
     from core.inference.media_keepwarm import engine_if_imported
@@ -63777,7 +64133,8 @@ async def enqueue_diffusion_image(
     """Add a generate request to the queue. Jobs run in queue order, one at a time (two at once where the model gives
     each of two cards a whole picture); accounts take turns. A job runs only on the model loaded when it was
     queued: nothing loaded is a 409 here, and a model swapped in meanwhile fails the job instead of reloading.
-    ``expect_model`` (an id from this Unsloth's capabilities) refuses the job when another model is loaded."""
+    ``expect_model`` (an id from this Unsloth's capabilities, or ``model_ref`` of GET /images/status) refuses the job
+    when another model is loaded."""
     from core.inference.diffusion_engine_router import get_active_diffusion_engine
     from core.inference.diffusion_families import DIFFUSION_NOT_LOADED_MSG
     from core.inference.image_queue import QueueFull
@@ -63799,12 +64156,7 @@ async def enqueue_diffusion_image(
     if load is None:
         raise HTTPException(status_code = 409, detail = DIFFUSION_NOT_LOADED_MSG)
     if expect_model is not None:
-        from core.inference.diffusion_engine_router import annotate_status
-        if remote_unsloth_images.model_id(annotate_status(status)) != expect_model:
-            raise HTTPException(
-                status_code = 409,
-                detail = "The image model changed before this image was queued. Pick the model again, then try again.",
-            )
+        _require_expected_image_model(status, expect_model)
     _note_image_account()
     queue = _get_image_queue()
     try:

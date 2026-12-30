@@ -561,6 +561,50 @@ def test_generate_happy_path_persists_and_reports_record(client, monkeypatch):
     assert fetched.content == b"MP4-FAKE-BYTES"
 
 
+def test_a_page_that_shows_another_model_gets_no_clip_of_it(client, monkeypatch):
+    _shared_setup_1(client)
+    url = "/api/inference/video/generate"
+    status = lambda: client.get("/api/inference/video/status").json()  # noqa: E731
+    shown = status()["model_ref"]
+    assert shown == "unsloth/LTX-2.3-GGUF"
+    assert client.post(url, json = {"prompt": "a"}, params = {"expect_model": shown}).status_code == 200
+    real = _FakeBackend.status
+    for other in ({"gguf_filename": "other.gguf"}, {"h3_task": "ref2va"}):
+        monkeypatch.setattr(_FakeBackend, "status", lambda self: {**real(self), **other})
+        refused = client.post(url, json = {"prompt": "b"}, params = {"expect_model": shown})
+        assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+        assert status()["model_ref"] != shown
+    assert client.post(url, json = {"prompt": "c"}).status_code == 200
+
+
+def test_a_clip_is_not_queued_for_the_model_another_window_is_loading(client):
+    _shared_setup_1(client)
+    url = "/api/inference/video/generate"
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    backend.loaded, backend.loading = False, ("unsloth/other-video-model",)
+    refused = client.post(url, json = {"prompt": "a"}, params = {"expect_model": shown})
+    assert refused.status_code == 409 and "The video model changed" in refused.json()["detail"]
+    assert client.get("/api/inference/video/queue").json()["jobs"] == []
+
+
+def test_a_video_model_swapped_in_after_the_check_is_refused(client, monkeypatch):
+    _shared_setup_1(client)
+    shown = client.get("/api/inference/video/status").json()["model_ref"]
+    backend = video_module.get_video_backend()
+    start = video_routes._start_page_video
+
+    async def swapped(*args, **kwargs):
+        backend._state.repo_id = "unsloth/other-video-model"
+        return await start(*args, **kwargs)
+
+    monkeypatch.setattr(video_routes, "_start_page_video", swapped)
+    refused = client.post(
+        "/api/inference/video/generate", json = {"prompt": "a"}, params = {"expect_model": shown}
+    )
+    assert refused.status_code == 409 and "model changed" in refused.json()["detail"]
+
+
 def test_generate_accepts_a_half_specified_size_without_a_keyframe(client):
     """A half-given size is only ambiguous with a keyframe; the route must accept it without one."""
     backend = video_module.get_video_backend()
@@ -834,6 +878,22 @@ def test_serve_and_export_refuse_orphan_mp4(client, tmp_path):
     (tmp_path / "recording.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42")
     assert client.get("/api/inference/video/gallery/recording/file").status_code == 404
     assert client.get("/api/inference/video/gallery/recording/export?format=gif").status_code == 404
+
+
+def test_archive_delete_skips_a_video_restored_in_another_tab(client):
+    _shared_setup_1(client)
+    clip = _generate_and_wait(client, {"prompt": "keep me"})
+    url = f"/api/inference/video/gallery/{clip['id']}"
+    assert client.patch(url, json = {"archived": True}).status_code == 200
+    archive = client.get("/api/inference/video/gallery?archived=true").json()["videos"]
+    assert [v["id"] for v in archive] == [clip["id"]]
+    assert client.patch(url, json = {"archived": False}).status_code == 200
+
+    assert client.delete(url + "?archived_only=true").json() == {"deleted": False}
+    assert client.get(url + "/file").status_code == 200
+    assert client.patch(url, json = {"archived": True}).status_code == 200
+    assert client.delete(url + "?archived_only=true").json() == {"deleted": True}
+    assert client.get(url + "/file").status_code == 404
 
 
 def test_delete_and_clear(client):

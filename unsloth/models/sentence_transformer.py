@@ -823,6 +823,16 @@ def _files_written_since(folder, before):
     return sorted(glob.escape(rel) for rel, stamp in after.items() if before.get(rel) != stamp)
 
 
+def _one_process_writes(fn):
+    @functools.wraps(fn)
+    def wrapper(self, *args, **kwargs):
+        from ..save import _ddp_export_once
+        return _ddp_export_once("save_pretrained_gguf")(fn)(self, *args, **kwargs)
+
+    return wrapper
+
+
+@_one_process_writes
 def _save_pretrained_gguf(
     self,
     save_directory,
@@ -2769,7 +2779,8 @@ class FastSentenceTransformer(FastModel):
         if not enable_sentence_transformer_unpadding(st_model, auto = use_unpadding == "auto"):
             print(
                 "Unsloth: use_unpadding needs Transformers 5, a BERT / RoBERTa encoder, "
-                "mean pooling and flash-attn or xformers; training stays padded."
+                "mean pooling and flash-attn, or xformers for a model without attention dropout; "
+                "training stays padded."
             )
 
     @staticmethod
