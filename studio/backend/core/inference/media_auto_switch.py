@@ -88,6 +88,14 @@ def resident_answers_media_request(
 
 def _resolve_pick(owner: str, name: str, task: str) -> Optional[MediaModelPick]:
     """Also answers for a name whose files are downloaded from its mirror, as a page's own load does."""
+    if owner == DIFFUSION:
+        from core.inference.diffusion_families import fp8_repo_model
+        full = fp8_repo_model(name)
+    else:
+        from core.inference.video_families import fp8_repo_model
+        full = (fp8_repo_model(name) or (None,))[0]
+    if full and full.lower() != name.strip().lower():
+        return _resolve_pick(owner, full, task)
     pick = resolve_local_media_model(name, task = task)
     if pick is not None:
         return _prequant_base_as_repo(pick) if owner == DIFFUSION else pick
