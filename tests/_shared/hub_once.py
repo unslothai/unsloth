@@ -5,11 +5,7 @@ _loaded = set()
 
 
 def from_hub(auto_class, repo):
-    """``from_pretrained`` that asks the Hub once per process, then reads the cache.
-
-    Every load asks the Hub about files it already has. Past its request limit, huggingface_hub
-    sleeps until the limit resets, so a random test waited up to 4 minutes.
-    """
+    """Ask the Hub once per (class, repo) per process, then read the cache: Hub rate limits stalled tests."""
     key = (auto_class.__name__, repo)
     if key in _loaded:
         try:
