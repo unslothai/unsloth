@@ -7273,6 +7273,10 @@ class DiffusionStatusResponse(BaseModel):
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
     )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate or queue with expect_model set to it never runs on another.",
+    )
     resident_mib: Optional[int] = Field(
         None,
         description = "Best-effort memory the resident model holds, in MiB; null when unknown.",
@@ -9528,6 +9532,10 @@ class VideoStatusResponse(BaseModel):
         None,
         description = "The load_token of the model resident in the slot, also while another load is "
         "in flight over it (equal to load_id when none is); a failed replacement leaves this model loaded.",
+    )
+    model_ref: Optional[str] = Field(
+        None,
+        description = "Names the loaded model; POST generate with expect_model set to it never runs on another.",
     )
     resident_mib: Optional[int] = Field(
         None,

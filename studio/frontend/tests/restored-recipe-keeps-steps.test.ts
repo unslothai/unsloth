@@ -137,6 +137,7 @@ function images() {
     cancelSeq: { current: 0 },
     statusTicket: { current: 0 },
     lastLoad: { current: null },
+    seededModel: { current: { ref: null, restored: null } },
     pendingEvicted: { current: [] },
     lastLoadRevert: { current: null },
     pendingDeploy: { current: null },
@@ -157,6 +158,7 @@ function images() {
   return {
     form,
     values,
+    seededModel: form.seededModel,
     preset: page.applyImagePresetParams,
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
@@ -217,6 +219,14 @@ test("Images: a loaded model that runs fewer steps does not shorten the restored
     page.show(null);
     assert.equal(page.form.steps, steps);
   }
+});
+
+test("Images: the seeding of a model loaded elsewhere is told that the restored picture's model landed", async () => {
+  const { restore, loaded, seededModel, values } = images();
+  restore(image);
+  await loaded({ repo_id: SDXL, model_ref: SDXL });
+  assert.equal(seededModel.current.restored, SDXL);
+  assert.deepEqual(values(), RESTORED);
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {
