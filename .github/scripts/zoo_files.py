@@ -29,10 +29,10 @@ ARGS += [
 _import_conftest = file_processes._warm
 
 
-def _warm() -> None:
+def _warm(conftest: str, modules: list) -> None:
     # As under pytest, a filter that an import installs does not outlive tests/conftest.py.
     with warnings.catch_warnings():
-        _import_conftest()
+        _import_conftest(conftest, modules)
 
 
 # unsloth_zoo's conftest.py knows pytest's temporary folders by this name.

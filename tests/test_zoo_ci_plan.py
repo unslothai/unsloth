@@ -252,6 +252,34 @@ def test_the_split_keeps_every_file_once_and_never_adds_shards():
     assert len(plan.split({"tests/test_1.py"}, seconds)) == 1
 
 
+def test_zoo_worker_warms_the_requested_conftest_and_modules(tmp_path, monkeypatch):
+    import warnings
+
+    monkeypatch.setattr(sys, "path", [str(tmp_path), *sys.path])
+    import zoo_files
+
+    fixture = tmp_path / "conftest.py"
+    fixture.write_text(
+        "from pathlib import Path\nimport warnings\n"
+        "warnings.filterwarnings('ignore', message='only in the worker')\n"
+        "Path(__file__).with_suffix('.ready').touch()\n",
+        encoding = "utf-8",
+    )
+    module = tmp_path / "zoo_warm_probe.py"
+    module.write_text(
+        "from pathlib import Path\nPath(__file__).with_suffix('.ready').touch()\n",
+        encoding = "utf-8",
+    )
+    filters = list(warnings.filters)
+    try:
+        zoo_files._warm(str(fixture), [module.stem])
+        assert fixture.with_suffix(".ready").is_file()
+        assert module.with_suffix(".ready").is_file()
+        assert warnings.filters == filters
+    finally:
+        sys.modules.pop(module.stem, None)
+
+
 @pytest.mark.parametrize("codes, code", [((0, 1), 1), ((1, 0), 1), ((0, 0), 0)])
 def test_a_file_that_measures_times_runs_after_the_others_alone(tmp_path, monkeypatch, codes, code):
     monkeypatch.setattr(sys, "path", [*sys.path])
