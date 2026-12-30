@@ -47,8 +47,13 @@ function recallCards(message: SentMessage) {
         cards.push({ body: paste, file: () => createPastedTextFile(paste) });
       } else {
         const notes = parseAnnotationsContent(part.text);
-        if (notes?.items.length)
-          cards.push({ body: part.text, file: () => withProjectPlace(createAnnotationsFile(notes), attachment.projectPlace) });
+        if (!notes?.items.length) continue;
+        // The pictures do not come back, so the card must not say they are attached.
+        const items = notes.items.map((item) => (item.picture ? { ...item, picture: undefined } : item));
+        cards.push({
+          body: part.text,
+          file: () => withProjectPlace(createAnnotationsFile({ ...notes, items }), attachment.projectPlace),
+        });
       }
     }
   }

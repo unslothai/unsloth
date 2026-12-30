@@ -95,6 +95,18 @@ test("a recalled annotation card still belongs to its project file", () => {
   assert.deepEqual(projectPlaceOf(card), place);
 });
 
+test("a recalled web page comment does not claim its picture is attached", async () => {
+  const notes = {
+    file: "Shop",
+    url: "https://shop.test/",
+    items: [{ quote: "Buy", request: "Make it green", number: 1, picture: "page-1.png" }],
+  };
+  const card = recallMessage("ArrowUp", "", null, [user("", annotationsContentText(notes))])?.files[0];
+  const text = await card?.text();
+  assert.match(text ?? "", /Make it green/);
+  assert.doesNotMatch(text ?? "", /picture/i);
+});
+
 test("arrows walk ordinary messages and clear the latest one", () => {
   const turns = [user("old"), user("new")];
   const first = recallMessage("ArrowUp", "", null, turns);
