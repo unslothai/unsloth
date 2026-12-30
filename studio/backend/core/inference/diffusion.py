@@ -185,6 +185,7 @@ from .diffusion_conditioning import (
     check_output_size,
     conditioning_capabilities,
     cpu_start_size,
+    edit_start_side,
     EDIT_EXTRA_IMAGE_AREA,
     decode_condition_images,
     edit_takes_extra_images,
@@ -22171,16 +22172,21 @@ class DiffusionBackend:
                         if not conditioned and workflow != "edit":
                             raise ValueError("width and height are required for this workflow.")
                         reference = workflow == "reference"
-                        # Without a size a reference run stays at about 1 MP; only an edit takes the family's larger size.
                         small = init_pil.width * init_pil.height <= REFERENCE_OUTPUT_SIDE**2
                         if fam.name == IDEOGRAM46_FAMILY_NAME and (small or not reference):
                             width, height = ideogram46_reference_snap_size(*init_pil.size)
                             ideogram46_source_size = True
                         elif reference:
-                            width, height = reference_output_size(fam, init_pil.size)
+                            width, height = reference_output_size(fam, init_pil.size, state.device)
                         else:
                             width, height = match_source_size(
-                                fam, init_pil.size, ref_resolution or 1024
+                                fam,
+                                init_pil.size,
+                                reference_resolution
+                                or min(
+                                    ref_resolution or REFERENCE_OUTPUT_SIDE,
+                                    edit_start_side(fam.name, state.device),
+                                ),
                             )
                     check_output_size(fam, int(width), int(height))
                 elif width is None or height is None:
@@ -25479,7 +25485,9 @@ class DiffusionBackend:
             else shift_control(_state_shift_node(state), getattr(state.pipe, "scheduler", None)),
             "textual_inversion": getattr(state.family, "textual_inversion", None),
             **_hires_status(state.family),
-            "conditioning": conditioning_capabilities(state.family, _state_workflows(state)),
+            "conditioning": conditioning_capabilities(
+                state.family, _state_workflows(state), state.device
+            ),
             "supports_lora": lora_reason is None,
             "lora_unavailable_reason": lora_reason,
             "tp_lora": _tp2_carries_loras_on(state.pipe),
