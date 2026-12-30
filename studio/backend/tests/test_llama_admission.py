@@ -1000,14 +1000,13 @@ def test_an_immediate_arrival_cannot_take_an_approved_chats_slot():
     asyncio.run(scenario())
 
 
-def test_parking_is_bounded_so_the_thread_pool_cannot_be_drained(monkeypatch):
-    # pinned because the real park budget follows the runner's usable CPUs
-    monkeypatch.setattr(llama_admission, "_executor_workers", lambda: 32)
+def test_parking_is_bounded(monkeypatch):
+    monkeypatch.setattr(llama_admission, "_MAX_PARKED", 3)
 
     async def scenario():
         queue = get_llama_admission_queue("http://llama.test")
         config = LlamaAdmissionConfig()
-        limit = llama_admission._max_parked(1)
+        limit = llama_admission._MAX_PARKED
         assert limit >= 1
 
         leases = []
@@ -1032,13 +1031,13 @@ def test_parking_is_bounded_so_the_thread_pool_cannot_be_drained(monkeypatch):
 
 
 def test_the_park_budget_is_shared_by_every_queue(monkeypatch):
-    monkeypatch.setattr(llama_admission, "_executor_workers", lambda: 32)
+    monkeypatch.setattr(llama_admission, "_MAX_PARKED", 3)
 
     async def scenario():
         config = LlamaAdmissionConfig()
         first = get_llama_admission_queue("http://llama.test:1")
         second = get_llama_admission_queue("http://llama.test:2")
-        limit = llama_admission._max_parked(1)
+        limit = llama_admission._MAX_PARKED
 
         for index in range(limit):
             queue = first if index % 2 == 0 else second
@@ -1055,36 +1054,6 @@ def test_the_park_budget_is_shared_by_every_queue(monkeypatch):
         fresh.release()
 
     asyncio.run(scenario())
-
-
-def test_the_park_budget_leaves_the_executor_room_to_work(monkeypatch):
-    for cpus in (1, 2, 4, 8, 16, 28, 64):
-        workers = min(32, cpus + 4)
-        monkeypatch.setattr(llama_admission, "_executor_workers", lambda w = workers: w)
-        reserve = llama_admission._executor_reserve(workers)
-        assert reserve >= 2, f"{workers} workers left no reserve"
-
-        assert llama_admission._max_parked(1) >= 2, f"no room for two on {workers} workers"
-        assert llama_admission._max_parked(1) <= workers // 2
-        assert llama_admission._max_parked(workers) == 0
-        for capacity in range(0, workers + 8):
-            budget = llama_admission._max_parked(capacity)
-            assert budget >= 0, f"negative budget at capacity {capacity}"
-            assert (
-                budget == 0 or capacity + budget <= workers - reserve
-            ), f"{workers} workers: capacity {capacity} plus {budget} parks leaves no room"
-
-
-def test_the_park_budget_follows_the_executors_own_cpu_count(monkeypatch):
-    # 3.13 sizes the executor from process_cpu_count(), which honours affinity/cgroups
-    import concurrent.futures
-
-    monkeypatch.setattr(os, "cpu_count", lambda: 64)
-    if hasattr(os, "process_cpu_count"):
-        monkeypatch.setattr(os, "process_cpu_count", lambda: 1)
-    # against a real ThreadPoolExecutor(): its own sizing is the answer on any version
-    with concurrent.futures.ThreadPoolExecutor() as pool:
-        assert llama_admission._executor_workers() == pool._max_workers
 
 
 def test_the_stream_retries_a_park_that_was_refused():
@@ -1118,38 +1087,42 @@ def test_the_stream_retries_a_park_that_was_refused():
     ), "a refused park must leave _parked alone, so a later approval retries it"
 
 
-def test_the_park_budget_counts_every_live_backend(monkeypatch):
-    monkeypatch.setattr(llama_admission, "_executor_workers", lambda: 32)
+@pytest.mark.parametrize("cpus", [1, 2, 4, 6])
+def test_a_waiting_chat_parks_on_a_small_computer_and_beside_an_older_one(monkeypatch, cpus):
+    monkeypatch.setattr(llama_admission.os, "process_cpu_count", lambda: cpus, raising = False)
+    monkeypatch.setattr(llama_admission.os, "cpu_count", lambda: cpus)
 
     async def scenario():
         config = LlamaAdmissionConfig()
         old = get_llama_admission_queue("http://llama.test:1")
-        draining = old.reserve(capacity = 16, config = config).lease_nowait()
-        assert draining is not None
+        older = old.reserve(capacity = 4, config = config, tokens = 2900, budget = 8192).lease_nowait()
+        assert older.park()
 
         new = get_llama_admission_queue("http://llama.test:2")
-        lease = new.reserve(capacity = 16, config = config).lease_nowait()
-        assert lease is not None
-
-        assert llama_admission._max_parked(16) > 0, "this test needs a budget to remove"
-        assert not lease.park(), "budget sized from one backend of two"
-
-        draining.release()
-        assert lease.park(), "an idle backend still counted against the budget"
-        lease.release()
+        lease = new.reserve(capacity = 4, config = config, tokens = 7337, budget = 8192).lease_nowait()
+        assert lease.park(), "it would hold its slot and its context until the user answers"
+        picture = new.reserve(capacity = 4, config = config, tokens = 4674, budget = 8192)
+        assert picture.lease_nowait() is None
+        assert lease.reclaim_would_admit()
+        assert lease.release_parked_cache() == 7337
+        await asyncio.sleep(0)
+        granted = picture.lease_nowait()
+        assert granted is not None
+        for each in (granted, lease, older):
+            each.release()
 
     asyncio.run(scenario())
 
 
 def test_the_park_budget_is_freed_when_the_prompt_is_answered(monkeypatch):
-    monkeypatch.setattr(llama_admission, "_executor_workers", lambda: 32)
+    monkeypatch.setattr(llama_admission, "_MAX_PARKED", 3)
 
     async def scenario():
         config = LlamaAdmissionConfig()
         queue = get_llama_admission_queue("http://llama.test")
 
         parked = []
-        for _ in range(llama_admission._max_parked(1)):
+        for _ in range(llama_admission._MAX_PARKED):
             lease = queue.reserve(capacity = 1, config = config).lease_nowait()
             assert lease is not None and lease.park()
             parked.append(lease)
@@ -1172,14 +1145,14 @@ def test_the_park_budget_is_freed_when_the_prompt_is_answered(monkeypatch):
 
 
 def test_releasing_a_parked_holder_returns_its_budget(monkeypatch):
-    monkeypatch.setattr(llama_admission, "_executor_workers", lambda: 32)
+    monkeypatch.setattr(llama_admission, "_MAX_PARKED", 3)
 
     async def scenario():
         config = LlamaAdmissionConfig()
         queue = get_llama_admission_queue("http://llama.test")
 
         parked = []
-        for _ in range(llama_admission._max_parked(1)):
+        for _ in range(llama_admission._MAX_PARKED):
             lease = queue.reserve(capacity = 1, config = config).lease_nowait()
             assert lease is not None and lease.park()
             parked.append(lease)
