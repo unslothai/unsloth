@@ -17079,6 +17079,7 @@ def _qwen4_prompt_group_batch(
     single_gpu: bool,
     qwen4_q4: bool = False,
     lends: bool = False,
+    q8_as_auto: bool = False,
     switch_env: Optional[Mapping[str, str]] = None,
 ) -> list[str]:
     """--batch-size 3072 or []; UNSLOTH_MOE_PROMPT_GROUP_BATCH=1 widens it past the measured plans, =0 disables."""
@@ -17131,7 +17132,7 @@ def _qwen4_prompt_group_batch(
         or spec_type != "draft-mtp"
         or _extra_args_set_any_flag(cmd, ("-md", "--model-draft"))
         or _extra_args_n_parallel(cmd, env) != 1
-        or _effective_main_cache_types(cmd, env) != ("f16", "f16")
+        or not (q8_as_auto or _effective_main_cache_types(cmd, env) == ("f16", "f16"))
         # A projector offloaded to the GPU shares the room the larger batch's buffers take.
         or ("--mmproj" in cmd and "--no-mmproj-offload" not in cmd)
     ):
@@ -21580,8 +21581,52 @@ def _qwen4_iq3_12gb_mtp_launch(cmd: Sequence[str], env: Mapping[str, str]) -> bo
     )
 
 
+# A user's 8-bit K/V on a 12 GB RTX 30 gets Auto's batch and switches: faster prompts, equal answers to 118k tokens.
+_IQ3_Q8_AS_AUTO_SWITCH = "UNSLOTH_QWEN4_IQ3_Q8_AS_AUTO"
+
+
+def _qwen4_iq3_12gb_q8_launch(
+    cmd: Sequence[str],
+    env: Mapping[str, str],
+    ubatches: Collection[str] = ("1536",),
+) -> bool:
+    return (
+        _x86_64_linux()
+        and not _is_wsl()
+        and _moe_switch(_IQ3_Q8_AS_AUTO_SWITCH) != "off"
+        and _is_qwen4_iq3_xxs(cmd)
+        and _accumulated_spec_types(cmd, env) == {"draft-mtp"}
+        and _extra_args_spec_draft_n_max(cmd) == 2
+        and _last_flag_value(cmd, frozenset(_UBATCH_FLAGS)) in ubatches
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _argv_moe_cache_auto(cmd)
+        and _argv_loads_pinned(cmd, env)
+    )
+
+
+def _q8_names_old_sizes(intent: "GgufLoadIntent") -> bool:
+    batch, ubatch, batch_named, ubatch_named = _named_batch_sizes(
+        intent.extra_args, None, intent.n_batch, intent.n_ubatch
+    )
+    return bool(
+        batch_named
+        and batch != _QWEN4_PROMPT_GROUP_BATCH
+        or ubatch_named
+        and ubatch != _QWEN4_PROMPT_GROUP_UBATCH
+    )
+
+
 def _qwen4_step_kernels_12gb_lending(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-    if _is_qwen4_iq3_xxs(cmd):
+    if _qwen4_iq3_12gb_q8_launch(cmd, env):
+        timed = (
+            _lends_kv(env)
+            and "LLAMA_MOE_PROMPT_CHAIN" not in env
+            and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) == str(_QWEN4_PROMPT_GROUP_BATCH)
+            and _last_flag_value(cmd, frozenset({"-c", "--ctx-size"}))
+            == str(_QWEN4_LONG_CTX_PICKED)
+        )
+    elif _is_qwen4_iq3_xxs(cmd):
         # Not timed beside the prompt chain, nor under WSL2.
         timed = (
             not _is_wsl()
@@ -21633,7 +21678,12 @@ def _iq3_long_chain(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
         _QWEN4_IQ3_12GB_FREE_MIB,
         384,
         384,
-        launch = (131072, 1536, "f16", "draft-mtp"),
+        launch = (
+            131072,
+            1536,
+            "q8_0" if _qwen4_iq3_12gb_q8_launch(cmd, env) else "f16",
+            "draft-mtp",
+        ),
         pinned = True,
     )
     return _prompt_free_floor_launch(cmd, env, row = row)
@@ -29367,6 +29417,14 @@ class LlamaCppBackend:
             _x86_64_windows()
             and low < free_mib <= high
             and self._single_cuda_gpu_sm(gpu_id) in sms
+            and (self._planned_gpus_host_link([(gpu_id, free_mib)]) or 0.0) >= _PCIE_4_X8_GBPS
+        )
+
+    def _qwen4_iq3_q8_card(self, gpu_id: int, free_mib: int) -> bool:
+        low, high = _QWEN4_IQ3_12GB_FREE_MIB
+        return (
+            low < free_mib <= high
+            and self._single_cuda_gpu_sm(gpu_id) == 86
             and (self._planned_gpus_host_link([(gpu_id, free_mib)]) or 0.0) >= _PCIE_4_X8_GBPS
         )
 
@@ -40108,7 +40166,7 @@ class LlamaCppBackend:
                     "memory, so going back to one reads it again. Free about "
                     f"{math.ceil((short + pagefile.below_reserve_mib) / 1024)} GB on {drive} to avoid that."
                 )
-            if left < chats:
+            if left < chats and chats > 0:
                 left = left if left >= _CACHE_RAM_MIN_USEFUL_MIB else 0
                 cmd = list(cmd)
                 if raw is None:
@@ -68367,6 +68425,24 @@ class LlamaCppBackend:
                             else _with_flag_value(cmd, *_long_ctx_pair)
                         )
                         _long_ctx_ubatch = _long_ctx is not None
+                    elif (
+                        _long_ctx
+                        and _long_ctx[0] == _QWEN4_LONG_CTX_PICKED
+                        and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
+                        and not explicit_ctx
+                        and not _user_named_batch
+                        and n_ubatch == _MOE_SPILL_N_UBATCH
+                        and _moe_switch(_QWEN4_PROMPT_GROUPS_ENV) != "off"
+                        # A size named as Auto had it before keeps the launch it had.
+                        and not _q8_names_old_sizes(intent)
+                        and _qwen4_iq3_12gb_q8_launch(
+                            [*cmd, *(extra_args or ())],
+                            _fit_load_mode_env_view,
+                            (str(_MOE_SPILL_N_UBATCH),),
+                        )
+                        and self._qwen4_iq3_q8_card(*_detected_gpus[0][:2])
+                    ):
+                        _long_ctx_ubatch = True
                 if _long_ctx and _long_ctx[0] > (self._context_length or 0):
                     _long_ctx = None
                 _lean_ram = bool(_long_ctx) and _long_ctx[1] == _QWEN4_LEAN_RAM_START
@@ -70155,6 +70231,11 @@ class LlamaCppBackend:
                                 qwen4_q4 = self._is_qwen4_model(model_path)
                                 and "ud-q4_k_xl" in _model_file_name(model_path),
                                 lends = bool(_long_ctx) or _windows_short,
+                                q8_as_auto = bool(_long_ctx)
+                                and _long_ctx[0] == _QWEN4_LONG_CTX_PICKED
+                                and not 0 < _as_auto_cap < _QWEN4_LONG_CTX_PICKED
+                                and _qwen4_iq3_12gb_q8_launch(run_cmd, env)
+                                and self._qwen4_iq3_q8_card(*_detected_gpus[0][:2]),
                             )
                             if not label
                             and not _spawn_attempt
