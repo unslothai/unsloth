@@ -14,7 +14,7 @@ _half = torch.float16
 
 
 def _computes_in_half(x):
-    if x.dtype not in (_half, torch.float32) or x.device.type == "meta":  # meta has no autocast
+    if x.dtype not in (_half, torch.float32) or x.device.type == "meta":
         return False
     if torch.is_autocast_enabled(x.device.type):
         return torch.get_autocast_dtype(x.device.type) == _half
@@ -40,7 +40,6 @@ def _wrap(original):
             and (scale.numel() == 1 or scale.shape == (codes.shape[0], 1))
         ):
             return _scaled_linear(x, codes, scale, bias)
-        # Activation quantization: only the output is large, the product itself is int32.
         with torch.autocast(x.device.type, enabled = False):
             bias = None if bias is None else bias.float()
             return original(func, types, (x.float(), weight, bias), {}).to(_half)
@@ -50,7 +49,6 @@ def _wrap(original):
 
 
 def _fix_version_1():
-    """Version 1 weights (AffineQuantizedTensor), the default until torchao 0.17."""
     ops = sys.modules.get("torchao.dtypes.affine_quantized_tensor_ops")
     table = getattr(ops, "_AQT_QLINEAR_DISPATCH_TABLE", None) or {}
     check = getattr(ops, "_linear_fp_act_int8_weight_check", None)
@@ -82,7 +80,7 @@ def fix_torchao_int8_float16():
             (Int8Tensor._ATEN_OP_TABLE[Int8Tensor], torch.ops.aten.linear.default),
         )
         originals = [table[op] for table, op in tables]
-    except Exception:  # torchao < 0.15, or its tables moved
+    except Exception:
         return False
     for (table, op), original in zip(tables, originals):
         if getattr(original, "_unsloth_original", None) is None:

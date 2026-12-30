@@ -1,8 +1,6 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright 2026-present the Unsloth AI Inc. team. All rights reserved.
 
-"""INT8 models of torchao compute in float16 without running past its largest value."""
-
 import copy
 import inspect
 
@@ -43,7 +41,6 @@ def _layer(
 
 
 def _input():
-    # An activation every model has: a few large features.
     return torch.randn(2, 20, 1024, generator = torch.Generator().manual_seed(1)) * 30
 
 
@@ -190,7 +187,7 @@ def test_compiled_short_batches_pad_and_long_ones_do_not(rows, monkeypatch):
 
     from unsloth import import_fixes
 
-    def mm(op, dtype, a, b):  # as torch._int_mm: more than 16 rows, or an error
+    def mm(op, dtype, a, b):
         assert a.shape[0] > 16
         seen.append(a.shape[0])
         return a.to(dtype) @ b.to(dtype)
