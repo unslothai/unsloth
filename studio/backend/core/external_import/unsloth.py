@@ -305,7 +305,6 @@ def _document_here(scope: str, document: dict) -> Optional[str]:
 
 def _copy_memory(db: Path, slug: str, project_id: str, summary: ImportSummary) -> None:
     from core import chat_memory
-
     try:
         with read_only_db(db) as conn:
             if "learned_memory" not in table_names(conn):

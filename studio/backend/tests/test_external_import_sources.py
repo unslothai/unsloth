@@ -1358,7 +1358,13 @@ def test_unsloth_keeps_project_sources_before_the_first_chat(other, monkeypatch,
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         studio_db.upsert_chat_project(
-            {"id": "p2", "name": "Plans", "instructions": "Check dates", "createdAt": 1, "updatedAt": 1}
+            {
+                "id": "p2",
+                "name": "Plans",
+                "instructions": "Check dates",
+                "createdAt": 1,
+                "updatedAt": 1,
+            }
         )
         _add_source_documents(other, [("dates.txt", "May 12", {"project_id": "p2"})])
     result = run_import(unsloth.SOURCE, home = other)
@@ -1409,7 +1415,13 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch):
     (folder / "studio_exec_12345678.py").write_bytes(b"ignore")
     files = [*originals, "studio_exec_12345678.py", ".hidden", "missing.txt"]
     result = {"sessionId": "t2", "files": [{"name": name} for name in files]}
-    call = {"type": "tool-call", "toolCallId": "x", "toolName": "python", "args": {}, "result": result}
+    call = {
+        "type": "tool-call",
+        "toolCallId": "x",
+        "toolName": "python",
+        "args": {},
+        "result": result,
+    }
     with monkeypatch.context() as m:
         m.setenv("UNSLOTH_STUDIO_HOME", str(other))
         message = _msg("t2", 3, "t2-m2", "assistant", [call])
@@ -1430,14 +1442,22 @@ def test_unsloth_import_keeps_chat_downloads(other, monkeypatch):
     assert (local / "March.csv").read_bytes() == b"Edited"
     assert (folder / "March.csv").read_bytes() == originals["March.csv"]
 
-@pytest.mark.parametrize("bad", [{"value": "Fact"}, {"value": "", "updated_at": 1}, {"value": "x" * 17000, "updated_at": 1}])
+
+@pytest.mark.parametrize(
+    "bad",
+    [{"value": "Fact"}, {"value": "", "updated_at": 1}, {"value": "x" * 17000, "updated_at": 1}],
+)
 def test_unsloth_skips_invalid_project_memory_atomically(other, bad):
     from core import chat_memory
 
     facts = {"valid": {"value": "OK", "updated_at": 1}, "bad": bad}
     with sqlite3.connect(other / "studio.db") as conn:
-        conn.execute("CREATE TABLE IF NOT EXISTS learned_memory(scope, project_id, revision, entries)")
-        conn.execute("INSERT INTO learned_memory VALUES ('project:p1', 'p1', 1, ?)", (json.dumps(facts),))
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS learned_memory(scope, project_id, revision, entries)"
+        )
+        conn.execute(
+            "INSERT INTO learned_memory VALUES ('project:p1', 'p1', 1, ?)", (json.dumps(facts),)
+        )
     result = run_import(unsloth.SOURCE, home = other)
     assert result.warnings and result.new_chats == 2
     assert not chat_memory.read(_thread(unsloth.SOURCE, "t1")["projectId"])["entries"]
