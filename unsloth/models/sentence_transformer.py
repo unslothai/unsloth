@@ -468,6 +468,27 @@ def _copy_sentence_encoder_for_merge(model, dtype):
     return model.to(dtype = dtype)
 
 
+def _encoder_folder_without_lora(self, save_directory):
+    """The folder an export of merged weights writes the encoder to; an adapter saved there before is moved aside."""
+    from ..save import _move_aside_lora_adapter
+
+    encoder_dir = str(save_directory)
+    if not getattr(self[0], "save_in_root", False):
+        encoder_dir = os.path.join(encoder_dir, "0_" + type(self[0]).__name__)
+    _move_aside_lora_adapter(encoder_dir)
+    return encoder_dir
+
+
+def _remove_lora_files(folder):
+    """Merged weights hold the LoRA: with its files beside them, Transformers 5 adds it again and Transformers 4 can
+    load the original base instead."""
+    from ..save import _LORA_ADAPTER_FILES
+    for name in _LORA_ADAPTER_FILES:
+        path = os.path.join(folder, name)
+        if os.path.isfile(path):
+            os.remove(path)
+
+
 def _save_pretrained_torchao(
     self,
     save_directory,
@@ -476,6 +497,7 @@ def _save_pretrained_torchao(
     push_to_hub = False,
     token = None,
 ):
+    encoder_dir = _encoder_folder_without_lora(self, save_directory)
     self.save_pretrained(save_directory)
 
     inner_model = self[0].auto_model
@@ -507,16 +529,12 @@ def _save_pretrained_torchao(
     @contextlib.contextmanager
     def patch_unsloth_save():
         original_causal = transformers.AutoModelForCausalLM
-        original_rmtree = shutil.rmtree
         # unsloth_save_pretrained_torchao expects AutoModelForCausalLM.
         transformers.AutoModelForCausalLM = transformers.AutoModel
-        # Prevent unsloth from deleting the unquantized model directory.
-        shutil.rmtree = lambda *args, **kwargs: None
         try:
             yield
         finally:
             transformers.AutoModelForCausalLM = original_causal
-            shutil.rmtree = original_rmtree
 
     with patch_unsloth_save():
         unsloth_save_pretrained_torchao(
@@ -551,6 +569,9 @@ def _save_pretrained_torchao(
                     os.remove(safetensors_path)
                 except:
                     pass
+
+    if not push_to_hub:
+        _remove_lora_files(encoder_dir)
 
     try:
         FastSentenceTransformer._add_unsloth_branding(save_directory)
@@ -3186,6 +3207,7 @@ class FastSentenceTransformer(FastModel):
                 # The adapter-save hook is bound to the live module; it would write its adapter config.
                 if getattr(transformer, "_unsloth_save_config_patched", False):
                     del transformer.save
+                _encoder_folder_without_lora(self, save_directory)
                 exported.save_pretrained(save_directory)
                 if tokenizer is None:
                     tokenizer = save_kwargs.pop("tokenizer", self.tokenizer)
@@ -3426,20 +3448,9 @@ class FastSentenceTransformer(FastModel):
                 )
             if save_method is not None:
                 kwargs.setdefault("save_method", save_method)
-            adapter_files = ["adapter_model.safetensors", "adapter_config.json"]
-            existing_before = {
-                f for f in adapter_files if os.path.exists(os.path.join(save_directory, f))
-            }
-
+            encoder_dir = _encoder_folder_without_lora(self, save_directory)
             self.save_pretrained(save_directory)
-
-            # Remove LoRA adapters only if they were created by save_pretrained, not pre-existing.
-            for file in adapter_files:
-                if file not in existing_before:
-                    try:
-                        os.remove(os.path.join(save_directory, file))
-                    except:
-                        pass
+            _remove_lora_files(encoder_dir)
 
             if tokenizer is None:
                 tokenizer = kwargs.pop("tokenizer", self.tokenizer)

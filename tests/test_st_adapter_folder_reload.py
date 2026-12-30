@@ -526,3 +526,43 @@ def test_a_decoder_loads_offline_from_its_own_cache(tmp_path, monkeypatch, name)
     assert "cache_folder" not in given
     assert given["cache_dir"] == str(tmp_path / "filled")
     assert _encode(model).shape == (3, 16)
+
+
+@pytest.mark.parametrize("same_folder", [False, True])
+def test_a_quantized_export_holds_the_lora_once(base_dir, tmp_path, same_folder):
+    quantization = pytest.importorskip("torchao.quantization")
+    config = quantization.Int8WeightOnlyConfig
+    config = config(version = 2) if "version" in config.__dataclass_fields__ else config()
+    folder, _ = _saved(base_dir, tmp_path)
+    model = _load(folder)
+    out = folder if same_folder else str(tmp_path / "int8")
+    batch = model.tokenize(TEXTS)
+    with torch.no_grad():
+        want = model(dict(batch))["sentence_embedding"].float()
+    model.save_pretrained_torchao(out, tokenizer = model.tokenizer, torchao_config = config)
+    # A 16-bit copy was left beside each export, and an adapter in it was loaded on top of the merged weights.
+    assert not [name for name in os.listdir(tmp_path) if name.startswith(".unsloth-torchao-")]
+    assert not [name for name in os.listdir(out) if name.startswith("adapter_")]
+    assert os.path.isdir(os.path.join(out, "lora_adapter_before_merge")) == same_folder
+    reloaded = SentenceTransformer(out, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    assert type(reloaded[0].auto_model.encoder.layer[0].attention.self.query.weight) not in (
+        torch.Tensor,
+        torch.nn.Parameter,
+    )
+    with torch.no_grad():
+        got = reloaded(dict(batch))["sentence_embedding"].float()
+    torch.testing.assert_close(got, want, atol = 2e-2, rtol = 2e-2)
+
+
+def test_a_merged_export_into_the_lora_folder_holds_the_lora_once(base_dir, tmp_path):
+    folder, want = _saved(base_dir, tmp_path)
+    model = _load(folder)
+    model.save_pretrained_merged(folder, tokenizer = model.tokenizer)
+    reloaded = SentenceTransformer(folder, device = "cpu")
+    assert not [name for name, _ in reloaded.named_parameters() if "lora_" in name]
+    torch.testing.assert_close(_encode(reloaded), want, atol = 1e-5, rtol = 1e-5)
+    # The adapter itself is kept, and the live model still trains it.
+    kept = os.path.join(folder, "lora_adapter_before_merge")
+    assert os.path.isfile(os.path.join(kept, "adapter_model.safetensors"))
+    assert [name for name, _ in model.named_parameters() if "lora_" in name]
