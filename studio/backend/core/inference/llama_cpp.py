@@ -17724,6 +17724,7 @@ class _PinOptIn:
     min_link_gbps: Optional[float] = None
     max_link_gbps: Optional[float] = None
     table_in_ram: bool = False
+    table_ram_extra_mib: int = 0  # RAM the row takes on top, counted with the table
     # byte strings none of the globs libraries may contain; =on never lifts it
     absent: tuple = ()
     measured_card_only: bool = False
@@ -19835,6 +19836,28 @@ def _qwen4_q4_k_xl_gives_back(cmd: Sequence[str], env: Mapping[str, str]) -> boo
         and env.get(_SHARE_COMPUTE_BUFFERS_ENV) == "0"
         and not any(name.startswith("LLAMA_KV_LEND_") for name in env)
         and _kv_lend_saves_logits_first(_llama_lib_dir(cmd[0]))
+    )
+
+
+# Experts outside the cache upload once per 6144 tokens, not 3072.
+_QWEN4_12GB_GROUP_SETS = (
+    (_LM_BATCH_ENV, "6144"),
+    ("LLAMA_MOE_PROMPT_LEND", "1"),
+    ("LLAMA_BATCH_CUTS_BALANCE", "0"),
+    ("LLAMA_MOE_PROMPT_LEND_FLOOR_MIB", "480"),
+)
+
+
+def _qwen4_12gb_wide_prompt_groups(cmd: Sequence[str], env: Mapping[str, str]) -> bool:
+    """One chat only: a second one would pause while a whole group is read."""
+    return (
+        _qwen4_q4_k_xl_lending_mtp_prompts(cmd, env)
+        and _qwen4_long_ctx_as_auto(cmd)
+        and _effective_main_cache_types(cmd, env) == ("q8_0", "q8_0")
+        and _last_flag_value(cmd, frozenset(_BATCH_FLAGS)) == str(_QWEN4_PROMPT_GROUP_BATCH)
+        and _extra_args_n_parallel(cmd, env) == 1
+        and _moe_switch(_MOE_GROUPS_ENV) != "off"
+        and not any(k in env for k in ("LLAMA_ARG_BATCH", *(k for k, _ in _QWEN4_12GB_GROUP_SETS)))
     )
 
 
@@ -22305,6 +22328,28 @@ _PIN_OPT_INS = (
         )
         for free_mib, sms in _QWEN4_12GB_LEND_CARDS
     ),
+    # RTX 3060 at PCIe 4.0 x16, 2026-12-30: 8K / 32K / 60K prompts 1.04x / 1.07x / 1.07x, writing 1.00x.
+    _PinOptIn(
+        "LLAMA_MOE_PROMPT_JOIN",
+        "UNSLOTH_MOE_PROMPT_JOIN",
+        _LLAMA_LIB_GLOBS,
+        _QWEN4_ARCHS,
+        value = "2",
+        requires = (
+            "LLAMA_MOE_PROMPT_CHAIN",
+            "LLAMA_MOE_EXPERTS_AT",
+            "LLAMA_MOE_PROMPT_CHAIN_LAYER",
+        ),
+        when = _qwen4_12gb_wide_prompt_groups,
+        host = lambda: _x86_64_linux() and not _is_wsl(),
+        free_mib = _KV_LEND_FREE_MIB,
+        sets = _QWEN4_12GB_GROUP_SETS,
+        markers = (b"LLAMA_MOE_PROMPT_LEND_FLOOR_MIB",),
+        cuda_sms = frozenset({86}),
+        min_link_gbps = _QWEN4_12GB_MISS_MAX_GBPS,  # up to it the CPU computes misses: untimed
+        table_in_ram = True,
+        table_ram_extra_mib = 300,  # 216 measured
+    ),
     *(
         _PinOptIn(
             _KV_LEND_KEEP_ENV,
@@ -23394,7 +23439,7 @@ def _pin_opt_in_env(
     hip_arch: Union[Optional[str], Callable[[], Optional[str]]] = None,
     cuda_sm: Union[Optional[int], Callable[[], Optional[int]]] = None,
     link_gbps: Union[Optional[float], Callable[[], Optional[float]]] = None,
-    table_in_ram: Union[bool, Callable[[], bool]] = False,
+    table_in_ram: Union[bool, Callable[[int], bool]] = False,
     cuda_name: Union[Optional[str], Callable[[], Optional[str]]] = None,
 ) -> list:
     binary = binary or (cmd[0] if cmd else None)
@@ -23489,7 +23534,11 @@ def _pin_opt_in_env(
                 if link is None or not lo <= link <= hi:
                     continue
             if switch != "on" and row.table_in_ram:
-                if not (table_in_ram() if callable(table_in_ram) else table_in_ram):
+                if not (
+                    table_in_ram(row.table_ram_extra_mib)
+                    if callable(table_in_ram)
+                    else table_in_ram
+                ):
                     continue
             if switch != "on" and row.cuda_name:
                 if (cuda_name() if callable(cuda_name) else cuda_name) != row.cuda_name:
@@ -49791,16 +49840,24 @@ class LlamaCppBackend:
             return free
         return (free[0] + others,)
 
-    def _lookup_table_in_ram(self, cmd: Sequence[str], env: Mapping[str, str]) -> bool:
-        if _effective_lazy_mode(cmd, env) == "off":
+    def _lookup_table_in_ram(
+        self,
+        cmd: Sequence[str],
+        env: Mapping[str, str],
+        extra_mib: int = 0,
+    ) -> bool:
+        lazy_off = _effective_lazy_mode(cmd, env) == "off"
+        if lazy_off and not extra_mib:
             return True
         scan = self._gguf_tensor_scan(_last_flag_value(cmd, frozenset({"-m", "--model"})))
         available = self._host_ram_budget_mib()
-        if scan is None or available is None or env.get(_LAZY_READ_ONCE_ENV) != "1":
+        if scan is None or available is None:
+            return False
+        if not lazy_off and env.get(_LAZY_READ_ONCE_ENV) != "1":
             return False
         architecture, named, experts = scan
         table = _lazy_read_bytes(architecture, named, "auto")
-        spare = (_LAZY_READ_ONCE_SPARE_MIB + _HOST_RAM_HEADROOM_MIB) * 1024 * 1024
+        spare = (_LAZY_READ_ONCE_SPARE_MIB + _HOST_RAM_HEADROOM_MIB + extra_mib) * 1024 * 1024
         return available * 1024 * 1024 >= experts + table + spare
 
     def _pin_opt_in_spawn_env(
@@ -50015,7 +50072,7 @@ class LlamaCppBackend:
             hip_arch = _pin_hip_arch,
             cuda_sm = _pin_cuda_sm,
             link_gbps = _pin_link_gbps,
-            table_in_ram = lambda: self._lookup_table_in_ram(cmd, env),
+            table_in_ram = functools.partial(self._lookup_table_in_ram, cmd, env),
             cuda_name = _pin_cuda_name,
         )
         if (
@@ -50035,7 +50092,7 @@ class LlamaCppBackend:
                 gpu_free_mib = self._card_class_free_mib(),
                 cuda_sm = _pin_cuda_sm,
                 link_gbps = _pin_link_gbps,
-                table_in_ram = lambda: self._lookup_table_in_ram(cmd, _env),
+                table_in_ram = functools.partial(self._lookup_table_in_ram, cmd, _env),
             ):
                 logger.info("Qwen4 IQ3: prompt chain with the RTX 30 writing kernels.")
         row = _measured_reserve(cmd, _env, _arch, getattr(self, "_detected_gpu_total_mib", None))
