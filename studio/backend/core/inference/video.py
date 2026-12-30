@@ -1965,8 +1965,22 @@ def _h3_preload_host_shortfall(target: Any, **placement: Any) -> Optional[str]:
 
 
 _h3_vulkan_card_declined = False
-# File name -> free bytes worth a retry, at least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
-_h3_vulkan_ram_short: dict[str, int] = {}
+# At least 4 GiB over the refused reading: the refusal may concern GPU-mapped memory.
+_H3_VULKAN_RETRY_BYTES = 4 << 30
+
+
+class _H3VulkanShort(NamedTuple):
+    ram: int
+    swap: int
+    needs: int
+
+    def lasts(self, ram: int, swap: int) -> bool:
+        """RAM counts alone too: mapped files cannot use swap, which may shrink meanwhile."""
+        gained = max(ram - self.ram, ram + swap - self.ram - self.swap)
+        return gained < _H3_VULKAN_RETRY_BYTES or ram + swap < self.needs
+
+
+_h3_vulkan_ram_short: dict[str, _H3VulkanShort] = {}
 
 
 def _h3_vulkan_render_device(binary: Optional[str]) -> Optional[str]:
@@ -2078,7 +2092,7 @@ def h3_gguf_takes_vulkan_card(
         short = _h3_vulkan_ram_short.get(gguf_filename or "")
         if short:
             ram, swap = h3.h3_native_host_budgets() if new_load else (0, 0)
-            if ram is not None and ram + swap < short:
+            if ram is not None and short.lasts(ram, swap):
                 return False
             _h3_vulkan_ram_short.pop(gguf_filename or "", None)
         paths = [
@@ -11813,8 +11827,8 @@ class VideoBackend:
             if fit.refusal and native_device == "vulkan" and not outgoing_in_process:
                 ram, swap = h3_native_host_budgets()
                 in_ram = 0 if native_fit_inputs.mappable else sum(_size(p) for p in resolved[:4])
-                _h3_vulkan_ram_short[filename] = max(
-                    in_ram + H3_NATIVE_HOST_OVERHEAD_BYTES, (ram or 0) + swap + (4 << 30)
+                _h3_vulkan_ram_short[filename] = _H3VulkanShort(
+                    ram or 0, swap, in_ram + H3_NATIVE_HOST_OVERHEAD_BYTES
                 )
                 return on_processor(fit.refusal)
             if fit.refusal and outgoing_in_process:
