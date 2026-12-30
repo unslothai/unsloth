@@ -6264,6 +6264,7 @@ def _local_quant(
         or intent.dflash_draft_path
         or intent.gguf_lora_path
         or intent.audio_codec_path
+        or _extra_args_device(intent.extra_args, {"--mmproj", "-mm"})
         or not is_owner_context()
         or via_api_key_context()
         or force_hf_offline_state()[1]

@@ -211,3 +211,13 @@ def test_only_the_load_reads_the_whole_file_and_it_can_be_cancelled(cache, backe
     assert not lc._VERIFIED_BLOBS
     _load(backend, monkeypatch, speculative_type = "off")
     assert len(lc._VERIFIED_BLOBS) == 1
+
+
+def test_a_projector_of_your_own_does_not_depend_on_the_bundled_one(cache, monkeypatch):
+    snapshot = cache(MAIN, "mmproj-BF16.gguf")
+    blob = (snapshot / "mmproj-BF16.gguf").resolve()
+    blob.write_bytes(blob.read_bytes()[:-1] + b"\xff")
+    intent = GgufLoadIntent(REPO, hf_repo = REPO, hf_variant = VARIANT, is_vision = True)
+    with pytest.raises(RuntimeError, match = "failed verification"):
+        lc._local_quant(intent)
+    assert lc._local_quant(lc.replace(intent, extra_args = ["--mmproj", "/own.gguf"])) is None
