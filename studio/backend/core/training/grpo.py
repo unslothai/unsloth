@@ -560,6 +560,8 @@ def _binomial(n: float, k: float) -> float:
 
 
 class _RootExpression:
+    """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
+
     def __init__(self, text: str):
         self.tokens, end = [], 0
         while end < len(text):
