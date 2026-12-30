@@ -80,30 +80,6 @@ def _mapped_host_bytes(modules: Any) -> int:
     return total
 
 
-def _mapped_on_windows(tensor: Any) -> bool:
-    import ctypes
-    from ctypes import wintypes
-
-    class _MemoryInfo(ctypes.Structure):
-        _fields_ = [
-            ("BaseAddress", ctypes.c_void_p),
-            ("AllocationBase", ctypes.c_void_p),
-            ("AllocationProtect", wintypes.DWORD),
-            ("PartitionId", wintypes.WORD),
-            ("RegionSize", ctypes.c_size_t),
-            ("State", wintypes.DWORD),
-            ("Protect", wintypes.DWORD),
-            ("Type", wintypes.DWORD),
-        ]
-
-    info = _MemoryInfo()
-    query = ctypes.windll.kernel32.VirtualQuery
-    query.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t]
-    query.restype = ctypes.c_size_t
-    size = ctypes.sizeof(info)
-    return bool(query(tensor.data_ptr(), ctypes.byref(info), size)) and info.Type == 0x40000
-
-
 def weights_in_file(module: Any) -> bool:
     """Whether nearly all of a module on the host is still a view of its model file, which costs no RAM of its own."""
     parts = {id(t): t for t in (*module.parameters(), *module.buffers())}.values()
@@ -111,7 +87,8 @@ def weights_in_file(module: Any) -> bool:
     if not total or any(t.device.type != "cpu" for t in parts):
         return False
     if sys.platform == "win32":
-        mapped = sum(t.numel() * t.element_size() for t in parts if _mapped_on_windows(t))
+        from .diffusion_memory import _mapped_file_base
+        mapped = sum(t.numel() * t.element_size() for t in parts if _mapped_file_base(t.data_ptr()))
     else:
         mapped = _mapped_host_bytes([module])
     return mapped >= total * 0.95
