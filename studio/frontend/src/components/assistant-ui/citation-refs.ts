@@ -241,6 +241,28 @@ function indexPassage({ number, text }: NumberedPassage): IndexedPassage {
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 
+function numericSupport(
+  passage: IndexedPassage,
+  wanted: readonly string[],
+  single: string,
+  phrase: string,
+) {
+  const match = bestSentence(wanted, passage.sentences());
+  if (!match || NEGATION.test(match.sentence)) return -1;
+  const highlighted = phrasing(match.sentence);
+  if (highlighted === phrase || phrasing(passage.text) === phrase) return 1;
+  if (wanted.every((term) => match.found.has(term))) return 0;
+
+  const pattern = fact(phrase);
+  if (!match.found.has(single) && HAS_NUMBER.test(highlighted) &&
+      quantityContext(fact(highlighted)) === quantityContext(pattern))
+    return -1;
+  return passage.sentences().some((other) =>
+    !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
+    fact(phrasing(other.sentence)) === pattern
+  ) ? -1 : 0;
+}
+
 function passageMatcher(
   passages: readonly NumberedPassage[],
 ): (sentence: string) => number | null {
@@ -260,45 +282,36 @@ function passageMatcher(
     let best: IndexedPassage | undefined;
     let most = MIN_SHARE;
     const numbers = wanted.filter((term) => HAS_NUMBER.test(term));
-    const single = numbers.length === 1 ? numbers[0] : undefined;
-    const phrase = single ? phrasing(sentence) : "";
-    const pattern = phrase && fact(phrase);
-    const context = pattern && quantityContext(pattern);
     const negative = NEGATION.test(sentence);
-    let bestSupport = 0;
+    const single = numbers.length === 1 && !negative ? numbers[0] : undefined;
+    const phrase = single ? phrasing(sentence) : "";
+    let support = -1;
     for (const passage of indexed) {
       let held = 0;
       for (let i = 0; i < wanted.length; i++)
         if (passage.terms.has(wanted[i]!)) held += weights[i]!;
       const share = held / total;
-      if (share < most || (single && !passage.terms.has(single))) continue;
-      let support = 0;
-      if (single) {
-        const match = bestSentence(wanted, passage.sentences());
-        if (!match || negative !== NEGATION.test(match.sentence)) continue;
-        const highlighted = phrasing(match.sentence);
-        if (!match.found.has(single) && HAS_NUMBER.test(highlighted) &&
-            quantityContext(fact(highlighted)) === context) continue;
-        if (highlighted === phrase || phrasing(passage.text) === phrase)
-          support = 1;
-        else if (!wanted.every((term) => match.found.has(term)) && passage.sentences().some(
-          (other) => !other.found.has(single) && HAS_NUMBER.test(other.sentence) &&
-            fact(phrasing(other.sentence)) === pattern,
-        )) continue;
+      if (share < most) continue;
+      // Only break ties on complete matches: a partial match may omit the subject.
+      if (single && share === 1) {
+        const score = numericSupport(passage, wanted, single, phrase);
+        if (share === most && (score < support ||
+            (score === support && best && best.number < passage.number))) continue;
+        support = score;
+      } else if (share === most && best && best.number < passage.number) {
+        continue;
       }
-      if (share === most && best) {
-        if (support < bestSupport || (support === bestSupport && best.number < passage.number))
-          continue;
-      }
-      [best, most, bestSupport] = [passage, share, support];
+      best = passage;
+      most = share;
     }
     if (!best) return null;
-    if (!single) {
-      if (numbers.some((term) => !best.terms.has(term))) return null;
-      const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
-      if (negative !== NEGATION.test(highlight)) return null;
+    if (numbers.some((term) => !best.terms.has(term))) return null;
+    if (single) {
+      if (most < 1) support = numericSupport(best, wanted, single, phrase);
+      return support < 0 ? null : best.number;
     }
-    return best.number;
+    const highlight = bestSentence(wanted, best.sentences())?.sentence ?? "";
+    return negative === NEGATION.test(highlight) ? best.number : null;
   };
 }
 
