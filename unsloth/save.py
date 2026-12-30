@@ -5248,9 +5248,14 @@ def _staged_checkpoint_copy_bytes(
         if not _gguf_reuses_loaded_checkpoint(model, state_dict):
             return 0
         source = os.path.abspath(_gguf_reused_checkpoint_dir(model, state_dict))
+        from unsloth._loaded_weights import loaded_weights
+
+        unused = (loaded_weights(model, source) or ((), None, ()))[2]
         linked = []
         for root, _dirs, files in os.walk(source):
             for name in files:
+                if root == source and name in unused:
+                    continue
                 path = os.path.join(root, name)
                 size = os.path.getsize(path)
                 if _gguf_stage_links(name, size):
@@ -5282,36 +5287,37 @@ def _stage_reused_checkpoint(
     source,
     gguf_directory,
     name = "model",
+    model = None,
 ):
     """Links weights and very large files, copies the rest: later steps rewrite those, and links would alter the source."""
     import tempfile
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
 
     # A relative source would make every symlink below resolve against the staging folder.
     source = os.path.abspath(source)
     os.makedirs(gguf_directory, exist_ok = True)
     root = tempfile.mkdtemp(prefix = ".unsloth_gguf_source_", dir = gguf_directory)
     staging_real = os.path.realpath(root)
+    # The converter follows an index, which can be of another save than the file that was loaded.
+    files, index, others = (loaded_weights(model, source) if model is not None else None) or (
+        {},
+        None,
+        (),
+    )
 
     def _stage(src_dir, dst_dir):
         for name in os.listdir(src_dir):
+            if src_dir == source and (name in others or name == index):
+                continue
             src = os.path.join(src_dir, name)
-            dst = os.path.join(dst_dir, name)
+            dst = os.path.join(dst_dir, files.get(name, name) if src_dir == source else name)
             if os.path.isdir(src):
                 if (staging_real + os.sep).startswith(os.path.realpath(src) + os.sep):
                     continue  # the GGUF output folder sits inside the checkpoint
                 os.mkdir(dst)
                 _stage(src, dst)
             elif _gguf_stage_links(name, os.path.getsize(src)):
-                # Linux os.link hard-links a symlink itself, and a Hub snapshot's relative one breaks once moved.
-                target = os.path.realpath(src)
-                for link in (os.link, os.symlink):
-                    try:
-                        link(target, dst)
-                        break
-                    except OSError:
-                        continue
-                else:
-                    shutil.copy2(src, dst)
+                link_or_copy(src, dst)
             else:
                 shutil.copy2(src, dst)
 
@@ -5319,6 +5325,8 @@ def _stage_reused_checkpoint(
         staging = os.path.join(root, gguf_folder_name(name))
         os.mkdir(staging)
         _stage(source, staging)
+        if index is not None:
+            write_plain_index(source, index, files, staging)
     except BaseException:
         shutil.rmtree(root, ignore_errors = True)
         raise
@@ -6309,6 +6317,7 @@ def unsloth_save_pretrained_gguf(
                         original_path,
                         gguf_directory,
                         os.path.basename(os.path.abspath(save_directory)),
+                        model = self,
                     )
                     save_directory = staged_directory
                     _sync_staged_rope_config(self, staged_directory)
@@ -8695,14 +8704,91 @@ def _modelscope_base_model_name(model_name, load_in_4bit = True):
         return name
 
 
+def _links_to_the_loaded_weights(model, folder, save_directory, cleanup):
+    """The checkpoint with only the loaded weights, under their usual names, in a folder that `cleanup` removes."""
+    import tempfile
+
+    from unsloth._loaded_weights import link_or_copy, loaded_weights, write_plain_index
+
+    folder = os.path.abspath(folder)
+    files, index, others = loaded_weights(model, folder)
+    beside = _temporary_merge_parent(save_directory)
+    while not os.path.isdir(beside) and beside != os.path.dirname(beside):
+        beside = os.path.dirname(beside)
+
+    def make(parent):
+        temporary = tempfile.mkdtemp(prefix = ".unsloth_loaded_weights_", dir = parent)
+        cleanup.callback(shutil.rmtree, temporary, True)
+        return temporary
+
+    # Windows without the right to make symbolic links can hard-link, but only on the checkpoint's own drive.
+    for parent in (None, beside, os.path.dirname(folder)):
+        try:
+            temporary = make(parent)
+            link_or_copy(
+                os.path.join(folder, next(iter(files))),
+                os.path.join(temporary, "probe"),
+                copy = False,
+            )
+            os.remove(os.path.join(temporary, "probe"))
+            break
+        except OSError:
+            continue
+    else:
+        need = sum(os.path.getsize(os.path.join(folder, n)) for n in files)
+        free = free_bytes(beside)
+        if free is not None and need > free * _MERGE_FREE_SPACE_RESERVE:
+            raise RuntimeError(
+                f"Unsloth: `{folder}` holds more than one save of the model, and no links to the loaded one can be "
+                f"made here. Copying it needs {need / 1e9:.1f} GB in `{beside}`, which has {free / 1e9:.1f} GB free. "
+                "Nothing was written. Save to a disk with more room, or to the drive of the checkpoint."
+            )
+        temporary = make(beside)
+    target = os.path.join(temporary, os.path.basename(folder))
+    os.mkdir(target)
+    for name in os.listdir(folder):
+        path = os.path.join(folder, name)
+        if name in files:
+            link_or_copy(path, os.path.join(target, files[name]))
+        elif name in others or name == index or not os.path.isfile(path):
+            continue
+        elif not _gguf_stage_links(name, os.path.getsize(path)):
+            shutil.copy2(path, os.path.join(target, name))
+    if index is not None:
+        write_plain_index(folder, index, files, target)
+    if getattr(model.config, "transformers_weights", None):
+        path = os.path.join(target, "config.json")
+        with open(path, "r", encoding = "utf-8") as file:
+            config = json.load(file)
+        config.pop("transformers_weights", None)
+        with open(path, "w", encoding = "utf-8") as file:
+            json.dump(config, file, indent = 2)
+    return target
+
+
 def _subfolder_merge_base(
     model,
     token = None,
     in_place = False,
+    save_directory = None,
+    cleanup = None,
 ):
+    """The local folder to merge into, for a load by subfolder, variant or file name; `cleanup` (ExitStack) only for a merge."""
+    from unsloth._loaded_weights import (
+        loaded_weights,
+        names_other_weights,
+        older_zoo_mixes_saves,
+    )
+
     subfolder = getattr(model, "_unsloth_hub_subfolder", None)
-    if not subfolder:
+    picked = names_other_weights(model)
+    if in_place or getattr(model, "vllm_engine", None) is not None:
+        picked = None
+    elif not picked and older_zoo_mixes_saves(model):
+        picked = "model.safetensors"
+    if not subfolder and not picked:
         return None
+    subfolder = subfolder or "."
     from unsloth.models.gguf_packed import is_gguf_dense_load, is_gguf_packed_model
 
     if not in_place and (
@@ -8721,9 +8807,24 @@ def _subfolder_merge_base(
 
     source, root = name, getattr(model, "_unsloth_modelscope_snapshot", None) or name
     if not in_place and _merge_base_model_name(name, load_in_4bit = False) != name:
+        picked = None  # the 16-bit original of a prequantized repo has its own files
+        if path == "":
+            return None
         source = root = _merge_base_resolver(False)(name, load_in_4bit = False)
     from unsloth_zoo.saving_utils import _local_snapshot_is_complete
 
+    variant = picked if picked == getattr(model, "_unsloth_hub_variant", None) else None
+
+    def picks(folder):
+        return loaded_weights(model, folder) if picked and os.path.isdir(folder) else None
+
+    def is_complete(folder):
+        found = picks(folder)
+        if found is not None:
+            return all(n.endswith(".safetensors") for n in found[0])
+        return not variant and _local_snapshot_is_complete(folder)
+
+    weights = f".{variant}*.safetensors" if variant else ".safetensors"
     folder, download_error = os.path.join(root, path), None
     if not os.path.isdir(root):
         from huggingface_hub import snapshot_download
@@ -8746,15 +8847,13 @@ def _subfolder_merge_base(
             root = snapshot(local_files_only = True)
         except Exception:
             root = None
-        if not in_place and (
-            root is None or not _local_snapshot_is_complete(os.path.join(root, path))
-        ):
+        if not in_place and (root is None or not is_complete(os.path.join(root, path))):
             try:
                 root = snapshot(
                     token = token,
                     allow_patterns = [
                         f"{path}/*{end}" if path else f"*{end}"
-                        for end in (".json", ".safetensors", ".model", ".txt")
+                        for end in (".json", weights, ".model", ".txt")
                     ],
                 )
             except Exception as error:
@@ -8762,15 +8861,32 @@ def _subfolder_merge_base(
         folder = os.path.join(root, path) if root else None
     if folder and not Path(os.path.realpath(folder)).is_relative_to(os.path.realpath(root)):
         raise outside
-    if folder is None or not _local_snapshot_is_complete(folder):
+    if folder is None or not is_complete(folder):
         if in_place:
             return None
+        what = f"with `{picked}`" if picked else f"from `{subfolder}`"
+        where = f"`{subfolder}` in {source}" if path else source
         raise RuntimeError(
-            f"Unsloth: the model was loaded from `{subfolder}` in {name}, but `{subfolder}` in {source} does not "
+            f"Unsloth: the model was loaded {what} in {name}, but {where} does not "
             "have all its safetensors files, so the LoRA cannot be merged into it (.bin files are not read). "
             "Nothing was written. Save the LoRA adapter with `model.save_pretrained(...)`."
             + (f" The download failed: {download_error}" if download_error else "")
         ) from download_error
+
+    mixed = picks(folder) is not None
+    if picked and not mixed and path == "":
+        return None
+    if mixed and cleanup is not None:
+        if (
+            save_directory is not None
+            and os.path.isdir(save_directory)
+            and os.path.samefile(save_directory, folder)
+        ):
+            raise RuntimeError(
+                f"Unsloth: `{save_directory}` holds more than one save of the model, and a merge into the same "
+                "folder would mix them. Nothing was written. Save to another folder."
+            )
+        folder = _links_to_the_loaded_weights(model, folder, save_directory, cleanup)
 
     def resolver(*args, **kwargs):
         return folder
@@ -9912,7 +10028,9 @@ def unsloth_generic_save(
             )
             _converted_base = None if in_place else nemochonk_merge_base(model, token)
             if _gguf_resolver is None and _converted_base is None:
-                _converted_base = _subfolder_merge_base(model, token, in_place)
+                _converted_base = _subfolder_merge_base(
+                    model, token, in_place, None if push_to_hub else save_directory, _merge_stack
+                )
             if _gguf_resolver is None and _converted_base is None:
                 _prewarm_base_model_hub_cache(
                     model,
