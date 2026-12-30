@@ -2,7 +2,6 @@
 // Copyright 2026-present the Unsloth AI Inc. team. All rights reserved. See /studio/LICENSE.AGPL-3.0
 
 import { FenceTokenChunk } from "@/components/assistant-ui/code-fence-defer";
-import { CopyBtn, DownloadBtn } from "@/components/assistant-ui/tool-code-cell";
 import { useLineTokens } from "@/components/assistant-ui/use-line-tokens";
 import { Button } from "@/components/ui/button";
 import { ShortcutKbd } from "@/components/ui/shortcut-kbd";
@@ -192,15 +191,15 @@ export function ApprovalDetails({
   text,
   language = null,
   diff = false,
-  downloadName,
+  actions,
   onFolded,
 }: {
   label?: string;
   text: string;
   language?: string | null;
   diff?: boolean;
-  /** For code: adds Copy and Download, which keep the original text. */
-  downloadName?: string;
+  /** Buttons beside the text. */
+  actions?: ReactNode;
   onFolded?: (folded: boolean) => void;
 }) {
   const t = useT();
@@ -234,12 +233,7 @@ export function ApprovalDetails({
         >
           <ApprovalCode text={shown} language={language} diff={diff} />
         </pre>
-        {downloadName ? (
-          <div className="flex shrink-0 items-center gap-1 p-2 ps-0">
-            <CopyBtn text={text} />
-            <DownloadBtn code={text} name={downloadName} />
-          </div>
-        ) : null}
+        {actions ? <div className="flex shrink-0 items-center gap-1 p-2 ps-0">{actions}</div> : null}
       </div>
       {overflows ? (
         <Button

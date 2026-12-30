@@ -84,6 +84,7 @@ function harness({ owner = true, disclosure = false, quoted = false, paid = fals
         useArmedApproval: (_card: unknown, request: string | null) => { armedFor.push(request); return { armed: mayApprove, mayApprove: () => mayApprove }; },
       },
       "./approval-request": { approvalRequest },
+      "./tool-code-cell": { CopyBtn: "Copy", DownloadBtn: "Download" },
       "@/features/chat/attachment-content": { attachmentTextLanguage: (name: string) => name.split(".").pop() },
       "@/lib/review-text": reviewText,
       "@/lib/internet-icon": { InternetGlyph: "Icon" },
@@ -470,7 +471,6 @@ function approvalCard(tokensOf: (source: string) => Array<Array<{ content: strin
       "@/lib/review-text": reviewText, "@/lib/utils": { cn: () => "" }, "@/lib/markdown-plugins": { MAX_HIGHLIGHT_CHARS: 100 },
       "@hugeicons/core-free-icons": {}, "@hugeicons/react": {},
       "@/components/assistant-ui/code-fence-defer": { FenceTokenChunk: "Tokens" },
-      "@/components/assistant-ui/tool-code-cell": { CopyBtn: "Copy", DownloadBtn: "Download" },
       "@/components/assistant-ui/use-line-tokens": { useLineTokens: (source: string, language: string | null) => language && tokensOf(source) },
     },
   );
@@ -493,15 +493,15 @@ test("code is coloured only where the tokens spell what will run", () => {
   assert.equal(coloured({ text: "x".repeat(101), language: "bash" }), 0);
   const languages = [["terminal", { command: "ls" }], ["python", { code: "1" }], ["render_html", { code: "<p>" }], ["edit_file", { path: "a.ts", edits: [{ old_string: "a", new_string: "b" }] }], ["mcp__srv__get", { id: 1 }]] as const;
   assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.language), ["bash", "python", "html", "ts", "json"]);
-  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.downloadName), ["command.sh", "script.py", "page.html", undefined, undefined]);
+  assert.deepEqual(languages.map(([tool, args]) => harness().render(tool, args).find((node) => node.type === "Details")?.props.actions !== null), [true, true, true, false, false]);
 });
 
 test("the card replaces the script above it, and exports the original text", () => {
   const read = (path: string) => readFileSync(new URL(`../src/components/${path}`, import.meta.url), "utf8");
   assert.match(read("assistant-ui/tool-ui-python.tsx"), /const scriptCell = code \? \(\s*<div className="[^"]*\[display:var\(--tool-details,block\)\]/);
-  const card = read("approval-card.tsx");
-  assert.match(card, /<CopyBtn text=\{text\} \/>\s*<DownloadBtn code=\{text\}/);
-  assert.match(card, /const shown = reviewText\(text\);/);
+  const command = "echo \u202eabc\r\n";
+  const actions = descendants(harness().render("terminal", { command }).find((node) => node.type === "Details")?.props.actions);
+  assert.deepEqual(actions.filter((node) => node.type === "Copy" || node.type === "Download").map((node) => node.props), [{ text: command }, { code: command, name: "command.sh" }]);
 });
 
 test("Enter needs every line of the card and the whole Allow button uncovered", () => {

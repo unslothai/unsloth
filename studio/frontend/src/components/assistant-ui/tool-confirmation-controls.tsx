@@ -68,6 +68,7 @@ import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from 
 import { useChatActive, useChatNavigationStore } from "@/features/chat";
 import { useChatShortcutClaims } from "@/features/chat/side-chat-focus";
 import { type ApprovalRequest, approvalRequest } from "./approval-request";
+import { CopyBtn, DownloadBtn } from "./tool-code-cell";
 
 const hugeicon = (icon: typeof WrenchIcon) => <HugeiconsIcon icon={icon} strokeWidth={1.75} />;
 
@@ -271,6 +272,7 @@ export function ToolConfirmationControls({
   const toolLabel = mcpTool ?? mcpName?.tool ?? TOOL_LABELS[toolName] ?? toolName;
   const request = approvalRequest(toolName, toolLabel, showControls ? args : null, showControls ? argsText : "");
   const hiddenText = [request.subject, request.details, request.rest].some(hasHiddenText);
+  const downloadName = DOWNLOAD_NAMES[request.language ?? ""];
   // Enter may only allow what was in view, whole, for a moment.
   const [folded, setFolded] = useState(false);
   const [restFolded, setRestFolded] = useState(false);
@@ -396,7 +398,14 @@ export function ToolConfirmationControls({
           text={request.details}
           language={request.diff ? attachmentTextLanguage(request.subject, null) : request.language}
           diff={request.diff}
-          downloadName={DOWNLOAD_NAMES[request.language ?? ""]}
+          actions={
+            downloadName ? (
+              <>
+                <CopyBtn text={request.details} />
+                <DownloadBtn code={request.details} name={downloadName} />
+              </>
+            ) : null
+          }
           onFolded={setFolded}
         />
       ) : null}
