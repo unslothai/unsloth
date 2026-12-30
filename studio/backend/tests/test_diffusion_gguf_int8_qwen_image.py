@@ -147,6 +147,21 @@ def test_only_a_compared_release_leaves_the_stored_path(family, name, base, take
     assert gi8.takes(detect_family("", override = family), CARD, name, base) is taken
 
 
+@pytest.mark.parametrize(
+    "folder, taken",
+    [
+        ("Qwen-Image-Edit-2509-GGUF", False),
+        ("Qwen-Image-Edit-2511-GGUF", True),
+        ("Qwen-Image-Edit-Rapid-AIO-GGUF", True),
+        ("my-files", True),
+    ],
+)
+def test_a_folder_names_the_release_of_a_neutral_file(folder, taken):
+    fam = detect_family("", override = "qwen-image-edit")
+    base = "Qwen/Qwen-Image-Edit-2511"
+    assert gi8.takes(fam, CARD, "model-Q4_K_M.gguf", base, f"/models/{folder}") is taken
+
+
 def test_the_route_rotates_every_family_it_takes():
     """Unrotated INT8 costs accuracy: a family is in the rotation table, or `mark` rotates all it takes (group 0)."""
     taken = {**gi8.COMPARED_RELEASE, "flux.1": "black-forest-labs/FLUX.1-dev"}

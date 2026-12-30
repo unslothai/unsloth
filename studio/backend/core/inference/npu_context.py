@@ -7,7 +7,7 @@ import json
 import logging
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Optional
+from typing import TYPE_CHECKING, Any, Callable, Optional
 
 from core.inference import npu_memory
 from utils import host_memory
@@ -32,6 +32,12 @@ _KV_BYTES = 2
 # flm serve's prefix cache defaults (FastFlowLM 1.0.12), in host RAM.
 _PREFIX_SLOTS = 8
 _PREFIX_CACHE_MIB = 4096
+# RAM besides the weights, measured on Strix Halo with FastFlowLM 1.0.17 after several unrelated long
+# prompts: (fixed MiB, KiB per token). The mtp tag needs far more per token than its KV cache.
+_MEASURED_RAM = {
+    "qwen3.8-mtp:27b": (3660, 495),
+    "qwen3.8-dflash2:27b": (3950, 64),
+}
 # Recurrent layers in hybrid models keep no KV.
 _NO_KV_LAYER_TYPES = frozenset({"linear_attention", "conv", "mamba", "recurrent"})
 
@@ -137,11 +143,18 @@ def _cost(ctx: int, kv: KvLayout) -> int:
     return active + prefix
 
 
-def _largest_fitting(budget: int, kv: KvLayout, ceiling: int) -> int:
+def _measured_cost(checkpoint: str) -> Optional[Callable[[int], int]]:
+    if checkpoint not in _MEASURED_RAM:
+        return None
+    fixed_mib, kib_per_token = _MEASURED_RAM[checkpoint]
+    return lambda ctx: fixed_mib * _MIB + ctx * kib_per_token * 1024
+
+
+def _largest_fitting(budget: int, cost: Callable[[int], int], ceiling: int) -> int:
     lo, hi = 0, ceiling
     while lo < hi:
         mid = (lo + hi + 1) // 2
-        if _cost(mid, kv) <= budget:
+        if cost(mid) <= budget:
             lo = mid
         else:
             hi = mid - 1
@@ -161,11 +174,15 @@ def plan_context(
     available = _available_mib() if kv and weights else None
     if available is not None:
         budget = (available - HOST_RAM_HEADROOM_MIB) * _MIB - weights
+        ceiling = limit or max(AUTO_CONTEXT_CEILING, requested or 0)
+
+        def kv_cost(ctx: int) -> int:
+            return _cost(ctx, kv)
+
+        fits = _largest_fitting(budget, _measured_cost(model.checkpoint) or kv_cost, ceiling)
         window = _npu_window_bytes(weights)
         if window is not None:
-            budget = min(budget, window)
-        ceiling = limit or max(AUTO_CONTEXT_CEILING, requested or 0)
-        fits = _largest_fitting(budget, kv, ceiling)
+            fits = _largest_fitting(window, kv_cost, fits)
     if requested is not None:
         ctx = min(requested, limit) if limit else requested
         if fits is not None and ctx > fits:
@@ -179,5 +196,7 @@ def plan_context(
         return ContextPlan(ctx, fits)
     if fits is None:
         return ContextPlan(floor, None)
-    auto = min(fits, AUTO_CONTEXT_CEILING) // CONTEXT_STEP * CONTEXT_STEP
+    # Round a RAM estimate down; an engine limit is exact (FastFlowLM's 16377).
+    auto = fits if limit and fits >= limit else fits // CONTEXT_STEP * CONTEXT_STEP
+    auto = min(auto, AUTO_CONTEXT_CEILING)
     return ContextPlan(max(floor, auto), fits)

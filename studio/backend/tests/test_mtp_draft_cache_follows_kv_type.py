@@ -126,6 +126,28 @@ def test_a_main_type_set_outside_the_field_is_mirrored_when_k_and_v_match(
     assert _value(cmd, "--spec-draft-type-v") == expected, cmd
 
 
+@pytest.mark.parametrize(
+    "draft",
+    [["-ctkd", "f16"], ["-ctkd", "f16", "-ctvd", "f16"], ["-ctkd", "q8_0", "-ctvd", "q8_0"]],
+)
+def test_a_typed_draft_type_beside_typed_main_types_wins(tmp_path, monkeypatch, draft):
+    cmd = _launch(tmp_path, monkeypatch, extra_args = ["-ctk", "q8_0", "-ctv", "q8_0", *draft])
+    k = _value(cmd, "-ctkd") or _value(cmd, "--spec-draft-type-k")
+    v = _value(cmd, "-ctvd") or _value(cmd, "--spec-draft-type-v")
+    assert [k or "f16", v or "f16"] == [draft[1], draft[-1]], cmd
+
+
+@pytest.mark.parametrize("as_auto", ["0", "1"])
+def test_typed_main_types_draft_alike_with_and_without_autos_launch(tmp_path, monkeypatch, as_auto):
+    monkeypatch.setenv("UNSLOTH_OWN_VALUES_AS_AUTO", as_auto)
+    for vulkan, expected in ((True, "q8_0"), (False, None)):
+        cmd = _launch(
+            tmp_path, monkeypatch, vulkan = vulkan, extra_args = ["-ctk", "q8_0", "-ctv", "q8_0"]
+        )
+        assert _value(cmd, "--spec-draft-type-k") == expected, cmd
+        assert _value(cmd, "--spec-draft-type-v") == expected, cmd
+
+
 def test_a_build_without_the_draft_flags_is_left_alone(tmp_path, monkeypatch):
     caps = {k: v for k, v in _DRAFT_CAPS.items() if not k.startswith("spec_draft_cache")}
     cmd = _launch(tmp_path, monkeypatch, caps = caps, cache_type_kv = "q4_0")

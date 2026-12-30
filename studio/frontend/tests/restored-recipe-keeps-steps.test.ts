@@ -139,6 +139,7 @@ function images() {
     cancelSeq: { current: 0 },
     statusTicket: { current: 0 },
     lastLoad: { current: null },
+    seededModel: { current: { ref: null, restored: null } },
     pendingEvicted: { current: [] },
     lastLoadRevert: { current: null },
     pendingDeploy: { current: null },
@@ -159,6 +160,7 @@ function images() {
   return {
     form,
     values,
+    seededModel: form.seededModel,
     preset: page.applyImagePresetParams,
     loadOptions: page.currentLoadAdvanced,
     restore: page.restoreSettings,
@@ -185,6 +187,18 @@ function images() {
   };
 }
 
+test("Images: Ideogram 4.6 restores Match Image 1, not a custom size with the same dimensions", () => {
+  const { form, restore } = images();
+  form.recipeWorkflowTab = () => "edit";
+  form.externalModelId = null;
+  form.sizeLimits = { maxSide: 6272, maxPixels: 4096 ** 2 };
+  const edit = { ...image, model: "ideogram-ai/Ideogram-4.6-dev", workflow: "edit", width: 768, height: 432 };
+  restore({ ...edit, edit_match_source: true });
+  assert.equal(form.editSizing, "source");
+  restore(edit);
+  assert.equal(form.editSizing, "custom");
+});
+
 const RESTORED = { steps: 12, guidance: 5 };
 
 test("Images: loading the restored picture's model keeps its steps and guidance", async () => {
@@ -210,6 +224,14 @@ test("Images: steps typed after a restore stay when its model is loaded", async 
   page.pick(SDXL);
   await page.loaded({ repo_id: SDXL });
   assert.equal(page.form.steps, 4);
+});
+
+test("Images: the seeding of a model loaded elsewhere is told that the restored picture's model landed", async () => {
+  const { restore, loaded, seededModel, values } = images();
+  restore(image);
+  await loaded({ repo_id: SDXL, model_ref: SDXL });
+  assert.equal(seededModel.current.restored, SDXL);
+  assert.deepEqual(values(), RESTORED);
 });
 
 test("Images: any other model, and a second pick, still get their own defaults", async () => {

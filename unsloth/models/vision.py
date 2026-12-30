@@ -3515,11 +3515,23 @@ def _apply_whisper_prefix(processor):
     if not isinstance(tokenizer, (WhisperTokenizer, WhisperTokenizerFast)):
         return processor
     # CrisperWhisper's vocab has holes: 4.57 looks up wrong ids, so its loaded prefix is kept.
-    loaded = tokenizer("").input_ids[:1]
-    if loaded and loaded != [tokenizer.convert_tokens_to_ids("<|startoftranscript|>")]:
+    loaded = tokenizer("").input_ids
+    if loaded and loaded[0] != tokenizer.convert_tokens_to_ids("<|startoftranscript|>"):
         return processor
     if tokenizer.eos_token_id == 50256:
         tokenizer.language = tokenizer.task = None
+    elif tokenizer.language is None or tokenizer.task is None:
+        # 4.57 fast tokenizers can save the prefix only in tokenizer.json's post-processor.
+        # Keep the part the caller did not override before rebuilding that post-processor.
+        from transformers.models.whisper.tokenization_whisper import LANGUAGES, TASK_IDS
+        for token in tokenizer.convert_ids_to_tokens(loaded[1:-1]):
+            if not token.startswith("<|") or not token.endswith("|>"):
+                continue
+            value = token[2:-2]
+            if tokenizer.language is None and value in LANGUAGES:
+                tokenizer.language = value
+            if tokenizer.task is None and value in TASK_IDS:
+                tokenizer.task = value
     tokenizer.set_prefix_tokens()
     return processor
 
@@ -6741,6 +6753,9 @@ class FastBaseModel:
 
                 load_vllm_kwargs.update(vllm_tensor_parallel_kwargs(allowed_args))
                 llm = load_vllm(**load_vllm_kwargs)
+                from ._vllm_stream import keep_vllm_on_its_stream
+
+                keep_vllm_on_its_stream(llm)
                 if os.environ.get("UNSLOTH_MEMORY_REPORT", "0") != "0":
                     from unsloth.utils.run_report import report_memory
                     report_memory("vLLM init", llm)
@@ -6873,16 +6888,22 @@ class FastBaseModel:
             _tok_rev = _resolved_revision(
                 tokenizer_name, _tokenizer_revision, token, lfo, kwargs.get("cache_dir")
             )
-            if (whisper_language and whisper_task) or auto_model.__name__.endswith(
-                "ForConditionalGeneration"
+            _whisper = getattr(auto_config, "model_type", None) == "whisper"
+            if (
+                (whisper_language and whisper_task)
+                or (_whisper and (whisper_language or whisper_task))
+                or auto_model.__name__.endswith("ForConditionalGeneration")
             ):
                 try:
+                    _prefix = dict(language = whisper_language, task = whisper_task)
+                    if _whisper:
+                        # Passing None explicitly erases the saved setting on Transformers 5.
+                        _prefix = {k: v for k, v in _prefix.items() if v is not None}
                     _tok = _from_pretrained_left_padded(
                         auto_processor,
                         tokenizer_name,
                         token = token,
-                        language = whisper_language,
-                        task = whisper_task,
+                        **_prefix,
                         trust_remote_code = trust_remote_code,
                         cache_dir = kwargs.get("cache_dir"),
                         local_files_only = lfo,

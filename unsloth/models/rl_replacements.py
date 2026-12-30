@@ -714,7 +714,10 @@ def dpo_trainer_fix_data_collator(call_args, extra_args):
         and "processing_class" in call_args
     ):
         fix_collator = (
-            "if isinstance(data_collator, TransformersDataCollatorForLanguageModeling) and hasattr(train_dataset, 'column_names'):\n"
+            "from unsloth.models._own_collator import is_own_collator\n"
+            "if (isinstance(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and not is_own_collator(data_collator, TransformersDataCollatorForLanguageModeling)\n"
+            "        and hasattr(train_dataset, 'column_names')):\n"
             "    column_names = set(_unsloth_dataset_column_names(train_dataset))\n"
             "    is_dpo_dataset = ({'chosen', 'rejected'}.issubset(column_names) or\n"
             "                      {'prompt_input_ids', 'chosen_input_ids', 'rejected_input_ids'}.issubset(column_names))\n"

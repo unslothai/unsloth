@@ -297,7 +297,7 @@ test("a pinned folder in one list is a way in, not a second copy of its chats", 
   );
   assert.match(
     APP_SIDEBAR,
-    /if \(!listsChats \|\| \(expanded && !atHome && isFolderEmpty\(project\.id\)\)\) \{\n\s*openProject\(project\.id\);/,
+    /if \(!listsChats \|\| \(expanded && !atHome && latest\.current\.isFolderEmpty\(project\.id\)\)\) \{\n\s*latest\.current\.openProject\(project\.id\);/,
   );
   for (const gated of [
     /\{expanded && \(\n\s*<ProgressiveRows\n\s*items=\{visibleChats\}/,

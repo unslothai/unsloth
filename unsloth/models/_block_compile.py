@@ -7447,6 +7447,8 @@ def _wrap(
             # PrefixGrouper's int segment table would recompile at every new GRPO length.
             or kwargs.get("prefix_seg_info") is not None
         )
+        # What the recompute of a layer that fell back receives: none of the changes made below for the graph.
+        asked = hidden_states, args, kwargs
         if not stock and not tracing and hidden_states.dtype is torch.float32:
             hidden_states = _dora_block_input(self, hidden_states)
         if not stock and unsloth_forward and kwargs.get("packed_seq_lengths") is not None:
@@ -7586,6 +7588,7 @@ def _wrap(
                     _IN_TRIAL[0] = False
             mode = self.__dict__["_unsloth_block_mode"]
             if mode == _OFF:
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
             checked = self.__dict__.get("_unsloth_block_checked", 0)
         skip_down = bit == 4
@@ -7651,6 +7654,7 @@ def _wrap(
                         f"{cls.__name__} layers of this kind run the stock (eager) forward, without "
                         "the compiled speedup. UNSLOTH_BLOCK_COMPILE_DEBUG=1 prints the traceback."
                     )
+                hidden_states, args, kwargs = asked
                 return original(self, hidden_states, *args, **kwargs)
 
     forward._unsloth_block_original = decorated

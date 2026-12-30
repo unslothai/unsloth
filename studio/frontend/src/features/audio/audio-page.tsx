@@ -254,7 +254,6 @@ import {
   SIMPLE_TOOLS,
   VERBS,
   pairOf,
-  pairOnTop,
   tabOf,
 } from "./simple/tools";
 import { SimpleVoices, UnsavedClip } from "./simple/voices";
@@ -2942,7 +2941,7 @@ export function AudioPage({
         <PickSound
           clips={clips}
           voices={slot.voices}
-          className={pairOf(toolKey) && !pairOnTop(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
+          className={pairOf(toolKey) ? (longName ? BARE.wide : BARE.middle) : BARE.narrow}
           onPick={(next) => slot.handle.current?.pick(next)}
         />
       )}
@@ -2990,12 +2989,10 @@ export function AudioPage({
                 event.target.value = "";
               }}
             />
-            {simpleVoice && <VoiceChip
-              voice={simpleVoice}
-              tight={speechHint !== null || saysHow || connection !== null} />}
+            {sideSwitch}
+            {simpleVoice && <VoiceChip voice={simpleVoice} tight={speechHint !== null} />}
             <StartChips
               hint={speechHint}
-              tight={marks.toggle !== null || saysHow || longName}
               onStory={() => setStoryOpen("story")}
               onPodcast={() => setStoryOpen("podcast")}
             />
