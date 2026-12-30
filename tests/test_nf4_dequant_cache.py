@@ -24,6 +24,7 @@ def _fresh(monkeypatch):
         "_ROWS_SEEN",
         "_ROWS_NEW",
         "_FOREIGN",
+        "_NEXT_CHECK",
         "_CHECKED",
         "_SHRINK_PEAK",
         "_SHRINK_UNSAFE",
@@ -253,6 +254,29 @@ def test_guard_asks_the_driver_less_often_with_room(monkeypatch):
     _memory(monkeypatch, usable = 0)
     hits(1)
     assert dc.cached_count() == 0
+
+
+def test_guard_relaxes_only_the_roomy_uncapped_gpu(monkeypatch):
+    free, fraction, asked = {0: 10 * GiB, 1: 2 * GiB}, {0: 1.0, 1: 1.0}, []
+    monkeypatch.setattr(
+        torch.cuda,
+        "mem_get_info",
+        lambda index = None: asked.append(index) or (free[index], 16 * GiB),
+    )
+    monkeypatch.setattr(dc, "_fraction", lambda index: fraction[index])
+    monkeypatch.setattr(dc, "_usable", lambda index: (free[index], 16 * GiB, {}))
+    monkeypatch.setattr(dc, "time", types.SimpleNamespace(perf_counter = lambda: 100.0))
+
+    def checks(index):
+        asked.clear()
+        for _ in range(3 * dc._CHECK_EVERY):
+            dc._guard(index)
+        return asked.count(index)
+
+    assert checks(0) == 1 and checks(1) == 3
+    dc._NEXT_CHECK.clear()
+    fraction[0] = 0.5
+    assert checks(0) == 3
 
 
 def test_oom_while_admitting_disables(monkeypatch):
