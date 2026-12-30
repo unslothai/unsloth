@@ -3,10 +3,11 @@
 
 """Pydantic Hub inventory schemas, kept independent of upstream models/models.py by design."""
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
-from typing import List, Literal, Optional
+from pydantic import Field, PrivateAttr, model_validator
+from typing import Dict, List, Literal, Optional
 
 from core.inference.audio_workflows import inventory_audio_workflows
+from utils.lazy_model import BaseModel
 
 
 ModelFormat = Literal["gguf", "safetensors", "adapter", "checkpoint", "unknown"]
@@ -61,10 +62,17 @@ class GgufVariantDetail(BaseModel):
         None,
         description = "audio.cpp only: GiB of GPU memory the load check requires for this variant",
     )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this variant serves"
+    )
     lookup_table_bytes: int = Field(
         0,
         description = "Bytes of lazily read lookup tables (per-layer embeddings / Engram) "
         "llama.cpp streams from disk by default. Part of size_bytes; 0 when none or unknown.",
+    )
+    task_default: bool = Field(
+        False,
+        description = "MiniMax-H3 only: the file a load starts with for this row's task on this PC",
     )
     pending_drafter_filename: Optional[str] = Field(
         None,
@@ -173,6 +181,10 @@ class GgufVariantsResponse(BaseModel):
     )
     default_variant: Optional[str] = Field(
         None, description = "Recommended default quantization variant"
+    )
+    audio_tool_variants: Optional[Dict[str, str]] = Field(
+        None,
+        description = "The variant to start with on each Audio page tool an audio.cpp repo serves",
     )
     resolved_locally: bool = Field(
         False,
@@ -317,6 +329,9 @@ class LocalModelInfo(BaseModel):
         None,
         description = "Audio page workflows (speak, clone, music, transcribe) this row serves; null when not audio",
     )
+    audio_tools: Optional[List[str]] = Field(
+        None, description = "audio.cpp only: the Audio page tools this row's files serve"
+    )
     base_model: Optional[str] = Field(
         None,
         description = "Base model from adapter_config.json when this is an adapter",
@@ -418,6 +433,7 @@ class CachedRepoBase(BaseModel):
     audio_type: Optional[str] = None
     # Audio page workflows the row serves, from the task first: audio.cpp music rows carry no audio_type.
     audio_workflows: Optional[List[str]] = None
+    audio_tools: Optional[List[str]] = None
 
     @model_validator(mode = "after")
     def derive_audio_workflows(self):
@@ -437,6 +453,9 @@ class CachedGgufRepo(CachedRepoBase):
         ),
     )
     umbrella_folder: bool = False
+    has_unfinished_variant: bool = Field(
+        False, description = "The audio.cpp umbrella row only: some folder's download was stopped"
+    )
 
 
 class CachedGgufResponse(BaseModel):
@@ -514,6 +533,16 @@ class ScanFoldersResponse(BaseModel):
 
 class RemoveScanFolderResponse(BaseModel):
     ok: bool
+
+
+class LocalDeletePlanResponse(BaseModel):
+    """What deleting an On Device row removes. Names are relative to the row's folder."""
+
+    file_count: int = 0
+    size_bytes: int = 0
+    kept: List[str] = Field(default_factory = list, description = "The first few files that stay")
+    kept_count: int = 0
+    refusal: Optional[str] = Field(None, description = "Why the delete would be refused")
 
 
 class DeleteCachedModelResponse(BaseModel):

@@ -633,7 +633,8 @@ def test_the_early_import_ends_at_the_next_step(monkeypatch, stop_at):
     monkeypatch.setattr(embeddings, "import_module", import_module)
     done = embeddings._import_st_in_background(lambda: stop_at in imported)
     assert done is (stop_at is None)
-    assert len(imported) == (2 if stop_at is None else 1)
+    steps = ["torch", "transformers.modeling_utils", "sentence_transformers"]
+    assert imported == (steps if stop_at is None else steps[:2])
     assert not torch_warmup._media_import_lock.locked()
 
 

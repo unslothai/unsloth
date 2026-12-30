@@ -7,7 +7,7 @@ switching between models needing different transformers versions (e.g. GLM-4.7-F
 Qwen needs 4.57.x), the old subprocess is killed and a new one spawned with the correct version.
 Pattern follows core/training/training.py."""
 
-from core.inference.chat_template_helpers import joined_to_partial
+from core.inference.chat_template_helpers import joined_to_partial, partial_joiner
 from core.inference.decode_rate import summed_decode_rate
 from core.inference.tool_budget import DEFAULT_MAX_TOOL_CALLS_PER_MESSAGE
 import atexit
@@ -485,6 +485,7 @@ def _mirrored_model_entry(model_info: dict, model_name: str) -> dict:
         "gguf_file": model_info.get("gguf_file"),
         "precision_folder": model_info.get("precision_folder"),
         "audio_workflows": model_info.get("audio_workflows"),
+        "audio_tools": model_info.get("audio_tools"),
         "audio_reference_text": model_info.get("audio_reference_text"),
         "audio_required_inputs": model_info.get("audio_required_inputs"),
         "audio_clone": model_info.get("audio_clone"),
@@ -3877,6 +3878,34 @@ class InferenceOrchestrator:
             thought_goes_on = thought_goes_on,
         )
         yield from joined_to_partial(stream, messages, continue_final_message)
+
+    async def stream_managed_chat(
+        self,
+        *,
+        frequency_penalty: float = 0.0,
+        **kwargs,
+    ):
+        managed = self._managed_engine
+        if managed is None:
+            yield GenStreamError("Error: Inference subprocess is not running", public = True)
+            return
+        from .engine_transport import EngineHTTPError
+
+        join = partial_joiner(kwargs["messages"], kwargs.get("continue_final_message", False))
+        cumulative = ""
+        try:
+            async with contextlib.aclosing(
+                managed.stream(frequency_penalty = frequency_penalty, **kwargs)
+            ) as deltas:
+                async for delta in deltas:
+                    cumulative += delta
+                    yield join(cumulative) if join else cumulative
+        except (EngineHTTPError, TokenLimitReached):
+            raise
+        except Exception as exc:
+            yield GenStreamError(
+                str(exc), public = True, openai_param = getattr(exc, "openai_param", None)
+            )
 
     def generate_chat_batch(
         self,

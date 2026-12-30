@@ -266,6 +266,14 @@ def _project_silent_roots() -> "tuple[str, ...]":
     return tuple(roots)
 
 
+def _chosen_folder_roots() -> "tuple[str, ...]":
+    from core.inference.tools import classified_user_folder
+    try:
+        return _excluding_ancestors_of_studio_home(_silent_root_list((classified_user_folder,)))
+    except Exception:  # noqa: BLE001 - fails closed: the call asks
+        return ()
+
+
 def _hf_cache_dirs() -> "tuple[str, ...]":
     """Without studio.db the configured value is skipped, since reading it would create the file."""
     from utils.hf_cache_settings import known_hf_cache_homes, known_hf_hub_caches
@@ -514,10 +522,11 @@ def _path_needs_approval(text, *, writing: bool = False) -> bool:
     # /run/user and /dev/shm hold user data; checked first so the enclosing root cannot cover them.
     read_roots, write_roots = _silent_roots()
     roots = write_roots if writing else read_roots
-    if _uncovered_runtime_subtree(candidate, roots):
-        return True
-    if not _contained_in(candidate, roots):
-        return True
+    if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+        # Relative paths in the project's chosen folder run silently, so its full paths do too.
+        roots = roots + _chosen_folder_roots()
+        if _uncovered_runtime_subtree(candidate, roots) or not _contained_in(candidate, roots):
+            return True
     # Shared project and tmp bases hold every account's subtree; never silent.
     if _names_a_managed_account_subtree(candidate):
         return True

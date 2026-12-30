@@ -1239,6 +1239,8 @@ pub struct BackendProcess {
     pub start_timed_out: bool,
     /// Latest `model_loads_in_flight` count; kept apart from `logs`, which evicts old lines.
     pub model_loads_in_flight: u64,
+    /// Started at launch, and the window has not asked for it yet.
+    pub awaiting_window: bool,
 }
 
 impl BackendProcess {
@@ -1261,6 +1263,7 @@ pub(crate) struct OwnedBackendSnapshot {
     pub(crate) port: Option<u16>,
     pub(crate) generation: u64,
     pub(crate) is_adopted: bool,
+    pub(crate) awaiting_window: bool,
 }
 
 pub(crate) struct AdoptedBackendState {
@@ -1292,6 +1295,7 @@ pub(crate) fn adopt_verified_backend(
     proc.adopted_watchdog_generation = None;
     proc.start_timed_out = false;
     proc.model_loads_in_flight = 0;
+    proc.awaiting_window = false;
     proc.owned = Some(OwnedBackendHandle::adopted(
         verified.owner,
         verified.port,
@@ -1318,16 +1322,32 @@ pub(crate) fn owned_backend_snapshot(
             port: *reported_port,
             generation: proc.generation,
             is_adopted: false,
+            awaiting_window: proc.awaiting_window,
         }),
         Some(OwnedBackendHandle::Adopted { owner, port, .. }) => Some(OwnedBackendSnapshot {
             owner: owner.clone(),
             port: Some(*port),
             generation: proc.generation,
             is_adopted: true,
+            awaiting_window: false,
         }),
         None => None,
     };
     Ok(snapshot)
+}
+
+pub(crate) fn take_launch_backend(state: &BackendState) -> Option<(Vec<String>, Option<u16>)> {
+    let mut proc = match state.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if !std::mem::take(&mut proc.awaiting_window)
+        || !matches!(proc.owned, Some(OwnedBackendHandle::Spawned { .. }))
+        || clear_exited_child(&mut proc, "window handoff")
+    {
+        return None;
+    }
+    Some((proc.logs.iter().cloned().collect(), proc.port))
 }
 
 /// Whether the handle naming *port* refers to a process that still exists; unreadable state trusts it.
@@ -1455,6 +1475,10 @@ pub(crate) fn clear_spawned_backend_if_exited(
     if proc.generation != generation {
         return false;
     }
+    clear_exited_child(&mut proc, reason)
+}
+
+fn clear_exited_child(proc: &mut BackendProcess, reason: &str) -> bool {
     let status = match proc
         .owned
         .as_mut()
@@ -1519,6 +1543,7 @@ impl Default for BackendProcess {
             adopted_watchdog_generation: None,
             start_timed_out: false,
             model_loads_in_flight: 0,
+            awaiting_window: false,
         }
     }
 }
@@ -3303,6 +3328,7 @@ pub fn start_backend(
     port: u16,
     shutdown: &ShutdownFlag,
     diagnostics_state: &DiagnosticsState,
+    awaiting_window: bool,
 ) -> Result<u64, String> {
     let port = crate::desktop_port::resolve_port(
         port,
@@ -3446,7 +3472,13 @@ pub fn start_backend(
             return Err("Backend is already running.".to_string());
         }
 
-        shutdown.store(false, Ordering::SeqCst);
+        if awaiting_window {
+            if shutdown.load(Ordering::SeqCst) || proc.generation != 0 {
+                return Err("Desktop startup was superseded.".to_string());
+            }
+        } else {
+            shutdown.store(false, Ordering::SeqCst);
+        }
         proc.generation = proc.generation.wrapping_add(1);
         proc.port = None;
         proc.logs.clear();
@@ -3532,6 +3564,7 @@ pub fn start_backend(
             }
         };
 
+        proc.awaiting_window = awaiting_window;
         proc.owned = Some(OwnedBackendHandle::spawned(
             child,
             owner,
@@ -3691,7 +3724,7 @@ async fn validate_candidate_port(
         return;
     }
 
-    let should_emit = {
+    let notify_window = {
         let mut proc = match state.lock() {
             Ok(proc) => proc,
             Err(error) => {
@@ -3701,29 +3734,19 @@ async fn validate_candidate_port(
         };
         // start_timed_out is claimed under this lock, so exactly one outcome reaches the window.
         if proc.generation != generation || proc.port.is_some() || proc.start_timed_out {
-            false
-        } else if matches!(proc.owned, Some(OwnedBackendHandle::Spawned { .. })) {
-            proc.port = Some(port);
-            if let Some(owned) = proc.owned.as_mut() {
-                owned.set_reported_port(port);
-            }
-            true
-        } else {
-            false
+            return;
         }
+        let Some(owned @ OwnedBackendHandle::Spawned { .. }) = proc.owned.as_mut() else {
+            return;
+        };
+        owned.set_reported_port(port);
+        proc.port = Some(port);
+        !proc.awaiting_window
     };
 
-    info!(
-        "Validated backend port candidate {} valid={} emit={} in {}ms",
-        port,
-        valid,
-        should_emit,
-        started.elapsed().as_millis()
-    );
-
-    if should_emit {
-        diagnostics::record_backend_port(&diagnostics_state, &session_id, port);
-        info!("Validated backend port: {}", port);
+    diagnostics::record_backend_port(&diagnostics_state, &session_id, port);
+    info!("Validated backend port: {} in {}ms", port, started.elapsed().as_millis());
+    if notify_window {
         let _ = app.emit("server-port", port);
     }
 }
@@ -3868,11 +3891,13 @@ fn read_output_stream<R: std::io::Read>(
 
                 // Old reader threads can outlive a restart; only the current generation may record port or logs.
                 let mut candidate_port = None;
+                let mut window_reads_later = false;
                 let current_generation = if let Ok(mut proc) = state.lock() {
                     if proc.generation != generation {
                         false
                     } else {
                         candidate_port = detected_port;
+                        window_reads_later = proc.awaiting_window;
                         if proc.logs.len() >= MAX_LOG_LINES {
                             proc.logs.pop_front();
                         }
@@ -3921,7 +3946,9 @@ fn read_output_stream<R: std::io::Read>(
                     info!("[backend] {}", log_line);
                 }
 
-                let _ = app.emit("server-log", &log_line);
+                if !window_reads_later {
+                    let _ = app.emit("server-log", &log_line);
+                }
             }
             Err(e) => {
                 warn!(
@@ -3996,7 +4023,7 @@ fn read_output_stream<R: std::io::Read>(
                 proc.port = None;
                 proc.diagnostics_session = None;
                 // Also on a clean exit: server-crashed is the window's only notice the backend is gone.
-                emit_crash = !intentional;
+                emit_crash = !intentional && !proc.awaiting_window;
             }
         }
         if let Some((status, intentional)) = exit_record {
@@ -4409,7 +4436,7 @@ pub fn stop_backend(
     shutdown: &ShutdownFlag,
     diagnostics_state: Option<&DiagnosticsState>,
 ) -> Result<(), String> {
-    stop_backend_inner(state, shutdown, diagnostics_state, true)
+    stop_backend_inner(state, shutdown, diagnostics_state, StopMode::Normal)
 }
 
 /// Stop before update/repair mutations without letting the watchdog exit unless the stop succeeds.
@@ -4418,22 +4445,31 @@ pub fn stop_backend_for_mutation(
     shutdown: &ShutdownFlag,
     diagnostics_state: Option<&DiagnosticsState>,
 ) -> Result<(), String> {
-    stop_backend_inner(state, shutdown, diagnostics_state, false)
+    stop_backend_inner(state, shutdown, diagnostics_state, StopMode::Mutation)
+}
+
+pub fn stop_launch_backend(
+    state: &BackendState,
+    shutdown: &ShutdownFlag,
+    diagnostics: &DiagnosticsState,
+) -> Result<(), String> {
+    stop_backend_inner(state, shutdown, Some(diagnostics), StopMode::Unclaimed)
+}
+
+enum StopMode {
+    Normal,
+    Mutation,
+    Unclaimed,
 }
 
 fn stop_backend_inner(
     state: &BackendState,
     shutdown: &ShutdownFlag,
     diagnostics_state: Option<&DiagnosticsState>,
-    signal_shutdown_before_stop: bool,
+    mode: StopMode,
 ) -> Result<(), String> {
-    let previous_shutdown = shutdown.load(Ordering::SeqCst);
-    if signal_shutdown_before_stop {
-        shutdown.store(true, Ordering::SeqCst);
-    }
-    if let Some(diagnostics_state) = diagnostics_state {
-        diagnostics::record_backend_intentional_stop(diagnostics_state);
-    }
+    let signal_shutdown_before_stop = !matches!(mode, StopMode::Mutation);
+    let previous_shutdown;
 
     enum StopTarget {
         Spawned(OwnedBackendHandle),
@@ -4454,6 +4490,14 @@ fn stop_backend_inner(
                 poisoned.into_inner()
             }
         };
+        if matches!(mode, StopMode::Unclaimed) && !proc.awaiting_window {
+            return Ok(());
+        }
+        previous_shutdown = shutdown.load(Ordering::SeqCst);
+        if signal_shutdown_before_stop {
+            shutdown.store(true, Ordering::SeqCst);
+        }
+        proc.awaiting_window = false;
         proc.intentional_stop = true;
         match proc.owned.as_ref() {
             Some(OwnedBackendHandle::Spawned { .. }) => {
@@ -4478,6 +4522,9 @@ fn stop_backend_inner(
         }
     };
 
+    if let Some(diagnostics_state) = diagnostics_state {
+        diagnostics::record_backend_intentional_stop(diagnostics_state);
+    }
     let result = match target {
         Some(StopTarget::Spawned(OwnedBackendHandle::Spawned {
             child,
@@ -6336,6 +6383,32 @@ mod owned_backend_liveness_tests {
                 let _ = child.start_kill();
             }
         }
+    }
+
+    #[test]
+    fn the_window_takes_over_the_launch_backend_once_with_what_it_missed() {
+        let state = state_owning(spawn_owned(&LIVE_CHILD), 8765);
+        assert_eq!(take_launch_backend(&state), None);
+
+        {
+            let mut proc = state.lock().unwrap();
+            proc.awaiting_window = true;
+            proc.logs.push_back("- Starting server...".to_string());
+        }
+        assert_eq!(
+            take_launch_backend(&state),
+            Some((vec!["- Starting server...".to_string()], Some(8765)))
+        );
+        assert_eq!(take_launch_backend(&state), None);
+
+        let mut proc = state.lock().unwrap();
+        let child = proc.owned.as_mut().unwrap().spawned_child_mut().unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        proc.awaiting_window = true;
+        drop(proc);
+        assert_eq!(take_launch_backend(&state), None);
+        assert!(!state.lock().unwrap().has_owned_backend());
     }
 
     #[test]

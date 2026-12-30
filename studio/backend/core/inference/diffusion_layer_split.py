@@ -10,6 +10,8 @@ import threading
 import weakref
 from typing import Any, Mapping, Optional, Sequence
 
+from .diffusion_load_stop import raise_if_load_stopped
+
 LAYER_SPLIT_ENV = "UNSLOTH_DIFFUSION_LAYER_SPLIT"
 
 # Denoisers whose forward passes block outputs straight to the next block (checked against diffusers' loops).
@@ -28,9 +30,14 @@ LAZY_CLASSES: frozenset[str] = frozenset(
         "HiDreamImageTransformer2DModel",
         "HunyuanVideo15Transformer3DModel",
         "Ideogram4Transformer2DModel",
+        "Ideogram46Transformer2DModel",
         "Krea2Transformer2DModel",
         "Lumina2Transformer2DModel",
         "MiniMaxH3Transformer3DModel",
+        "MOSSImageTransformer",
+        "ChromaTransformer2DModel",
+        "CosmosTransformer3DModel",
+        "Cosmos3OmniTransformer",
     }
 )
 # Block lists that run in another order than registered; forward order enters each card once.
@@ -602,6 +609,7 @@ def _move_rest(transformer: Any, block_ids: set, device: Any, logger: Any) -> No
         stack.extend(module.children())
     with fast_upload(owners, device, logger = logger):
         for module in owners:
+            raise_if_load_stopped()
             module._apply(lambda t: t.to(device), recurse = False)
 
 

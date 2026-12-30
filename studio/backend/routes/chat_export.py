@@ -15,11 +15,12 @@ from typing import Optional
 
 from fastapi import APIRouter, Depends, HTTPException
 from fastapi.responses import Response
-from pydantic import BaseModel, Field
+from pydantic import Field
 
 from auth.authentication import get_current_subject
 from core.chat_pdf import TOO_LONG_EXIT_CODE
 from loggers import get_logger
+from utils.lazy_model import BaseModel
 from utils.utils import log_and_http_error
 
 router = APIRouter()

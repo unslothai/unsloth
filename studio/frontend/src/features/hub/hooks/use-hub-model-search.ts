@@ -113,6 +113,7 @@ export interface HfModelResult {
   id: string;
   downloads: number;
   likes: number;
+  statsUnknown?: boolean;
   private?: boolean;
   gated?: false | "auto" | "manual";
   totalParams?: number;

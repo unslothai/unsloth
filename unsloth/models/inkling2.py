@@ -2,7 +2,9 @@
 # Copyright 2026-present the Unsloth AI Inc. team.
 """Thinking Machines Inkling 2 (inkling2, inkling2_loop): Unsloth support on top of transformers >= 5.24."""
 
+import functools
 import re
+from contextlib import ExitStack
 
 __all__ = [
     "INKLING2_MODEL_TYPES",
@@ -496,6 +498,16 @@ def _merge_experts_on_card(unpack, found, delta, device, dtype, interleaved, nam
     return out
 
 
+def _with_cleanup(function):
+    @functools.wraps(function)
+    def wrapper(*args, **kwargs):
+        with ExitStack() as cleanup:
+            return function(*args, cleanup = cleanup, **kwargs)
+
+    return wrapper
+
+
+@_with_cleanup
 def save_inkling2_merged_16bit(
     model,
     tokenizer,
@@ -505,6 +517,7 @@ def save_inkling2_merged_16bit(
     private = None,
     dtype = None,
     dequantize_experts = None,
+    cleanup = None,
 ):
     """Merge LoRA into Inkling 2 in its original checkpoint layout; dtype may only be None or float32."""
     import gc
@@ -545,10 +558,25 @@ def save_inkling2_merged_16bit(
     source = getattr(base.config, "_name_or_path", None)
     if not source:
         raise RuntimeError("Unsloth: cannot find the Inkling 2 base checkpoint to merge into.")
+    revision = getattr(base.config, "_commit_hash", None)
     loaded_from = source
+    from unsloth._loaded_weights import names_other_weights
+    from unsloth.models._weight_file import checkpoint_file_taken
+
+    if getattr(model, "_unsloth_hub_subfolder", None) or names_other_weights(model):
+        from ..save import _subfolder_merge_base
+        subfolder = _subfolder_merge_base(
+            model,
+            token,
+            save_directory = None if push_to_hub else save_directory,
+            cleanup = cleanup,
+        )
+        if subfolder:
+            source, revision = subfolder(), None
+            loaded_from = source if subfolder.code_root else loaded_from
     source, revision = inkling2_merge_source(
         source,
-        getattr(base.config, "_commit_hash", None),
+        revision,
         token = token,
         save_directory = None if push_to_hub else save_directory,
     )
@@ -569,13 +597,22 @@ def save_inkling2_merged_16bit(
             token = token,
             revision = revision,
         )
-    index_path = os.path.join(source, "model.safetensors.index.json")
+    taken, index = (
+        checkpoint_file_taken(source) or "model.safetensors",
+        "model.safetensors.index.json",
+    )
+    if getattr(model, "vllm_engine", None) is not None and os.path.exists(
+        os.path.join(source, index)
+    ):
+        taken = index  # vLLM follows the index
+    index_path = os.path.join(source, taken if taken.endswith(".json") else index)
+    weight_map = {}
     if os.path.exists(index_path):
         with open(index_path, encoding = "utf-8") as f:
             weight_map = json.load(f)["weight_map"]
-    else:
-        with safe_open(os.path.join(source, "model.safetensors"), "pt") as f:
-            weight_map = {k: "model.safetensors" for k in f.keys()}
+    if not taken.endswith(".json") and taken not in weight_map.values():
+        with safe_open(os.path.join(source, taken), "pt") as f:
+            weight_map = {k: taken for k in f.keys()}
     from unsloth_zoo.saving_utils import _shard_name_stays_inside
 
     # The index is untrusted: a shard outside its folder would copy another checkpoint's tensors into the export.
@@ -806,6 +843,7 @@ def save_inkling2_merged_16bit(
 
     with open(os.path.join(source, "config.json"), encoding = "utf-8") as f:
         config = json.load(f)
+    config.pop("transformers_weights", None)
     for cfg in (config, config.get("text_config") or {}):
         if not keep_experts:
             cfg.pop("quantization_config", None)

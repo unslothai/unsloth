@@ -156,6 +156,19 @@ test("a load that names no size changes nothing, except to undo an earlier CPU s
   }
 });
 
+test("cancelling a model pick restores the previous canvas, but never over a new size choice", () => {
+  const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
+  const pick = source.slice(source.indexOf("const applyImageModelDefaults ="), source.indexOf("const [loadToast]"));
+  assert.match(pick, /revert\?\.canvas \?\? \{/);
+  assert.ok(pick.indexOf("revert.canvas =") > pick.indexOf("if (nativeSize)"));
+  const rollback = source.slice(source.indexOf("const revertPick ="), source.indexOf("const [pendingModelDefaults"));
+  assert.match(rollback, /if \(!pickRecipeSuperseded[\s\S]+if \(r.canvas\)/);
+  for (const field of ["width", "height", "aspect", "portrait"]) {
+    assert.ok(rollback.includes(`(r.canvas.${field})`), field);
+  }
+  assert.match(source, /const chooseSize = useCallback[^}]*quantRevert.current.canvas = undefined/);
+});
+
 test("a size the user picks counts as chosen even when the form already shows it", () => {
   const source = readFileSync(new URL("../src/features/images/images-page.tsx", import.meta.url), "utf8");
   const choices = [

@@ -492,6 +492,7 @@ def test_every_tracked_path_is_a_route_that_is_actually_mounted():
     for path in ("/v1/videos", "/api/inference/videos"):
         assert path in mounted, path
         assert mk.owner_for_path(path) == arb.VIDEO, path
+    mounted.discard("/api/inference/images/computers/load")  # loads on another computer
     for path in mounted:
         if ("/images/" in path or "/video/" in path) and path.rsplit("/", 1)[-1] in (
             "generate",

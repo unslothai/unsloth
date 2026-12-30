@@ -156,6 +156,7 @@ function thinkOnAutoLoad(
         modelPath: loadPath,
         candidate: { id: catalogId },
         DEFAULT_CHAT_MODEL_REPO: modelId,
+        options: undefined,
         autoLoadReasoningEnabled,
       }) as boolean,
   );

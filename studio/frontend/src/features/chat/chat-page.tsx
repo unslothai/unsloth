@@ -1698,6 +1698,7 @@ const LoraCompareContent = memo(function LoraCompareContent({
             model1ThreadId={baseThreadId}
             model2ThreadId={loraThreadId}
             sendUnavailableReason={sendUnavailableReason}
+            historyLoading={!threadsSettled}
             requireStableCheckpoint={true}
           />
         ) : (
@@ -2144,6 +2145,7 @@ const GeneralCompareContent = memo(function GeneralCompareContent({
             sendUnavailableReason={
               threadsSettled ? undefined : t("chatCompare.loadingHistory")
             }
+            historyLoading={!threadsSettled}
           />
         ) : (
           <></>
@@ -5327,7 +5329,6 @@ export function ChatPage({
         adoptOnly: true,
         stillWanted: wanted,
       });
-      // A copy loaded with other settings is not adopted, so the chat still has to leave a connected model.
       void Promise.resolve(adopted).then(() => {
         if (wanted()) leaveConnectedModelRef.current(target);
       });

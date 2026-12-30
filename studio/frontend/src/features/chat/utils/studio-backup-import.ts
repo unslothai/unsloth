@@ -197,6 +197,10 @@ export function studioBackupToConversations(
       if (num(raw.createdAt) === null || ts !== createdAt) {
         record.metadata = { ...record.metadata, createdAtEstimated: true };
       }
+      record.metadata = {
+        ...record.metadata,
+        usageSourceId: str(record.metadata?.usageSourceId) ?? id,
+      };
       return record;
     });
 

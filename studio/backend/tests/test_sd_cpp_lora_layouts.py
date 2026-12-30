@@ -11,6 +11,7 @@ import json
 import math
 import os
 import struct
+import sys
 
 import numpy as np
 import pytest
@@ -228,6 +229,102 @@ def test_underscore_names_go_to_sdcpp_as_published(tmp_path, family, key):
     assert linked and set(tensors) == set(original)
 
 
+@pytest.mark.parametrize(
+    "family, layer",
+    [
+        ("qwen-image", "img_in"),
+        ("qwen-image-edit", "time_text_embed.timestep_embedder.linear_1"),
+        ("qwen-image", "norm_out.linear"),
+        ("krea-2", "transformer_blocks.0.attn.to_gate"),
+        ("krea-2", "text_fusion.refiner_blocks.1.attn.to_gate"),
+        ("krea-2", "time_embed.linear_1"),
+        ("flux.1", "context_embedder"),
+        ("flux.1", "time_text_embed.text_embedder.linear_2"),
+        ("flux.1", "transformer_blocks.0.attn.norm_added_k"),
+    ],
+)
+@pytest.mark.parametrize("prefix", ["lora_unet_", "lycoris_"])
+def test_underscores_the_engine_would_split_become_layer_names(tmp_path, family, layer, prefix):
+    names = ("lora_down.weight", "lora_up.weight")
+    same, out = _staged(tmp_path, _pair(prefix + layer.replace(".", "_"), *names), family)
+    assert not same and set(out) == {f"transformer.{layer}.{part}" for part in names}
+
+
+@pytest.mark.parametrize(
+    "family, layer",
+    [
+        ("qwen-image", "proj_out"),
+        ("krea-2", "text_fusion.layerwise_blocks.0.ff.up"),
+        ("krea-2", "blocks.0.attn.wq"),
+        ("flux.1", "x_embedder"),
+        ("flux.1", "double_blocks.0.img_attn.qkv"),
+    ],
+)
+def test_lycoris_layers_outside_the_transformer_blocks_get_the_engines_prefix(family, layer):
+    key = f"lycoris_{layer.replace('.', '_')}.lokr_w1"
+    assert dl.native_lora_key(key, family) == f"transformer.{layer}.lokr_w1"
+    kept = "lycoris_transformer_blocks_0_attn_to_q.lokr_w1"
+    assert dl.native_lora_key(kept, family) == kept
+
+
+@pytest.mark.parametrize("family", ["flux.2-klein", "qwen-image", "krea-2", "flux.1"])
+def test_lowercase_a_and_b_reach_the_engine(tmp_path, family):
+    layer = "transformer.transformer_blocks.0.attn.to_q"
+    tensors = _pair(layer, "lora_a.weight", "lora_b.weight")
+    if family.startswith("flux"):
+        for other in "kv":
+            tensors |= _pair(f"{layer[:-1]}{other}", "lora_a.weight", "lora_b.weight")
+    same, out = _staged(tmp_path, tensors, family)
+    assert not same and len(out) == len(tensors)
+    assert {name.rsplit(".", 2)[1] for name in out} == {"lora_A", "lora_B"}
+
+
+@pytest.mark.parametrize("small", [False, True])
+def test_lowercase_names_keep_the_scale_and_the_row_order(tmp_path, small):
+    parts = [f"lora_{c.lower() if small else c}.weight" for c in "AB"]
+    tensors = _pair("transformer.norm_out.linear", *parts)
+    _, out = _staged(tmp_path, tensors, "flux.1", _config(r = RANK, lora_alpha = 4 * RANK))
+    up = tensors[f"transformer.norm_out.linear.{parts[1]}"].astype(np.float32)
+    want = np.concatenate([up[H // 2 :], up[: H // 2]])
+    assert np.array_equal(out["transformer.norm_out.linear.lora_B.weight"], want)
+    assert out["transformer.norm_out.linear.scale"] == [4.0]
+
+
+@pytest.mark.parametrize(
+    "family, stem, k",
+    [
+        ("flux.2-klein", "lora_unet_transformer_blocks_0_attn_to_", "transformer.transformer_blocks.0.attn.to_k"),
+        ("flux.1", "transformer.transformer_blocks.0.attn.to_", "transformer.transformer_blocks.0.attn.to_k"),
+        ("flux.1", "lora_unet_transformer_blocks_0_attn_to_", "lora_unet_transformer_blocks_0_attn_to_k"),
+    ],
+)  # fmt: skip
+def test_a_file_with_only_q_and_v_is_completed_and_keeps_its_alpha(tmp_path, family, stem, k):
+    tensors = {}
+    for layer in "qv":
+        tensors |= _pair(stem + layer, "lora_down.weight", "lora_up.weight")
+        tensors[f"{stem}{layer}.alpha"] = np.ones(1)
+    _, out = _staged(tmp_path, tensors, family)
+    assert len(out) == 8 and sum(key.endswith(".alpha") for key in out) == 2
+    assert not out[f"{k}.lora_A.weight"].any() and not out[f"{k}.lora_B.weight"].any()
+
+
+def test_a_local_file_is_checked_without_pytorch(tmp_path, monkeypatch):
+    monkeypatch.setitem(sys.modules, "torch", None)
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"), {"format": "pt"})
+    shapes = dl.lora_file_shapes(str(src))
+    assert sorted(map(tuple, shapes.values())) == [(RANK, H), (H, RANK)]
+
+
+@pytest.mark.parametrize("damage", [lambda raw: raw[:-1], lambda raw: raw[:40], lambda raw: b""])
+def test_a_cut_off_file_is_refused_when_its_header_is_read(tmp_path, damage):
+    src = tmp_path / "a.safetensors"
+    _write_safetensors(src, _pair("transformer.transformer_blocks.0.attn.to_q"), None)
+    src.write_bytes(damage(src.read_bytes()))
+    with pytest.raises(ValueError, match = "a.safetensors is not a complete .safetensors file"):
+        dl.lora_file_shapes(str(src))
+
+
 def test_the_older_diffusers_names_are_a_lora_not_a_replaced_layer(tmp_path):
     key = "transformer.transformer_blocks.0.attn.to_k"
     original = _pair(key, "lora.down.weight", "lora.up.weight")
@@ -399,6 +496,56 @@ def test_an_alpha_in_the_file_wins_over_the_metadata(tmp_path):
     tensors = {**_pair("layers.0.proj.o"), "layers.0.proj.o.alpha": np.full(1, 3.0)}
     _linked, got = _staged(tmp_path, tensors, "moss-image", _config(lora_alpha = 8, r = RANK))
     assert got["transformer.layers.0.proj.o.alpha"] == 3.0
+
+
+@pytest.mark.parametrize("family", ["flux.3-klein", "flux.3-klein-base"])
+@pytest.mark.parametrize(
+    "lead, down, up",
+    [
+        ("diffusion_model.content_mode_blocks.image.0.", "lora_down.weight", "lora_up.weight"),
+        ("diffusion_model.txt_mode_blocks.4.", "lora_A.weight", "lora_B.weight"),
+        ("transformer.single_blocks.27.", "lora_down.weight", "lora_up.weight"),
+    ],
+)
+def test_a_flux3_qkv_layer_reaches_the_engine_as_three_layers(tmp_path, family, lead, down, up):
+    original = {**_pair(f"{lead}qkv", down, up, 3 * H), **_pair(f"{lead}attn_out", down, up)}
+    original[f"{lead}qkv.alpha"] = np.float32(2.0)
+    linked, got = _staged(tmp_path, original, family)
+    assert not linked and not any("qkv" in key for key in got)
+    rows = np.split(original[f"{lead}qkv.{up}"].astype(np.float32), 3)
+    for name, part in zip("qkv", rows):
+        want = original[f"{lead}qkv.{down}"].astype(np.float32)
+        assert np.array_equal(got[f"{lead}{name}_proj.{down}"], want)
+        assert np.array_equal(got[f"{lead}{name}_proj.{up}"], part)
+        assert got[f"{lead}{name}_proj.alpha"] == 2.0
+    want = original[f"{lead}attn_out.{up}"].astype(np.float32)
+    assert np.array_equal(got[f"{lead}attn_out.{up}"], want)
+
+
+def test_a_flux3_qkv_layer_keeps_the_scale_of_its_metadata(tmp_path):
+    lead = "transformer.content_mode_blocks.image.0."
+    tensors = _pair(f"{lead}qkv", rows = 3 * H)
+    _linked, got = _staged(tmp_path, tensors, "flux.3-klein", _config(lora_alpha = 2 * RANK, r = RANK))
+    assert [got[f"{lead}{name}_proj.scale"] for name in "qkv"] == [2.0] * 3
+
+
+@pytest.mark.parametrize(
+    "extra, reason",
+    [
+        ({"rows": 3 * H + 1}, "damaged"),
+        ({"twice": True}, "damaged"),
+        ({"lokr": True}, "q, k and v as one layer"),
+    ],
+)
+def test_a_flux3_qkv_layer_that_cannot_be_split_is_refused(tmp_path, extra, reason):
+    lead = "diffusion_model.single_blocks.0."
+    tensors = _pair(f"{lead}qkv", rows = extra.get("rows", 3 * H))
+    if "twice" in extra:
+        tensors |= _pair(f"{lead}k_proj")
+    if "lokr" in extra:
+        tensors = {f"{lead}qkv.lokr_w1": np.ones((3, 1)), f"{lead}qkv.lokr_w2": np.ones((H, H))}
+    with pytest.raises(dl.LoraSelectionError, match = reason):
+        _staged(tmp_path, tensors, "flux.3-klein")
 
 
 @pytest.mark.parametrize("family", ["flux.3-klein", "moss-image"])

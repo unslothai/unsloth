@@ -2290,3 +2290,77 @@ def test_short_data_compiles_static_buckets_and_long_data_dynamic(
     assert all(layer._compiled_call_impl is None for layer in layers)
     assert model._unsloth_pad_multiple == 0
     assert torch._dynamo.config.recompile_limit == limit
+
+
+@pytest.mark.parametrize("hub_strategy", ["every_save", "checkpoint", "end"])
+@pytest.mark.parametrize("full_finetuning", [False, True])
+def test_push_to_hub_uploads_a_model_that_loads(
+    checkpoint, tmp_path, monkeypatch, full_finetuning, hub_strategy
+):
+    import shutil
+    from concurrent.futures import Future
+
+    import transformers.trainer as trainer_module
+
+    uploads = []
+
+    def upload_folder(
+        folder_path,
+        ignore_patterns = (),
+        path_in_repo = None,
+        **kwargs,
+    ):
+        folder = tmp_path / f"hub-{len(uploads)}-{path_in_repo}"
+        shutil.copytree(folder_path, folder, ignore = shutil.ignore_patterns(*ignore_patterns))
+        uploads.append((path_in_repo, folder))
+        done = Future()
+        done.set_result(None)
+        return done
+
+    hub = types.SimpleNamespace(
+        create_repo = lambda repo_id, **kwargs: types.SimpleNamespace(repo_id = repo_id),
+        upload_folder = upload_folder,
+    )
+    if hasattr(trainer_module, "hf_api"):
+        monkeypatch.setattr(trainer_module, "hf_api", lambda: hub)
+    else:
+        monkeypatch.setattr(trainer_module, "create_repo", hub.create_repo)
+        monkeypatch.setattr(trainer_module, "upload_folder", upload_folder)
+
+    model, tokenizer = FastDecisionModel.from_pretrained(
+        str(checkpoint), full_finetuning = full_finetuning
+    )
+    if not full_finetuning:
+        model = FastDecisionModel.get_peft_model(model, r = 4, lora_alpha = 4)
+    items, _ = FastDecisionModel.build_dataset([_row(i) for i in range(8)], tokenizer, model)
+
+    def trainer(steps):
+        return DecisionTrainer(
+            model = model,
+            processing_class = tokenizer,
+            train_dataset = items,
+            args = _args(
+                tmp_path,
+                max_steps = steps,
+                save_strategy = "steps",
+                save_steps = 1,
+                push_to_hub = True,
+                hub_model_id = "user/decisions",
+                hub_strategy = hub_strategy,
+            ),
+        )
+
+    first = trainer(2)
+    first.train()
+    during = {"every_save": [None] * 2, "checkpoint": [None, "last-checkpoint"] * 2, "end": []}
+    assert [path for path, _ in uploads] == during[hub_strategy]
+    first.push_to_hub()
+    assert len(uploads) == len(during[hub_strategy]) + 1 and not hasattr(model, "config")
+    want = decision._logits(model, items, tokenizer.pad_token_id)
+    reloaded, _ = FastDecisionModel.from_pretrained(str(uploads[-1][1]))
+    for a, b in zip(decision._logits(reloaded, items, tokenizer.pad_token_id), want):
+        torch.testing.assert_close(a, b, atol = 5e-3, rtol = 5e-3)
+    if hub_strategy == "checkpoint":
+        saved = tmp_path / "run" / "checkpoint-2" / "model.safetensors"
+        assert (uploads[3][1] / saved.name).read_bytes() == saved.read_bytes()
+        trainer(3).train(resume_from_checkpoint = str(uploads[3][1]))

@@ -27,7 +27,6 @@ def test_a_policy_nvfp4_base_takes_loras(policy):
                 family = policy.family,
                 model_kind = "pipeline",
                 transformer_quant = "nvfp4",
-                compiled = True,
                 base_repo = base,
             )
             is None

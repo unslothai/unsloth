@@ -82,7 +82,7 @@ import {
   insetPastChatSettings,
 } from "@/lib/toast-offset";
 import { Z_LAYER } from "@/lib/z-layers";
-import { useRouterState } from "@tanstack/react-router";
+import { useNavigate, useRouterState } from "@tanstack/react-router";
 import { setDesktopShellReady, setUpdatePopupOpen } from "./desktop-shell-ready";
 import {
   measureThinScrollbar,
@@ -810,6 +810,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
     closing,
     startInstall,
     retry,
+    keepCurrentInstall,
     retryInstall,
     approveElevation,
     copyDiagnostics,
@@ -822,11 +823,18 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const startRepairRef = useRef(startRepair);
   startRepairRef.current = startRepair;
   const [upgradingToFull, setUpgradingToFull] = useState(false);
+  const openAfterUpgradeRef = useRef<string | null>(null);
   const repairController = useMemo(
     () => ({
       repairInstall: () => {
-        setUpgradingToFull(usePlatformStore.getState().chatOnlyReason === "no_torch");
+        openAfterUpgradeRef.current = null;
+        setUpgradingToFull(false);
         return startRepairRef.current({ forceInstaller: true });
+      },
+      upgradeToFull: (openAfter?: string) => {
+        openAfterUpgradeRef.current = openAfter ?? null;
+        setUpgradingToFull(true);
+        return startRepairRef.current({ forceInstaller: true, fullInstall: true });
       },
       isExternalServer,
     }),
@@ -840,6 +848,13 @@ function TauriWrapper({ children }: { children: ReactNode }) {
   const [desktopAuthRetry, setDesktopAuthRetry] = useState(0);
   const [nativeMacControlsHidden, setNativeMacControlsHidden] = useState(false);
   const canMountApp = status === "running" && desktopAuthReady;
+  const navigate = useNavigate();
+  useEffect(() => {
+    const openAfter = openAfterUpgradeRef.current;
+    if (!canMountApp || !openAfter) return;
+    openAfterUpgradeRef.current = null;
+    void navigate({ to: openAfter });
+  }, [canMountApp, navigate]);
   useEffect(() => {
     if (!isTauri) return;
     setDesktopShellReady(canMountApp && appShellReady);
@@ -1012,6 +1027,7 @@ function TauriWrapper({ children }: { children: ReactNode }) {
       force: true,
       // The open page's beforeLoad will not rerun, so it asks for detection here.
       detectHardware: routeNeedsHardware(pathnameRef.current),
+      confirmTorch: true,
     }).catch(() => undefined);
   }, [status, desktopAuthReady]);
 
@@ -1122,6 +1138,11 @@ function TauriWrapper({ children }: { children: ReactNode }) {
             upgradingToFull={upgradingToFull}
             onInstall={startInstall}
             onRetry={retry}
+            onKeepCurrent={() => {
+              openAfterUpgradeRef.current = null;
+              setUpgradingToFull(false);
+              keepCurrentInstall();
+            }}
             onRetryInstall={retryInstall}
             onApproveElevation={approveElevation}
             onStartServer={retry}

@@ -6,6 +6,7 @@ from __future__ import annotations
 import ast
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -50,6 +51,7 @@ class _Model:
         self.gradient_checkpointing = True
 
     def for_training(self, use_gradient_checkpointing = True):
+        self.gradient_checkpointing = use_gradient_checkpointing
         self.calls.append("for_training")
         self.training = True
 
@@ -132,3 +134,39 @@ def test_a_trainer_without_the_method_is_left_alone():
     cls = type("Bare", (), {})
     _load_generate_wrapper()(cls)
     assert not hasattr(cls, "_generate_and_score_completions")
+
+
+@pytest.mark.parametrize("mode", ["train", "eval"])
+@pytest.mark.parametrize(
+    "setup, in_config, expected",
+    [
+        ("unsloth", True, "unsloth"),
+        (True, True, True),
+        (False, True, True),
+        (False, False, False),
+    ],
+)
+def test_checkpointing_and_dropout_of_the_old_scores(mode, setup, in_config, expected):
+    # The old scores are computed right after this switch and compared with a loss in eval mode.
+    tree = ast.parse(RL_REPLACEMENTS_PATH.read_text(encoding = "utf-8"))
+    texts = [
+        node.value.value
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Assign)
+        and isinstance(node.value, ast.Constant)
+        and isinstance(node.value.value, str)
+        and "self.model.for_training(" in node.value.value
+    ]
+    assert len(texts) == 1
+    (switch,) = [
+        node
+        for node in ast.parse("if True:" + texts[0]).body[0].body
+        if isinstance(node, ast.If) and "for_training" in ast.unparse(node.test)
+    ]
+    trainer = _Trainer(training = mode == "train")
+    trainer.args = SimpleNamespace(gradient_checkpointing = in_config)
+    trainer.model._unsloth_gradient_checkpointing = setup
+    exec(ast.unparse(switch), {"self": trainer, "mode": mode})
+    assert "for_training" in trainer.model.calls
+    assert trainer.model.training is (mode == "train")
+    assert trainer.model.gradient_checkpointing == expected

@@ -417,6 +417,9 @@ def test_the_tokenizer_revision_is_resolved_by_the_loader():
         for call in dispatches:
             keyword = next(k for k in call.keywords if k.arg == "tokenizer_revision")
             assert isinstance(keyword.value, ast.Call), "it has to be the resolved value"
+            assert (
+                ast.unparse(keyword.value.args[3]) == "adapter_commit"
+            ), "The adapter branch may have moved since we checked its tokenizer files"
 
 
 def test_llama_uses_the_dispatched_tokenizer_revision():
