@@ -120,3 +120,13 @@ test("patches before an upload are still stored when the upload write fails", as
     delete (globalThis as any).__backgroundDrag;
   }
 });
+
+test("a drag of a wallpaper slider is drawn on a draft and previewed at the pace of the page", () => {
+  const controls = readSrc("features/chat-background/controls.tsx");
+  const slider = controls.slice(controls.indexOf("function WallpaperSlider"), controls.indexOf("const errors"));
+  assert.match(slider, /useSliderDraft\(value, onCommit, undefined, \{\s*preview: true,/);
+  assert.match(slider, /\{\.\.\.sliderProps\}/);
+  assert.match(slider, /\{draft \?\? value\}/, "the number beside the slider follows the drag");
+  assert.match(controls, /<WallpaperSlider[\s\S]*?onCommit=\{\(v\) => patchBackground\(\{ \[key\]: v \}\)\}/);
+  assert.doesNotMatch(controls, /onValueChange=\{\(\[v\]\) => patchBackground/, "every step restyled the whole page");
+});
