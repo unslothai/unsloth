@@ -389,7 +389,7 @@ def _unpacked_for_evaluation(trainer):
         @wraps(original)
         def get_dataloader(*args, **kwargs):
             packed = trainer.data_collator
-            if not getattr(packed, "padding_free", False):
+            if not (isinstance(packed, UnslothVisionDataCollator) and packed.padding_free):
                 return original(*args, **kwargs)
             # Copied per loader: train_on_responses_only(trainer) swaps the collator after __init__.
             trainer.data_collator = unpacked = copy.copy(packed)

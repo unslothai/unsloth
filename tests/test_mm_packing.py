@@ -291,9 +291,10 @@ def test_evaluation_dataloaders_are_built_from_an_unpacked_collator(getter):
     assert used.train_on_responses_only is masked.train_on_responses_only
     assert trainer.data_collator is masked and masked.padding_free is True
 
-    plain = _collator(padding_free = False)
-    trainer.data_collator = plain
-    assert getattr(trainer, getter)([]) is plain
+    # Any other collator is the user's own and is used as is, also one with a padding_free of its own.
+    for other in (_collator(padding_free = False), SimpleNamespace(padding_free = True)):
+        trainer.data_collator = other
+        assert getattr(trainer, getter)([]) is other
 
 
 @pytest.mark.parametrize("ranks", [(3, 2), (2, 3)])
