@@ -23,7 +23,6 @@ def _func(name: str) -> ast.FunctionDef:
 
 
 def test_the_default_mtp_model_is_one_that_auto_gives_its_drafter():
-    """Below 3B Auto runs an embedded MTP head as n-gram, so a smaller default could never pass."""
     model = re.search(r'"--mtp-model", default = "([^"]+)"', SRC).group(1)
     size = float(re.search(r"-(\d+(?:\.\d+)?)B-", model).group(1))
     assert "MTP" in model
@@ -65,7 +64,6 @@ def test_a_drafter_that_never_engaged_is_a_failure():
 
 
 def _payload(**failing):
-    """The real execute() on a stub: each check notes that it ran and answers True unless named."""
     spec = importlib.util.spec_from_file_location("run_studio_gpu_mtp", PAYLOAD)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)

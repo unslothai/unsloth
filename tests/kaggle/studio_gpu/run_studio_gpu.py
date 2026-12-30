@@ -790,7 +790,6 @@ class Payload:
         return self.record("gpu_inference", not detail["failures"], detail)
 
     def assert_mtp_drafter(self) -> bool:
-        """A step of its own, so a missing drafter does not hide the chat, tool and flag checks."""
         model = self.args.mtp_model
         detail = self.load_model(model, variant = self.args.chat_variant, label = "mtp")
         spec = detail["spec_decoding"]
@@ -2571,7 +2570,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     ap.add_argument("--chat-model", default = "unsloth/Qwen3.5-2B-MTP-GGUF")
     ap.add_argument("--chat-variant", default = "UD-Q4_K_XL")
-    # At least 3B: below that Auto runs an embedded MTP head as n-gram.
+    # At least 3B: below that Auto drops the MTP head, so the drafter check would fail.
     ap.add_argument("--mtp-model", default = "unsloth/Qwen3.5-4B-MTP-GGUF")
     ap.add_argument("--train-model", default = "unsloth/Qwen3.5-2B")
     ap.add_argument("--max-steps", type = int, default = 8)
