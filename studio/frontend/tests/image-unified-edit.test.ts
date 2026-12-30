@@ -221,6 +221,7 @@ test("Reference raises a size below the family's edit resolution once, keeping t
   assert.equal(raiseToEditResolution(2048, 2048, 2048, limits), null);
   assert.equal(raiseToEditResolution(2400, 1792, 2048, limits), null);
   assert.equal(raiseToEditResolution(1024, 1024, null, limits), null);
+  assert.equal(raiseToEditResolution(512, 512, 512, limits), null);
 });
 
 test("leaving Reference puts back the Create size the raise replaced, unless it was changed", () => {
