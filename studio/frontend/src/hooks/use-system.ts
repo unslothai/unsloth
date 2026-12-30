@@ -363,6 +363,29 @@ export async function probeMediaCapabilities(
   }
 }
 
+/** The PC was measured, by this call when nobody asked before; null after `limitMs`. */
+export async function measuredSystemInfo(limitMs = 15_000): Promise<SystemInfoResponse | null> {
+  const known = () =>
+    cachedSystem && (cachedSystem.media_offers || cachedSystem.media_capabilities_pending !== true)
+      ? cachedSystem
+      : null;
+  if (known()) return known();
+  const limit = new AbortController();
+  const timer = window.setTimeout(() => limit.abort(), limitMs);
+  await Promise.race([
+    probeMediaCapabilities(limit.signal),
+    new Promise<void>((done) => limit.signal.addEventListener("abort", () => done(), { once: true })),
+  ]);
+  window.clearTimeout(timer);
+  return known();
+}
+
+/** An answer somebody else asked for replaces an own one only when it says what that one did not know yet. */
+export function newerSystemInfo(previous: SystemInfoResponse, info: SystemInfoResponse): SystemInfoResponse {
+  const measured = previous.media_capabilities_pending === true && info.media_capabilities_pending !== true;
+  return previous.status === "ready" && !measured ? previous : info;
+}
+
 interface UseSystemInfoOptions {
   pollMs?: number;
   enabled?: boolean;
@@ -389,7 +412,7 @@ export function useSystemInfo({
 
     const unsubscribe = subscribeSystemInfo((info) => {
       if (cancelled) return;
-      setSystemInfo((previous) => (previous.status === "ready" ? previous : info));
+      setSystemInfo((previous) => newerSystemInfo(previous, info));
     });
 
     const update = (force: boolean, fresh = false) => {

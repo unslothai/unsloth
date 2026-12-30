@@ -24,7 +24,7 @@ import {
   readEngineChoices,
   withEngineChoice,
 } from "../images/lib/engine-choice";
-import { type DownloadOffer, useDownloadOffers } from "@/features/media-catalog";
+import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
 import {
   canChooseImageEncoder,
   diffusionStagingEntries,
@@ -60,7 +60,7 @@ import {
 
 type PlanState =
   | { status: "loading" }
-  | { status: "ready"; plan: DiffusionDownloadPlan }
+  | { status: "ready"; plan: DiffusionDownloadPlan; offers: DownloadOffersRequest | null }
   | { status: "error"; message: string };
 
 const LOADING_PLAN: PlanState = { status: "loading" };
@@ -251,13 +251,22 @@ export function CreateImageDownloads() {
     if (!pending) return;
     let live = true;
     if (!staged.current) preparing.current = pickToast.show(pending.name);
-    getDiffusionDownloadPlan({
-      ...loadRequest(pending),
-      hf_token: hfApiToken(getHfToken()),
-    }).then(
-      (next) =>
+    Promise.all([
+      getDiffusionDownloadPlan({
+        ...loadRequest(pending),
+        hf_token: hfApiToken(getHfToken()),
+      }),
+      offersOf(pending, async (build, engine) => {
+        const next = await getDiffusionDownloadPlan({
+          ...loadRequest(pickOfOffer(pending, build, engine)),
+          hf_token: hfApiToken(getHfToken()),
+        });
+        return { plan: next, entries: diffusionStagingEntries(next.entries, build.repoId, build) };
+      }),
+    ]).then(
+      ([next, offers]) =>
         live &&
-        setPlanned({ pick: pending, plan: { status: "ready", plan: next } }),
+        setPlanned({ pick: pending, plan: { status: "ready", plan: next, offers } }),
       (error: unknown) =>
         live &&
         setPlanned({
@@ -271,7 +280,7 @@ export function CreateImageDownloads() {
     return () => {
       live = false;
     };
-  }, [pending, pickToast]);
+  }, [pending, pickToast, offersOf]);
 
   const entries =
     pending && plan.status === "ready"
@@ -304,15 +313,9 @@ export function CreateImageDownloads() {
   if (!pending || plan.status === "loading" || loadsNow) return null;
 
   const companionsOnly = needsOnlyAssets(entries) && !entries.some((e) => e.hostedDenoiser);
-  const offers = offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)
+  const offers = plan.status !== "ready" || offer || companionsOnly || !entries.length || pending.displayRepoId || looksLikeLocalPath(pending.repoId)
     ? null
-    : offersOf(pending, async (build, engine) => {
-        const next = await getDiffusionDownloadPlan({
-          ...loadRequest(pickOfOffer(pending, build, engine)),
-          hf_token: hfApiToken(getHfToken()),
-        });
-        return { plan: next, entries: diffusionStagingEntries(next.entries, build.repoId, build) };
-      });
+    : plan.offers;
 
   const confirm = (choice: ImageDownloadChoice | null) => {
     if (useCreateImageConfirmStore.getState().pending !== pending) return;

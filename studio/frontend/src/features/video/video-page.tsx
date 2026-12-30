@@ -3234,7 +3234,7 @@ function VideoGenerator({
           const companionsOnly = needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser);
           const offers = opts.displayRepoId || opts.baseRepo || companionsOnly
             ? null
-            : offersOf(
+            : await offersOf(
                 { repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
                 async (offer) => {
                   const target = { kind: offer.loadKind, filename: offer.filename };

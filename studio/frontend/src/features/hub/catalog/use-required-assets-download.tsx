@@ -12,9 +12,7 @@ import {
   withEngineChoice,
 } from "../../images/lib/engine-choice";
 import { type DownloadOffer, type DownloadOffersRequest, useDownloadOffers } from "@/features/media-catalog";
-import { useMediaHost } from "@/hooks/use-host-class";
 import { diffusionStagingEntries } from "@/lib/diffusion-pipeline-load-target";
-import { offersOf } from "@/lib/media-offers";
 import { diffusionFileKind } from "@/lib/diffusion-route-pick";
 import { toast } from "@/lib/toast";
 import { useInventoryVersion } from "../stores/inventory-events";
@@ -102,11 +100,9 @@ export function useRequiredAssetsDownload({
   }, [repoId, token, runtime]);
   const mediaRuntime = runtime === "images" || runtime === "video";
   const offersFor = useDownloadOffers(runtime === "video" ? "video" : "image");
-  // Its offers decide the plan of a model page: ask again once Studio knows this PC.
-  const hostOffers = JSON.stringify(offersOf(useMediaHost().mediaOffers, repoId));
   const fetchPlan = useCallback(async (inventory: number, dense = false): Promise<CardPlan> => {
     const offers = mediaRuntime
-      ? offersFor(
+      ? await offersFor(
           { repoId, filename, kind: filename ? diffusionFileKind(filename) : undefined },
           async (offer, engine) => {
             const plan = await readPlan(inventory, {
@@ -130,8 +126,7 @@ export function useRequiredAssetsDownload({
       return { plan, offers, offer };
     }
     return { plan: await readPlan(inventory, { repoId, filename, dense }), offers };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- hostOffers: ask again
-  }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan, hostOffers]);
+  }, [repoId, filename, runtime, mediaRuntime, offersFor, readPlan]);
   const cached = useRef<{
     fetch: typeof fetchPlan;
     inventory: number;

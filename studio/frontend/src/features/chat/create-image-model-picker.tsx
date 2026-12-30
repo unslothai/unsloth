@@ -25,6 +25,7 @@ import {
 import { loadPickerGgufVariants } from "@/features/model-picker/components/model-selector/gguf-discovery";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useMediaHost } from "@/hooks/use-host-class";
+import { measuredSystemInfo } from "@/hooks/use-system";
 import { useMediaLoadCards } from "@/hooks/use-media-load-cards";
 import { cardForRow, gpuOnCard } from "@/lib/media-load-cards";
 import {
@@ -330,6 +331,8 @@ export function CreateImageModelPicker({ onClose }: { onClose: () => void }) {
   const card = cardForRow(useMediaLoadCards("image", { open: false, catalog: catalog }).answer);
   // The picker lives only while it is open.
   const { hostClass: host, denseQuantSchemes, slowRows, mediaOffers } = useMediaHost(card, true);
+  // Nobody may have asked for this PC yet; the list keeps its order, its next opening knows it.
+  useEffect(() => void measuredSystemInfo(), []);
   const smallSharedGpu = isSmallSharedGpu(gpuOnCard(useGpuInfo(), card));
   const navigate = useNavigate();
   const [downloaded, setDownloaded] = useState<ReadonlySet<string>>(

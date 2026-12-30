@@ -12,6 +12,7 @@ import {
 } from "../model-picker/components/model-selector/recommended-fit";
 import { useGpuInfo } from "@/hooks/use-gpu-info";
 import { useMediaHost } from "@/hooks/use-host-class";
+import { measuredSystemInfo } from "@/hooks/use-system";
 import { gpuOnCard } from "@/lib/media-load-cards";
 import { useCallback, useEffect, useRef } from "react";
 import { currentMediaCatalog } from "./catalog-store";
@@ -57,7 +58,11 @@ export function useDownloadOffers(scope: MediaScope, card?: number | null) {
     [scope],
   );
   return useCallback(
-    (pick: OfferPick, plan: PlanOffer): DownloadOffersRequest | null => {
+    async (pick: OfferPick, plan: PlanOffer): Promise<DownloadOffersRequest | null> => {
+      if (!now.current.host.mediaOffers && (await measuredSystemInfo())?.media_offers) {
+        for (let i = 0; i < 20 && !now.current.host.mediaOffers; i++)
+          await new Promise((drawn) => setTimeout(drawn, 50));
+      }
       const found = offersOfPick(
         { ...pick, quant: pick.filename && pick.kind === "gguf" ? ggufQuantLabel(pick.filename) : null },
         currentMediaCatalog()[scope],

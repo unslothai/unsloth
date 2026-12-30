@@ -4989,7 +4989,7 @@ export function ImagesPage({
             const offers = canUpgrade || ownFiles || pinnedPipeline || source !== "hub"
               || (needsOnlyAssets(plan.entries) && !entries.some((e) => e.hostedDenoiser))
               ? null
-              : offersOf(
+              : await offersOf(
                   { repoId: opts.displayRepoId ?? repoId, kind: opts.kind, filename: opts.filename, precision: advanced.transformer_quant },
                   planOffer,
                 );
