@@ -60,7 +60,12 @@ def _memo_get(memo: dict, key):
     return None
 
 
-def _memo_put(memo: dict, key, value, gen: Optional[int] = None) -> None:
+def _memo_put(
+    memo: dict,
+    key,
+    value,
+    gen: Optional[int] = None,
+) -> None:
     with _location_lock:
         if gen is not None and gen != _location_gen:
             return
@@ -102,7 +107,10 @@ def snapshot_in_repo_dir(repo_dir: Path) -> Optional[Path]:
 
 
 def iter_hub_cache_snapshots(
-    hub_cache: Path, repo_id: str, *, folder_name: Optional[str] = None
+    hub_cache: Path,
+    repo_id: str,
+    *,
+    folder_name: Optional[str] = None,
 ) -> Iterator[Path]:
     """Yield exact-case snapshot first without scandir, then sorted case-variant siblings."""
     if folder_name is None:

@@ -822,7 +822,11 @@ def test_ref_path_traversal_is_rejected(tmp_path, bad_ref):
     assert model_cache_search.snapshot_in_repo_dir(repo_dir) is None
     assert backend_utils._snapshot_in_repo_dir(repo_dir) is None
     assert (
-        list(model_cache_search.iter_hub_cache_snapshots(tmp_path, "org/repo", folder_name = "../escape"))
+        list(
+            model_cache_search.iter_hub_cache_snapshots(
+                tmp_path, "org/repo", folder_name = "../escape"
+            )
+        )
         == []
     )
     assert (

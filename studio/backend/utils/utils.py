@@ -644,7 +644,6 @@ def _safe_repo_folder_name(repo_id: str) -> Optional[str]:
 
 def _snapshot_in_repo_dir(repo_dir: Path) -> Optional[Path]:
     from core.inference.model_cache_search import snapshot_in_repo_dir
-
     return snapshot_in_repo_dir(repo_dir)
 
 
@@ -677,7 +676,6 @@ def _find_snapshot_in_roots(repo_id: str, accept: Callable[[Path], bool]) -> Opt
                 return snapshot
     if _hf_cache_roots is _DEFAULT_HF_CACHE_ROOTS:
         from core.inference import model_cache_search
-
         return model_cache_search.find_snapshot_in_other_locations(
             repo_id,
             lambda snapshot: snapshot if accept(snapshot) else None,
@@ -706,7 +704,6 @@ def hf_cache_snapshot_dir(model_name: str) -> Optional[Path]:
     ]
     if _hf_cache_roots is _DEFAULT_HF_CACHE_ROOTS and candidates:
         from core.inference import model_cache_search
-
         def _probe(target: tuple[Path, str]) -> Optional[Path]:
             for snapshot in _iter_snapshots_in_root(target[0], target[1]):
                 return snapshot

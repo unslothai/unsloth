@@ -116,9 +116,7 @@ def _with_dyld_path(env: dict[str, str], lib_dir: str) -> dict[str, str]:
 _T = TypeVar("_T")
 
 
-def _find_snapshot_in_hub_caches(
-    repo_id: str, lookup: Callable[[Path], _T | None]
-) -> _T | None:
+def _find_snapshot_in_hub_caches(repo_id: str, lookup: Callable[[Path], _T | None]) -> _T | None:
     from core.inference import model_cache_search
     from utils.hf_cache_settings import active_hf_hub_cache
     from utils.paths import resolve_cached_repo_id_case

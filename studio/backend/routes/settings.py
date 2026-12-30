@@ -3991,7 +3991,9 @@ def _cached_embedding_gguf_files(repo: str, files: list[str]) -> bool:
             parts_list.append(path.parts)
 
         def _has_all(snapshot: Path) -> bool | None:
-            return True if all((snapshot / Path(*parts)).is_file() for parts in parts_list) else None
+            return (
+                True if all((snapshot / Path(*parts)).is_file() for parts in parts_list) else None
+            )
 
         return bool(LlamaServerBackend._find_cached_snapshot(repo, _has_all))
     except Exception:  # noqa: BLE001 - an unreadable cache is a miss
@@ -4082,7 +4084,6 @@ def _cached_st_weight_names(model: str, snapshot = None) -> list[str]:
     try:
         if snapshot is None:
             from utils.utils import hf_cache_snapshot_dir
-
             snapshot = hf_cache_snapshot_dir(model)
         if snapshot is None:
             return []
