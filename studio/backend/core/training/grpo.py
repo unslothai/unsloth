@@ -554,14 +554,12 @@ def _binomial(n: float, k: float) -> float:
     if not (0 <= n <= 10000 and 0 <= k <= 10000 and n == int(n) and k == int(k)):
         raise ValueError("not a number")
     value = math.comb(int(n), int(k))
-    if value.bit_length() > 1000:  # more than a float holds
+    if value.bit_length() > 1000:
         raise ValueError("not a number")
     return float(value)
 
 
 class _RootExpression:
-    """Reads a whole answer such as 2√2 + 4 or \\binom{16}{10}. ValueError for anything else in it."""
-
     def __init__(self, text: str):
         self.tokens, end = [], 0
         while end < len(text):
@@ -616,7 +614,7 @@ class _RootExpression:
         """Factors without a sign between them: √3/2π is √3/(2π)."""
         value = self.power()
         while (kind := self.tokens[self.at][0]) in ("root", "pi", "("):
-            # 1/2(√5 + 1) has two readings, and (3.46) after a root repeats its value.
+            # Two readings: 1/2(√5 + 1). Repeated value: 2√3 (3.46).
             if kind == "(" and (divisor or self.tokens[self.at + 2][0] == ")"):
                 raise ValueError("not a number")
             value *= self.power()
@@ -701,7 +699,7 @@ def _root_or_pi_number(text: str):
             answer = answer[len(left) : -len(right)].strip()
     answer = answer.replace(r"\,", " ")
     if removed_unit:
-        # "\pi/cm^2" and "\frac{\pi}{cm^2}" have lost their divisor.
+        # "\pi/cm^2" has lost its divisor.
         answer = _re.sub(r"\{\s*\}$", "{1}", answer.rstrip("/ "))
     try:
         if too_long:

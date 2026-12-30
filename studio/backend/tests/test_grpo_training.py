@@ -656,20 +656,16 @@ def test_numeric_match_grades_every_term_of_a_root_or_pi_answer():
         ("2.5", "√4+1/2", 1),
         ("1.5", "√4+1/2", 0),
         ("0", "√4-2", 1),
-        # No real value.
         ("1", r"\sqrt{-2}+1", 0),
         ("0", r"\frac{1+\pi}{0}", 0),
         ("0", "0π^999999", 0),
         ("0", r"\sqrt[0]{2} - 1", 0),
-        # Too large to compute, and no whole numbers: the last number.
         (r"\binom{99999999}{4999999}", "4999999", 1),
         (r"\binom{9000}{4500}", r"\binom{9000}{4500}", 1),
         (r"\binom{n}{2}", "2", 1),
-        # A word, or a binomial coefficient inside a sentence, is no expression.
         (r"3\sqrt{2}", "By the binomial theorem it is 4.2426406871", 1),
         (r"3\sqrt{2}", "word " * 60 + "binomial 4.2426406871", 1),
         (r"3\sqrt{2}", r"With \binom{4}{2} pairs it is 4.2426406871", 1),
-        # Two readings, a part that is no number, or no root at all: the last number, as before.
         ("1", "1/2(√5+1)", 1),
         ("3.46", "2√3 (3.46)", 1),
         ("7", r"Try $2+\sqrt{3}$. Final answer: 7", 1),
