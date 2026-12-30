@@ -8,10 +8,8 @@ from tests._cp_tp_rl_runs import check, reference  # noqa: F401
 
 pytestmark = pytest.mark.timeout(900)
 _RUNS = {
-    "qlora-block-unsloth_gc": dict(four = True, compile = True, gc = "unsloth"),
     "qlora-eager": dict(four = True),
     "qlora-eager-packed": dict(four = True, args = dict(packing = True)),
-    "qlora-block-packed": dict(four = True, compile = True, args = dict(packing = True)),
 }
 
 

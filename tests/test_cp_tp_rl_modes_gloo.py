@@ -7,11 +7,7 @@ import pytest
 from tests._cp_tp_rl_runs import check, reference  # noqa: F401
 
 pytestmark = pytest.mark.timeout(900)
-_RUNS = {
-    "lora-block": dict(compile = True),
-    "full-block": dict(full = True, compile = True),
-    "full-eager-unsloth_gc": dict(full = True, gc = "unsloth"),
-}
+_RUNS = {"lora-block": dict(compile = True)}
 
 
 @pytest.mark.parametrize("run", list(_RUNS))

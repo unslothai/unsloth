@@ -248,9 +248,12 @@ def family_runs(
     *archs,
     kinds = KINDS,
     four = (False, True),
+    compiled = (False, True),
 ):
     """The runs of these models one file trains; test_every_family_run_is_in_one_file adds the files up."""
-    runs = [run for run in DEFAULTS if ("qlora" in run) in four]
+    runs = [
+        run for run in DEFAULTS if ("qlora" in run) in four and run.startswith("block") in compiled
+    ]
 
     def mark(test):
         test.family_runs = [(arch, kind, run) for arch in archs for kind in kinds for run in runs]
