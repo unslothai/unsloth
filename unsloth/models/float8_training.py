@@ -2663,11 +2663,12 @@ def _block_swapped_modules(model, modules = None) -> set:
 
 
 def _streamed_int8_enabled() -> bool:
-    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "1").strip().lower() not in (
-        "0",
-        "false",
-        "no",
-        "off",
+    # Off unless asked for: against float32 the LoRA gradients are 1.4 to 3.2 times as far off as with the 16-bit base.
+    return os.environ.get("UNSLOTH_INT8_LORA_STREAMED", "0").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
     )
 
 
