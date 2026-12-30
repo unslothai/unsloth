@@ -17,6 +17,7 @@ from core.inference.diffusion import DiffusionBackend
 from core.inference.diffusion_families import detect_family
 from core.inference.diffusion_memory import DeviceMemory
 
+from ._whole_model_files import write_whole
 from .test_diffusion_backend import _FakePipe, _FakeTransformer, _load_into, fake_runtime  # noqa: F401
 from .test_diffusion_qwen_edit_multi_image import _png
 from .test_diffusion_qwen_edit_picture_price import _Denoiser, _Tensor, _Vae
@@ -152,7 +153,7 @@ def test_the_size_that_generate_names_is_then_made(fake_runtime, tmp_path, monke
     monkeypatch.setattr(diff, "load_flux3_pipeline", lambda *a, **kw: _FakePipe())
     for name in ("Flux3Transformer2DModel", "Flux3DistilledModularPipeline"):
         setattr(sys.modules["diffusers"], name, _FakeTransformer)
-    (tmp_path / "model.gguf").write_bytes(b"x")
+    write_whole(tmp_path / "model.gguf")
     backend = DiffusionBackend()
     _load_into(backend, tmp_path, base_repo = KLEIN_REPO, family_override = KLEIN)
     state = backend._state

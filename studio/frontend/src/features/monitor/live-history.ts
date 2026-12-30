@@ -63,6 +63,7 @@ export interface GpuSample {
   vramUsedGb: number | null;
   temperatureC: number | null;
   powerW: number | null;
+  peak?: Omit<GpuSample, "key" | "peak">;
 }
 
 interface ModelRates {
@@ -81,10 +82,12 @@ export interface MonitorSample {
   decode: number | null;
   prefill: number | null;
   byModel?: ReadonlyMap<string, ModelRates>;
+  onlyTotal?: boolean;
   diskRead: number | null;
   diskWrite: number | null;
   netRecv: number | null;
   netSent: number | null;
+  peak?: { cpu: number | null; ramUsedGb: number | null };
 }
 
 const RETAIN_MS = MONITOR_WINDOWS_MS[MONITOR_WINDOWS_MS.length - 1];
@@ -187,8 +190,10 @@ export function thinSamples(
         });
       });
     }
+    const { onlyTotal: _, ...rest } = last;
     thinned.push({
-      ...last,
+      ...rest,
+      ...(bucket.every((sample) => sample.onlyTotal) ? { onlyTotal: true } : {}),
       byModel,
       gap: bucket.some((sample) => sample.gap),
       decode: maxOf(bucket.map((sample) => sample.decode)),
@@ -434,6 +439,7 @@ export function modelRate(
   metric: "decode" | "prefill",
 ): number | null {
   if (model === null) return sample[metric];
+  if (sample.onlyTotal) return null;
   const rates = sample.byModel?.get(model);
   if (metric === "decode" && rates?.unavailable) return null;
   return rates?.[metric] ?? (sample[metric] == null ? null : 0);

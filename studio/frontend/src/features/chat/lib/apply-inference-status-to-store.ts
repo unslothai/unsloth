@@ -37,6 +37,7 @@ import {
 import { reasoningEffortOnLoad } from "../provider-capabilities";
 import {
   CHAT_REASONING_ENABLED_KEY,
+  chatSavedThinking,
   type ReasoningEffort,
   type ReasoningStyle,
   loadOptionalBool,
@@ -834,16 +835,15 @@ export function applyActiveModelStatusToStore(
 
   ensureActiveModelInStoreList(status, checkpointId);
 
-  if (
-    supportsReasoning &&
-    hydratingExistingModel &&
-    storedReasoningEnabled === null &&
-    pinnedThinking === null &&
-    !(options.adoptingExistingServerModel && threadScopedOverride("reasoningEnabled") !== undefined)
-  ) {
-    useChatRuntimeStore.setState({
-      reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true),
-    });
+  if (supportsReasoning && hydratingExistingModel && pinnedThinking === null) {
+    // Clearing the model changed the live value, so the chat's own choice is put back here.
+    const own = options.adoptingExistingServerModel ? chatSavedThinking() : undefined;
+    if (own !== undefined) {
+      const canTurnOff = !reasoningAlwaysOn && reasoningStyle !== "reasoning_effort";
+      useChatRuntimeStore.setState({ reasoningEnabled: own || !canTurnOff });
+    } else if (storedReasoningEnabled === null) {
+      useChatRuntimeStore.setState({ reasoningEnabled: reasoningDefaultOnLoad(checkpointId, true) });
+    }
   }
 
   noteLoadedModelReasoningMode(

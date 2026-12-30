@@ -527,3 +527,32 @@ def test_every_sliding_layer_of_a_compiled_olmo3_takes_the_fast_route(
     torch.testing.assert_close(loss, ref_loss)
     for (name, want), got in zip(ref_model.named_parameters(), model.parameters()):
         torch.testing.assert_close(got.grad, want.grad, msg = name)
+
+
+@pytest.mark.parametrize(
+    "types, graphs",
+    [
+        (["full_attention"] * 4, 1),
+        (["linear_attention", "full_attention"] * 2, 1),
+        (["sliding_attention", "full_attention"] * 2, 4),
+    ],
+)
+def test_layers_share_a_graph_where_no_layer_slides(types, graphs):
+    from torch._dynamo.testing import CompileCounter
+
+    config = type("Config", (), {"layer_types": types, "sliding_window": 8})()
+    count = CompileCounter()
+
+    def forward(self, x):
+        return x * 2 if M._module_sliding_window(self) is None else x * 3
+
+    cls = type("FamilyAttention", (torch.nn.Module,), {"forward": forward})
+    layers = []
+    for index in range(4):
+        layer = cls()
+        layer.config, layer.layer_idx = config, index
+        layers.append(torch.compile(layer, backend = count))
+    torch._dynamo.reset()
+    out = [layer(torch.ones(2)).tolist() for layer in layers]
+    assert out == [[3.0, 3.0] if "sliding" in kind else [2.0, 2.0] for kind in types]
+    assert count.frame_count == graphs

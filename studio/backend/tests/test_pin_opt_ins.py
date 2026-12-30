@@ -246,6 +246,7 @@ ALL = (
     "LLAMA_MOE_CPU_MISS",
     "LLAMA_SHARE_ENCODER_BUFFERS",
     "LLAMA_MMPROJ_VISIT",
+    "LLAMA_MMPROJ_VISIT_FREE_MIB",
     "LLAMA_ROWS_AHEAD",
     "LLAMA_QSA_PROMPT_RANGE",
     "LLAMA_QSA_ALLFIT_MAX_TOKENS",
@@ -4879,8 +4880,18 @@ def test_qwen4_step_kernels_on_a_24gb_rtx30_that_lends_its_kv_cache(tmp_path, li
         _but(Q4_24, ctx = "65536"),
         _but(Q4_24, more = (*Q8, *Q4_24[-1])),
         _but(Q4_24, more = (*MTP, *LOCKED)),
+        *(
+            _but(Q4_24, more = ("--cache-type-k", k, "--cache-type-v", v, *Q4_24[-1]))
+            for k, v in (("f32", "f32"), ("bf16", "bf16"), ("q8_0", "f16"), ("f16", "q8_0"))
+        ),
     ):
         assert step(launch) == set(), launch
+    typed = _qwen4(*_but(Q4_24, more = ("-ctk", "f16", "-ctv", "f16", *Q4_24[-1])))
+    assert _step(binary, typed, sm = 86, free = (24126,)) & new == new
+    # A half-used 48 GB card starts without a fit target, so nothing keeps the memory of these kernels free.
+    bare = _qwen4(*Q4_24)
+    del bare[(at := bare.index("--fit-target")) : at + 2]
+    assert _step(binary, bare, sm = 86, free = (24126,)) & new == set()
     assert step(sm = 75) == step(n_gpus = 2) == step(env = {LEND: "0"}) == set()
     assert step(env = {"GGML_CUDA_QSA_STEP_SELECT": "0"}) == new - {"GGML_CUDA_QSA_STEP_SELECT"}
     for switch in (STEP_SWITCH, "UNSLOTH_KV_LEND"):
@@ -4993,7 +5004,7 @@ def test_each_row_of_the_qwen4_step_kernels_names_its_files(tmp_path, x86):
     launches = [["--fit", "off", "-c", "261888", *spec] for spec in (MTP, DFLASH)]
     for ubatch in ("1024", "1536", "2048"):
         launches.append([*CACHED, "--ubatch-size", ubatch, "--load-mode", "none"])
-    launches.append([*launches[-1], "-c", "157184"])
+    launches.append([*launches[-1], "-c", "157184", "--fit-target", "1344"])
     kernels, found = set().union(*(row[0] for row in STEP_FILES)), []
     for row in lc._PIN_OPT_INS:
         if row.env in kernels and row.cuda_sms:
@@ -6008,6 +6019,38 @@ def test_a_projector_in_ram_encodes_on_the_gpu(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "platform", "win32")
     (tmp_path / "win").mkdir()
     assert _run(_build(tmp_path / "win", {"mtmd.dll": (env,)}), [*PICTURES, cpu]) == on
+
+
+def test_a_picture_of_muse_glimmer_may_leave_320_mib_free(tmp_path, linux, monkeypatch):
+    visit, keep = "LLAMA_MMPROJ_VISIT", "LLAMA_MMPROJ_VISIT_FREE_MIB"
+    binary = _build(tmp_path, {"libmtmd.so.0": (visit, keep)})
+    args = [*PICTURES, "--no-mmproj-offload"]
+    card = dict(arch = "muse-glimmer", cuda_sm = 86)
+    assert _run(binary, args, **card) == ([visit, keep], {visit: "1", keep: "320"})
+    assert _run(binary, args, env = {keep: "700"}, **card) == ([visit], {visit: "1", keep: "700"})
+    assert _run(binary, args, env = {visit: "0"}, **card) == ([], {visit: "0"})
+    assert _run(binary, PICTURES, **card) == ([], {})
+    alone = ([visit], {visit: "1"})
+    for other in (
+        dict(arch = "qwen35"),
+        dict(arch = "gemma4"),
+        dict(cuda_sm = 75),
+        dict(cuda_sm = 89),
+        dict(cuda_sm = 120),
+        dict(cuda_sm = None),
+        dict(backend = "rocm", hip_arch = "gfx1201", cuda_sm = None),
+    ):
+        assert _run(binary, args, **{**card, **other}) == alone, other
+    monkeypatch.setenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB", "off")
+    assert _run(binary, args, **card) == alone
+    monkeypatch.delenv("UNSLOTH_MMPROJ_VISIT_FREE_MIB")
+    with monkeypatch.context() as wsl:
+        wsl.setattr(lc, "_is_wsl", lambda: True)
+        assert _run(binary, args, **card) == alone
+    monkeypatch.setattr(sys, "platform", "win32")
+    (tmp_path / "win").mkdir()
+    windows = _build(tmp_path / "win", {"mtmd.dll": (visit, keep)})
+    assert _run(windows, args, **card) == alone
 
 
 @pytest.mark.parametrize("gpu_backend", ["cuda", "rocm"])
