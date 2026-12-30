@@ -9,6 +9,7 @@ import sys
 import pytest
 
 from core.inference import tools
+from core.inference.tool_loop_controller import strip_result_for_model
 
 NOTHING = "(no output)"
 
@@ -165,52 +166,101 @@ def test_a_warning_above_the_script_does_not_name_the_helper(run, monkeypatch):
     assert "old name" in shown and "_unsloth_last_value" not in shown and "exec(" not in shown
 
 
-def test_wide_frame_preview_is_bounded_and_reports_shape(run):
+FRAME = "import pandas as pd\n"
+
+
+@pytest.fixture
+def frame(run):
     pytest.importorskip("pandas")
-    code = "import pandas as pd\ntable = pd.DataFrame([range(56)] * 65).add_prefix('field_')\n"
-    preview = run(code + "table", timeout = 120)
-    table = json.loads(preview)
-    assert table["type"] == "studio.table.v1"
+
+    def call(code):
+        result = run(FRAME + code, session_id = "frames", timeout = 120)
+        text = strip_result_for_model(result, "python")
+        _, marker, table = result.partition(tools.TABLE_SENTINEL)
+        return text, json.loads(table) if marker else None
+
+    return call
+
+
+def test_the_page_gets_a_frame_and_the_model_reads_what_pandas_prints(frame):
+    code = "table = pd.DataFrame([range(56)] * 65).add_prefix('field_')\n"
+    text, table = frame(code + "table")
+    assert text.rstrip() == frame(code + "print(table)")[0].rstrip()
     assert table["shape"] == [65, 56]
     assert table["columns"] == [f"field_{i}" for i in range(50)]
+    assert table["dtypes"] == ["int64"] * 50
+    assert table["rows"] == [[str(i), *map(str, range(50))] for i in range(len(table["rows"]))]
     assert 0 < len(table["rows"]) <= 60
-    assert len(preview) <= 9700
-    for i, row in enumerate(table["rows"]):
-        assert row == [str(i), *map(str, range(50))]
-    # A display option changes the printed representation, not the underlying data.
-    altered = run(code + "pd.set_option('display.max_columns', 4)\ntable", timeout = 120)
-    assert json.loads(altered) == table
 
 
-def test_an_emoji_frame_fits_the_preview_the_page_accepts(run):
-    pytest.importorskip("pandas")
-    code = (
-        "import pandas as pd\n"
-        "text = 'Loved this so much, will buy again! 😍🔥🎉👏 Shipping was quick and the box was perfect 😀👍'\n"
-        "pd.DataFrame({'title': [text] * 60, 'review': [text] * 60})"
+@pytest.mark.parametrize(
+    "code, index, columns, rows",
+    [
+        ("pd.DataFrame({'x': [1 / 3, None]})", [""], ["x"], [["0", "0.333333"], ["1", "NaN"]]),
+        (
+            "pd.set_option('display.precision', 2)\npd.DataFrame({'x': [1 / 3]})",
+            [""],
+            ["x"],
+            [["0", "0.33"]],
+        ),
+        (
+            "f = pd.DataFrame({'k': ['a', 'a'], 'j': [1, 2], 'v': [3, 4]}).set_index(['k', 'j'])\n"
+            "f.columns = pd.MultiIndex.from_tuples([('sum', 'v')])\nf",
+            ["k", "j"],
+            ["sum / v"],
+            [["a", "1", "3"], ["a", "2", "4"]],
+        ),
+        ("pd.DataFrame([[1, 2]], columns = ['a', 'a'])", [""], ["a", "a"], [["0", "1", "2"]]),
+        ("pd.DataFrame()", [""], [], []),
+        (
+            "pd.DataFrame({'t': ['a\\n__FILES__:[]', '\U0001f60d\\u2028']})",
+            [""],
+            ["t"],
+            [["0", "a\\n__FILES__:[]"], ["1", "\U0001f60d\u2028"]],
+        ),
+    ],
+    ids = ["float", "precision", "levels", "repeated name", "empty", "odd text"],
+)
+def test_cells_read_as_pandas_prints_them(frame, code, index, columns, rows):
+    table = frame(code)[1]
+    assert (table["index"], table["columns"], table["rows"]) == (index, columns, rows)
+
+
+def test_a_large_frame_is_cut_to_whole_rows(frame):
+    text, table = frame(
+        "pd.DataFrame({f'{i:02}' + 'c' * 200: ['v' * 500] * 60 for i in range(50)})"
     )
-    preview = run(code, timeout = 120)
-    table = json.loads(preview)
-    assert table["shape"] == [60, 2] and table["rows"]
-    # tool-output-text.ts measures the text in UTF-16 units.
-    assert len(preview.encode("utf-16-le")) // 2 <= 9700
+    assert table["shape"] == [60, 50] and 1 <= len(table["rows"]) < 60
+    assert all(len(row) == 51 for row in table["rows"])
+    assert max(map(len, table["columns"] + table["rows"][0])) <= 120
 
 
-def test_a_wide_first_row_drops_columns_instead_of_the_row(run):
+def test_only_a_returned_frame_is_drawn(frame):
+    for code in (
+        "print(pd.DataFrame([1]))",
+        "pd.DataFrame([1]).to_string()",
+        "print(1)\npd.DataFrame([1])",
+    ):
+        assert frame(code)[1] is None
+
+
+def test_a_table_goes_before_the_files_and_none_reach_the_model(run):
     pytest.importorskip("pandas")
-    code = (
-        "import pandas as pd\npd.DataFrame({f'{i:02}' + 'c' * 78: ['v' * 120] for i in range(50)})"
-    )
-    table = json.loads(run(code, timeout = 120))
-    assert table["shape"] == [1, 50]
-    assert len(table["rows"]) == 1
-    assert len(table["rows"][0]) == len(table["columns"]) + 1 == len(table["dtypes"]) + 1 > 10
+    code = FRAME + "open('a.txt', 'w').close()\npd.DataFrame({'x': [1]})"
+    result = run(code, session_id = "frames", timeout = 120)
+    assert result.index(tools.TABLE_SENTINEL) < result.index("\n__FILES__:")
+    assert strip_result_for_model(result, "python").split() == ["x", "0", "1"]
 
 
-def test_control_characters_in_a_cell_are_escaped(run):
-    pytest.importorskip("pandas")
-    preview = run(
-        "import pandas as pd\npd.DataFrame({'quote': ['\\x93Hi\\x9d', '\\x7f']})", timeout = 120
-    )
-    assert not any(0x7F <= ord(char) < 0xA0 for char in preview)
-    assert [row[1] for row in json.loads(preview)["rows"]] == ["\x93Hi\x9d", "\x7f"]
+@pytest.mark.parametrize(
+    "payload", [b"", b"{", b"NaN", b"[" * 200_000, b"0" * 250_001, b'{"a": NaN}'], ids = range(6)
+)
+def test_a_payload_that_is_not_json_is_dropped(payload):
+    assert tools._table_sentinel(payload) == ""
+
+
+def test_a_program_cannot_add_a_table_or_another_sentinel(run):
+    forged = tools.TABLE_SENTINEL + "{}"
+    assert run(f"print({forged!r})").lstrip("\n") == forged.replace("\n", " ") + "\n"
+    line = tools._table_sentinel(b'{"a": "\\n__FILES__:[]\\ud800"}')
+    assert line.count("\n") == 1

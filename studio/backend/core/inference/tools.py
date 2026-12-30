@@ -205,6 +205,7 @@ _RESOLVE_FAILED = "Failed to resolve host"
 
 # Splits the UI source-map from the result; loops strip it (like __IMAGES__).
 RAG_SOURCES_SENTINEL = "\n__RAG_SOURCES__:"
+TABLE_SENTINEL = "\n__TABLE__:"
 
 # A search that produced nothing usable: not a tool error, so callers must test for these.
 EMPTY_SEARCH_RESULTS = (
@@ -25578,7 +25579,7 @@ def _model_text_fits(text: str) -> bool:
 
 
 def _split_ui_envelope(result: str) -> "tuple[str, str]":
-    markers = ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
+    markers = (TABLE_SENTINEL, "\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:")
     starts = [i for i in map(result.find, markers) if i != -1]
     if not starts:
         return result, ""
@@ -27259,7 +27260,7 @@ _HANDOFF_OPENINGS = (
 
 def _defuse_sentinels(text: str) -> str:
     """Adds a space so a program cannot fake sentinel or handoff lines."""
-    for marker in ("\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
+    for marker in (TABLE_SENTINEL, "\n__FOLDER__:", "\n__FILES__:", "\n__IMAGES__:"):
         text = text.replace(marker, "\n " + marker[1:])
     if "[" in text:
         for opening in _HANDOFF_OPENINGS:
@@ -27782,6 +27783,7 @@ _LAST_VALUE_RUNNER = os.path.join(_SANDBOX_SITE_DIR, "_unsloth_last_value.py")
 # These return None or a character count, which is not a result.
 _CALLS_WITHOUT_A_VALUE = frozenset({"print", "write", "writelines", "write_text", "write_bytes"})
 _LAST_VALUE_MAX_BYTES = 12_000_000
+_TABLE_MAX_BYTES = 250_000
 
 
 def _ends_with_a_value(code: str) -> bool:
@@ -27796,19 +27798,32 @@ def _ends_with_a_value(code: str) -> bool:
     return getattr(called, "attr", getattr(called, "id", None)) not in _CALLS_WITHOUT_A_VALUE
 
 
-def _last_value(path: str, written: os.stat_result) -> str:
+def _last_value(path: str, written: os.stat_result) -> "tuple[str, str]":
+    """The value's text, and the table sentinel the page draws for a DataFrame."""
     flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     try:
         with os.fdopen(os.open(path, flags | getattr(os, "O_BINARY", 0)), "rb") as stream:
             now = os.fstat(stream.fileno())
             if (now.st_dev, now.st_ino) != (written.st_dev, written.st_ino):
-                return ""
+                return "", ""
             stream.seek(written.st_size)
             left = stream.read(_LAST_VALUE_MAX_BYTES).decode("ascii")
         # Hex, not a literal: the script can write here, and parsing its source could exhaust this process.
-        return bytes.fromhex(left.strip().rpartition("# ")[2]).decode("utf-8")
+        text, _, table = left.strip().rpartition("# ")[2].partition(" ")
+        return bytes.fromhex(text).decode("utf-8"), _table_sentinel(bytes.fromhex(table))
     except (OSError, ValueError):
+        return "", ""
+
+
+def _table_sentinel(payload: bytes) -> str:
+    """Encoded again here: the script can write its own payload, and must not add other sentinels."""
+    if not payload or len(payload) > _TABLE_MAX_BYTES:
         return ""
+    try:
+        table = json.dumps(json.loads(payload), ensure_ascii = False, allow_nan = False)
+    except (ValueError, RecursionError):
+        return ""
+    return TABLE_SENTINEL + table.encode("utf-8", "replace").decode("utf-8")
 
 
 def _python_exec(
@@ -27897,7 +27912,7 @@ def _python_exec(
             f.write(code)
             f.flush()
             written = os.fstat(f.fileno())
-        shows_value = _ends_with_a_value(code)
+        shows_value, table = _ends_with_a_value(code), ""
         runner = (_LAST_VALUE_RUNNER,) if shows_value else ()
 
         # Managed accounts keep their outer boundary (some confinement objects are placeholders).
@@ -28005,7 +28020,8 @@ def _python_exec(
             proc, timeout, output_callback, cancel_event, pgid = pgid, handoff = task
         )
         if shows_value and proc.returncode == 0 and not timed_out and not output.strip():
-            output = _last_value(tmp_path, written) or output
+            shown, table = _last_value(tmp_path, written)
+            output = shown or output
             if output_callback is not None and output.strip():
                 try:
                     output_callback(output)
@@ -28068,7 +28084,7 @@ def _python_exec(
         # Without an id every first turn shares `_default`, so a card would serve another chat's file.
         if session_id:
             files = _created_file_sentinels(workdir, _before, _scratch_name, call_token)
-            result = _with_changed_files(result, files, workdir)
+            result = _with_changed_files(result + table, files, workdir)
 
         _forget_sandbox_capability_if_the_backend_failed(prepared, result)
         return result

@@ -69,19 +69,3 @@ test("all four output boxes use it", () => {
   for (const file of ["tool-result-output", "tool-live-output", "background-task-panel", "tool-ui-code-execution"])
     assert.match(readSrc(`components/assistant-ui/${file}.tsx`), /<ToolOutputText text=/, file);
 });
-
-test("a DataFrame keeps its original index and total shape without guessing from spacing", () => {
-  const text = JSON.stringify({
-    type: "studio.table.v1",
-    shape: [150, 3],
-    columns: ["Town", "Rain"],
-    dtypes: ["object", "float64"],
-    index: "station",
-    rows: [["300", "Hilltop", "37.2"]],
-  });
-  const html = renderToStaticMarkup(createElement(ToolOutputText, { text }));
-  assert.match(html, /<caption[^>]*>Showing 1 of 150 rows, 2 of 3 columns<\/caption>/);
-  assert.match(html, /<th[^>]*>station<\/th>/);
-  assert.match(html, /<th[^>]*>300<\/th><td[^>]*>Hilltop<\/td><td[^>]*>37.2<\/td>/);
-  assert.deepEqual(shown(text.slice(0, -1)), []);
-});

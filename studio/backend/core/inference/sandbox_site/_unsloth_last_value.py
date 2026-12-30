@@ -55,67 +55,58 @@ except BaseException as error:
 
 
 def _table(value):
-    # pandas has already loaded json. Never import from the user's directory.
-    dumps = sys.modules["json"].dumps
+    """A bounded preview for the page, in pandas' own formatting. The model reads the repr."""
+    pandas = sys.modules.get("pandas")
+    if type(value) is not getattr(pandas, "DataFrame", None):
+        return ""
 
-    def cell(item):
-        text = str(item)
-        return text if len(text) <= 120 else text[:119] + "…"
+    def label(name):
+        text = " / ".join(map(str, name)) if isinstance(name, tuple) else str(name)
+        return "" if name is None else text[:120]
 
     view = value.iloc[:60, :50]
-    data = {
-        "type": "studio.table.v1",
-        "shape": list(value.shape),
-        "columns": [cell(item) for item in view.columns],
-        "dtypes": [str(item)[:40] for item in view.dtypes],
-        "index": cell(view.index.name) if view.index.name is not None else "",
-        "rows": [],
-    }
-
-    def encode():
-        text = dumps(data, separators = (",", ":"), ensure_ascii = False)
-        # The page strips terminal codes first, and these characters can start one.
-        return text.translate({code: f"\\u{code:04x}" for code in range(0x7F, 0xA0)})
-
-    def size():
-        # The page counts UTF-16 units, two for an emoji.
-        return len(encode().encode("utf-16-le", "surrogatepass")) // 2
-
-    # Keep whole records, including the header, inside the UI preview budget.
-    while size() > 4500:
-        data["columns"].pop()
-        data["dtypes"].pop()
-    for row in view.itertuples(index = True, name = None):
-        data["rows"].append([cell(item) for item in row[: len(data["columns"]) + 1]])
-        while size() > 9700 and len(data["rows"]) == 1 and len(data["columns"]) > 1:
-            for part in (data["columns"], data["dtypes"], data["rows"][0]):
-                part.pop()
-        if size() > 9700:
-            data["rows"].pop()
+    levels = [view.index.get_level_values(n) for n in range(view.index.nlevels)]
+    formatter = sys.modules["pandas.io.formats.format"].DataFrameFormatter
+    with pandas.option_context("display.max_colwidth", 120):
+        cells = [
+            formatter(part).format_col(n)
+            for part in (*(level.to_frame(index = False) for level in levels), view)
+            for n in range(part.shape[1])
+        ]
+    rows, room = [], 20_000
+    for row in zip(*cells):
+        rows.append([cell.strip(" ")[:120] for cell in row])
+        room -= sum(map(len, rows[-1])) + 4 * len(row)
+        if room < 0:
             break
-    return encode()
+    data = {
+        "shape": value.shape,
+        "index": [label(level.name) for level in levels],
+        "columns": [label(name) for name in view.columns],
+        "dtypes": [str(dtype)[:40] for dtype in view.dtypes],
+        "rows": rows,
+    }
+    # pandas has loaded json; an import here could find the user's file.
+    return sys.modules["json"].dumps(data, ensure_ascii = False)
 
 
-def _display(value):
-    if type(value) is getattr(sys.modules.get("pandas"), "DataFrame", None):
-        try:
-            return _table(value)
-        except Exception:
-            pass
-    return value if isinstance(value, str) else repr(value)
+def _hex(text):
+    return b" " + text.encode("utf-8", "replace").hex().encode("ascii")
 
 
 value = main.__dict__.pop(_NAME, None)
 # repr may print or be slow; a forked child must not write.
 if quiet and value is not None and getpid() == pid:
     try:
-        text = _display(value)
+        text = value if isinstance(value, str) else repr(value)
         more = len(text) - _LIMIT
         if more > 0:
             text = f"{text[:_LIMIT]}\n... ({more} more chars)"
+        try:
+            table = _table(value)
+        except Exception:  # noqa: BLE001 - the text alone still answers
+            table = ""
         with open(path, "ab") as stream:
-            stream.write(
-                b"\n# " + str(text).encode("utf-8", "replace").hex().encode("ascii") + b"\n"
-            )
+            stream.write(b"\n#" + _hex(str(text)) + _hex(table) + b"\n")
     except BaseException:  # noqa: BLE001 - a value that cannot be shown is left out
         pass
