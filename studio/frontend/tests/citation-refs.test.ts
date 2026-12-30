@@ -288,6 +288,8 @@ test("an amount the passage gives to something else is not cited", () => {
     "The Basic plan includes 100 API calls per month. It costs $45 per month.",
     "Before May the Basic plan costs $25 per month. The current monthly price of the Basic plan is $45.",
     "The Basic plan costs $25 for the first month. After that it costs $45 per month.",
+    "The Basic plan costs $25 for the first month. After that, its price is $45 per month.",
+    "The Basic plan costs $25 for the first month. Regular price: $45 per month.",
   ])
     assert.equal(cited(basic, text), " 【source:1】");
   assert.equal(
@@ -303,6 +305,7 @@ test("a number in a name or heading need not be in the supporting sentence", () 
     ["Qwen3 supports tool calling.", "Qwen2 supports tool calling. Qwen3 is a model family. It supports tool calling."],
     ["The model supports a long context window of 128K tokens.", "The Qwen3 model supports a long context window. The maximum is 128K tokens."],
     ["Section 7 lets the tenant end the lease early after giving written notice.", "Section 7. Termination\nThe tenant may end the lease early after giving 30 days of written notice."],
+    ["Revenue grew strongly in 2023 thanks to cloud subscriptions.", "Annual report 2023. Revenue grew strongly by 15% thanks to cloud subscriptions."],
     ["Revenue grew strongly in fiscal year 2023 thanks to cloud subscriptions.", "Fiscal year 2023 results. Revenue grew strongly by 15% thanks to cloud subscriptions."],
   ])
     assert.equal(addMissingCitations(claim!, [{ number: 1, text: text! }]), claim + " 【source:1】");

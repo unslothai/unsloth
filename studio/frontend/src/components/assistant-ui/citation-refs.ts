@@ -207,7 +207,7 @@ function contradicts(
 const MIN_TERMS = 3;
 const MIN_SHARE = 0.7;
 const QUANTITY = /^\p{N}/u;
-const PRONOUN = /(?<!\p{L})(?:it|this|they|these)(?!\p{L})/iu;
+const PRONOUN = /(?<!\p{L})(?:its?|this|they|these|their)(?!\p{L})/iu;
 
 /** "Basic costs $25. Family costs $45." does not say that Basic costs $45. */
 function givesAnotherNumber(
@@ -232,7 +232,9 @@ function givesAnotherNumber(
   return !sentences.some(({ sentence, found }) => {
     if (!found.has(number!)) return false;
     if (found.has(subject) || PRONOUN.test(sentence)) return true;
-    if (lead.some((term) => found.has(term) && !other.found.has(term))) return true;
+    // A heading or "Price: $45" shares no words, so it names no rival.
+    const shared = lead.filter((term) => found.has(term));
+    if (!shared.length || shared.some((term) => !other.found.has(term))) return true;
     const said = [...found];
     return said.slice(0, said.indexOf(number!)).every((term) => wanted.includes(term));
   });
