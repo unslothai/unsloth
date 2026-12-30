@@ -308,3 +308,48 @@ def test_a_damaged_file_is_not_retried_without_tensor_parallelism():
     with pytest.raises(DamagedModelFile):
         asyncio.run(load_with_tensor_fallback(load, requested_tensor = True, extra_args = None))
     assert tries == [True]
+
+
+def test_a_snapshot_link_to_another_valid_blob_is_rejected(cache):
+    link = cache(MAIN) / MAIN
+    data = link.read_bytes()[:-1] + b"X"
+    other = link.resolve().parent / hashlib.sha256(data).hexdigest()
+    other.write_bytes(data)
+    link.unlink()
+    link.symlink_to(other)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        lc._check_cached_files([str(link)], None, VARIANT, lambda: False)
+
+
+def test_a_failed_checksum_read_stops_the_load(cache, backend, monkeypatch):
+    path = cache(MAIN, symlinks = False) / MAIN
+    _damage(path)
+
+    def unreadable(*args):
+        raise OSError("transient read error")
+
+    monkeypatch.setattr(snapshot_reuse, "file_digest", unreadable)
+    with pytest.raises(DamagedModelFile, match = MAIN):
+        _launch(backend, str(path), REPO, speculative_type = "off")
+    assert not snapshot_reuse._load_digest_cache()
+
+
+@pytest.mark.parametrize("symlinks", [True, False])
+def test_without_a_recorded_digest_only_a_blob_has_a_checksum(cache, symlinks):
+    snapshot = cache(MAIN, symlinks = symlinks)
+    path = snapshot / MAIN
+    assert write_manifest(
+        "model",
+        REPO,
+        VARIANT,
+        [ExpectedFile(MAIN, path.stat().st_size)],
+        hub_cache = snapshot.parents[2],
+        commit_hash = COMMIT,
+        metadata_derived = True,
+    )
+    _damage(path)
+    if symlinks:
+        with pytest.raises(DamagedModelFile, match = MAIN):
+            lc._check_cached_files([str(path)], None, VARIANT, lambda: False)
+    else:
+        lc._check_cached_files([str(path)], None, VARIANT, lambda: False)

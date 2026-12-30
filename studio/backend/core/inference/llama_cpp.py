@@ -6219,15 +6219,12 @@ def hf_gguf_load_in_flight(hf_repo: str) -> bool:
 
 
 def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) -> Optional[str]:
-    """The Hub checksum of a cached file: its blob name if linked into blobs, else the download record."""
+    """Prefer the recorded snapshot path. A link can point to another valid blob."""
     from core.inference.diffusion_prequant_cache import _repo_blob_name
     from hub.utils.download_manifest import read_manifest
+    from hub.utils.snapshot_reuse import digest_kind
     from utils.models.model_config import _gguf_variant_key
 
-    blobs = snapshot.parent.parent / "blobs"
-    blob = _repo_blob_name(str(path), str(blobs))
-    if os.path.lexists(blobs / blob):
-        return blob
     repo = hf_cache_repo_id(str(snapshot))
     name = Path(os.path.abspath(path)).relative_to(snapshot).as_posix()
     for label in filter(None, dict.fromkeys((variant, _gguf_variant_key(name)))):
@@ -6238,9 +6235,11 @@ def _cached_file_checksum(path: Path, snapshot: Path, variant: Optional[str]) ->
             continue
         copies = {**record.older_copies, record.commit_hash: record.expected_files}
         for item in copies.get(snapshot.name, ()):
-            if item.path == name:
+            if item.path == name and digest_kind(item.sha256) == "sha256":
                 return item.sha256
-    return None
+    blobs = snapshot.parent.parent / "blobs"
+    blob = _repo_blob_name(str(path), str(blobs))
+    return blob if os.path.lexists(blobs / blob) else None
 
 
 def _snapshot_variant(path: str) -> Optional[str]:
@@ -6293,8 +6292,14 @@ def _check_cached_files(
         with ThreadPoolExecutor(max_workers = 4, thread_name_prefix = "gguf-check") as pool:
             found.update(zip(unread, pool.map(read, unread)))
         _remember_digests(learned)
+    if cancelled():
+        return
     for path, digest in found.items():
-        if digest is not None and digest != expected[path]:
+        if digest is None:
+            raise DamagedModelFile(
+                f"Could not verify the checksum of {path.name}. Check that the file is readable and retry."
+            )
+        if digest != expected[path]:
             raise DamagedModelFile(
                 f"The model file {path.name} is damaged: it does not match its checksum. "
                 "Delete the model and download it again."
