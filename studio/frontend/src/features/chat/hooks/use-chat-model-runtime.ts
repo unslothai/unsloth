@@ -370,6 +370,7 @@ const fileAccessByLoad = new Map<
   string,
   { activeNativePathToken: string; activeNativePathExpiresAtMs: number | null }
 >();
+const NO_FILE_ACCESS = { activeNativePathToken: null, activeNativePathExpiresAtMs: null };
 function rememberFileAccess(
   loadId: string | null | undefined,
   token: string | null | undefined,
@@ -837,11 +838,10 @@ export async function syncInferenceStatusToStore(options?: {
         ) {
           useChatRuntimeStore.setState({ activeLoadId: null });
         }
-        if (statusRes.native_load_id || checkpointId !== selectedCheckpoint) {
-          useChatRuntimeStore.setState(fileAccessByLoad.get(statusRes.native_load_id ?? "") ?? {
-            activeNativePathToken: null,
-            activeNativePathExpiresAtMs: null,
-          });
+        const file = fileAccessByLoad.get(statusRes.native_load_id ?? "");
+        // An unknown load under the same name is the same file, loaded by another window.
+        if (file || checkpointId !== selectedCheckpoint) {
+          useChatRuntimeStore.setState(file ?? NO_FILE_ACCESS);
         }
         setCheckpoint(checkpointId, statusRes.gguf_variant);
         applyActiveModelStatusToStore(statusRes, {
@@ -1761,12 +1761,7 @@ export function useChatModelRuntime() {
             const file = fileAccessByLoad.get(confirmedStatus.native_load_id ?? "");
             useChatRuntimeStore.setState({
               activeLoadId: adoptPath === modelId ? null : adoptPath,
-              ...(confirmedStatus.native_load_id || leavesModel
-                ? (file ?? {
-                    activeNativePathToken: null,
-                    activeNativePathExpiresAtMs: null,
-                  })
-                : {}),
+              ...(file ?? (leavesModel ? NO_FILE_ACCESS : {})),
             });
             useChatRuntimeStore
               .getState()

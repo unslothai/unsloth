@@ -4179,7 +4179,12 @@ from state.tool_approvals import (
     tool_decision_is_pending,
 )
 
-from core.inference.model_ids import display_model_name, model_id_matches, public_model_id
+from core.inference.model_ids import (
+    display_model_name,
+    hf_cache_repo_id,
+    model_id_matches,
+    public_model_id,
+)
 from core.inference.api_monitor import api_monitor
 from core.inference.image_orientation import exif_upright
 from core.inference.photo_details import drop_photo_details, without_details
@@ -11381,12 +11386,11 @@ async def _wait_for_model_switch_idle(
 
 
 def _llama_public_model_id(llama_backend, fallback: Optional[str] = None) -> Optional[str]:
+    identifier = getattr(llama_backend, "model_identifier", None)
     return (
         getattr(llama_backend, "_openai_advertised_id", None)
-        or public_model_id(
-            getattr(llama_backend, "_native_display_label", None)
-            or getattr(llama_backend, "model_identifier", None)
-        )
+        or hf_cache_repo_id(identifier)
+        or public_model_id(getattr(llama_backend, "_native_display_label", None) or identifier)
         or public_model_id(fallback)
         or fallback
     )

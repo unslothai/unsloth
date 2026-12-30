@@ -44,7 +44,7 @@ const accessFrom = runtimeHook.indexOf("const fileAccessByLoad =");
 const accessTo = runtimeHook.indexOf("type PendingReplacementRollback", accessFrom);
 assert.ok(accessFrom !== -1 && accessTo > accessFrom, "the file access map moved; follow it here");
 const newFileAccess = new Function(
-  `${stripTypeScriptTypes(runtimeHook.slice(accessFrom, accessTo))}return { fileAccessByLoad, rememberFileAccess };`,
+  `${stripTypeScriptTypes(runtimeHook.slice(accessFrom, accessTo))}return { fileAccessByLoad, rememberFileAccess, NO_FILE_ACCESS };`,
 );
 
 type Options = {
@@ -105,6 +105,7 @@ async function select(t: TestContext, options: Options = {}) {
     useChatRuntimeStore: store,
     usePlatformStore: { getState: () => ({}) },
     fileAccessByLoad,
+    NO_FILE_ACCESS: newFileAccess().NO_FILE_ACCESS,
     servedCheckpoint: () => opened,
     getInferenceStatus: async () => ({
       ...RUNNING, active_model: opened, ...status, ...(reads++ ? options.confirmed : undefined),
@@ -225,6 +226,16 @@ test("going back to a dropped file's chat keeps that file for Reload", async (t)
     assert.deepEqual(await open("load-1", "load-2"), [null, null]);
     assert.deepEqual(await open("my-model.gguf", "load-3"), [null, null]);
     assert.deepEqual(await open(MODEL, null), [null, null]);
+  }
+});
+
+test("a load this window did not start keeps the file of the model already selected", async (t) => {
+  const selected = { id: MODEL, quant: QUANT };
+  for (const adoptOnly of [true, false]) {
+    const same = await select(t, { adoptOnly, selected, status: { native_load_id: "elsewhere" } });
+    assert.equal(same.fileToken, "picked-file");
+    const other = await select(t, { adoptOnly, status: { native_load_id: "elsewhere" } });
+    assert.equal(other.fileToken, null);
   }
 });
 

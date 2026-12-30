@@ -2899,6 +2899,20 @@ def test_a_dropped_file_keeps_one_name_beside_another_model(backends, monkeypatc
     )
 
 
+def test_a_picked_hub_cache_file_still_answers_to_its_repo(backends):
+    _, extra = backends
+    llama = extra.llama
+    llama.model_identifier = "/hub/models--org--C-GGUF/snapshots/abc/C-Q4_K_M.gguf"
+    llama.hf_variant = "Q4_K_M"
+    llama._native_grant_backed = True
+    llama._native_display_label = "C-Q4_K_M.gguf"
+    for name in ("org/C-GGUF", "org/C-GGUF:Q4_K_M", "C-Q4_K_M.gguf"):
+        assert _routed(name)[0] is extra
+        assert inf._names_the_resident_gguf(llama, name)
+    _, checkpoints, _ = model_slots.in_slot(extra, inf._slot_entries_and_checkpoints)
+    assert checkpoints == {"org/C-GGUF": "C-Q4_K_M.gguf"}
+
+
 def test_status_reads_embedding_detection_once_per_file():
     from routes import inference
 
