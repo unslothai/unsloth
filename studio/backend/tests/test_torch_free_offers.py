@@ -111,6 +111,41 @@ def test_restyle_does_not_ask_for_pytorch_where_the_gpu_could_not_run_it(monkeyp
     assert said in refusal and "PyTorch" not in refusal
 
 
+@pytest.mark.parametrize("native", [True, False])
+@pytest.mark.parametrize("gib, refused", [(48, None), (24, "at least 31 GB")])
+def test_the_page_learns_whether_pytorch_is_all_restyle_lacks(monkeypatch, native, gib, refused):
+    from utils.hardware import hardware as hw, nvidia
+
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    # Restyle installs its own engine, so a missing llama.cpp says nothing about it.
+    monkeypatch.setattr(hw, "_native_video_available", lambda: native)
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: False)
+    monkeypatch.setattr(torch_free.sys, "platform", "linux")
+    monkeypatch.setattr(nvidia, "get_cuda_device_info", lambda: [("", False, gib << 30, "card")])
+    said = hw.restyle_capability()
+    assert said["video_restyle_needs_pytorch"] is (refused is None)
+    assert said["video_restyle_refusal"] is None if refused is None else refused in said["video_restyle_refusal"]
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: False)
+    assert hw.restyle_capability() == {}
+
+
+def test_the_restyle_answer_never_imports_mlx(monkeypatch):
+    from core.inference import video_restyle_setup as setup
+    from utils.hardware import hardware as hw
+
+    asked = []
+    monkeypatch.setattr(torch_free, "torch_absent", lambda: True)
+    monkeypatch.setattr(hw, "is_apple_silicon", lambda: True)
+    monkeypatch.setattr(torch_free.sys, "platform", "darwin")
+    monkeypatch.setattr(setup, "_metal_working_set", lambda: pytest.fail("imports MLX"))
+    monkeypatch.setattr(
+        hw, "_metal_recommended_working_set_bytes",
+        lambda *, allow_import = True: asked.append(allow_import) or 60 << 30,
+    )
+    assert hw.restyle_capability() == {"video_restyle_needs_pytorch": True, "video_restyle_refusal": None}
+    assert asked == [False]
+
+
 def test_a_torch_that_is_installed_but_broken_counts_as_installed(monkeypatch):
     monkeypatch.setitem(torch_free.sys.modules, "torch", None)
     monkeypatch.setattr(torch_free, "_torch_spec", object)

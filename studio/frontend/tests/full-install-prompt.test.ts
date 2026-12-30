@@ -33,6 +33,20 @@ test("the button is offered only where this window can add PyTorch", () => {
   closeFullInstall();
 });
 
+test("only a question about training stops at what blocks training alone", () => {
+  const asks: [Parameters<typeof openFullInstall>, boolean][] = [
+    [["/studio"], true],
+    [["/images", {}], false],
+    [["/video", undefined, false], false],
+    [["/video"], true],
+  ];
+  for (const [args, forTraining] of asks) {
+    openFullInstall(...args);
+    assert.equal(useFullInstallPrompt.getState().forTraining, forTraining);
+  }
+  closeFullInstall();
+});
+
 test("every refusal the server has for a missing PyTorch is recognised", () => {
   const python = readFileSync(
     new URL("../../backend/core/inference/torch_free.py", import.meta.url),

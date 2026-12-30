@@ -353,10 +353,8 @@ def test_no_torch_with_a_gpu_for_sd_cpp_runs_gguf_video(monkeypatch, apple, chat
         installed_without_torch = chat_only_reason is not None,
     )
     monkeypatch.setattr(hw, "_native_video_available", lambda: True, raising = False)
-    monkeypatch.setattr(hw, "_restyle_gpu_refusal", lambda: "Too small.")
     cap = hw.video_capability()
     assert cap["video_supported"] is True and cap["video_native_only"] is True
-    assert cap["video_restyle_refusal"] == "Too small."
     assert cap["video_unsupported_reason"] is None and cap["video_cpu_experimental"] is False
 
 

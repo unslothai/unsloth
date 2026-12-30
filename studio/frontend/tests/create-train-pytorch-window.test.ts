@@ -44,7 +44,12 @@ const { load, view } = createShell({
       });
     },
   },
-  "@/hooks/use-full-install-upgrade": { useFullInstallUpgrade: () => (upgradable() ? {} : null) },
+  "@/hooks/use-full-install-upgrade": {
+    useFullInstallUpgrade: () => (upgradable() ? {} : null),
+    // As canUpgradeForVideo: what a Mac lacks for training does not stop it.
+    useFullInstallBringsVideo: () =>
+      host.chatOnlyReason === "no_torch" && !host.detectionDeferred && (host.deviceType === "mac" || !host.chatOnlyHint) ? {} : null,
+  },
   "@/lib/full-install-prompt": prompt,
   "@/lib/toast": { toast: { info: say, error: say } },
   "@tanstack/react-router": {
@@ -71,7 +76,7 @@ function rail(train: () => object, onOpen: () => void = () => assert.fail("a blo
     onPick: () => {},
     fix: { label: "Select model", onClick: () => {} },
     tools: [
-      { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true },
+      { id: "restyle", label: "Restyle", blocked: "Restyling a video needs PyTorch.", needsPyTorch: true, unchecked: tools.useTrainUnchecked() },
       { id: "edit", label: "Edit", blocked: "This model cannot edit." },
       { id: "create", label: "Create" },
     ],
@@ -267,6 +272,47 @@ test("Restyle opens the window too, and a tool blocked for another reason keeps 
   assert.deepEqual(page.seen(), { ...NOTHING, openAfter: "/video", toasts: [["This model cannot edit.", "Select model"]] });
 });
 
+test("Restyle waits for the hardware check like Train, and the click is dropped the same way", async () => {
+  for (const leave of [false, true]) {
+    on({ detectionDeferred: true });
+    const page = rail(audio);
+    await page.press("restyle");
+    assert.equal(checks, 1);
+    assert.equal(page.greyed("restyle"), false);
+    assert.deepEqual(page.seen(), NOTHING);
+    if (leave) workflow = "animate";
+    await page.settle();
+    on();
+    answer();
+    await page.settle();
+    assert.deepEqual(page.seen(), leave ? NOTHING : { asked: true, openAfter: "/video", toasts: [] });
+  }
+});
+
+test("a later click on the other tool replaces the one that waits", async () => {
+  on({ detectionDeferred: true });
+  const page = rail(audio);
+  await page.press("train");
+  await page.press("restyle");
+  assert.equal(page.title("train"), "undefined");
+  on({ deviceType: "mac" });
+  answer();
+  await page.settle();
+  // Train would have named the missing GPU.
+  assert.deepEqual(page.seen(), { asked: true, openAfter: "/video", toasts: [] });
+});
+
+test("what only blocks training on a Mac does not stop Restyle's window", async () => {
+  on({ deviceType: "mac", chatOnlyHint: "Training on this Mac needs MLX, which requires macOS 14." });
+  const page = rail(() => ({ blocked: "Training needs PyTorch.", needsPyTorch: true }));
+  await page.press("restyle");
+  assert.deepEqual(page.seen(), { asked: true, openAfter: "/video", toasts: [] });
+  assert.equal(prompt.useFullInstallPrompt.getState().forTraining, false);
+  prompt.closeFullInstall();
+  await page.press("train");
+  assert.equal(page.seen().asked, false);
+});
+
 test("Restyle says why, with no install button, where the window cannot open", async () => {
   on({ chatOnlyHint: AMD_HINT });
   const page = rail(() => ({}));
@@ -284,10 +330,10 @@ test("the pages and the sidebar feed the window the right answer", () => {
     readSrc("features/video/video-page.tsx"),
     /blocked: canTrain \? undefined : trainBlocked,\s*needsPyTorch: trainNeedsPyTorch,\s*unchecked: !canTrain && trainUnchecked,/,
   );
-  // Its GPU requirement comes from the server; PyTorch is offered only where that is met.
+  // The server says whether PyTorch is all Restyle lacks, whatever the local video engine can do.
   assert.match(
     readSrc("features/video/video-page.tsx"),
-    /needsPyTorch: nativeOnly && restyleRefusal === null,\s*blocked: nativeOnly\s*\? \(restyleRefusal \?\? "Restyling a video needs PyTorch\."\)/,
+    /needsPyTorch: restyleNeedsPyTorch,\s*unchecked: restyleNeedsPyTorch && trainUnchecked,\s*blocked: restyleNeedsPyTorch\s*\?/,
   );
   assert.match(readSrc("features/images/images-page.tsx"), /needsPyTorch, unchecked: trainUnchecked,/);
   // Music, Change voice, Edit words and Clean & split cannot be trained on any install.

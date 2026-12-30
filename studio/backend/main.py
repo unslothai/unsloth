@@ -3934,6 +3934,7 @@ def get_hardware_info(
         get_gpu_summary,
         get_package_versions,
         export_capability,
+        restyle_capability,
         video_capability,
     )
     from utils.hardware.hardware import _backend_label
@@ -3966,6 +3967,7 @@ def get_hardware_info(
         "versions": get_package_versions(),
         **export_capability(),
         **video_capability(),
+        **restyle_capability(),
     }
     if include_details:
         from utils.audio_cpp_update import get_installed_audio_cpp_version

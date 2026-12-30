@@ -13,6 +13,8 @@ interface FullInstallPrompt {
   open: boolean;
   openAfter: string | undefined;
   model: PyTorchModelPick | undefined;
+  /** False: what blocks only training does not stop the question. */
+  forTraining: boolean;
 }
 
 export const useFullInstallPrompt = create<FullInstallPrompt>()(() => ({
@@ -20,10 +22,11 @@ export const useFullInstallPrompt = create<FullInstallPrompt>()(() => ({
   open: false,
   openAfter: undefined,
   model: undefined,
+  forTraining: true,
 }));
 
-export function openFullInstall(openAfter?: string, model?: PyTorchModelPick): void {
-  useFullInstallPrompt.setState({ open: true, openAfter, model });
+export function openFullInstall(openAfter?: string, model?: PyTorchModelPick, forTraining = model === undefined): void {
+  useFullInstallPrompt.setState({ open: true, openAfter, model, forTraining });
 }
 
 export function closeFullInstall(): void {

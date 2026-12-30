@@ -2305,14 +2305,20 @@ def _native_video_available() -> bool:
         return False
 
 
-def _restyle_gpu_refusal() -> Optional[str]:
-    """Why Restyle would still not run once PyTorch is installed."""
+def restyle_capability() -> dict:
+    """Without PyTorch: whether it is all Restyle lacks, else why Restyle would still not run. Not for polled paths."""
+    from core.inference.torch_free import torch_absent
+    if not torch_absent():
+        return {}
+    refusal = None
     try:
         from core.inference.video_restyle_setup import gpu_plan
-        return gpu_plan()["refusal"]
+        # Never imports MLX: a broken one can park.
+        metal = _metal_recommended_working_set_bytes(allow_import = False) if is_apple_silicon() else None
+        refusal = gpu_plan(working_set = metal)["refusal"]
     except Exception as exc:  # noqa: BLE001 -- unknown is not a refusal
-        logger.debug("video_capability: Restyle GPU check failed (%s)", exc)
-        return None
+        logger.debug("restyle_capability: GPU check failed (%s)", exc)
+    return {"video_restyle_needs_pytorch": refusal is None, "video_restyle_refusal": refusal}
 
 
 def _video_capability_verdict() -> dict:
@@ -2401,7 +2407,6 @@ def _video_capability_verdict() -> dict:
             "video_unsupported_reason": None,
             "video_unsupported_message": None,
             "video_native_only": True,
-            "video_restyle_refusal": _restyle_gpu_refusal(),
         }
     return {
         "video_supported": False,

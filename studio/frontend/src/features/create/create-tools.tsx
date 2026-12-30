@@ -8,7 +8,7 @@ import { type CSSProperties, Fragment, useEffect, useEffectEvent, useLayoutEffec
 import { fetchDeviceType, usePlatformStore } from "@/config/env";
 import { openFullInstall } from "@/lib/full-install-prompt";
 import { useEdgeFades } from "@/hooks/use-edge-fades";
-import { useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
+import { useFullInstallBringsVideo, useFullInstallUpgrade } from "@/hooks/use-full-install-upgrade";
 import { useT } from "@/i18n";
 import { TestTubeOutlineIcon } from "@/lib/hugeicons-derived";
 import { toast } from "@/lib/toast";
@@ -26,6 +26,8 @@ export interface CreateTool {
   busy?: boolean;
   gap?: boolean;
   needsPyTorch?: boolean;
+  /** The hardware was not looked at yet, so a click does that before it opens anything. */
+  unchecked?: boolean;
 }
 
 export const TRAIN_TOOL = {
@@ -89,8 +91,7 @@ export interface ToolList {
   workflow?: string;
   onPick: (id: string) => void;
   fix?: { label: string; onClick: () => void };
-  /** `unchecked`: the hardware was not looked at yet, so a click does that before it opens anything. */
-  apart?: CreateTool & { unchecked?: boolean; onOpen: () => void };
+  apart?: CreateTool & { onOpen: () => void };
 }
 
 const SURFACE =
@@ -125,28 +126,24 @@ function ToolButtons({
   menu?: ToolMenu;
 }) {
   const t = useT();
-  const canInstall = useFullInstallUpgrade() !== null;
-  const asksForPyTorch = (tool: CreateTool) => Boolean(tool.blocked && tool.needsPyTorch && canInstall);
+  const canInstallForTraining = useFullInstallUpgrade() !== null;
+  const canInstallForVideo = useFullInstallBringsVideo() !== null;
+  const asksForPyTorch = (tool: CreateTool) =>
+    Boolean(tool.blocked && tool.needsPyTorch && (tool === apart ? canInstallForTraining : canInstallForVideo));
   const onPage = useRouterState({ select: (s) => s.location.pathname.startsWith(page) });
   const favorites = useOnlyFavorites();
-  const [checking, setChecking] = useState(false);
+  const [checking, setChecking] = useState<string | null>(null);
   const pending = useRef<object | null>(null);
   const endCheck = () => {
     pending.current = null;
-    setChecking(false);
+    setChecking(null);
   };
   const press = (tool: CreateTool) => {
     endCheck();
-    if (asksForPyTorch(tool)) openFullInstall(page);
-    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: fix });
-    else onPick(tool.id);
-  };
-  const pressApart = () => {
-    if (!apart) return;
-    if (apart.unchecked) {
+    if (tool.unchecked) {
       const request = {};
       pending.current = request;
-      setChecking(true);
+      setChecking(tool.id);
       void fetchDeviceType({ detectHardware: true })
         .catch(() => undefined)
         .then(() => {
@@ -155,24 +152,26 @@ function ToolButtons({
           endCheck();
           toast.error("Could not check this computer's hardware. Try again.", { id: "create-tool" });
         });
-    } else if (asksForPyTorch(apart)) openFullInstall(page);
-    else if (apart.blocked) toast.info(apart.blocked, { id: "create-tool" });
-    else apart.onOpen();
+    } else if (asksForPyTorch(tool)) openFullInstall(page, undefined, tool === apart);
+    else if (tool.blocked) toast.info(tool.blocked, { id: "create-tool", action: tool === apart ? undefined : fix });
+    else if (tool === apart) apart.onOpen();
+    else onPick(tool.id);
   };
   // The click belongs to the page and workflow it was made on. The page stays mounted when it is left.
   // biome-ignore lint/correctness/useExhaustiveDependencies: leaving any of them drops the click
   useEffect(() => endCheck, [onPage, workflow, favorites]);
-  const checked = checking && !apart?.unchecked;
+  const waiting = checking === null ? undefined : [...tools, ...(apart ? [apart] : [])].find(({ id }) => id === checking);
+  const checked = waiting !== undefined && !waiting.unchecked;
   const finishCheck = useEffectEvent(() => {
-    if (!pending.current) return;
-    endCheck();
-    pressApart();
+    if (pending.current && waiting) press(waiting);
   });
   useEffect(() => {
     if (checked) finishCheck();
   }, [checked]);
-  const button = (tool: CreateTool, onClick: () => void) => {
-    const opens = !tool.blocked || asksForPyTorch(tool);
+  const button = (tool: CreateTool) => {
+    const busy = tool.busy || tool === waiting;
+    const hint = tool === waiting && tool === apart ? t("shell.navigation.trainChecking") : (tool.blocked ?? tool.hint);
+    const opens = !tool.blocked || tool.unchecked || asksForPyTorch(tool);
     const on = value === tool.id;
     return (
       <button
@@ -183,10 +182,10 @@ function ToolButtons({
         aria-disabled={opens ? undefined : true}
         title={
           rail && menu === "closed"
-            ? [tool.label, tool.blocked ?? tool.hint].filter(Boolean).join(": ")
-            : tool.blocked ?? tool.hint
+            ? [tool.label, hint].filter(Boolean).join(": ")
+            : hint
         }
-        onClick={onClick}
+        onClick={() => press(tool)}
         className={cn(
           "group/tool flex shrink-0 cursor-pointer items-center rounded-full text-ui-13 font-medium outline-none transition-colors focus-visible:ring-2 focus-visible:ring-ring",
           on
@@ -215,7 +214,7 @@ function ToolButtons({
           />
         </span>
         <span className={rail ? RAIL_NAME[menu] : undefined}>{tool.label}</span>
-        {tool.busy && (
+        {busy && (
           <span className="size-1.5 animate-pulse rounded-full bg-primary">
             <span className="sr-only">, working</span>
           </span>
@@ -233,7 +232,7 @@ function ToolButtons({
               className="mx-1 h-4.5 w-px shrink-0 bg-border"
             />
           )}
-          {button(tool, () => press(tool))}
+          {button(tool)}
         </Fragment>
       ))}
       {apart && (
@@ -247,10 +246,7 @@ function ToolButtons({
                 : "mx-0.5 h-4.5 w-px bg-border",
             )}
           />
-          {button(
-            checking ? { ...apart, busy: true, hint: t("shell.navigation.trainChecking") } : apart,
-            pressApart,
-          )}
+          {button(apart)}
         </>
       )}
     </>
