@@ -24,7 +24,11 @@ def _cpu_kernel(monkeypatch):
     monkeypatch.setattr(IL, "_CODE_BUFFERS", {})
 
 
-def _linear(rows = 256, cols = 128, seed = 0):
+def _linear(
+    rows = 256,
+    cols = 128,
+    seed = 0,
+):
     g = torch.Generator().manual_seed(seed)
     layer = torch.nn.Linear(cols, rows, bias = False, dtype = torch.bfloat16)
     layer.weight.data = torch.randn(rows, cols, generator = g).bfloat16()
@@ -76,14 +80,14 @@ def test_codes_live_only_while_the_layer_is_there():
     assert not any(s.ready or s.wq.numel() for s in states)
     for _ in range(2):
         codes.arrived()
-        codes.arrived()   # a layer that stayed makes nothing again
+        codes.arrived()  # a layer that stayed makes nothing again
         for layer, state in zip(layers, states):
             wq, ws = IL.quantize_weight(layer.weight)
             assert state.ready and torch.equal(state.wq, wq) and torch.equal(state.ws, ws)
         codes.left()
         assert not any(s.ready or s.wq.numel() for s in states)
     assert [s.quantizations for s in states] == [2, 2]
-    assert [len(v) for v in IL._CODE_BUFFERS.values()] == [1]   # one buffer went round
+    assert [len(v) for v in IL._CODE_BUFFERS.values()] == [1]  # one buffer went round
 
 
 def test_layers_on_the_card_together_never_share_codes():
@@ -105,12 +109,11 @@ def test_stale_or_missing_codes_mean_16_bit(monkeypatch):
     assert torch.equal(layer(x), want)
     codes.arrived()
     assert state._use_fp8(x)
-    FL._fp8_requantize_after_load(layer, None)   # new weights were loaded
+    FL._fp8_requantize_after_load(layer, None)  # new weights were loaded
     assert not state.ready and torch.equal(layer(x), want)
-    codes.left()
-    codes.arrived()
+    codes.arrived()  # still on the card: made again from the new weights
     assert state.ready
-    FL.restore_fp8_lora_master(layer)   # a merge may write the weight
+    FL.restore_fp8_lora_master(layer)  # a merge may write the weight
     assert not state.ready
 
 
@@ -134,7 +137,9 @@ def test_a_detached_layer_is_an_ordinary_linear_again():
     (sa, sb), codes = _streamed(a, b)
     weight = a.weight
     FL.detach_fp8_lora_base(a)
-    assert "_unsloth_fp8_lora" not in a.__dict__ and "forward" not in a.__dict__ and a.weight is weight
+    assert (
+        "_unsloth_fp8_lora" not in a.__dict__ and "forward" not in a.__dict__ and a.weight is weight
+    )
     codes.arrived()
     assert sb.ready and not sa.ready
 
@@ -155,7 +160,11 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
 
     model = torch.nn.Module()
     model.layers = torch.nn.ModuleList(Layer(k) for k in range(3))
-    want = {n: IL.quantize_weight(m.weight)[0] for n, m in model.named_modules() if type(m) is torch.nn.Linear}
+    want = {
+        n: IL.quantize_weight(m.weight)[0]
+        for n, m in model.named_modules()
+        if type(m) is torch.nn.Linear
+    }
     swapper = _Swapper(model.layers, [1, 2])
     model.layers.__dict__["_unsloth_block_swap"] = swapper
     monkeypatch.setenv("UNSLOTH_INT8_LORA_STREAMED", switch)
@@ -166,8 +175,11 @@ def test_offloaded_layers_get_the_int8_base(monkeypatch, switch, streamed):
     f8t.enable_fp8_lora(model, allow_cpu = True)
     states = {n: m.__dict__.get("_unsloth_fp8_lora") for n, m in model.named_modules() if n in want}
     assert type(states["layers.0.q_proj.base_layer"]) is IL.Int8LoRABaseState
-    assert [type(states[f"layers.{k}.{p}.base_layer"]) is IL.Int8StreamedBaseState
-            for k in (1, 2) for p in ("q_proj", "o_proj")] == [streamed] * 4
+    assert [
+        type(states[f"layers.{k}.{p}.base_layer"]) is IL.Int8StreamedBaseState
+        for k in (1, 2)
+        for p in ("q_proj", "o_proj")
+    ] == [streamed] * 4
     if not streamed:
         assert states["layers.1.q_proj.base_layer"] is None and swapper.blocks[0].follower is None
         return

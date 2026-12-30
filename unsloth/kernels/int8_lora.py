@@ -1843,38 +1843,36 @@ class StreamedCodes:
             self.nbytes += -(-(rows * cols + 4 * rows) // 512) * 512
 
     def arrived(self):
-        if self.buffer is not None:
-            return
         live = [
-            (m, s, at)
-            for (m, s), at in zip(self.bases, self.layout)
-            if m.__dict__.get("_unsloth_fp8_lora") is s
+            (module, state, at)
+            for (module, state), at in zip(self.bases, self.layout)
+            if module.__dict__.get("_unsloth_fp8_lora") is state
         ]
-        if not live:
+        if not live or (self.buffer is not None and all(state.ready for _, state, _ in live)):
             return
         device = live[0][1].device
         with torch.inference_mode(False), torch.no_grad():
-            free = _CODE_BUFFERS.setdefault(device, [])
-            fits = next((i for i, b in enumerate(free) if b.numel() >= self.nbytes), None)
             try:
-                buffer = free.pop(fits) if fits is not None else None
-                if buffer is None:
-                    free.clear()  # too small for this layer
-                    buffer = torch.empty(self.nbytes, dtype = torch.uint8, device = device)
+                if self.buffer is None:
+                    free = _CODE_BUFFERS.setdefault(device, [])
+                    fits = next((i for i, b in enumerate(free) if b.numel() >= self.nbytes), None)
+                    if fits is None:
+                        free.clear()  # too small for this layer
+                        self.buffer = torch.empty(self.nbytes, dtype = torch.uint8, device = device)
+                    else:
+                        self.buffer = free.pop(fits)
                 for module, state, (q0, s0) in live:
                     rows, cols = state.shape
-                    q = buffer[q0:s0].view(torch.int8).view(rows, cols)
-                    s = buffer[s0 : s0 + 4 * rows].view(torch.float32)
+                    q = self.buffer[q0:s0].view(torch.int8).view(rows, cols)
+                    s = self.buffer[s0 : s0 + 4 * rows].view(torch.float32)
                     quantize_rotated_rows(module.weight.detach(), (q, s))
                     state.wq.data, state.ws.data = q, s
                     state.quantizations += 1
                     state.ready = True
             except torch.cuda.OutOfMemoryError:
                 # The layer runs in 16 bit this time.
-                for _, state in self.bases:
-                    state.ready = False
+                self.left()
                 return
-        self.buffer = buffer
         _count("quantize_streamed")
 
     def left(self):
