@@ -34,6 +34,7 @@ import {
   lanePromptIndex,
   heldFromChat,
   heldMismatch,
+  runDetails,
   runSeries,
   sessionTurns,
   baseLine,
@@ -42,6 +43,7 @@ import {
   depthSeries,
   familyOf,
   footerLines,
+  groupReasons,
   headline,
   highlights,
   looksOutOfMemory,
@@ -287,6 +289,20 @@ test("the markdown export carries provenance and the rows that did not run", () 
     footerLines({ ...run, meta: { ...run.meta, outsideRequests: 2 } }).at(-1),
     "2 other requests reached the server during this run, so some rows may read slow",
   );
+  // Details says the same, one fact a row; what a run didn't record is left out.
+  const details = Object.fromEntries(runDetails(run).map((d) => [d.label, d.value]));
+  delete details.Ran;
+  assert.deepEqual(details, {
+    Model: "Qwen3.8-27B Q4_K_M",
+    Context: "32K",
+    "KV cache": "q8_0",
+    Prompt: "Everyday chat",
+    "Each row": "3 runs + 1 warm-up",
+    "Max tokens": "256",
+    GPU: "AMD Radeon AI PRO R9700 32 GB",
+    Backend: "Vulkan",
+    "llama.cpp": "b10840",
+  });
   const md = toMarkdown(run, aggregate(run.results, run.config.variants, OFF.label));
   assert.match(md, /\| MTP · 3 draft tokens \| 56\.0 tok\/s \| \+93% \|/);
   assert.match(md, /- DFlash · 3 draft tokens: skipped, this model ships no drafter for this mode/);
@@ -1325,4 +1341,20 @@ test("the setup card counts chat's tools, and the export names them", () => {
   assert.equal(chatFeaturesShort(f), "2 tools \u00b7 MCP \u00b7 thinking on");
   assert.match(chatFeaturesText(f), /tools python, web_search/);
   assert.equal(chatFeaturesShort({ ...f, tools: [], mcp: false, reasoning: null }), "No tools");
+});
+
+test("rows left out for one reason share a line", () => {
+  assert.deepEqual(
+    groupReasons([
+      { label: "MTP ×1", reason: "no drafter" },
+      { label: "All on GPU", reason: "out of memory" },
+      { label: "MTP ×2", reason: "no drafter" },
+      { label: "Ngram" },
+    ]),
+    [
+      { labels: ["MTP ×1", "MTP ×2"], reason: "no drafter" },
+      { labels: ["All on GPU"], reason: "out of memory" },
+      { labels: ["Ngram"], reason: "" },
+    ],
+  );
 });
