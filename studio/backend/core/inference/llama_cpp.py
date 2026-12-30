@@ -16529,6 +16529,8 @@ _QWEN4_LONG_CTX_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT"
 # (min MiB, max MiB, Auto context, start cells); smaller cards cannot hold old and new KV cache.
 _QWEN4_LONG_CTX_CARDS = ((11 * 1024, 12 * 1024 + 512, 131072, 20480),)
 _QWEN4_LONG_CTX_PICKED = 131072
+# "0": on Windows a q8_0 K/V cache for UD-IQ3_XXS gets the short context again.
+_QWEN4_LONG_CTX_Q8_ENV = "UNSLOTH_QWEN4_LONG_CONTEXT_Q8"
 # Shortest hand-set context timed with Auto's prompt settings.
 _QWEN4_LONG_CTX_BY_HAND = 65536
 _QWEN4_LONG_CTX_QUANTS = ("qwen4-35b-a3b-ud-q4_k_xl", "qwen4-35b-a3b-ud-iq3_xxs")
@@ -16692,6 +16694,15 @@ def _is_qwen4_iq3_xxs(cmd: Sequence[str]) -> bool:
     return model.startswith(_QWEN4_LONG_CTX_QUANTS[1])
 
 
+def _qwen4_iq3_smaller_kv(cmd: Sequence[str]) -> bool:
+    """Auto's long context was timed with f16; a chosen q8_0 cache takes about half of that memory."""
+    return (
+        _is_qwen4_iq3_xxs(cmd)
+        and _last_flag_value(cmd, frozenset({"--cache-type-k", "-ctk"})) == "q8_0"
+        and not _env_switch_off(_QWEN4_LONG_CTX_Q8_ENV)
+    )
+
+
 def _qwen4_windows_lend_fit_target_mib(cmd: Sequence[str]) -> int:
     if _last_flag_value(cmd, frozenset({"--spec-draft-n-ubatch"})) == str(
         _QWEN4_SMALL_CACHE_DRAFT_UBATCH
@@ -16711,7 +16722,7 @@ def _qwen4_windows_long_launch(
 ) -> bool:
     grown = list(cmd)
     grown[grown.index("-c") + 1] = str(_QWEN4_LONG_CTX_PICKED)
-    kv = "f16" if _is_qwen4_iq3_xxs(cmd) else "q8_0"
+    kv = "f16" if _is_qwen4_iq3_xxs(cmd) and not _qwen4_iq3_smaller_kv(cmd) else "q8_0"
     return bool(
         lib_dir is not None
         and _extra_args_n_parallel(cmd, env) == 1
@@ -16783,13 +16794,18 @@ def _qwen4_keep_env(
     )
     if sys.platform == "win32" and model.startswith(_QWEN4_LONG_CTX_QUANTS[0]):
         quant, kv = _QWEN4_LONG_CTX_QUANTS[0], "q8_0"
+    elif sys.platform == "win32" and not lean_ram and _qwen4_iq3_smaller_kv(cmd):
+        kv = "q8_0"
     if (
         not model.startswith(quant)
         or _last_flag_value(cmd, frozenset({"-c", "--ctx-size"})) != str(ctx)
         # UD-IQ3_XXS reads 2048 from about 11,970 MiB free; a T4 at 12,050 MiB kept 481 MiB free with these, 255 without.
         or _last_flag_value(cmd, frozenset(_UBATCH_FLAGS))
         not in (("1536", "2048") if reads_2048 and kv is None else ("1536",))
-        or _last_flag_value(cmd, frozenset({"--cache-type-k"})) != kv
+        or _last_flag_value(
+            cmd, frozenset({"--cache-type-k", "-ctk"} if kv else {"--cache-type-k"})
+        )
+        != kv
         or "draft-mtp" not in _accumulated_spec_types(cmd, env)
         or any(name.startswith("LLAMA_KV_LEND_") for name in env)
         or not _lib_has_bytes(lib_dir, _LLAMA_LIB_GLOBS, _KV_LEND_KEEP_MARKER)
