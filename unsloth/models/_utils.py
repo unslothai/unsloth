@@ -6578,7 +6578,7 @@ def offload_to_disk(
     os.makedirs(file_location, exist_ok = True)
 
     filename = os.path.join(file_location, f"{name}.pt")
-    W = W.weight if hasattr(W, "weight") else W
+    W = getattr(W, "weight", W)  # read once: a packed GGUF head decodes all of it on every read
     offloaded_W, filename = map_through_disk(W, filename)
     offloaded_W._offloaded_file_location = filename
     return offloaded_W
@@ -6601,7 +6601,12 @@ def offload_output_embeddings(model, temporary_location: str = "_unsloth_tempora
 
     new_output_embeddings = torch.nn.Linear(1, 1, bias = None)
     del new_output_embeddings.weight
-    new_output_embeddings.weight = offloaded_W
+    # A packed GGUF head gives a plain tensor, and PEFT trains, moves and saves only registered weights.
+    new_output_embeddings.weight = (
+        offloaded_W
+        if isinstance(offloaded_W, torch.nn.Parameter)
+        else torch.nn.Parameter(offloaded_W, requires_grad = False)
+    )
     new_output_embeddings.in_features = offloaded_W.shape[1]
     new_output_embeddings.out_features = offloaded_W.shape[0]
 
