@@ -343,6 +343,8 @@ def frame_png(
             refused_library_message(exc, "Frame extraction")
             or "Frame extraction needs the 'av' and 'Pillow' packages."
         ) from exc
+    from core.training.diffusion_h3_clips import apply_display_rotation, display_rotation_degrees
+
     try:
         with av.open(str(source)) as src:
             if not src.streams.video:
@@ -381,6 +383,7 @@ def frame_png(
             if frame is None:
                 raise ValueError("This clip has no decodable frame there.")
             image = frame.to_image(**tagged_rgb_kwargs(frame))
+            image = apply_display_rotation(image, display_rotation_degrees(frame, stream), Image)
     except FileNotFoundError:
         raise
     except av.error.FFmpegError:

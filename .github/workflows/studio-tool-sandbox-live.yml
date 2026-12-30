@@ -15,6 +15,7 @@ on:
       - 'studio/backend/core/inference/mxc_*.py'
       - 'studio/backend/core/inference/tools.py'
       - 'studio/backend/core/inference/tool_path_approval.py'
+      - 'studio/backend/core/inference/tool_path_values.py'
       - 'studio/backend/core/inference/tool_confinement.py'
       - 'studio/backend/tests/test_*sandbox*.py'
       - 'studio/backend/tests/test_*mxc*.py'
