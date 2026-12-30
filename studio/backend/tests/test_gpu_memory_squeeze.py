@@ -96,8 +96,6 @@ def test_a_program_that_ends_and_starts_again_counts():
     assert monitor.squeezed is True
 
 
-# The numbers of issue 28297: the voice model takes 2.3 GB, Windows moves 2.5 GB of the chat model out
-# and leaves 1.5 GB free, and nothing comes back when the voice model is gone.
 CHAT = _use(300, 900, 14_800)
 WITH_VOICE = _use(2800, 900, 12_300, 2300)
 WITH_GAME = _use(2800, 3200, 12_300)

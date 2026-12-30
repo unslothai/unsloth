@@ -28,7 +28,6 @@ class CardUse:
     server_shared: int
     others_dedicated: int
     server_dedicated: int = 0
-    # Unsloth's other models, for example the voice model.
     own_dedicated: int = 0
 
 
@@ -172,7 +171,6 @@ class MemorySqueezeMonitor:
         self._busy_checks = 0
         self._was_moved = False
         self._seen: Optional[str] = None
-        # "other" program, "own" model of Unsloth, or "left_over": it is gone and the model did not come back.
         self.cause: Optional[str] = None
 
     @property

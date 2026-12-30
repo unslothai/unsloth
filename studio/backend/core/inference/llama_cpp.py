@@ -72641,7 +72641,6 @@ class LlamaCppBackend:
             used_ids = set(self._gpu_ids or [idx for idx, _free in detected_gpus or ()])
             unified_ids = set(unified_gpu_ids)
             if not self._is_vulkan_backend(binary):
-                # The planner looks for these only beside a second GPU.
                 unified_ids |= self._rocm_unified_memory_gpu_ids() | self._integrated_cuda_gpu_ids()
             if not gpu_memory_squeeze.should_watch(
                 platform = sys.platform,
