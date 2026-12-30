@@ -2814,6 +2814,49 @@ def _planned(
 
 
 @pytest.mark.parametrize(
+    "cap, kept_long, kept_short, kept_next",
+    [("0.0625", 0, 1, 0), ("0.1875", 0, 3, 2), ("0.25", 1, 4, 2)],
+)
+def test_oom_in_the_backward_of_a_short_batch_is_retried(
+    monkeypatch, capsys, cap, kept_long, kept_short, kept_next
+):
+    """The marks return to the longest batch's plan after the last layer's gradient; that plan may keep nothing."""
+    import types
+
+    ns, _ = _load()
+    gib = 1 << 30
+    monkeypatch.setenv("UNSLOTH_GC_KEEP_MAX_GB", cap)
+    model, planner = _planned(monkeypatch, ns, 4 * gib + (1 << 20), [gib // 16] * 8, target_batch = 4)
+    assert len(planner.kept) == kept_long
+    _backward(model)
+    model.zero_grad()
+    kept, trainer = [], type("SFTTrainer", (), {})()
+    trainer.model, trainer.state = model, types.SimpleNamespace(global_step = 5)
+    trainer.args = types.SimpleNamespace(gradient_accumulation_steps = 1)
+
+    def training_step(self):
+        model(torch.zeros(1, 16, 4))
+        kept.append(len(planner.kept))
+
+        def full_card(grad):
+            if kept[-1]:
+                raise torch.cuda.OutOfMemoryError()
+
+        hook = model.model.layers[5].adapter.register_hook(full_card)
+        try:
+            _backward(model)
+        finally:
+            hook.remove()
+
+    ns["_retry_step_on_oom"](training_step)(trainer)
+    assert kept == [kept_short, 0]
+    assert ("then keeping fewer" in capsys.readouterr().out) == (kept_next > 0)
+    model(torch.zeros(1, 16, 4))
+    assert len(planner.kept) == kept_next
+    monkeypatch.undo()
+
+
+@pytest.mark.parametrize(
     "cap, kept_long, kept_short",
     [(None, 2, 8), ("0.25", 1, 4), ("0.0625", 0, 1), ("0", 0, 0), ("100", 2, 8)],
 )

@@ -510,12 +510,17 @@ def _plain_math(text: str) -> str:
     )
 
 
-def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+def _plain_math_and_number_end(text: str) -> tuple[str, Optional[int]]:
     text = _plain_math(text)
     text = _TEX_RELATION.sub(lambda relation: "=" * len(relation.group()), text)
     number_end = None
     for last in _NUMBER.finditer(text):
         number_end = last.start() + len(last.group().rstrip(","))
+    return text, number_end
+
+
+def _trailing_power_of_ten(text: str) -> Optional[tuple[int, Optional[float]]]:
+    text, number_end = _plain_math_and_number_end(text)
     for match in _POWER_OF_TEN.finditer(text):
         if match.end("braced" if match["braced"] else "bare") == number_end:
             start, value = _power_of_ten_value(match)
@@ -633,16 +638,107 @@ def _answer_base(text: str) -> Optional[int]:
     return None
 
 
+# "3^{16}", "(-2)**4" or "2^(-3)". The lookbehinds leave out x3^2, 1.5^2 and 2/3^2.
+_INTEGER_POWER = _re.compile(
+    r"(?:(?<![\w.,/^)\]}])|(?<=[A-Za-z:]{2}\s\})|(?<=\\[,:;!])(?<![\w)}\]]\\[,:;!]))([+-]?)"
+    rf"(?:({_INTEGER})|(?:\\left\s*)?\(\s*([+-]?\d+)\s*(?:\\right\s*)?\)|\{{\s*([+-]?\d+)\s*\}})"
+    r"(?:\s*\^\s*|\*\*(?=[+\d-]|[({]\s*[+\d-])|\s\*\*\s)"
+    r"(?:\{\s*([+-]?\d+)\s*\}|\(\s*([+-]?\d+)\s*\)|([+-]?\d+))"
+)
+_TEX_GAP = r"(?:[~\s]|\\[,:;! ]){0,16}"
+_TIMES_OR_PLUS = r"(?:[-+*/×·⋅÷{]|\\(?:times|cdot|div)(?![A-Za-z]))"
+# "2^{3^2}", "(2^3)!", "2^3 + x": the power is not the whole answer.
+_POWER_CONTINUES = _re.compile(
+    r"(?:\s*(?:\\right\s*)?\)){0,8}\s*[!^]|(?:[)}~\s]|\\[,:;! ]){0,16}"
+    rf"(?:(?:(?:{_TIMES_OR_PLUS}|\(){_TEX_GAP})?(?:π|\\?pi(?![A-Za-z]))"
+    # Not the words of "3^{16} - a large number".
+    rf"|{_TIMES_OR_PLUS}{_TEX_GAP}(?:\\[A-Za-z]|[A-Za-z](?![A-Za-z]|\s+[A-Za-z]{{2}})))"
+)
+_MINUS_BEFORE_GROUP = _re.compile(r"-(?:(?:\\left\s*)?[({]\s*)+$")
+_FUNCTION_BEFORE_POWER = _re.compile(
+    r"(?:[√∛∜]\s*|(?<=[A-Za-z])(?<!\\left)(?=(?:\\left\s*)?\())(?:(?:\\left\s*)?[({]\s*)*$"
+)
+
+
+def _trailing_integer_power(text: str):
+    """The value of an integer power that ends the answer, False if it is too large to compute.
+
+    None for no power, a power inside an expression and one that _trailing_power_of_ten reads.
+    """
+    if "^" not in text and "**" not in text:
+        return None
+    text, number_end = _plain_math_and_number_end(text)
+    # Only the end can match, so a long reply is not searched whole.
+    for match in _INTEGER_POWER.finditer(text, max(0, (number_end or 0) - 10000)):
+        if match.end(match.lastindex) != number_end:
+            continue
+        start = match.start()
+        before = text[max(0, start - 16) : start]
+        if (
+            _inside_expression(text, start)
+            or _FUNCTION_BEFORE_POWER.search(before)
+            or _POWER_CONTINUES.match(text, match.end())
+        ):
+            return None
+        sign, bare, round_group, braced = match.groups()[:4]
+        base = (bare or round_group or braced).replace(",", "")
+        exponent = match[match.lastindex]
+        # A completion chooses these numbers: int() raises above 4300 digits, and the power could be endless.
+        if max(len(base), len(exponent)) > 4000:
+            return False
+        base, exponent = int(base), int(exponent)
+        if (base == 10 and not round_group and not match[6]) or (not base and exponent <= 0):
+            return None
+        if abs(exponent) * base.bit_length() > 65536:
+            return False
+        value = Fraction(base) ** exponent
+        if sign == "-" or (not sign and _minus_before_currency(text, start)):
+            value = -value
+        return -value if _MINUS_BEFORE_GROUP.search(before) else value
+    return None
+
+
+def _power_values(reference: str, text: str):
+    """Both sides as numbers if one is an integer power, so 3^{16} is 43046721 and not its exponent."""
+    values = [_trailing_integer_power(side) for side in (reference, text)]
+    if all(value is None for value in values) or all(value is False for value in values):
+        return None
+    if any(value is False for value in values):
+        return None, None
+    for i, side in enumerate((reference, text)):
+        if values[i] is None:
+            number = _root_or_pi_number(side)
+            values[i] = parse_number(side) if number is False else number
+    if None in values:
+        return None, None
+    try:
+        want, got = map(float, values)
+    except OverflowError:
+        want = got = 0.0
+    # Exact where a float overflows, or would round 2^{-2000} to 0.
+    if (values[0] and not want) or (values[1] and not got):
+        want, got = map(Fraction, values)
+    return want, got
+
+
 def _numeric_values(reference: str, text: str):
     if "_" in reference and "_" in text:
         expected, actual = _answer_base(reference), _answer_base(text)
         if expected is not None and actual is not None and expected != actual:
             return None, None
+    powers = _power_values(reference, text)
+    if powers is not None:
+        return powers
     # If either side is unsupported, both keep the last-number extraction so equal answers still match.
     want, got = _root_or_pi_number(reference), _root_or_pi_number(text)
     if want is False or got is False:
         return parse_number(reference), parse_number(text)
     return want, got
+
+
+def _minus_before_currency(text: str, start: int) -> bool:
+    sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
+    return bool(sign) and not text[: sign.start()].rstrip()[-1:].isdigit()
 
 
 def parse_number(value: Any) -> Optional[float]:
@@ -678,10 +774,8 @@ def parse_number(value: Any) -> Optional[float]:
             number = float(last.group().replace(",", ""))
         except ValueError:
             return None
-    if text[start] != "-":
-        sign = _MINUS_BEFORE_CURRENCY.search(text[:start])
-        if sign and not text[: sign.start()].rstrip()[-1:].isdigit():
-            number = -number
+    if text[start] != "-" and _minus_before_currency(text, start):
+        number = -number
     return number if math.isfinite(number) else None
 
 
@@ -720,7 +814,9 @@ def _uses_scientific_notation(text: str) -> bool:
     last = _last_number_text(text.replace("\N{MINUS SIGN}", "-"))
     if last and "e" in last.lower():
         return True
-    return ("^" in text or "**" in text) and _trailing_power_of_ten(text) is not None
+    if "^" not in text and "**" not in text:
+        return False
+    return _trailing_power_of_ten(text) is not None or _trailing_integer_power(text) is not None
 
 
 _COORDINATE = rf"(?:[+-]\s*)?(?:\d+\s*/\s*\d+|{_DECIMAL}|\\[dt]?frac\s*\{{\s*[+-]?\d+\s*\}}\s*\{{\s*\d+\s*\}})"

@@ -143,6 +143,7 @@ jobs:
             tests/studio/test_windows_small_checks_stay_on_their_image.py \
             tests/studio/test_windows_installer_paths_cover_inputs.py \
             tests/studio/test_windows_sac_probe.py \
+            tests/studio/test_windows_bundled_job_phases.py \
             tests/studio/test_windows_ui_lanes_are_isolated.py \
             tests/studio/test_workflow_guards_run_unfiltered.py \
             tests/studio/test_wsl_shortcut_script_is_valid_powershell.py \

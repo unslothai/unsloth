@@ -11292,6 +11292,10 @@ def _apply_confinement(confinement, popen_kwargs: dict, argv: list) -> list:
         popen_kwargs["preexec_fn"] = partial(
             _run_preexecs, popen_kwargs.get("preexec_fn"), confinement.preexec
         )
+    if confinement.mechanism == "sandbox-exec":
+        from .sandbox_macos import xcode_tools_first
+        env = popen_kwargs["env"]
+        popen_kwargs["env"] = {**env, "PATH": xcode_tools_first(env["PATH"])}
     return confinement.wrap(argv)
 
 
@@ -16780,7 +16784,7 @@ def execute_tool(
     mcp_image = None,
     mcp_approval: bytes | None = None,
     mcp_still_allowed = None,
-    started_read: "StartedUrlRead | None" = None,
+    started_read: "StartedWebCall | None" = None,
     python_analyses: "PythonCallAnalyses | None" = None,
     background_tasks: bool = False,
     edit_version = None,
@@ -17183,7 +17187,7 @@ def execute_tool(
         if url and query:
             _REQUEST_TEXT.set(f"{query}\n{request_text or ''}")
         if started_read is not None:
-            return fit_output(started_read.result(start))
+            return fit_output(started_read.result())
         page_gate = _PAGE_GATE.set(
             _network_gate(
                 bool(url) and network_firewall.confines_code(),
@@ -21266,37 +21270,83 @@ def _wrap_ddgs_client(cls, wrap, follow_redirects, signature, ddgs_exception) ->
     cls._unsloth_http1_retry = True
 
 
-class StartedUrlRead:
-    def __init__(self, url: str, timeout, cancel_event, website_policy) -> None:
+_WEB_CALL_BEGINS: contextvars.ContextVar = contextvars.ContextVar("web_call_begins", default = None)
+
+
+def on_web_call(begins) -> None:
+    _WEB_CALL_BEGINS.set(begins)
+
+
+def _begin_web_call() -> None:
+    begins = _WEB_CALL_BEGINS.get()
+    if begins is not None:
+        begins()
+
+
+class StartedWebCall:
+    def __init__(
+        self,
+        arguments: dict,
+        timeout,
+        cancel_event,
+        website_policy,
+        search_images: bool = False,
+        previous: "threading.Event | None" = None,
+    ) -> None:
+        self.begun = threading.Event()
+        self._previous = previous
         self._done = threading.Event()
-        self._value = None
+        self._render = None
         self._error: BaseException | None = None
         context = contextvars.copy_context()
         threading.Thread(
             target = context.run,
-            args = (self._run, url, timeout, cancel_event, website_policy),
-            name = "web-url-read",
+            args = (self._run, arguments, timeout, cancel_event, website_policy, search_images),
+            name = "web-call",
             daemon = True,
         ).start()
 
-    def _run(self, url, timeout, cancel_event, website_policy) -> None:
+    def _run(self, arguments, timeout, cancel_event, website_policy, search_images) -> None:
         try:
-            self._value = _download_page(
-                url,
-                timeout = _url_read_timeout(timeout),
-                cancel_event = cancel_event,
-                website_policy = website_policy,
-            )
+            if self._previous is not None:
+                self._previous.wait()
+            if cancel_event is not None and cancel_event.is_set():
+                self._render = lambda: "Search cancelled."
+                return
+            query, url = _resolve_web_search_args(arguments)
+            if url:
+                self.begun.set()
+                page = _download_page(
+                    url,
+                    timeout = _url_read_timeout(timeout),
+                    cancel_event = cancel_event,
+                    website_policy = website_policy,
+                )
+                self._render = functools.partial(
+                    _render_page, page, start = _web_search_start(arguments)
+                )
+            else:
+                on_web_call(self.begun.set)
+                found = _find_results(
+                    query,
+                    timeout = timeout,
+                    cancel_event = cancel_event,
+                    website_policy = website_policy,
+                    include_images = search_images,
+                    image_queries = arguments.get("image_queries"),
+                )
+                self._render = functools.partial(_render_results, found)
         except BaseException as exc:  # noqa: BLE001 - re-raised to the caller by result()
             self._error = exc
         finally:
+            self.begun.set()
             self._done.set()
 
-    def result(self, start: int = 0) -> str:
+    def result(self) -> str:
         self._done.wait()
         if self._error is not None:
             raise self._error
-        return _render_page(self._value, start = start)
+        return self._render()
 
 
 def _url_read_timeout(timeout):
@@ -21563,8 +21613,9 @@ def _own_file(
     return "", ""
 
 
-def is_own_file_url(url: str, session_id) -> bool:
-    return bool(_own_file(url.strip(), session_id, "python", is_url = True)[0])
+def names_own_file(arguments, session_id) -> bool:
+    query, url = _resolve_web_search_args(arguments)
+    return bool(_own_file(url or query, session_id, "python", is_url = bool(url))[0])
 
 
 def found_nothing(web_result: str) -> bool:
@@ -21615,6 +21666,7 @@ def _web_search(
     note: str = "",
 ) -> str:
     if url and url.strip():
+        _begin_web_call()
         return _fetch_page_text(
             url.strip(),
             max_chars = min(page_chars, _page_char_budget()) if page_chars else None,
@@ -21624,7 +21676,38 @@ def _web_search(
             start = start,
             **({} if page_out is None else {"page_out": page_out}),
         )
+    return _render_results(
+        _find_results(
+            query,
+            max_results,
+            timeout,
+            cancel_event,
+            website_policy,
+            include_images,
+            image_queries,
+            note,
+        )
+    )
 
+
+# Reads the call's budget context vars, like _render_page.
+def _render_results(found: "str | tuple") -> str:
+    if isinstance(found, str):
+        return found
+    lead, parts, footer, images = found
+    return lead + _search_snippets(parts, footer) + images
+
+
+def _find_results(
+    query: str,
+    max_results: int | None = None,
+    timeout: int = _EXEC_TIMEOUT,
+    cancel_event = None,
+    website_policy: dict | None = None,
+    include_images: bool = False,
+    image_queries = None,
+    note: str = "",
+) -> "str | tuple":
     subjects = _clean_image_queries(image_queries)
     if query and len(query) > SEARCH_QUERY_MAX_CHARS:
         return SEARCH_QUERY_TOO_LONG
@@ -21638,6 +21721,7 @@ def _web_search(
     if subjects and not (query and query.strip()):
         if not include_images:
             return IMAGE_SEARCH_DISABLED
+        _begin_web_call()
         found = _image_search_or_none(subjects, timeout, cancel_event, website_policy)
         if found is None:
             return "No images found for: " + ", ".join(subjects)
@@ -21681,6 +21765,9 @@ def _web_search(
             engine_tiers = _resolve_engine_tiers(text_engines)
             if not engine_tiers:
                 raise RuntimeError("no approved search engine is available.")
+            _begin_web_call()
+            if cancel_event is not None and cancel_event.is_set():
+                return "Search cancelled."
             # Reset so setup time does not eat the primary budget.
             deadline = time.monotonic() + timeout if timeout else None
             failed_at = _text_search_failed_at
@@ -21793,19 +21880,18 @@ def _web_search(
             "To get the full page content, call web_search with "
             'the url parameter (e.g. {"url": "<URL>"}).'
         )
-        text = _search_snippets(parts, footer + not_opened)
+        lead = images = ""
         if wikipedia_fallback:
-            text = (
+            lead = (
                 "General web search was unavailable or returned no usable results. "
                 "These are Wikipedia-only encyclopedia results, not current web coverage.\n\n"
-                + text
             )
         if include_images and subjects:
             found = _image_search_or_none(subjects, timeout, cancel_event, website_policy, sweep)
             if found is not None:
-                text += "\n\n---\n\n" + found
+                images = "\n\n---\n\n" + found
         elif include_images and not wikipedia_fallback:
-            text += _web_search_images_suffix(
+            images = _web_search_images_suffix(
                 client,
                 effective_query,
                 wanted,
@@ -21815,8 +21901,8 @@ def _web_search(
                 blocked_sites,
             )
         elif subjects:
-            text += "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
-        return text
+            images = "\n\n---\n\n" + IMAGE_SEARCH_DISABLED
+        return lead, parts, footer + not_opened, images
     except Exception as e:
         failure = _search_failure_message(e, timeout)
         if failure == EMPTY_SEARCH_RESULTS[0]:

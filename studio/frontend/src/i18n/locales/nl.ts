@@ -8806,6 +8806,8 @@ export const nl = {
         "Een vergelijkingsstap is mislukt; de overige prompts zijn niet verstuurd.",
       queueProgress: "Prompt {current} / {total}",
       queuePausedDescription: "De volgende prompt kon niet worden verzonden. Hervat de wachtrij om het opnieuw te proberen.",
+      messageNotSent: "Bericht niet verzonden",
+      documentFailedDescription: "{name} kon niet worden verwerkt. Je kunt het bericht nog steeds zonder dit bestand verzenden.",
       messageNotQueued: "Bericht is niet in de wachtrij gezet",
       messageNotQueuedDescription: "De chat of instellingen zijn gewijzigd. Verstuur het opnieuw.",
       queueStartFailed: "Kan de promptwachtrij niet starten",
